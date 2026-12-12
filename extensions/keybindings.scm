@@ -6,7 +6,7 @@
     ((or (equal? draft "/tools") (equal? draft "/tools 1")) "consume:compact")
     ((equal? draft "/tools 2") "consume:full")
     ((equal? draft "/toggle-tools") (string-append "consume:" (toggle mode)))
-    ((equal? state "streaming") "steer")
+    ((or (equal? state "streaming") (equal? state "review")) "steer")
     (else "submit")))
 
 (define (on-input key control alt shift mode state draft character armed)
@@ -32,6 +32,11 @@
        ((equal? key "Home") "top")
        ((equal? key "End") "bottom")
        (else "ignore")))
+    ((equal? key "Esc")
+     (cond
+       ((equal? armed "jobs") "stop-jobs")
+       ((equal? state "review") "ignore")
+       (else "interrupt")))
     ((and ctrl (equal? key "Home")) "top")
     ((and ctrl (equal? key "End")) "bottom")
     ((equal? key "PageUp") "page-up")

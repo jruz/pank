@@ -181,12 +181,15 @@ pub async fn stop(registry: &Registry, id: u64) -> String {
     message
 }
 
-pub async fn shutdown(registry: &Registry) {
+pub async fn stop_all(registry: &Registry) {
     let mut jobs = registry.lock().await;
     for job in &mut jobs.running {
         job.cancel = None;
     }
-    drop(jobs);
+}
+
+pub async fn shutdown(registry: &Registry) {
+    stop_all(registry).await;
     let delay = std::time::Duration::from_millis(10);
     for _attempt in 0_u16..200 {
         if registry.lock().await.running.is_empty() {

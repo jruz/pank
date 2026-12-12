@@ -133,7 +133,10 @@ async fn background_request(server: &net::TcpListener) {
         serde_json::json!({"action":"start","command":"printf job-output","notify_on_exit":true})
             .to_string();
     let call = serde_json::json!({"type":"function_call","name":"background","call_id":"job","arguments":args});
-    let completed = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+    let sleeper = serde_json::json!({"action":"start","command":"sleep 60"}).to_string();
+    let long = serde_json::json!({"type":"function_call","name":"background","call_id":"sleep","arguments":sleeper});
+    let completed =
+        serde_json::json!({"type":"response.completed","response":{"output":[call,long]}});
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
     );

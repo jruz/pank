@@ -112,6 +112,8 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         Binding::Backspace
         | Binding::Cancel
         | Binding::ConfirmExit
+        | Binding::Interrupt
+        | Binding::StopJobs
         | Binding::Exit
         | Binding::Delete
         | Binding::End

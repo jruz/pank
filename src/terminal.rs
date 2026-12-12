@@ -41,9 +41,8 @@ pub enum Error {
 }
 
 struct Screen {
-    agents: usize,
-    processes: usize,
     activity: Renderer,
+    agents: usize,
     bindings: Renderer,
     builtins: Renderer,
     commands: std::path::PathBuf,
@@ -56,6 +55,7 @@ struct Screen {
     instructions: std::path::PathBuf,
     jobs: jobs::Registry,
     layout: Renderer,
+    processes: usize,
     prompt: Renderer,
     reporter: Reporter,
     responses: Renderer,
@@ -64,6 +64,7 @@ struct Screen {
     spinner_enabled: bool,
     state: State,
     status: Renderer,
+    stop_until: Option<tokio::time::Instant>,
     theme: Renderer,
     transcript: Transcript,
 }
@@ -85,6 +86,7 @@ fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<
         builtins: extensions::renderer(extensions, Extension::Builtins)?,
         commands: path(Extension::Commands),
         config: extensions::renderer(extensions, Extension::Config)?,
+        stop_until: None,
         exit_until: None,
         spinner_enabled: false,
         jobs,
@@ -244,6 +246,9 @@ fn status_line(screen: &mut Screen) -> String {
             line.insert_str(0, label);
         }
     }
+    if screen.stop_until.is_some() && screen.processes > 0 {
+        line.insert_str(0, "Press Esc again to stop background jobs | ");
+    }
     if screen.exit_until.is_some() {
         line.insert_str(0, "Press Ctrl-C again to exit | ");
     }
@@ -348,7 +353,12 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
     let provider = extensions::active(&screen.settings);
     let args = footer::args(&screen.footer, state, provider);
     let status_args = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let deadline = screen.stop_until;
     let next = tokio::select! {
+        () = async { if let Some(time) = deadline {tokio::time::sleep_until(time).await;} }, if deadline.is_some() => {
+            screen.stop_until = None;
+            return Ok(Action::Refresh);
+        },
         notice = jobs::next_notice(&screen.jobs) => return Ok(Action::Job(notice)),
         _tick = screen.footer.refresh.tick() => {
             footer::update(&mut screen.footer).await;
@@ -372,10 +382,10 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
         event = events.next() => event,
     };
     let event = next.ok_or(Error::Disconnected)??;
-    apply_input(screen, event)
+    apply_input(screen, event).await
 }
 
-fn apply_input(screen: &mut Screen, event: event::Event) -> Result<Action, Error> {
+async fn apply_input(screen: &mut Screen, event: event::Event) -> Result<Action, Error> {
     let key = match event {
         event::Event::Key(key) if key.kind != event::KeyEventKind::Release => key,
         event::Event::Paste(value) => {
@@ -394,6 +404,10 @@ fn apply_input(screen: &mut Screen, event: event::Event) -> Result<Action, Error
         | event::Event::Key(_)
         | event::Event::Resize(..) => return Ok(Action::Refresh),
     };
+    apply_key(screen, key).await
+}
+
+async fn apply_key(screen: &mut Screen, key: event::KeyEvent) -> Result<Action, Error> {
     let name = if let event::KeyCode::Char(ch) = key.code {
         ch.to_string()
     } else {
@@ -409,31 +423,54 @@ fn apply_input(screen: &mut Screen, event: event::Event) -> Result<Action, Error
     let mode = modal::mode(&screen.transcript.tools);
     let draft = editor::draft(&screen.editor).trim();
     let character = matches!(key.code, event::KeyCode::Char(_)).to_string();
-    let armed = screen
-        .exit_until
-        .is_some_and(|deadline| tokio::time::Instant::now() < deadline)
-        .to_string();
+    let now = tokio::time::Instant::now();
+    let armed = if screen.stop_until.is_some_and(|time| now < time) {
+        "jobs"
+    } else if screen.exit_until.is_some_and(|time| now < time) {
+        "true"
+    } else {
+        "false"
+    };
     let args = [
         name.as_str(),
         flag(event::KeyModifiers::CONTROL),
         flag(event::KeyModifiers::ALT),
         flag(event::KeyModifiers::SHIFT),
         mode,
-        phase(screen),
+        if screen.agents > 0 {
+            "review"
+        } else {
+            phase(screen)
+        },
         draft,
         &character,
-        &armed,
+        armed,
     ];
     let request = extensions::text(&mut screen.bindings, &args);
     let action = editor::binding(&request).map_err(io::Error::other)?;
     if matches!(
         action,
-        Binding::Cancel | Binding::ConfirmExit | Binding::Exit
+        Binding::Cancel
+            | Binding::Interrupt
+            | Binding::StopJobs
+            | Binding::ConfirmExit
+            | Binding::Exit
     ) && key.kind != event::KeyEventKind::Press
     {
         return Ok(Action::Refresh);
     }
     screen.exit_until = None;
+    screen.stop_until = None;
+    if matches!(action, Binding::StopJobs) {
+        jobs::stop_all(&screen.jobs).await;
+        return Ok(Action::Refresh);
+    }
+    if matches!(action, Binding::Interrupt) {
+        if jobs::running(&screen.jobs).await > 0 {
+            screen.stop_until = Some(now + Duration::from_secs(1));
+        }
+        return Ok(Action::Cancel);
+    }
     if matches!(action, Binding::ConfirmExit) {
         let window = Duration::from_secs(2);
         screen.exit_until = Some(tokio::time::Instant::now() + window);
@@ -647,8 +684,11 @@ async fn run_turn(
                     if reviewing {
                         editor::restore(&mut screen.editor, message);
                         transcript::text(&mut screen.transcript,"Isolated reviews cannot be steered.\n");
-                    } else if let Err(error) = steer_tx.send(message) {
-                        editor::restore(&mut screen.editor,error.0);
+                    } else {
+                        let delivery = steer_tx.send(message);
+                        if let Err(error) = delivery {
+                                                    editor::restore(&mut screen.editor, error.0);
+                        }
                     }
                 }
                 Action::Job(notice) => lifecycle(screen,"job_complete",&notice).await,

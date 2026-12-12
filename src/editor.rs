@@ -27,12 +27,14 @@ pub enum Binding {
     Home,
     Ignore,
     Insert,
+    Interrupt,
     Left,
     Newline,
     PageDown,
     PageUp,
     Right,
     Steer,
+    StopJobs,
     Submit,
     Top,
     Up,
@@ -101,6 +103,8 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::Chat
         | Binding::Compact
         | Binding::ConfirmExit
+        | Binding::Interrupt
+        | Binding::StopJobs
         | Binding::Exit
         | Binding::Down
         | Binding::Full

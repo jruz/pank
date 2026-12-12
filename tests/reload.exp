@@ -370,7 +370,17 @@ try {
     screen "hook: agent_end paused"
     puts [screen "hook: job_complete Job 1 \[exit status: 0\]"]
     screen "│ draft "
+    screen " 1 process"
+    exec tmux send-keys -t $pane Escape
+    screen "Press Esc again to stop background jobs"
+    after 1300
+    exec tmux send-keys -t $pane Escape
+    screen "Press Esc again to stop background jobs"
+    exec tmux send-keys -t $pane Escape
+    after 400
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /jobs Enter
+    set stopped [screen "Job 2 "]
+    if {[string first "Job 2 \[running" $stopped] >= 0} {error "Background job still running"}
     screen "Job 1 \[exit status: 0\]"
     exec tmux send-keys -t $pane "/job 1" Enter
     screen "\njob-output"
@@ -399,7 +409,7 @@ try {
     screen "Working"
     for {set i 0} {$i < 50 && ![file exists $home/fixture/tool-started]} {incr i} {after 50}
     if {![file exists $home/fixture/tool-started]} {error "Shell did not start"}
-    exec tmux send-keys -t $pane C-c
+    exec tmux send-keys -t $pane Escape
     screen "agent_end: cancelled"
     screen "changed: idle"
     exec tmux send-keys -t $pane C-c
