@@ -19,61 +19,70 @@ struct Selection {
     turn: usize,
 }
 
-impl Conversation {
-    #[must_use]
-    pub fn report(&self) -> String {
-        let count = self.turns();
-        let omitted = self
-            .omitted
-            .iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(
-            "Context: {} of {count} turns active. Omitted: [{omitted}]",
-            count.saturating_sub(self.omitted.len())
-        )
-    }
+#[must_use]
+pub fn report(conversation: &Conversation) -> String {
+    let count = turns(conversation);
+    let omitted = conversation
+        .omitted
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Context: {} of {count} turns active. Omitted: [{omitted}]",
+        count.saturating_sub(conversation.omitted.len())
+    )
+}
 
-    pub fn select(&mut self, turn: usize, include: bool, completed: usize) -> String {
-        if turn == 0 || turn > completed {
-            return "Select a completed turn, numbered from 1.".to_owned();
-        }
-        if include {
-            self.omitted.remove(&turn);
-            format!("Restored turn {turn}")
-        } else {
-            self.omitted.insert(turn);
-            format!("Omitted turn {turn}")
-        }
+pub fn select(
+    conversation: &mut Conversation,
+    turn: usize,
+    include: bool,
+    completed: usize,
+) -> String {
+    if turn == 0 || turn > completed {
+        return "Select a completed turn, numbered from 1.".to_owned();
     }
+    if include {
+        conversation.omitted.remove(&turn);
+        format!("Restored turn {turn}")
+    } else {
+        conversation.omitted.insert(turn);
+        format!("Omitted turn {turn}")
+    }
+}
 
-    pub fn select_tool(&mut self, arguments: &str) -> String {
-        let Ok(selection) = serde_json::from_str::<Selection>(arguments) else {
-            return "Expected an integer turn and a boolean include.".to_owned();
-        };
-        let completed = self.turns().saturating_sub(1);
-        self.select(selection.turn, selection.include, completed)
-    }
+pub fn select_tool(conversation: &mut Conversation, arguments: &str) -> String {
+    let Ok(selection) = serde_json::from_str::<Selection>(arguments) else {
+        return "Expected an integer turn and a boolean include.".to_owned();
+    };
+    let completed = turns(conversation).saturating_sub(1);
+    select(conversation, selection.turn, selection.include, completed)
+}
 
-    #[must_use]
-    pub fn turns(&self) -> usize {
-        self.history.iter().filter(|item| user(item)).count()
-    }
+#[must_use]
+pub fn turns(conversation: &Conversation) -> usize {
+    conversation
+        .history
+        .iter()
+        .filter(|item| user(item))
+        .count()
+}
 
-    // Number against the archive, never the filtered request. A call and its
-    // output belong to the same user turn and cannot be separated by selection.
-    #[must_use]
-    pub fn working(&self) -> Vec<&Value> {
-        let mut turn = 0_usize;
-        self.history
-            .iter()
-            .filter(|item| {
-                turn += usize::from(user(item));
-                !self.omitted.contains(&turn)
-            })
-            .collect()
-    }
+// Number against the archive, never the filtered request. A call and its
+// output belong to the same user turn and cannot be separated by selection.
+#[must_use]
+pub fn working(conversation: &Conversation) -> Vec<&Value> {
+    let mut turn = 0_usize;
+    conversation
+        .history
+        .iter()
+        .filter(|item| {
+            let is_user = user(item);
+            turn += usize::from(is_user);
+            !conversation.omitted.contains(&turn)
+        })
+        .collect()
 }
 
 fn user(item: &Value) -> bool {

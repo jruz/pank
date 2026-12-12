@@ -1,5 +1,5 @@
-use crate::context::Conversation;
-use std::{io, path, sync::atomic, time};
+use crate::context::{self, Conversation};
+use std::{io, path, sync::atomic};
 
 use tokio::{fs, io::AsyncWriteExt as _};
 
@@ -60,7 +60,8 @@ pub async fn list(root: &path::Path, project: &str) -> Result<String, Error> {
     let mut entries = Vec::new();
     let native = root.join("rust");
     for file in candidates(root).await? {
-        if file.parent() != Some(native.as_path()) {
+        let directory = native.as_path();
+        if file.parent() != Some(directory) {
             continue;
         }
         let Some(id) = file
@@ -76,7 +77,7 @@ pub async fn list(root: &path::Path, project: &str) -> Result<String, Error> {
             continue;
         }
         let saved = decode(session)?;
-        let count = saved.turns();
+        let count = context::turns(&saved);
         let date = fs::metadata(&file).await?.modified()?;
         let unit = if count == 1 { "turn" } else { "turns" };
         entries.push((date, format!("/resume {id}  ({count} {unit})")));
@@ -91,7 +92,8 @@ pub async fn list(root: &path::Path, project: &str) -> Result<String, Error> {
         .take(10)
         .map(|(_, line)| line)
         .collect::<Vec<_>>();
-    Ok(lines.join("\n"))
+    let report = lines.join("\n");
+    Ok(report)
 }
 
 pub async fn resume(root: &path::Path, project: &str) -> Result<Conversation, Error> {
@@ -104,12 +106,17 @@ pub async fn load(root: &path::Path, project: &str, id: &str) -> Result<Conversa
         return Err(Error::InvalidId);
     }
     let target = root.join("rust").join(format!("{id}.json"));
-    let mut latest: Option<(time::SystemTime, path::PathBuf, serde_json::Value)> = None;
+    let mut ordered = Vec::new();
     for file in candidates(root).await? {
         if !id.is_empty() && file != target {
             continue;
         }
-        let bytes = fs::read(&file).await?;
+        let modified = fs::metadata(&file).await?.modified()?;
+        ordered.push((modified, file));
+    }
+    ordered.sort_unstable();
+    for (_, file) in ordered.into_iter().rev() {
+        let bytes = fs::read(file).await?;
         let session: serde_json::Value = serde_json::from_slice(&bytes)?;
         let saved_project = session
             .get("project")
@@ -118,16 +125,9 @@ pub async fn load(root: &path::Path, project: &str, id: &str) -> Result<Conversa
         if saved_project != project {
             continue;
         }
-        let modified = fs::metadata(&file).await?.modified()?;
-        if latest
-            .as_ref()
-            .is_none_or(|(date, name, _)| (&modified, &file) > (date, name))
-        {
-            latest = Some((modified, file, session));
-        }
+        return decode(session);
     }
-    let (_, _, session) = latest.ok_or(Error::NotFound)?;
-    decode(session)
+    Err(Error::NotFound)
 }
 
 fn decode(session: serde_json::Value) -> Result<Conversation, Error> {
@@ -138,7 +138,7 @@ fn decode(session: serde_json::Value) -> Result<Conversation, Error> {
         || saved
             .omitted
             .last()
-            .is_some_and(|last| *last > saved.turns())
+            .is_some_and(|last| *last > context::turns(&saved))
     {
         return Err(Error::InvalidSession);
     }

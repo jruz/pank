@@ -193,13 +193,13 @@ impl Settings {
         self.error
     }
 
-    pub fn new(directory: &path::Path) -> Self {
-        Self {
-            active: Provider::default(),
+    pub fn new(directory: &path::Path) -> io::Result<Self> {
+        Ok(Self {
+            active: provider::parse(provider::BUNDLED).map_err(io::Error::other)?,
             error: None,
             observed: provider::BUNDLED.to_owned(),
             path: directory.join(Extension::Provider.file()),
-        }
+        })
     }
 
     pub async fn refresh(&mut self) -> bool {
@@ -216,7 +216,7 @@ impl Settings {
             return false;
         }
         self.observed = source;
-        match Provider::parse(&self.observed) {
+        match provider::parse(&self.observed) {
             Ok(settings) => {
                 self.error = None;
                 let changed = self.active != settings;

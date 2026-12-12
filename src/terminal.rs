@@ -8,7 +8,7 @@ use crate::{
 };
 use crossterm::event;
 use futures_util::StreamExt as _;
-use pank::{chat, config, context::Conversation, instructions, jobs, sessions};
+use pank::{chat, config, context::{self,Conversation}, instructions, jobs, sessions};
 use ratatui::{layout, style::Stylize as _, widgets};
 use std::{collections::VecDeque, io, time::Duration};
 use tokio::sync::mpsc;
@@ -68,8 +68,8 @@ impl Screen {
             editor: Editor::default(),
             queued: VecDeque::new(),
             spinner: 0,
-            footer: footer::Footer::new(&std::env::current_dir()?),
-            settings: Settings::new(extensions),
+            footer: footer::new(&std::env::current_dir()?),
+            settings: Settings::new(extensions)?,
             reporter: Reporter::default(),
             responses: Renderer::new(extensions, Extension::Responses),
             state: State::Idle,
@@ -176,7 +176,7 @@ fn context_command(
     let include = match words.next()? {
         "/usage" => return Some(chat::usage_report(conversation, metrics)),
         "/cache" => return Some(metrics.cache_report()),
-        "/context" => return Some(conversation.report()),
+        "/context" => return Some(context::report(conversation)),
         "/omit" => false,
         "/restore" => true,
         _ => return None,
@@ -185,7 +185,7 @@ fn context_command(
     if let Some(turn) = number
         && words.next().is_none()
     {
-        return Some(conversation.select(turn, include, conversation.turns()));
+        return Some(context::select(conversation,turn,include,context::turns(conversation)));
     }
     Some("Choose a completed turn: /omit N or /restore N.".to_owned())
 }
@@ -215,7 +215,7 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, screen: &mut Screen) -> Result<
     let palette = screen.theme.text(&[]);
     let colors = theme::parse(&palette)?;
     let prompt = prompt.fg(colors.border);
-    let args = screen.footer.args(screen.phase(), screen.settings.active());
+    let args = footer::args(&screen.footer,screen.phase(), screen.settings.active());
     let values = args.iter().map(String::as_str).collect::<Vec<_>>();
     let mut line = screen.status.text(&values);
     if screen.responses.failed() {
@@ -264,11 +264,11 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, screen: &mut Screen) -> Result<
 
 async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<Action, Error> {
     let prompt_args = [screen.editor.draft()];
-    let args = screen.footer.args(screen.phase(), screen.settings.active());
+    let args = footer::args(&screen.footer,screen.phase(), screen.settings.active());
     let status_args = args.iter().map(String::as_str).collect::<Vec<_>>();
     let next = tokio::select! {
         _tick = screen.footer.refresh.tick() => {
-            screen.footer.update().await;
+            footer::update(&mut screen.footer).await;
             if screen.state != State::Working {
                 screen.reload_provider().await;
             }
@@ -353,7 +353,7 @@ async fn next_message(
             return Ok(Some(message));
         }
         // Only publish the outcome when waiting for input, never between queued turns.
-        screen.reporter.publish(
+        crate::herdr::publish(&mut screen.reporter,
             if screen.settings.error().is_some() && !screen.queued.is_empty() {
                 State::Error
             } else {
@@ -406,7 +406,7 @@ async fn reply(
     let mut animation = tokio::time::interval(Duration::from_millis(100));
     animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     screen.state = State::Working;
-    screen.reporter.publish(State::Working)?;
+    crate::herdr::publish(&mut screen.reporter,State::Working)?;
     loop {
         draw(terminal, screen)?;
         tokio::select! {
@@ -710,7 +710,7 @@ pub async fn run(
         result
     }
     .await;
-    let clear = State::Clear.write();
+    let clear = crate::herdr::write(State::Clear);
     let cleanup = crossterm::execute!(
         io::stdout(),
         event::PopKeyboardEnhancementFlags,

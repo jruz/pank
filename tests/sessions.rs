@@ -1,4 +1,7 @@
-use pank::{context::Conversation, sessions};
+use pank::{
+    context::{self, Conversation},
+    sessions,
+};
 
 use std::{path, sync::atomic, time};
 
@@ -84,12 +87,13 @@ async fn jank_recovery_matches_metadata_and_preserves_originals() {
         .map(|(_, item)| item.clone())
         .collect();
     assert_eq!(
-        serde_json::json!(recovered.working()),
+        serde_json::json!(context::working(&recovered)),
         serde_json::json!(expected)
     );
     assert_eq!(serde_json::json!(recovered.history), history);
     assert!(recovered.cache_key.is_none());
-    recovered.cache_key = Some("pank-stable".to_owned());
+    let key = "pank-stable".to_owned();
+    recovered.cache_key = Some(key);
     sessions::save(&root, "/synthetic/project", "new-process", &recovered)
         .await
         .expect("save recovered history separately");

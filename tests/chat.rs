@@ -1,4 +1,8 @@
-use pank::{chat, context::Conversation, provider::Provider};
+use pank::{
+    chat,
+    context::{self, Conversation},
+    provider,
+};
 use tokio::{
     io::{self, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _},
     net, process,
@@ -191,7 +195,7 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
 }
 
 async fn turns(port: u16) {
-    let provider = Provider::default();
+    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
     let client = reqwest::Client::new();
     let mut history = Conversation::default();
     for (prompt, expected) in [("first", "alpha"), ("second", "beta")] {
@@ -227,7 +231,7 @@ async fn tool_continuation() {
         let next = serde_json::json!([user,tool,{"type":"function_call_output","call_id":"c1","output":contents}]);
         answer(&server, &next, "done").await;
     };
-    let provider = Provider::default();
+    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
     let client = reqwest::Client::new();
     let mut history = Conversation {
         history: vec![user.clone()],
@@ -261,8 +265,10 @@ async fn terminal_chat() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
     let value = port.to_string();
-    let binary =
-        std::env::var_os("PANK_TEST_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_pank").into());
+    let binary = match std::env::var_os("PANK_TEST_BINARY") {
+        Some(path) => path,
+        None => env!("CARGO_BIN_EXE_pank").into(),
+    };
     let absolute = std::path::absolute(binary).expect("absolute path");
     let mut child = process::Command::new(absolute);
     if let Some(home) = std::env::var_os("PANK_TEST_HOME") {
@@ -299,7 +305,8 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
     ]);
     let current = serde_json::json!({"role":"user","content":"second"});
     let mut history = archived.as_array().expect("items").clone();
-    history.push(current.clone());
+    let copy = current.clone();
+    history.push(copy);
     let mut conversation = Conversation {
         history: history.clone(),
         ..Conversation::default()
@@ -323,20 +330,23 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
             let data = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
             );
-            socket.write_all(data.as_bytes()).await.expect("write");
+            let bytes = data.as_bytes();
+            socket.write_all(bytes).await.expect("write");
             active.push(call);
             active.push(
                 serde_json::json!({"type":"function_call_output","call_id":id,"output":notice}),
             );
         }
-        history.extend(active.into_iter().skip(1));
+        let remaining = active.into_iter().skip(1);
+        history.extend(remaining);
         let restored = serde_json::json!(history);
         answer(&server, &restored, "done").await;
     };
-    let provider = Provider::default();
+    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
     let client = reqwest::Client::new();
     let (sender, mut receiver) = mpsc::channel(8);
-    let turn = chat::send(&client, Some(port), &provider, &mut conversation, &sender);
+    let local = Some(port);
+    let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
     let ((), result) = tokio::join!(mock, turn);
     result.expect("completed");
     assert!(conversation.omitted.is_empty());
@@ -348,7 +358,7 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
         receiver.recv().await.expect("restore"),
         chat::Update::Tool("Restored turn 1".to_owned())
     );
-    conversation.select_tool(r#"{"turn":2,"include":false}"#);
+    context::select_tool(&mut conversation, r#"{"turn":2,"include":false}"#);
     assert!(conversation.omitted.is_empty());
 }
 
@@ -356,12 +366,13 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
 async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
-    let provider = Provider::parse(
+    let provider = provider::parse(
         r#"(define provider "codex") (define model "test-model") (define effort "low")"#,
     )
     .expect("scheme");
+    let key = "fixture-session".to_owned();
     let mut conversation = Conversation {
-        cache_key: Some("fixture-session".to_owned()),
+        cache_key: Some(key),
         ..Conversation::default()
     };
     let client = reqwest::Client::new();
@@ -405,9 +416,11 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
             );
-            socket.write_all(response.as_bytes()).await.expect("reply");
+            let bytes = response.as_bytes();
+            socket.write_all(bytes).await.expect("reply");
         };
-        let turn = chat::send(&client, Some(port), &provider, &mut conversation, &sender);
+        let local = Some(port);
+        let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
         let ((), result) = tokio::join!(mock, turn);
         let metrics = result.expect("request");
         assert_eq!(
@@ -433,7 +446,8 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {result}\n\n"
         );
-        socket.write_all(response.as_bytes()).await.expect("reply");
+        let bytes = response.as_bytes();
+        socket.write_all(bytes).await.expect("reply");
         let (mut final_socket, next, _) = capture(&server).await;
         assert_eq!(next.get("instructions"), first.get("instructions"));
         let report = "Context: 1 of 1 turns active. Omitted: []\nLast request: 150000 input tokens left against Pank's 400000 budget.\nRequest 1: input 250000, cached 210000, written 1000";
@@ -442,9 +456,10 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
         final_socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("finish");
     };
     let client = reqwest::Client::new();
-    let provider = Provider::default();
+    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
     let (sender, _receiver) = mpsc::channel(8);
-    let turn = chat::send(&client, Some(port), &provider, &mut conversation, &sender);
+    let local = Some(port);
+    let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
     let ((), result) = tokio::join!(mock, turn);
     assert_eq!(result.expect("metrics").cache.len(), 2);
     assert!(conversation.omitted.is_empty());
@@ -455,7 +470,7 @@ async fn stop_reminder_only_reaches_next_request_above_target() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
     let client = reqwest::Client::new();
-    let provider = Provider::default();
+    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
     let (sender, _receiver) = mpsc::channel(8);
     let mut conversation = Conversation::default();
     for (count, remind) in [(220_000_u32, false), (200_000, true), (150_000, false)] {
