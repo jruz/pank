@@ -60,18 +60,40 @@ try {
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 0 turns active"
     exec tmux send-keys -t $pane C-c
+    screen "Press Ctrl-C again to exit"
+    exec tmux send-keys -t $pane x
+    screen "│ x "
+    exec tmux send-keys -t $pane C-c
+    screen "Press Ctrl-C again to exit"
+    exec tmux send-keys -t $pane C-c
     screen "\nstandalone-exited"
     statuses {}
     set savedDir $home/.config/pank/sessions/rust
     file mkdir $savedDir
     set checkpoint [open $savedDir/continue.json w]
-    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"role":"assistant","content":"Use `main`\n```rust\nfn main() { let n = 42; }\n```"}],"omitted":[1]}} $home]
+    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}","call_id":"fixture"},{"type":"function_call_output","call_id":"fixture","output":"saved-command-output"},{"role":"assistant","content":"Use `main`\n```rust\nfn main() { let n = 42; }\n```"}],"omitted":[1]}} $home]
     close $checkpoint
     exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank' -c); echo continued-exited" Enter
-    screen "Resumed conversation."
-    screen "You: checkpoint marker"
-    screen "You: checkpoint marker\n\n Use main\n rust\n fn main() { let n = 42; }\n\nResumed conversation."
+    screen "checkpoint marker"
+    set resumed [screen "\n  checkpoint marker\n\n\n\n  Use main\n  rust\n  fn main() { let n = 42; }"]
+    if {[string first "You:" $resumed] >= 0} {error "Unexpected user prefix"}
+    if {[string first "Resumed conversation" $resumed] >= 0} {error "Unexpected resume notice"}
+    set log [open $home/terminal.log rb]
+    set output [read $log]
+    close $log
+    set start [string last "Loading conversation" $output]
+    set end [string last "checkpoint marker" $output]
+    set loading [string range $output $start $end]
+    if {$start < 0 || [string first "Context:" $loading] < 0 || [string first "╭" [encoding convertfrom utf-8 $loading]] < 0} {error "Missing prompt or footer during resume"}
     puts [screen "fn main()"]
+    exec tmux send-keys -t $pane z
+    screen "│ z "
+    puts [exec tmux capture-pane -ept $pane]
+    exec tmux send-keys -t $pane BSpace
+    exec tmux send-keys -t $pane "/tools 2" Enter
+    screen "saved-command-output"
+    exec tmux send-keys -t $pane "/tools 0" Enter
+    screen "checkpoint marker"
     exec tmux resize-window -t $pane -x 32 -y 24
     screen "let n = 42;"
     exec tmux resize-window -t $pane -x 240 -y 24
@@ -88,7 +110,7 @@ try {
     if {$i == 40} {error "Missing live keyword color: $colors"}
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 1 turns active. Omitted: \[1\]"
-    exec tmux send-keys -t $pane C-c
+    exec tmux send-keys -t $pane C-c C-c
     screen "\ncontinued-exited"
     exec env HOME=$home target/docker/debug/pank eject prompt
     set userPrompt $home/.config/pank/prompt.scm
@@ -173,17 +195,17 @@ try {
     screen "Prompt error"
     screen "live: first"
     exec tmux send-keys -t $pane Enter
-    screen alpha
+    screen "\n  first\n\n\n\n  alpha"
     extension responses {(define (render-response message width) (string-append "transparent 0 0 plain\ncustom: " message))}
     screen "custom: alpha"
     extension responses {(define (render-response message width) "invalid")}
     screen "Responses error"
     screen "custom: alpha"
     file delete $home/extensions/responses.scm
-    screen "\n alpha"
+    screen "\n  alpha"
     statuses {idle working done}
     file delete $home/extensions/prompt.scm
-    screen "> ▏"
+    screen "│    "
     file delete $home/extensions/status.scm
     screen "Context:"
     screen "Context: ━━━━━───── 50% (200k)"
@@ -203,7 +225,6 @@ try {
     screen "Context: ────────── --"
     rule $home/fixture/.pank/AGENTS.md fixture-resumed
     exec tmux send-keys -t $pane /resume Enter
-    screen "Resumed conversation"
     screen " alpha"
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 1 turns active. Omitted: \[1\]"
@@ -220,45 +241,79 @@ try {
     extension prompt {(define (render-prompt draft) (string-append "updated: " draft))}
     screen "updated:"
     file delete $home/extensions/prompt.scm
-    screen "> ▏"
+    screen "│    "
     screen waiting
     exec tmux send-keys -t $pane C-c
     screen cancelled
     screen "changed: idle"
     statuses {idle working done idle working idle}
     exec tmux send-keys -t $pane second Enter
-    screen "Working..."
+    set working [screen "\n Working\n╭"]
+    if {[string first "Ctrl-C cancel" $working] >= 0} {error "Unexpected cancellation hint"}
+    extension config {(define spinner #t) (define round-limit 128)}
+    for {set i 0} {$i < 40} {incr i} {
+        set spinning [exec tmux capture-pane -pt $pane]
+        if {[regexp {[⠀-⣿] Working} $spinning]} {break}
+        after 100
+    }
+    if {$i == 40} {error "Spinner did not appear"}
+    extension config {(define spinner #f) (define round-limit 128)}
+    screen "\n Working\n"
     exec tmux send-keys -t $pane third
     # Kitty keyboard protocol: Shift+Enter.
     exec tmux send-keys -t $pane -H 1b 5b 31 33 3b 32 75
     exec tmux send-keys -t $pane line
-    screen "line▏"
+    screen "│ line "
     exec tmux send-keys -t $pane Enter
-    screen "Queued 1/1: third line"
+    screen " Queued 1\n Working\n╭"
     exec tmux send-keys -t $pane fourth Enter
     exec tmux send-keys -t $pane -l "dra👩‍💻ft"
     exec tmux send-keys -t $pane Left Left BSpace
-    screen "Queued 1/2: third line"
-    screen "Queued 2/2: fourth"
-    puts [screen "dra▏ft"]
+    screen " Queued 2\n Working\n╭"
+    puts [screen "│ draft "]
+    set x [exec tmux display-message -pt $pane {#{cursor_x}}]
+    if {$x != 5} {error "Expected cursor on f, got $x"}
+    extension layout {(define (layout) "2 2 2 1 below")}
+    screen " Working\n Queued 2\n╭"
+    screen "│  draft "
+    extension layout {(define (layout) "invalid")}
+    screen "Layout error"
+    screen "│  draft "
+    file delete $home/extensions/layout.scm
+    screen " Queued 2\n Working\n╭"
+    exec tmux resize-window -t $pane -x 120 -y 14
+    exec tmux send-keys -t $pane PageUp PageUp PageUp
+    screen " first"
+    screen "│ draft "
     statuses {idle working done idle working idle working}
     close [open $home/release w]
-    screen " delta"
     statuses {idle working done idle working idle working done}
-    screen "dra▏ft"
+    puts [screen " first"]
+    exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
+    screen " delta"
+    exec tmux send-keys -t $pane -H 1b 5b 3c 36 34 3b 35 3b 35 4d
+    screen " gamma"
+    exec tmux send-keys -t $pane PageDown
+    screen " delta"
+    exec tmux resize-window -t $pane -x 240 -y 24
+    screen "│ draft "
     exec tmux send-keys -t $pane End C-j
     screen "draft"
     exec tmux send-keys -t $pane -H 1b 5b 32 30 30 7e 78 0d 79 1b 5b 32 30 31 7e
-    screen "y▏"
+    screen "│ y "
     extension tools {(define (handle-tool name args) (if (equal? name "read") "custom read" #f))}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace probe Enter
+    set hidden [screen "overridden"]
+    if {[string first "read: tools.scm" $hidden] >= 0} {error "tool leaked into chat"}
+    exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
+    screen "Tools · compact"
+    set compact [screen "read: tools.scm  missing-fixture"]
+    if {[string first "custom read" $compact] >= 0} {error "output visible in compact mode"}
+    exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
+    screen "Tools · full"
+    puts [screen "custom read"]
+    exec tmux send-keys -t $pane -H 1b 5b 34 38 3b 35 75
     screen "overridden"
-    screen "read: tools.scm"
-    exec tmux send-keys -t $pane /toggle-tools Enter
-    set hidden [screen "Tool text hidden"]
-    if {[string first "read: tools.scm" $hidden] >= 0 || [string first "overridden" $hidden] < 0} {error "Tool toggle affected wrong rows"}
-    exec tmux send-keys -t $pane M-o
-    screen "read: tools.scm"
     exec tmux send-keys -t $pane /review Enter
     screen " review feedback"
     exec tmux send-keys -t $pane /context Enter
@@ -285,7 +340,11 @@ try {
     screen "0 of 1 turns active"
     file delete $home/extensions/tools.scm
     exec tmux send-keys -t $pane hang Enter
-    screen "\[shell\]"
+    exec tmux send-keys -t $pane "/tools 1" Enter
+    screen "Tools · compact"
+    screen "shell  "
+    exec tmux send-keys -t $pane Escape
+    screen "Working"
     for {set i 0} {$i < 50 && ![file exists $home/fixture/tool-started]} {incr i} {after 50}
     if {![file exists $home/fixture/tool-started]} {error "Shell did not start"}
     exec tmux send-keys -t $pane C-c

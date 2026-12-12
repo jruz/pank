@@ -6,8 +6,10 @@ use tokio::time;
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum Extension {
     Commands,
+    Config,
     Handoff,
     Instructions,
+    Layout,
     Preview,
     Prompt,
     Provider,
@@ -35,198 +37,259 @@ pub struct Settings {
     path: path::PathBuf,
 }
 
-impl Extension {
-    fn compile(source: &str) -> Option<Engine> {
-        let mut engine = Engine::new();
-        let _values = engine.run(source.to_owned()).ok()?;
-        Some(engine)
-    }
+pub fn failed(renderer: &Renderer) -> bool {
+    renderer.failed
+}
+pub fn active(settings: &Settings) -> &Provider {
+    &settings.active
+}
+pub fn error(settings: &Settings) -> Option<&'static str> {
+    settings.error
+}
 
-    pub fn file(self) -> &'static str {
-        match self {
-            Self::Commands => "commands.scm",
-            Self::Handoff => "handoff.scm",
-            Self::Instructions => "instructions.scm",
-            Self::Preview => "preview.scm",
-            Self::Prompt => "prompt.scm",
-            Self::Provider => "provider.scm",
-            Self::Responses => "responses.scm",
-            Self::Status => "status.scm",
-            Self::Stop => "stop.scm",
-            Self::Theme => "theme.scm",
-            Self::Tools => "tools.scm",
-        }
-    }
+fn compile(source: &str) -> io::Result<Engine> {
+    let mut engine = Engine::new();
+    let code = source.to_owned();
+    let Ok(_values) = engine.run(code) else {
+        let failure = io::Error::other("Invalid Scheme renderer");
+        return Err(failure);
+    };
+    Ok(engine)
+}
 
-    fn render(self, engine: &mut Engine, args: &[&str]) -> Option<String> {
-        let (function, args) = match self {
-            Self::Commands
-            | Self::Handoff
-            | Self::Instructions
-            | Self::Preview
-            | Self::Provider
-            | Self::Stop
-            | Self::Tools => {
+pub fn file(extension: Extension) -> &'static str {
+    match extension {
+        Extension::Commands => "commands.scm",
+        Extension::Config => "config.scm",
+        Extension::Handoff => "handoff.scm",
+        Extension::Instructions => "instructions.scm",
+        Extension::Layout => "layout.scm",
+        Extension::Preview => "preview.scm",
+        Extension::Prompt => "prompt.scm",
+        Extension::Provider => "provider.scm",
+        Extension::Responses => "responses.scm",
+        Extension::Status => "status.scm",
+        Extension::Stop => "stop.scm",
+        Extension::Theme => "theme.scm",
+        Extension::Tools => "tools.scm",
+    }
+}
+
+fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<String> {
+    let (function, args) = match extension {
+        Extension::Config => {
+            if !matches!(engine.extract_value("round-limit"),Ok(SteelVal::IntV(value)) if value>0) {
                 return None;
             }
-            Self::Prompt => ("render-prompt", args),
-            Self::Responses => ("render-response", args),
-            Self::Theme => ("theme", args),
-            Self::Status if engine.extract_value("render-dashboard").is_ok() => {
-                ("render-dashboard", args)
-            }
-            Self::Status if engine.extract_value("render-footer").is_ok() => {
-                ("render-footer", args.get(..12)?)
-            }
-            Self::Status => ("render-status", args.get(..2)?),
-        };
-        let values = args
-            .iter()
-            .map(|arg| SteelVal::StringV((*arg).to_owned().into()))
-            .collect();
-        let result = engine.call_function_by_name_with_args(function, values);
-        match result {
-            Ok(SteelVal::StringV(text)) if matches!(self, Self::Responses) => {
-                crate::theme::layout(text.as_str())
-                    .is_ok()
-                    .then(|| text.to_string())
-            }
-            Ok(SteelVal::StringV(text)) if matches!(self, Self::Theme) => {
-                crate::theme::parse(text.as_str())
-                    .is_ok()
-                    .then(|| text.to_string())
-            }
-            Ok(SteelVal::StringV(text)) if !text.is_empty() => Some(text.to_string()),
-            _ => None,
-        }
-    }
-
-    pub fn source(self) -> &'static str {
-        match self {
-            Self::Commands => include_str!("../extensions/commands.scm"),
-            Self::Handoff => include_str!("../extensions/handoff.scm"),
-            Self::Instructions => pank::instructions::BUNDLED,
-            Self::Preview => pank::hooks::PREVIEW,
-            Self::Prompt => include_str!("../extensions/prompt.scm"),
-            Self::Provider => provider::BUNDLED,
-            Self::Responses => include_str!("../extensions/responses.scm"),
-            Self::Status => include_str!("../extensions/status.scm"),
-            Self::Stop => pank::hooks::STOP,
-            Self::Theme => include_str!("../extensions/theme.scm"),
-            Self::Tools => pank::hooks::TOOLS,
-        }
-    }
-}
-
-impl Renderer {
-    pub async fn changed(&mut self, args: &[&str]) {
-        loop {
-            self.poll.tick().await;
-            let source = match tokio::fs::read_to_string(&self.path).await {
-                Ok(text) => Ok(text),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    Ok(self.extension.source().to_owned())
+            return match engine.extract_value("spinner") {
+                Ok(SteelVal::BoolV(enabled)) => {
+                    let state = enabled.to_string();
+                    Some(state)
                 }
-                Err(error) => Err(error.kind()),
+                _ => None,
             };
-            if self.observed == source {
-                continue;
-            }
-            self.observed = source;
-            // Never evaluate an untested replacement in the active interpreter.
-            let candidate = self.observed.as_deref().ok().and_then(Extension::compile);
-            self.failed = true;
-            if let Some(mut engine) = candidate
-                && self.extension.render(&mut engine, args).is_some()
-            {
-                self.fallback = Some(std::mem::replace(&mut self.active, engine));
-                self.failed = false;
-            }
-            return;
         }
-    }
-
-    pub fn failed(&self) -> bool {
-        self.failed
-    }
-
-    pub fn new(directory: &path::Path, extension: Extension) -> Self {
-        let mut poll = time::interval(Duration::from_millis(250));
-        poll.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-        let source = extension.source();
-        Self {
-            active: Extension::compile(source).expect("embedded renderer"),
-            extension,
-            failed: false,
-            fallback: None,
-            observed: Ok(source.to_owned()),
-            path: directory.join(extension.file()),
-            poll,
+        Extension::Commands
+        | Extension::Handoff
+        | Extension::Instructions
+        | Extension::Preview
+        | Extension::Provider
+        | Extension::Stop
+        | Extension::Tools => {
+            return None;
         }
-    }
-
-    pub fn text(&mut self, args: &[&str]) -> String {
-        if let Some(text) = self.extension.render(&mut self.active, args) {
-            return text;
-        }
-        // A renderer that passed validation can still fail on a later input.
-        self.failed = true;
-        if let Some(mut previous) = self.fallback.take()
-            && let Some(text) = self.extension.render(&mut previous, args)
+        Extension::Layout => ("layout", args),
+        Extension::Prompt => ("render-prompt", args),
+        Extension::Responses => ("render-response", args),
+        Extension::Theme => ("theme", args),
+        Extension::Status
+            if matches!(
+                engine.extract_value("render-dashboard"),
+                Ok(SteelVal::Closure(_))
+            ) =>
         {
-            self.active = previous;
-            return text;
+            ("render-dashboard", args)
         }
-        self.active = Extension::compile(self.extension.source()).expect("embedded renderer");
-        self.extension
-            .render(&mut self.active, args)
-            .unwrap_or_else(|| args.join(" "))
+        Extension::Status
+            if matches!(
+                engine.extract_value("render-footer"),
+                Ok(SteelVal::Closure(_))
+            ) =>
+        {
+            ("render-footer", args.get(..12)?)
+        }
+        Extension::Status => ("render-status", args.get(..2)?),
+    };
+    let values = args
+        .iter()
+        .map(|arg| {
+            let text = (*arg).to_owned();
+            let value = text.into();
+            SteelVal::StringV(value)
+        })
+        .collect();
+    let result = engine.call_function_by_name_with_args(function, values);
+    match result {
+        Ok(SteelVal::StringV(text)) if matches!(extension, Extension::Layout) => {
+            let input = text.as_str();
+            let Ok(_validated) = crate::theme::spacing(input) else {
+                return None;
+            };
+            let output = text.to_string();
+            Some(output)
+        }
+        Ok(SteelVal::StringV(text)) if matches!(extension, Extension::Responses) => {
+            let input = text.as_str();
+            let Ok(_validated) = crate::theme::layout(input) else {
+                return None;
+            };
+            let output = text.to_string();
+            Some(output)
+        }
+        Ok(SteelVal::StringV(text)) if matches!(extension, Extension::Theme) => {
+            let input = text.as_str();
+            let Ok(_validated) = crate::theme::parse(input) else {
+                return None;
+            };
+            let output = text.to_string();
+            Some(output)
+        }
+        Ok(SteelVal::StringV(text)) if !text.is_empty() => {
+            let output = text.to_string();
+            Some(output)
+        }
+        _ => None,
     }
 }
 
-impl Settings {
-    pub fn active(&self) -> &Provider {
-        &self.active
+pub fn source(extension: Extension) -> &'static str {
+    match extension {
+        Extension::Commands => include_str!("../extensions/commands.scm"),
+        Extension::Config => include_str!("../extensions/config.scm"),
+        Extension::Handoff => include_str!("../extensions/handoff.scm"),
+        Extension::Instructions => pank::instructions::BUNDLED,
+        Extension::Layout => include_str!("../extensions/layout.scm"),
+        Extension::Preview => pank::hooks::PREVIEW,
+        Extension::Prompt => include_str!("../extensions/prompt.scm"),
+        Extension::Provider => provider::BUNDLED,
+        Extension::Responses => include_str!("../extensions/responses.scm"),
+        Extension::Status => include_str!("../extensions/status.scm"),
+        Extension::Stop => pank::hooks::STOP,
+        Extension::Theme => include_str!("../extensions/theme.scm"),
+        Extension::Tools => pank::hooks::TOOLS,
     }
+}
 
-    pub fn error(&self) -> Option<&'static str> {
-        self.error
+pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
+    loop {
+        renderer.poll.tick().await;
+        let observed = match tokio::fs::read_to_string(&renderer.path).await {
+            Ok(text) => Ok(text),
+            Err(error) => {
+                let kind = error.kind();
+                if kind == io::ErrorKind::NotFound {
+                    let embedded = source(renderer.extension).to_owned();
+                    Ok(embedded)
+                } else {
+                    Err(kind)
+                }
+            }
+        };
+        if observed == renderer.observed {
+            continue;
+        }
+        renderer.observed = observed;
+        renderer.failed = true;
+        if let Ok(code) = &renderer.observed
+            && let Ok(mut candidate) = compile(code)
+            && render(renderer.extension, &mut candidate, args).is_some()
+        {
+            let previous = std::mem::replace(&mut renderer.active, candidate);
+            renderer.fallback = Some(previous);
+            renderer.failed = false;
+        }
+        return;
     }
+}
 
-    pub fn new(directory: &path::Path) -> io::Result<Self> {
-        Ok(Self {
-            active: provider::parse(provider::BUNDLED).map_err(io::Error::other)?,
-            error: None,
-            observed: provider::BUNDLED.to_owned(),
-            path: directory.join(Extension::Provider.file()),
-        })
+pub fn renderer(directory: &path::Path, extension: Extension) -> io::Result<Renderer> {
+    let delay = Duration::from_millis(250);
+    let mut poll = time::interval(delay);
+    poll.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let code = source(extension);
+    let active = compile(code)?;
+    let text = code.to_owned();
+    let name = file(extension);
+    Ok(Renderer {
+        active,
+        extension,
+        failed: false,
+        fallback: None,
+        observed: Ok(text),
+        path: directory.join(name),
+        poll,
+    })
+}
+
+pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
+    if let Some(value) = render(renderer.extension, &mut renderer.active, args) {
+        return value;
     }
+    renderer.failed = true;
+    if let Some(mut previous) = renderer.fallback.take()
+        && let Some(value) = render(renderer.extension, &mut previous, args)
+    {
+        renderer.active = previous;
+        return value;
+    }
+    let code = source(renderer.extension);
+    let Ok(mut embedded) = compile(code) else {
+        return "Invalid embedded renderer".to_owned();
+    };
+    let Some(value) = render(renderer.extension, &mut embedded, args) else {
+        return "Embedded renderer failed".to_owned();
+    };
+    renderer.active = embedded;
+    value
+}
 
-    pub async fn refresh(&mut self) -> bool {
-        let source = match tokio::fs::read_to_string(&self.path).await {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => provider::BUNDLED.to_owned(),
-            Err(_) => {
-                self.error = Some("cannot read provider.scm");
-                self.observed.clear();
+pub fn settings(directory: &path::Path) -> io::Result<Settings> {
+    let active = provider::parse(provider::BUNDLED).map_err(io::Error::other)?;
+    let name = file(Extension::Provider);
+    Ok(Settings {
+        active,
+        error: None,
+        observed: provider::BUNDLED.to_owned(),
+        path: directory.join(name),
+    })
+}
+
+pub async fn refresh(settings: &mut Settings) -> bool {
+    let candidate = match tokio::fs::read_to_string(&settings.path).await {
+        Ok(text) => text,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                settings.error = Some("cannot read provider.scm");
+                settings.observed.clear();
                 return false;
             }
-        };
-        if source == self.observed {
-            return false;
+            provider::BUNDLED.to_owned()
         }
-        self.observed = source;
-        match provider::parse(&self.observed) {
-            Ok(settings) => {
-                self.error = None;
-                let changed = self.active != settings;
-                self.active = settings;
-                changed
-            }
-            Err(error) => {
-                self.error = Some(error);
-                false
-            }
+    };
+    if candidate == settings.observed {
+        return false;
+    }
+    settings.observed = candidate;
+    match provider::parse(&settings.observed) {
+        Ok(active) => {
+            settings.error = None;
+            let different = settings.active != active;
+            settings.active = active;
+            different
+        }
+        Err(error) => {
+            settings.error = Some(error);
+            false
         }
     }
 }

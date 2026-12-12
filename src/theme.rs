@@ -1,5 +1,5 @@
 use crate::{
-    extensions::Renderer,
+    extensions::{self, Renderer},
     highlight,
     transcript::{Row, Transcript},
 };
@@ -31,6 +31,14 @@ pub struct Palette {
     pub text: Color,
 }
 
+pub struct Spacing {
+    pub activity: u16,
+    pub conversation: u16,
+    pub input: u16,
+    pub margin: u16,
+    pub queue_above: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("invalid theme color: {0}")]
@@ -41,6 +49,29 @@ pub enum Error {
     Layout,
     #[error(transparent)]
     Padding(#[from] std::num::ParseIntError),
+}
+
+pub fn spacing(value: &str) -> Result<Spacing, Error> {
+    let fields = value.split_whitespace().collect::<Vec<_>>();
+    let [conversation, activity, input, margin, order] = fields.as_slice() else {
+        return Err(Error::Layout);
+    };
+    let queue_above = match *order {
+        "above" => true,
+        "below" => false,
+        _ => return Err(Error::Layout),
+    };
+    let activity = activity.parse::<u8>()?;
+    let conversation = conversation.parse::<u8>()?;
+    let input = input.parse::<u8>()?;
+    let margin = margin.parse::<u8>()?;
+    Ok(Spacing {
+        activity: u16::from(activity),
+        conversation: u16::from(conversation),
+        input: u16::from(input),
+        margin: u16::from(margin),
+        queue_above,
+    })
 }
 
 pub fn parse(value: &str) -> Result<Palette, Error> {
@@ -102,6 +133,15 @@ pub fn layout(value: &str) -> Result<Layout<'_>, Error> {
     })
 }
 
+fn surface(area: Rect, horizontal: u16, vertical: u16) -> Block<'static> {
+    let max_x = area.width.saturating_sub(1).midpoint(0);
+    let max_y = area.height.saturating_sub(1).midpoint(0);
+    let x = horizontal.min(max_x);
+    let y = vertical.min(max_y);
+    let padding = Padding::symmetric(x, y);
+    Block::default().padding(padding)
+}
+
 fn response<'source>(value: &'source str, colors: &Palette, area: Rect) -> Paragraph<'source> {
     let spec = match layout(value) {
         Ok(spec) => spec,
@@ -116,12 +156,7 @@ fn response<'source>(value: &'source str, colors: &Palette, area: Rect) -> Parag
     } else {
         Paragraph::new(spec.body)
     };
-    let max_x = area.width.saturating_sub(1).midpoint(0);
-    let x = spec.horizontal.min(max_x);
-    let max_y = area.height.saturating_sub(1).midpoint(0);
-    let y = spec.vertical.min(max_y);
-    let padding = Padding::symmetric(x, y);
-    let surface = Block::default().padding(padding);
+    let surface = surface(area, spec.horizontal, spec.vertical);
     if spec.panel {
         let panel = surface.bg(colors.panel);
         body.fg(colors.text).bg(colors.panel).block(panel)
@@ -136,10 +171,14 @@ fn widget<'source>(row: &'source Row, colors: &Palette, area: Rect) -> Paragraph
             let text = value.trim_end_matches('\n');
             Paragraph::new(text)
         }
-        Row::User(value) => Paragraph::new(format!("You: {value}")).fg(colors.accent),
-        Row::Tool(value) => Paragraph::new(format!("[{value}]"))
-            .fg(colors.muted)
-            .bg(colors.code),
+        Row::User(value) => {
+            let panel = surface(area, 2, 1).bg(colors.code);
+            let content = value.as_str();
+            Paragraph::new(content)
+                .fg(colors.text)
+                .bg(colors.code)
+                .block(panel)
+        }
         Row::Assistant(value) => response(value, colors, area),
     };
     body.wrap(Wrap { trim: false })
@@ -148,54 +187,88 @@ fn widget<'source>(row: &'source Row, colors: &Palette, area: Rect) -> Paragraph
 pub fn render(
     frame: &mut Frame<'_>,
     area: Rect,
-    view: &Transcript,
+    view: &mut Transcript,
     colors: &Palette,
     renderer: &mut Renderer,
+    spacing: &Spacing,
 ) {
+    let limit_x = area.width.saturating_sub(1).midpoint(0);
+    let horizontal = spacing.margin.min(limit_x);
+    let area = area.inner(ratatui::layout::Margin {
+        horizontal,
+        vertical: 0,
+    });
     if area.width == 0 {
         return;
     }
     let width = area.width.to_string();
-    let limit = usize::from(area.height);
+    let page = usize::from(area.height);
+    let scroll = &mut view.scroll;
+    scroll.page = page;
+    let reading = scroll.position.is_some() || scroll.up > 0;
+    let limit = if reading { view.rows.len() } else { page };
     let rows = view
         .rows
         .iter()
         .rev()
-        .filter(|row| !view.hidden || !matches!(row, Row::Tool(_)))
         .take(limit)
         .map(|row| match row {
             Row::Assistant(message) => {
                 let args = [message.as_str(), width.as_str()];
-                let value = renderer.text(&args);
+                let value = extensions::text(renderer, &args);
                 let response_row = Row::Assistant(value);
                 Cow::Owned(response_row)
             }
-            Row::User(_) | Row::Notice(_) | Row::Tool(_) => Cow::Borrowed(row),
+            Row::User(_) | Row::Notice(_) => Cow::Borrowed(row),
         })
         .collect::<Vec<_>>();
-    let mut left = area.height;
-    let mut visible = Vec::new();
-    for item in &rows {
-        if left == 0 {
-            break;
-        }
+    let mut blocks = Vec::new();
+    let mut total = 0_usize;
+    let mut previous = false;
+    for item in rows.iter().rev() {
         let row = item.as_ref();
+        let panel = !matches!(row, Row::Notice(_));
+        if panel && previous {
+            total += usize::from(spacing.conversation);
+        }
+        previous = panel;
         let block = widget(row, colors, area);
         let count = block.line_count(area.width);
-        let Ok(total) = u16::try_from(count) else {
-            let notice = Paragraph::new("Message exceeds terminal scroll limit");
-            visible.push((notice, 1));
+        blocks.push((total, count, block));
+        total += count;
+    }
+    let bottom = total.saturating_sub(page);
+    let position = match scroll.position {
+        Some(top) => top.min(bottom),
+        None => bottom,
+    };
+    let top = position.saturating_sub(scroll.up);
+    scroll.up = 0;
+    scroll.position = (top < bottom).then_some(top);
+    for (start, count, block) in blocks {
+        if start >= top + page {
+            break;
+        }
+        if start + count <= top {
+            continue;
+        }
+        let offset = top.saturating_sub(start);
+        let y = start.saturating_sub(top);
+        let height = (count - offset).min(page - y);
+        let (Ok(y), Ok(height)) = (u16::try_from(y), u16::try_from(height)) else {
             break;
         };
-        let height = total.min(left);
-        let offset = total - height;
-        visible.push((block.scroll((offset, 0)), height));
-        left -= height;
-    }
-    let mut y = area.y;
-    for (block, height) in visible.into_iter().rev() {
-        let rect = Rect::new(area.x, y, area.width, height);
-        frame.render_widget(block, rect);
-        y += height;
+        let rect = Rect::new(area.x, area.y + y, area.width, height);
+        match u16::try_from(offset) {
+            Ok(value) => {
+                let visible = block.scroll((value, 0));
+                frame.render_widget(visible, rect);
+            }
+            Err(error) => {
+                let notice = format!("Message exceeds terminal scroll limit: {error}");
+                let warning = Paragraph::new(notice);
+                frame.render_widget(warning, rect);
+            }
+        }
     }
 }

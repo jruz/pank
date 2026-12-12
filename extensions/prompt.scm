@@ -1,2 +1,2 @@
 (define (render-prompt draft)
-  (string-append "> " draft "▏"))
+  (string-append draft "▏"))

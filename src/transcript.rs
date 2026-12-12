@@ -1,10 +1,18 @@
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use pank::chat::Update;
 use serde_json::Value;
 
 #[derive(Default)]
+pub struct Scroll {
+    pub page: usize,
+    pub position: Option<usize>,
+    pub up: usize,
+}
+
+#[derive(Default)]
 pub struct Transcript {
-    pub hidden: bool,
     pub rows: Vec<Row>,
+    pub scroll: Scroll,
     pub tools: crate::modal::History,
 }
 
@@ -12,7 +20,6 @@ pub struct Transcript {
 pub enum Row {
     Assistant(String),
     Notice(String),
-    Tool(String),
     User(String),
 }
 
@@ -26,14 +33,10 @@ pub fn append(view: &mut Transcript, row: Update) {
                 view.rows.push(assistant);
             }
         }
-        Update::Tool(value) => {
-            let tool = Row::Tool(value.clone());
-            view.rows.push(tool);
-            crate::modal::label(&mut view.tools, value);
-        }
         Update::Started { arguments, name } => {
             crate::modal::start(&mut view.tools, name, arguments);
         }
+        Update::Tool(value) => crate::modal::label(&mut view.tools, value),
         Update::Finished(value) => crate::modal::finish(&mut view.tools, value),
     }
 }
@@ -54,10 +57,6 @@ pub fn user(view: &mut Transcript, value: &str) {
     view.rows.push(row);
 }
 
-pub fn toggle(view: &mut Transcript) {
-    view.hidden = !view.hidden;
-}
-
 fn message(content: &Value) -> String {
     if let Some(value) = content.as_str() {
         return value.to_owned();
@@ -70,17 +69,9 @@ fn message(content: &Value) -> String {
         .collect()
 }
 
-pub fn replay(items: &[Value]) -> Transcript {
-    let mut view = Transcript::default();
+pub fn replay(items: &[Value]) -> Vec<Row> {
+    let mut rows = Vec::new();
     for item in items {
-        if item.get("type").and_then(Value::as_str) == Some("function_call")
-            && let Some(name) = item.get("name").and_then(Value::as_str)
-        {
-            let owned = name.to_owned();
-            let row = Row::Tool(owned);
-            view.rows.push(row);
-            continue;
-        }
         let Some(role) = item.get("role").and_then(Value::as_str) else {
             continue;
         };
@@ -93,7 +84,50 @@ pub fn replay(items: &[Value]) -> Transcript {
             "user" => Row::User(value),
             _ => Row::Notice(format!("{role}: {value}\n")),
         };
-        view.rows.push(row);
+        rows.push(row);
     }
-    view
+    rows
+}
+
+pub fn scroll(view: &mut Transcript, event: &Event) -> bool {
+    if crate::modal::open(&view.tools) {
+        return false;
+    }
+    let state = &mut view.scroll;
+    let page = state.page.saturating_sub(1).max(1);
+    let down = match event {
+        Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollUp => {
+            state.up = 3;
+            return true;
+        }
+        Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollDown => 3,
+        Event::Key(key) if key.kind != KeyEventKind::Release => {
+            if key.code == KeyCode::PageUp {
+                state.up = page;
+                return true;
+            }
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::End {
+                state.position = None;
+                return true;
+            }
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Home {
+                state.position = Some(0);
+                return true;
+            }
+            if key.code != KeyCode::PageDown {
+                return false;
+            }
+            page
+        }
+        Event::FocusGained
+        | Event::FocusLost
+        | Event::Mouse(_)
+        | Event::Key(_)
+        | Event::Paste(_)
+        | Event::Resize(..) => return false,
+    };
+    if let Some(position) = &mut state.position {
+        *position = position.saturating_add(down);
+    }
+    true
 }
