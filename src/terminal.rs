@@ -243,6 +243,26 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
     }
 }
 
+async fn local_action(
+    command: &str,
+    terminal: &mut ratatui::DefaultTerminal,
+    screen: &mut Screen,
+    events: &mut event::EventStream,
+    client: &reqwest::Client,
+    port: Option<u16>,
+) -> Result<bool, Error> {
+    match command {
+        "/review" => {
+            transcript::text(&mut screen.transcript, "Staged review: ");
+            reply(terminal, screen, events, None, client, port).await?;
+            transcript::text(&mut screen.transcript, "\n\n");
+        }
+        "/toggle-tools" => transcript::toggle(&mut screen.transcript),
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 async fn next_message(
     terminal: &mut ratatui::DefaultTerminal,
     events: &mut event::EventStream,
@@ -283,21 +303,25 @@ async fn reply(
     terminal: &mut ratatui::DefaultTerminal,
     screen: &mut Screen,
     events: &mut event::EventStream,
-    request: &mut Conversation,
+    request: Option<&mut Conversation>,
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<bool, Error> {
     let (sender, mut receiver) = mpsc::channel(32);
     let provider = screen.settings.active().clone();
     let path = screen.handlers.clone();
-    let mut pending = std::pin::pin!(chat::send_with_handlers(
-        client,
-        port,
-        &provider,
-        request,
-        &sender,
-        Some(&path)
-    ));
+    let mut pending = std::pin::pin!(async {
+        if let Some(history) = request {
+            let handlers = Some(path.as_path());
+            chat::send_with_handlers(client, port, &provider, history, &sender, handlers)
+                .await
+                .map(Some)
+        } else {
+            chat::review(client, port, &provider, &sender)
+                .await
+                .map(|()| None)
+        }
+    });
 
     let mut animation = tokio::time::interval(Duration::from_millis(100));
     animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -323,7 +347,8 @@ async fn reply(
                     transcript::append(&mut screen.transcript,delta);
                 }
                 match result {
-                    Ok(metrics) => screen.footer.metrics = metrics,
+                    Ok(Some(metrics)) => screen.footer.metrics = metrics,
+                    Ok(None) => {},
                     Err(error) => {
                         screen.state = State::Error;
                         let notice = format!(" [error: {error}]");
@@ -384,11 +409,11 @@ async fn session(
             }
             continue;
         }
-        match draft.trim() {
-            "/toggle-tools" => {
-                transcript::toggle(&mut screen.transcript);
-                continue;
-            }
+        let command = draft.trim();
+        if local_action(command, terminal, &mut screen, &mut events, &client, port).await? {
+            continue;
+        }
+        match command {
             "/new" => {
                 screen.state = State::Idle;
                 conversation = Conversation::default();
@@ -428,7 +453,7 @@ async fn session(
             terminal,
             &mut screen,
             &mut events,
-            &mut conversation,
+            Some(&mut conversation),
             &client,
             port,
         )

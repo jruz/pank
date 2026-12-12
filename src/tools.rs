@@ -12,6 +12,8 @@ pub enum Error {
     Arguments(#[from] serde_json::Error),
     #[error("Shell cancelled")]
     Cancelled,
+    #[error("Could not read the staged diff with git")]
+    Diff,
     #[error(transparent)]
     Integer(#[from] std::num::TryFromIntError),
     #[error(transparent)]
@@ -200,4 +202,32 @@ pub async fn execute(name: &str, arguments: &str) -> Result<String, Error> {
             Err(failure)
         }
     }
+}
+
+// A fixed command, not shell text supplied by an extension or a model.
+pub async fn staged_diff() -> Result<String, Error> {
+    let mut command = tokio::process::Command::new("git");
+    let stdin = process::Stdio::null();
+    let stdout = process::Stdio::piped();
+    let stderr = process::Stdio::null();
+    let mut child = command
+        .args([
+            "diff",
+            "--cached",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--",
+        ])
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(stderr)
+        .kill_on_drop(true)
+        .spawn()?;
+    let pipe = child.stdout.take().ok_or(Error::Process)?;
+    let diff = capture(pipe).await?;
+    if !child.wait().await?.success() {
+        return Err(Error::Diff);
+    }
+    Ok(diff)
 }

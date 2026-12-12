@@ -72,6 +72,25 @@ async fn overridden(server: &net::TcpListener, original: &[serde_json::Value]) {
     answer(server, &expected, "overridden").await;
 }
 
+async fn review_request(server: &net::TcpListener) {
+    let (mut socket, data, headers) = capture(server).await;
+    assert!(!headers.contains("session-id:"));
+    assert!(data.get("prompt_cache_key").is_none());
+    assert_eq!(data.get("tools"), Some(&serde_json::json!([])));
+    let items = data
+        .get("input")
+        .and_then(serde_json::Value::as_array)
+        .expect("review input");
+    assert_eq!(items.len(), 1);
+    let diff = data
+        .pointer("/input/0/content")
+        .and_then(serde_json::Value::as_str)
+        .expect("diff");
+    assert!(diff.contains("+fixture-stage"));
+    assert!(!diff.contains("not-staged"));
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"review feedback\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("review feedback");
+}
+
 async fn fixture(server: &net::TcpListener, interactive: bool) {
     let first = serde_json::json!({"role":"user","content":"first"});
     let reply = serde_json::json!({"role":"assistant","content":"alpha"});
@@ -109,6 +128,7 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
             answer(server, &expected, response).await;
         }
         overridden(server, &next).await;
+        review_request(server).await;
     }
 }
 
@@ -185,10 +205,13 @@ async fn terminal_chat() {
     let value = port.to_string();
     let binary =
         std::env::var_os("PANK_TEST_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_pank").into());
-    let mut child = process::Command::new(binary);
+    let absolute = std::path::absolute(binary).expect("absolute path");
+    let mut child = process::Command::new(absolute);
     if let Some(home) = std::env::var_os("PANK_TEST_HOME") {
         let extensions = std::path::PathBuf::from(&home).join("extensions");
+        let project = std::path::PathBuf::from(&home).join("fixture");
         child
+            .current_dir(project)
             .env("HOME", home)
             .arg("--extensions-dir")
             .arg(extensions);

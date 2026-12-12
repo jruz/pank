@@ -7,7 +7,15 @@ if {$argv eq "rust"} {
         error "Missing chat test executable"
     }
     set home [file normalize [exec mktemp -d tmp/pank-test-XXXXXXXX]]
-    file mkdir $home/extensions $home/.local/share/steel
+    file mkdir $home/extensions $home/.local/share/steel $home/fixture
+    exec git -C $home/fixture init -q
+    set staged [open $home/fixture/example.txt w]
+    puts $staged "fixture-stage"
+    close $staged
+    exec git -C $home/fixture add example.txt
+    set unstaged [open $home/fixture/example.txt a]
+    puts $unstaged "not-staged"
+    close $unstaged
     proc extension {name code} {
         global home
         set path $home/extensions/$name.scm
@@ -173,9 +181,13 @@ if {$argv eq "rust"} {
         if {[string first "read: tools.scm" $hidden] >= 0 || [string first "overridden" $hidden] < 0} {error "Tool toggle affected wrong rows"}
         exec tmux send-keys -t $pane M-o
         screen "read: tools.scm"
+        exec tmux send-keys -t $pane /review Enter
+        screen "Staged review: review feedback"
+        exec tmux send-keys -t $pane /context Enter
+        screen "Context: 5 of 5 turns active"
         exec tmux send-keys -t $pane C-c
         screen "1 passed"
-        statuses {idle working done idle working idle working done working done clear}
+        statuses {idle working done idle working idle working done working done working done clear}
     } finally {
         file delete -force $home
         exec tmux kill-session -t $pane
