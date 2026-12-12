@@ -80,13 +80,69 @@ fn markdown(source: &str) -> SteelVal {
     list(nodes)
 }
 
+pub fn overlay(
+    frame: &mut ratatui::Frame<'_>,
+    lines: Vec<Line<'_>>,
+    offset: &mut u16,
+    title: &str,
+    help: &str,
+    spacing: &str,
+) {
+    use ratatui::{
+        layout::Margin,
+        widgets::{Block, Clear, Paragraph, Wrap},
+    };
+    let mut values = spacing.split_whitespace().map(str::parse::<u16>);
+    let (Some(Ok(horizontal)), Some(Ok(vertical))) = (values.next(), values.next()) else {
+        return;
+    };
+    let margin = Margin {
+        horizontal,
+        vertical,
+    };
+    let canvas = frame.area();
+    let area = canvas.inner(margin);
+    let border = Block::bordered().title(title).title_bottom(help);
+    let pane = Paragraph::new(lines)
+        .block(border)
+        .wrap(Wrap { trim: false });
+    let count = pane.line_count(area.width);
+    let height = usize::from(area.height);
+    let last = count.saturating_sub(height);
+    if let Ok(limit) = u16::try_from(last) {
+        *offset = (*offset).min(limit);
+    }
+    let visible = pane.scroll((*offset, 0));
+    frame.render_widget(Clear, canvas);
+    frame.render_widget(visible, area);
+}
+
 pub fn register(engine: &mut Engine) {
+    engine.register_fn("ui-split", |source: String, delimiter: String| {
+        let pieces = source.split(&delimiter).map(string);
+        list(pieces)
+    });
+    engine.register_fn("ui-prefix", |source: String, prefix: String| {
+        source.starts_with(&prefix)
+    });
+    engine.register_fn("ui-json", |source: String| {
+        match serde_json::from_str::<Value>(&source) {
+            Ok(value) => data(&value),
+            Err(error) => {
+                tracing::debug!(%error);
+                SteelVal::BoolV(false)
+            }
+        }
+    });
     engine.register_fn("ui-markdown-nodes", |source: String| markdown(&source));
 }
 
 fn style(role: &str, colors: &Palette) -> Result<Style, Error> {
     let base = Style::default();
     let value = match role {
+        "number" => base.fg(colors.number),
+        "error" => base.fg(colors.number).bold(),
+        "string" => base.fg(colors.string),
         "accent" => base.fg(colors.accent),
         "muted" => base.fg(colors.muted),
         "bold" => base.bold(),

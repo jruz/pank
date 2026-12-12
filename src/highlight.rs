@@ -92,29 +92,17 @@ fn code<'source>(mut rest: &'source str, lang: &Language, colors: &Palette) -> L
 
 pub fn syntax<'source>(row: &'source str, name: &str, colors: &Palette) -> Line<'source> {
     match language(name) {
-        Some(lang) => code(row, &lang, colors),
+        Some(lang) => {
+            let mut line = code(row, &lang, colors);
+            if matches!(name, "shell" | "bash" | "sh")
+                && let Some(first) = line.spans.first_mut()
+            {
+                first.style = first.style.fg(colors.keyword);
+            }
+            line
+        }
         None => Line::from(row).bg(colors.code),
     }
-}
-
-pub fn scheme<'source>(value: &'source str, colors: &Palette) -> Line<'source> {
-    let lang = Language {
-        comment: ";",
-        keywords: "and begin cond define else if lambda let map or quote set!",
-    };
-    code(value, &lang, colors)
-}
-
-pub fn command<'source>(value: &'source str, colors: &Palette) -> Line<'source> {
-    let shell = Language {
-        comment: "#",
-        keywords: "case cd do done echo else export fi for if in just local then while",
-    };
-    let mut line = code(value, &shell, colors);
-    if let Some(first) = line.spans.first_mut() {
-        first.style = first.style.fg(colors.keyword);
-    }
-    line
 }
 
 fn prose<'source>(mut rest: &'source str, colors: &Palette) -> Line<'source> {

@@ -1,4 +1,67 @@
-(define (tool-view mode)
-  (if (equal? mode "compact")
-    "summary paths commands source"
-    "summary paths commands source arguments result gap"))
+(define (tool-view mode) (string-append " Tools · " mode " \n ↑↓ scroll · Alt+O toggle · Esc close \nNo tool calls yet\n2 1"))
+
+(define (icon state)
+  (cond ((equal? state "running") (ui-style "number" "● "))
+        ((equal? state "ok") (ui-style "string" "✓ "))
+        ((equal? state "launch") (ui-style "accent" "▸ "))
+        (else (ui-style "error" "✗ "))))
+
+(define (program language text)
+  (ui-fill (ui-style "code" (ui-highlight language text))))
+
+(define (job-line report jobs)
+  (let* ((id (car (ui-split report " [running]: ")))
+         (state (and jobs (ui-field jobs id))))
+    (if state
+        (ui-row (icon (if (equal? state "exit status: 0") "ok" state)) id "  " state)
+        (ui-style "muted" (string-append id "  at launch")))))
+
+(define (launch-lines commands reports jobs)
+  (if (null? commands) (ui-column)
+      (ui-column
+        (if (null? reports) (ui-column) (job-line (car reports) jobs))
+        (program "shell" (car commands))
+        (launch-lines (cdr commands) (if (null? reports) reports (cdr reports)) jobs))))
+
+(define (tool-card event)
+  (define args (ui-field event "arguments"))
+  (define label (ui-field event "label"))
+  (define result (ui-field event "result"))
+  (define full (equal? (ui-field event "mode") "full"))
+  (define command (ui-field args "command"))
+  (define action (ui-field args "action"))
+  (define launch (member action '("start" "start_batch")))
+  (define shell (and result (equal? label "shell") (ui-json result)))
+  (define source (ui-field args "source"))
+  (define paths (ui-field args "paths"))
+  (define time (ui-field event "elapsed"))
+  (define state
+    (cond ((not result) "running")
+          ((or (equal? result "Cancelled") (ui-prefix result "Tool failed:")) "failed")
+          (launch "launch")
+          ((and shell (not (equal? (ui-field shell "status") "0"))) "failed")
+          (else "ok")))
+  (define inline (and command (not launch) (= 1 (length (ui-split command "\n")))))
+  (define detail
+    (cond (inline (ui-highlight "shell" command))
+          (action action)
+          ((ui-field args "path") (ui-field args "path"))
+          ((or command source) "")
+          (else (ui-field event "raw"))))
+  (ui-column
+    (ui-style "panel" (ui-row (icon state) (ui-style "accent" (ui-style "bold" label)) "  " detail
+      (if time (ui-style "muted" (string-append "  " time "s")) "")))
+    (cond
+      (launch (launch-lines (if command (list command) (ui-field args "commands"))
+                 (if result (ui-split result "\n") '()) (ui-field event "jobs")))
+      ((and command (not inline)) (program "shell" command))
+      (source (ui-column (apply ui-column (map (lambda (path) (ui-style "muted" (string-append "  " path))) paths))
+                         (program "scheme" source)))
+      ((and full (ui-field args "edits")) (ui-highlight "json" (ui-field event "raw")))
+      (else (ui-column)))
+    (if (and full result (not (and launch (ui-field event "live") (ui-prefix result "Job "))))
+      (ui-column (ui-style "muted" "  ── Result")
+        (if shell (ui-column (string-append "  Exit " (or (ui-field shell "status") "signal"))
+                             (ui-field shell "stdout") (ui-style "error" (ui-field shell "stderr"))) result))
+      (ui-column))
+    (if full "" (ui-column))))

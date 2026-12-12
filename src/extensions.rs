@@ -123,12 +123,6 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         Extension::Layout => ("layout", args),
         Extension::Prompt => ("render-prompt", args),
         Extension::Responses => ("render-response", args),
-        Extension::ToolView
-            if matches!(engine.extract_value("tool-card"), Ok(SteelVal::Closure(_))) =>
-        {
-            let action = "tool-card".to_owned();
-            return Some(action);
-        }
         Extension::ToolView => ("tool-view", args),
         Extension::Theme => ("theme", args),
         Extension::Status

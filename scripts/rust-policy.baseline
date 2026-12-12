@@ -11,49 +11,6 @@ highlight.rs reply layout fill(&mut lines, header, width);
 highlight.rs reply layout fill(&mut lines, line, width);
 highlight.rs table ui-text let divider = Span::raw(" \u{2502} ").fg(colors.muted);
 highlight.rs table ui-text let label = Span::raw(format!("{header}: ")).bold().fg(colors.accent);
-modal.rs card tool-view && args.get("commands").is_none()
-modal.rs card tool-view && args.get("source").is_none()
-modal.rs card tool-view if args.get("command").is_none()
-modal.rs card tool-view if let Some(paths) = args.get("paths").and_then(Value::as_array) {
-modal.rs card tool-view if let Some(text) = args.get("source").and_then(Value::as_str) {
-modal.rs card ui-text let detail = Line::from(format!("  {args:#}"));
-modal.rs card ui-text let line = Line::from(format!("  {path}")).fg(colors.muted);
-modal.rs card ui-text let notice = Line::from(format!("Invalid arguments: {error}"));
-modal.rs card ui-text let notice = Line::from(format!("Unknown section: {section}"));
-modal.rs commands tool-view .get("commands")
-modal.rs commands tool-view let single = args.get("command").into_iter();
-modal.rs commands ui-text line.push_span(format!("{id}  at launch"));
-modal.rs commands ui-text line.push_span(format!("{id}  {outcome}"));
-modal.rs heading color Err(error) => Span::raw(format!("Invalid shell result: {error} ")).red(),
-modal.rs heading tool-view Some(value) if entry.label == "shell" && value.starts_with('{') => {
-modal.rs heading tool-view } else if args.get("source").is_none() && args.get("command").is_none() {
-modal.rs heading tool-view } else if let Some(command) = args.get("command").and_then(Value::as_str)
-modal.rs heading ui-text Err(error) => Span::raw(format!("Invalid shell result: {error} ")).red(),
-modal.rs heading ui-text Some(_) if args.get("action").is_some() => Span::raw("\u{25b8} ").fg(colors.accent),
-modal.rs heading ui-text let time = Span::raw(format!("  {seconds:.1}s")).fg(colors.muted);
-modal.rs heading ui-text line.push_span(format!("  {action}"));
-modal.rs heading ui-text line.push_span(format!("  {path}"));
-modal.rs heading ui-text line.push_span(format!("  {text}"));
-modal.rs output color lines.push(if field == "stderr" { line.red() } else { line });
-modal.rs output tool-view if entry.label == "shell"
-modal.rs output ui-text let exit_line = Line::from(format!("  Exit {exit}")).fg(colors.number);
-modal.rs output ui-text let label = Line::from("  \u{2500}\u{2500} Result").fg(colors.muted);
-modal.rs output ui-text let line = Line::from(format!("  {row}"));
-modal.rs output ui-text let line = Line::from(format!("  {row}"));
-modal.rs render layout let margin = Margin {
-modal.rs render ui-text .title_bottom(" \u{2191}\u{2193} scroll \u{b7} Alt+O toggle \u{b7} Esc close ");
-modal.rs render ui-text let empty = Line::from("No tool calls yet");
-modal.rs render ui-text let notice = Paragraph::new("Invalid tool scroll position");
-modal.rs render widget frame.render_widget(Clear, canvas);
-modal.rs render widget frame.render_widget(notice, area);
-modal.rs render widget frame.render_widget(visible, area);
-modal.rs render widget let border = Block::bordered()
-modal.rs render widget let notice = Paragraph::new("Invalid tool scroll position");
-modal.rs render widget let pane = Paragraph::new(lines)
-modal.rs status color _ => Span::raw("\u{2717} ").red(),
-modal.rs status ui-text "exit status: 0" => Span::raw("\u{2713} ").fg(colors.string),
-modal.rs status ui-text "running" => Span::raw("\u{25cf} ").fg(colors.number),
-modal.rs status ui-text _ => Span::raw("\u{2717} ").red(),
 runtime.rs event command if route == "ignore" {
 terminal.rs activity ui-text return ratatui::text::Line::from(format!(" {text}")).fg(color);
 terminal.rs command_alias ui-text transcript::text(&mut screen.transcript, "\n");

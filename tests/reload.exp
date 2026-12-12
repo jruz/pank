@@ -105,7 +105,7 @@ try {
         puts [screen "(define (run chat jobs)"]
         screen "(string-append chat jobs))"
         set commands [exec tmux capture-pane -ept $pane]
-        if {![regexp {38;2;198;160;246mpwd} $commands]} {error "Missing command color: $commands"}
+        if {![regexp {38;2;198;160;246m(\x1b\[48;2;25;25;25m)?pwd} $commands]} {error "Missing command color: $commands"}
         exec tmux send-keys -t $pane "/tools 1" Enter
     }
     exec tmux resize-window -t $pane -x 120 -y 8
@@ -440,7 +440,8 @@ try {
         puts [screen "sleep 60"]
         if {$mode eq "compact"} {exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75}
     }
-    extension tool-view {(define (tool-card event)
+    extension tool-view {(define (tool-view mode) " Custom tools \n Close \nEmpty\n2 1")
+    (define (tool-card event)
       (let ((args (ui-field event "arguments"))
             (jobs (ui-field event "jobs"))
             (nodes (ui-markdown-nodes "# Live layout")))
