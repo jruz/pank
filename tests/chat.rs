@@ -111,6 +111,21 @@ async fn background_request(server: &net::TcpListener) {
     answer(server, &body, "started job").await;
 }
 
+async fn stalled_tool(server: &net::TcpListener) {
+    let input = serde_json::json!([{"role":"user","content":"hang"}]);
+    let mut socket = request(server, &input).await;
+    let args = serde_json::json!({"command":"printf ready > tool-started; sleep 30"}).to_string();
+    let call = serde_json::json!({"type":"function_call","name":"shell","call_id":"hang","arguments":args});
+    let completed = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
+    );
+    socket
+        .write_all(response.as_bytes())
+        .await
+        .expect("stalled tool");
+}
+
 async fn fixture(server: &net::TcpListener, interactive: bool) {
     let first = serde_json::json!({"role":"user","content":"first"});
     let reply = serde_json::json!({"role":"assistant","content":"alpha"});
@@ -152,6 +167,7 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         let fresh = serde_json::json!([{"role":"user","content":"continue fixture"}]);
         answer(server, &fresh, "fresh reply").await;
         background_request(server).await;
+        stalled_tool(server).await;
     }
 }
 

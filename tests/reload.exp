@@ -217,9 +217,17 @@ if {$argv eq "rust"} {
         screen "assistant: alpha"
         exec tmux send-keys -t $pane /context Enter
         screen "0 of 1 turns active"
+        file delete $home/extensions/tools.scm
+        exec tmux send-keys -t $pane hang Enter
+        screen "\[shell\]"
+        for {set i 0} {$i < 50 && ![file exists $home/fixture/tool-started]} {incr i} {after 50}
+        if {![file exists $home/fixture/tool-started]} {error "Shell did not start"}
+        exec tmux send-keys -t $pane C-c
+        screen cancelled
+        screen "changed: idle"
         exec tmux send-keys -t $pane C-c
         screen "1 passed"
-        statuses {idle working done idle working idle working done working done working done working done working done idle clear}
+        statuses {idle working done idle working idle working done working done working done working done working done idle working idle clear}
     } finally {
         file delete -force $home
         exec tmux kill-session -t $pane
