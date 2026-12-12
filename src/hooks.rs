@@ -60,6 +60,27 @@ pub async fn invoke(
         .iter()
         .map(|arg| SteelVal::StringV((*arg).to_owned().into()))
         .collect();
+    execute(source, function, values).await
+}
+
+pub async fn code(source: String, files: Vec<Option<String>>) -> Result<String, &'static str> {
+    let values = files
+        .into_iter()
+        .map(|file| match file {
+            Some(text) => SteelVal::StringV(text.into()),
+            None => SteelVal::BoolV(false),
+        })
+        .collect();
+    execute(source, "run", values)
+        .await?
+        .ok_or("run must return a string")
+}
+
+async fn execute(
+    source: String,
+    function: &'static str,
+    values: Vec<SteelVal>,
+) -> Result<Option<String>, &'static str> {
     let (guard, cancelled) = oneshot::channel();
     let task = evaluate(source, function, values, cancelled);
     let result = tokio::spawn(task).await;

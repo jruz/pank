@@ -12,6 +12,8 @@ pub enum Error {
     Arguments(#[from] serde_json::Error),
     #[error("Shell cancelled")]
     Cancelled,
+    #[error("Code Mode: {0}")]
+    Code(&'static str),
     #[error("Could not read the staged diff with git")]
     Diff,
     #[error(transparent)]
@@ -38,6 +40,13 @@ pub enum Error {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Code {
+    paths: Vec<String>,
+    source: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Shell {
     command: String,
 }
@@ -59,6 +68,7 @@ struct Write {
 pub fn definitions() -> serde_json::Value {
     serde_json::json!([
         {"type":"function","name":"edit","description":"Atomically replace 1-64 exact text spans in one UTF-8 file up to 1 MiB. Each nonempty old must occur exactly once in the original. Spans cannot overlap. Use empty new to delete.","strict":true,"parameters":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}},
+        {"type":"function","name":"codemode","description":"Read up to 8 paths concurrently (64 KiB each). Define a sandboxed Steel Scheme function (define (run a b) (string-append a b)) with one argument per path in order. Failed reads pass #f and report errors. Return only useful text (64 KiB, 2 seconds). No write or shell API. Use edit separately.","strict":true,"parameters":{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}},"source":{"type":"string"}},"required":["paths","source"],"additionalProperties":false}},
         {"type":"function","name":"chat_preview","description":"Render an explicitly synthetic pipeline card for layout tests. Never queries CI.","strict":true,"parameters":{"type":"object","properties":{"state":{"type":"string","enum":["pending","running","failure","monitoring-error"]}},"required":["state"],"additionalProperties":false}},
         {"type":"function","name":"background","description":"Manage up to eight background shell jobs in this Pank process. start requires command; status and stop require id; list takes no additional fields. Status includes the last 4096 bytes. No automatic follow-up; check status later. Jobs stop on exit.","strict":false,"parameters":{"type":"object","properties":{"action":{"type":"string","enum":["start","list","status","stop"]},"id":{"type":"integer","minimum":1},"command":{"type":"string"}},"required":["action"],"additionalProperties":false}},
         {"type":"function","name":"usage_status","description":"Read the current context selection, estimated space remaining and per-request token counts for this turn, including this request. Cached tokens are a subset of input. -- means unavailable. Does not change the selection.","strict":true,"parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
@@ -194,6 +204,10 @@ pub async fn execute(name: &str, arguments: &str) -> Result<String, Error> {
             let result = tokio::task::spawn_blocking(move || crate::edit::apply(&edit)).await??;
             Ok(result)
         }
+        "codemode" => {
+            let code = serde_json::from_str(arguments)?;
+            codemode(code).await
+        }
         "shell" => {
             let arguments = serde_json::from_str(arguments)?;
             shell(&arguments).await
@@ -302,4 +316,38 @@ pub fn background(
         crate::jobs::finish(&registry, id, outcome).await;
     });
     Ok(())
+}
+
+async fn codemode(code: Code) -> Result<String, Error> {
+    if code.paths.len() > 8 || code.source.len() > 0x0001_0000 {
+        let error = Error::Code("expected up to eight paths and 65536 source bytes");
+        return Err(error);
+    }
+    let reads = code
+        .paths
+        .into_iter()
+        .map(|path| tokio::task::spawn_blocking(move || read_file(&path)));
+    let results = futures_util::future::join_all(reads).await;
+    let mut files = Vec::new();
+    let mut report = String::new();
+    for (index, result) in results.into_iter().enumerate() {
+        match result? {
+            Ok(text) => {
+                let input = Some(text);
+                files.push(input);
+            }
+            Err(error) => {
+                let number = index + 1;
+                let notice = format!("File {number}: {error}\n");
+                report.push_str(&notice);
+                files.push(None);
+            }
+        }
+    }
+    let text = crate::hooks::code(code.source, files)
+        .await
+        .map_err(Error::Code)?;
+    report.push_str(&text);
+    let bytes = report.as_bytes();
+    bounded_text(bytes)
 }

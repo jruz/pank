@@ -144,10 +144,11 @@ async fn tools_contract() {
     if env::var_os("PANK_TOOLS_FIXTURE").is_some() {
         assert_eq!(
             tools::definitions().as_array().expect("definitions").len(),
-            8
+            9
         );
         files().await;
         edits().await;
+        code().await;
         paths().await;
         commands().await;
         cancellation().await;
@@ -207,4 +208,18 @@ async fn edits() {
     );
     let permissions = fs::metadata("source").expect("metadata").permissions();
     assert_eq!(permissions.mode() & 0o777, 0o750);
+}
+
+async fn code() {
+    fs::write("left", "first unused").expect("left");
+    fs::write("right", "second").expect("right");
+    let source =
+        r#"(define (run a b c) (if b "unexpected" (string-append c ":" (substring a 0 5))))"#;
+    let args = serde_json::json!({"paths":["left","absent","right"],"source":source});
+    let result = call("codemode", args).await.expect("filter");
+    assert!(result.starts_with("File 2:"));
+    assert!(result.ends_with("second:first"));
+    assert!(!result.contains("unused"));
+    let invalid = serde_json::json!({"paths":[],"source":"(define (run) 7)"});
+    call("codemode", invalid).await.expect_err("string only");
 }
