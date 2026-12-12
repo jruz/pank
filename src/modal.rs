@@ -1,9 +1,10 @@
 use crate::editor::Binding;
+use crate::theme::Palette;
 use ratatui::{
     Frame,
     layout::Margin,
     style::Stylize as _,
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Wrap},
 };
 use serde_json::Value;
@@ -11,13 +12,17 @@ use std::collections::HashMap;
 
 struct Entry {
     arguments: String,
+    elapsed: Option<std::time::Duration>,
     label: String,
+    live: bool,
     output: Option<String>,
+    started: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
 pub struct History {
     entries: Vec<Entry>,
+    jobs: std::collections::BTreeMap<String, String>,
     mode: Mode,
     offset: u16,
 }
@@ -31,7 +36,11 @@ enum Mode {
 }
 
 pub fn start(history: &mut History, label: String, arguments: String) {
+    let now = std::time::Instant::now();
     let entry = Entry {
+        elapsed: None,
+        started: Some(now),
+        live: true,
         arguments,
         label,
         output: None,
@@ -42,6 +51,9 @@ pub fn start(history: &mut History, label: String, arguments: String) {
 pub fn notice(history: &mut History, detail: String) {
     let empty = String::new();
     let entry = Entry {
+        elapsed: None,
+        started: None,
+        live: true,
         arguments: String::new(),
         label: detail,
         output: Some(empty),
@@ -67,6 +79,7 @@ pub fn label(history: &mut History, value: String) {
 
 pub fn finish(history: &mut History, value: String) {
     if let Some(entry) = active(history) {
+        entry.elapsed = entry.started.map(|time| time.elapsed());
         entry.output = Some(value);
     }
 }
@@ -91,6 +104,9 @@ pub fn replay(history: &mut History, items: &[Value]) {
             item.get("arguments").and_then(Value::as_str),
         ) {
             let entry = Entry {
+                elapsed: None,
+                started: None,
+                live: false,
                 arguments: arguments.to_owned(),
                 label: name.to_owned(),
                 output: results.get(id).map(|value| (*value).to_owned()),
@@ -146,78 +162,251 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
     true
 }
 
-fn summary(entry: &Entry) -> String {
-    let args = &entry.arguments;
-    let value = match serde_json::from_str::<Value>(args) {
-        Ok(value) => value,
-        Err(error) => return format!("Invalid arguments: {error}"),
-    };
-    for field in ["command", "path"] {
-        if let Some(text) = value.get(field).and_then(Value::as_str) {
-            return text
-                .lines()
-                .take(1)
-                .flat_map(str::chars)
-                .take(100)
-                .collect();
-        }
+pub async fn refresh(history: &mut History, registry: &pank::jobs::Registry) {
+    if open(history) {
+        history.jobs = pank::jobs::outcomes(registry).await;
     }
-    args.chars().take(100).collect()
 }
 
-fn heading(entry: &Entry, mode: Mode, colors: &crate::theme::Palette) -> Line<'static> {
-    let name = &entry.label;
-    if let Ok(args) = serde_json::from_str::<Value>(&entry.arguments)
-        && let Some(command) = args.get("command").and_then(Value::as_str)
-    {
-        let mut line = Line::from(format!("{name}  ")).cyan();
-        let preview = if mode == Mode::Compact {
-            summary(entry)
+fn status(value: &str, colors: &Palette) -> Span<'static> {
+    match value {
+        "running" => Span::raw("\u{25cf} ").fg(colors.number),
+        "exit status: 0" => Span::raw("\u{2713} ").fg(colors.string),
+        _ => Span::raw("\u{2717} ").red(),
+    }
+}
+
+fn program(lines: &mut Vec<Line<'static>>, source: &str, scheme: bool, colors: &Palette) {
+    for row in source.lines() {
+        let code = if scheme {
+            crate::highlight::scheme(row, colors)
         } else {
-            command.to_owned()
+            crate::highlight::command(row, colors)
         };
-        let highlighted = crate::highlight::command(&preview, colors);
-        for span in highlighted.spans {
+        let mut line = Line::from("  ").bg(colors.code);
+        for span in code.spans {
             let token = span.content.into_owned();
-            let owned = ratatui::text::Span::styled(token, span.style);
+            let owned = Span::styled(token, span.style);
             line.push_span(owned);
         }
-        return line;
+        lines.push(line);
     }
-    let detail = if mode == Mode::Full {
-        entry.arguments.clone()
-    } else {
-        summary(entry)
-    };
-    Line::from(format!("{name}  {detail}")).cyan()
 }
 
-pub fn render(frame: &mut Frame<'_>, history: &mut History, colors: &crate::theme::Palette) {
+fn heading(entry: &Entry, args: &Value, colors: &Palette) -> Line<'static> {
+    let mut line = Line::default().bg(colors.panel);
+    let icon = match &entry.output {
+        None => status("running", colors),
+        Some(value) if value.starts_with("Tool failed:") || value == "Cancelled" => {
+            status("failed", colors)
+        }
+        Some(_) if args.get("action").is_some() => Span::raw("\u{25b8} ").fg(colors.accent),
+        Some(value) if entry.label == "shell" && value.starts_with('{') => {
+            match serde_json::from_str::<Value>(value) {
+                Ok(data) if data.get("status").and_then(Value::as_i64) == Some(0) => {
+                    status("exit status: 0", colors)
+                }
+                Ok(_) => status("failed", colors),
+                Err(error) => Span::raw(format!("Invalid shell result: {error} ")).red(),
+            }
+        }
+        Some(_) => status("exit status: 0", colors),
+    };
+    line.push_span(icon);
+    let label = entry.label.clone();
+    let name = Span::raw(label).bold().fg(colors.accent);
+    line.push_span(name);
+    if let Some(path) = args.get("path").and_then(Value::as_str) {
+        line.push_span(format!("  {path}"));
+    } else if let Some(action) = args.get("action").and_then(Value::as_str) {
+        line.push_span(format!("  {action}"));
+    } else if args.get("source").is_none() && args.get("command").is_none() {
+        let text = entry.arguments.chars().take(100).collect::<String>();
+        line.push_span(format!("  {text}"));
+    } else if let Some(command) = args.get("command").and_then(Value::as_str)
+        && !command.contains('\n')
+    {
+        line.push_span("  ");
+        let code = crate::highlight::command(command, colors);
+        for span in code.spans {
+            let token = span.content.into_owned();
+            let owned = Span::styled(token, span.style);
+            line.push_span(owned);
+        }
+    } else {
+        line.push_span("  ");
+    }
+    if let Some(duration) = entry
+        .elapsed
+        .or_else(|| entry.started.map(|time| time.elapsed()))
+    {
+        let seconds = duration.as_secs_f32();
+        let time = Span::raw(format!("  {seconds:.1}s")).fg(colors.muted);
+        line.push_span(time);
+    }
+    line
+}
+
+fn commands(
+    lines: &mut Vec<Line<'static>>,
+    entry: &Entry,
+    args: &Value,
+    history: &History,
+    colors: &Palette,
+) {
+    let single = args.get("command").into_iter();
+    let batch = args
+        .get("commands")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    let mut reports = entry
+        .output
+        .iter()
+        .flat_map(|output| output.lines())
+        .filter(|row| row.starts_with("Job ") || row.starts_with("Job launch failed"));
+    for command in single.chain(batch).filter_map(Value::as_str) {
+        if let Some(report) = reports.next()
+            && let Some((id, _)) = report.split_once(" [running]: ")
+        {
+            let mut line = Line::default();
+            if entry.live
+                && let Some(outcome) = history.jobs.get(id)
+            {
+                let icon = status(outcome, colors);
+                line.push_span(icon);
+                line.push_span(format!("{id}  {outcome}"));
+            } else {
+                line.push_span(format!("{id}  at launch"));
+            }
+            lines.push(line);
+        }
+        if args.get("action").is_some() || command.contains('\n') {
+            program(lines, command, false, colors);
+        }
+    }
+}
+
+fn output(lines: &mut Vec<Line<'static>>, entry: &Entry, args: &Value, colors: &Palette) {
+    let Some(value) = &entry.output else {
+        return;
+    };
+    if entry.live
+        && matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("start" | "start_batch")
+        )
+        && value.starts_with("Job ")
+        && !value.contains("Job launch failed")
+    {
+        return;
+    }
+    let label = Line::from("  \u{2500}\u{2500} Result").fg(colors.muted);
+    lines.push(label);
+    if entry.label == "shell"
+        && let Ok(result) = serde_json::from_str::<Value>(value)
+        && let Some(exit) = result.get("status")
+    {
+        let exit_line = Line::from(format!("  Exit {exit}")).fg(colors.number);
+        lines.push(exit_line);
+        for field in ["stdout", "stderr"] {
+            if let Some(text) = result.get(field).and_then(Value::as_str) {
+                for row in text.lines() {
+                    let line = Line::from(format!("  {row}"));
+                    lines.push(if field == "stderr" { line.red() } else { line });
+                }
+            }
+        }
+        return;
+    }
+    for row in value.lines() {
+        let line = Line::from(format!("  {row}"));
+        lines.push(line);
+    }
+}
+
+fn card(
+    lines: &mut Vec<Line<'static>>,
+    entry: &Entry,
+    history: &History,
+    colors: &Palette,
+    layout: &str,
+) {
+    if entry.arguments.is_empty() {
+        let label = entry.label.clone();
+        let notice = Line::from(label).fg(colors.number);
+        lines.push(notice);
+        return;
+    }
+    let args = match serde_json::from_str::<Value>(&entry.arguments) {
+        Ok(args) => args,
+        Err(error) => {
+            let notice = Line::from(format!("Invalid arguments: {error}"));
+            lines.push(notice);
+            return;
+        }
+    };
+    for section in layout.split_whitespace() {
+        match section {
+            "summary" => {
+                let title = heading(entry, &args, colors);
+                lines.push(title);
+            }
+            "commands" => commands(lines, entry, &args, history, colors),
+            "paths" => {
+                if let Some(paths) = args.get("paths").and_then(Value::as_array) {
+                    for path in paths.iter().filter_map(Value::as_str) {
+                        let line = Line::from(format!("  {path}")).fg(colors.muted);
+                        lines.push(line);
+                    }
+                }
+            }
+            "source" => {
+                if let Some(text) = args.get("source").and_then(Value::as_str) {
+                    program(lines, text, true, colors);
+                }
+            }
+            "arguments" => {
+                if args.get("command").is_none()
+                    && args.get("commands").is_none()
+                    && args.get("source").is_none()
+                    && args
+                        .as_object()
+                        .is_some_and(|fields| fields.len() > 1 || entry.arguments.len() > 100)
+                {
+                    let detail = Line::from(format!("  {args:#}"));
+                    lines.push(detail);
+                }
+            }
+            "result" => output(lines, entry, &args, colors),
+            "gap" => {
+                let gap = Line::default();
+                lines.push(gap);
+            }
+            _ => {
+                let notice = Line::from(format!("Unknown section: {section}"));
+                lines.push(notice);
+            }
+        }
+    }
+}
+
+pub fn render(
+    frame: &mut Frame<'_>,
+    history: &mut History,
+    colors: &Palette,
+    renderer: &mut crate::extensions::Renderer,
+) {
     let title = match history.mode {
         Mode::Chat => return,
         Mode::Compact => " Tools \u{b7} compact ",
         Mode::Full => " Tools \u{b7} full ",
     };
+    let name = mode(history);
+    let layout = crate::extensions::text(renderer, &[name]);
     let mut lines = Vec::new();
     for entry in history.entries.iter().rev() {
-        let name = &entry.label;
-        if entry.arguments.is_empty() {
-            let value = name.as_str();
-            let notice = Line::from(value).yellow();
-            lines.push(notice);
-            continue;
-        }
-        let heading = heading(entry, history.mode, colors);
-        lines.push(heading);
-        if history.mode == Mode::Full {
-            if let Some(value) = &entry.output {
-                let output = value.lines().map(Line::from);
-                lines.extend(output);
-            } else {
-                let pending = Line::from("Pending");
-                lines.push(pending);
-            }
-        }
+        card(&mut lines, entry, history, colors, &layout);
     }
     if lines.is_empty() {
         let empty = Line::from("No tool calls yet");
@@ -245,7 +434,8 @@ pub fn render(frame: &mut Frame<'_>, history: &mut History, colors: &crate::them
     };
     history.offset = offset;
     let visible = pane.scroll((history.offset, 0));
-    frame.render_widget(Clear, area);
+    let canvas = frame.area();
+    frame.render_widget(Clear, canvas);
     frame.render_widget(visible, area);
 }
 

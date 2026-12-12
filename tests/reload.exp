@@ -71,7 +71,7 @@ try {
     set savedDir $home/.config/pank/sessions/rust
     file mkdir $savedDir
     set checkpoint [open $savedDir/continue.json w]
-    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}","call_id":"fixture"},{"type":"function_call_output","call_id":"fixture","output":"saved-command-output"},{"role":"assistant","content":"## **Use** `main`\n```rust\nfn main() { let n = 42; }\n```\n| Tool | State |\n| --- | --- |\n| **build** | ok |\n  - [docs](https://example.org)"}],"omitted":[1]}} $home]
+    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"type":"function_call","name":"codemode","arguments":"{\"paths\":[\"src/chat.rs\",\"src/jobs.rs\"],\"source\":\"(define (run chat jobs)\\n  (string-append chat jobs))\"}","call_id":"code"},{"type":"function_call_output","call_id":"code","output":"scheme-output"},{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}","call_id":"fixture"},{"type":"function_call_output","call_id":"fixture","output":"saved-command-output"},{"role":"assistant","content":"## **Use** `main`\n```rust\nfn main() { let n = 42; }\n```\n| Tool | State |\n| --- | --- |\n| **build** | ok |\n  - [docs](https://example.org)"}],"omitted":[1]}} $home]
     close $checkpoint
     exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank' -c); echo continued-exited" Enter
     screen "checkpoint marker"
@@ -97,6 +97,10 @@ try {
     foreach mode {full compact} {
         screen "Tools · $mode"
         screen "shell  pwd"
+        screen "src/chat.rs"
+        screen "src/jobs.rs"
+        puts [screen "(define (run chat jobs)"]
+        screen "(string-append chat jobs))"
         set commands [exec tmux capture-pane -ept $pane]
         if {![regexp {38;2;198;160;246mpwd} $commands]} {error "Missing command color: $commands"}
         exec tmux send-keys -t $pane "/tools 1" Enter
@@ -408,13 +412,16 @@ try {
     screen "hook: agent_start"
     screen "hook: agent_end paused"
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
-    screen "Tools · compact"
-    screen "hook: job_complete Job 1 \[exit status: 0\]"
-    screen "Batch 3 complete: Job 3 \[exit status: 1\]"
-    exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
-    screen "Tools · full"
-    puts [screen "hook: job_complete Job 1 \[exit status: 0\]"]
-    screen "Batch 3 complete: Job 3 \[exit status: 1\]"
+    foreach mode {compact full} {
+        screen "Tools · $mode"
+        screen "hook: job_complete Job 1 \[exit status: 0\]"
+        screen "Batch 3 complete: Job 3 \[exit status: 1\]"
+        screen "sleep 0.3; exit 1"
+        screen "Job 3  exit status: 1"
+        screen "Job 2  running"
+        puts [screen "sleep 60"]
+        if {$mode eq "compact"} {exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75}
+    }
     exec tmux send-keys -t $pane Escape
     set chat [screen "│ draft "]
     if {[string first "job_complete" $chat] >= 0} {error "Completion leaked into chat"}

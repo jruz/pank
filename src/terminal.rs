@@ -67,6 +67,7 @@ struct Screen {
     status: Renderer,
     stop_until: Option<tokio::time::Instant>,
     theme: Renderer,
+    tool_view: Renderer,
     transcript: Transcript,
     workers: workers::Pool,
 }
@@ -95,6 +96,7 @@ fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<
         jobs,
         layout: extensions::renderer(extensions, Extension::Layout)?,
         prompt: extensions::renderer(extensions, Extension::Prompt)?,
+        tool_view: extensions::renderer(extensions, Extension::ToolView)?,
         transcript: Transcript::default(),
         editor: Editor::default(),
         spinner: 0,
@@ -242,6 +244,7 @@ fn status_line(screen: &mut Screen) -> String {
         (&screen.config, "Config error | "),
         (&screen.responses, "Responses error | "),
         (&screen.theme, "Theme error | "),
+        (&screen.tool_view, "Tool view error | "),
         (&screen.status, "Status error \u{b7} "),
         (&screen.prompt, "Prompt error \u{b7} "),
     ] {
@@ -344,7 +347,12 @@ fn draw(
         let status = widgets::Paragraph::new(footer);
         frame.render_widget(status, bar);
         if !loading {
-            modal::render(frame, &mut screen.transcript.tools, &colors);
+            modal::render(
+                frame,
+                &mut screen.transcript.tools,
+                &colors,
+                &mut screen.tool_view,
+            );
         }
     })?;
     Ok(())
@@ -384,6 +392,7 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
         () = extensions::changed(&mut screen.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.layout,&[]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.responses,&["sample", "80"]) => return Ok(Action::Refresh),
+        () = extensions::changed(&mut screen.tool_view,&["compact"]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.theme,&[]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.status,&status_args) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.prompt,&prompt_args) => return Ok(Action::Refresh),
@@ -603,6 +612,7 @@ async fn next_message(
     reload_provider(screen).await;
     loop {
         screen.processes = jobs::running(&screen.jobs).await;
+        modal::refresh(&mut screen.transcript.tools, &screen.jobs).await;
         let state = screen.state;
         herdr::publish(&mut screen.reporter, state)?;
         draw(terminal, screen, false)?;
@@ -728,6 +738,7 @@ async fn run_turn(
     herdr::publish(&mut screen.reporter, State::Working)?;
     loop {
         screen.processes = jobs::running(&screen.jobs).await;
+        modal::refresh(&mut screen.transcript.tools, &screen.jobs).await;
         draw(terminal, screen, false)?;
         tokio::select! {
             _tick = animation.tick(), if screen.spinner_enabled => screen.spinner = screen.spinner.wrapping_add(1),

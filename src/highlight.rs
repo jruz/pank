@@ -90,6 +90,14 @@ fn code<'source>(mut rest: &'source str, lang: &Language, colors: &Palette) -> L
     line
 }
 
+pub fn scheme<'source>(value: &'source str, colors: &Palette) -> Line<'source> {
+    let lang = Language {
+        comment: ";",
+        keywords: "and begin cond define else if lambda let map or quote set!",
+    };
+    code(value, &lang, colors)
+}
+
 pub fn command<'source>(value: &'source str, colors: &Palette) -> Line<'source> {
     let shell = Language {
         comment: "#",

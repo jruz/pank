@@ -135,6 +135,19 @@ pub async fn acknowledge(registry: &Registry, through: u64) {
     jobs.delivery.retain(|(sequence, _)| *sequence > through);
 }
 
+pub async fn outcomes(registry: &Registry) -> BTreeMap<String, String> {
+    let jobs = registry.lock().await;
+    jobs.running
+        .iter()
+        .chain(&jobs.completed)
+        .map(|job| {
+            let key = format!("Job {}", job.id);
+            let status = job.outcome.clone();
+            (key, status)
+        })
+        .collect()
+}
+
 pub async fn running(registry: &Registry) -> usize {
     registry.lock().await.running.len()
 }

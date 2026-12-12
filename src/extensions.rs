@@ -23,6 +23,7 @@ pub enum Extension {
     Status,
     Stop,
     Theme,
+    ToolView,
     Tools,
 }
 
@@ -83,6 +84,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Status => "status.scm",
         Extension::Stop => "stop.scm",
         Extension::Theme => "theme.scm",
+        Extension::ToolView => "tool-view.scm",
         Extension::Tools => "tools.scm",
     }
 }
@@ -119,6 +121,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         Extension::Layout => ("layout", args),
         Extension::Prompt => ("render-prompt", args),
         Extension::Responses => ("render-response", args),
+        Extension::ToolView => ("tool-view", args),
         Extension::Theme => ("theme", args),
         Extension::Status
             if matches!(
@@ -191,6 +194,7 @@ fn validate(extension: Extension, input: &str) -> Option<String> {
         | Extension::Provider
         | Extension::Status
         | Extension::Stop
+        | Extension::ToolView
         | Extension::Tools => {}
     }
     let output = input.to_owned();
@@ -217,6 +221,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Status => include_str!("../extensions/status.scm"),
         Extension::Stop => pank::hooks::STOP,
         Extension::Theme => include_str!("../extensions/theme.scm"),
+        Extension::ToolView => include_str!("../extensions/tool-view.scm"),
         Extension::Tools => pank::hooks::TOOLS,
     }
 }
