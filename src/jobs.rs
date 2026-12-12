@@ -1,7 +1,10 @@
 //! A per-Pank registry, shared by the UI and all tool rounds, never serialized.
 use crate::tools;
-use std::{collections::VecDeque, sync::Arc};
-use tokio::sync::{Mutex, oneshot};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
+use tokio::sync::{Mutex, Notify, oneshot};
 
 const LIMIT: usize = 8;
 const RETAIN: usize = 32;
@@ -11,26 +14,44 @@ pub type Registry = Arc<Mutex<Jobs>>;
 
 #[derive(Default)]
 pub struct Jobs {
+    batches: BTreeMap<u64, Vec<String>>,
     completed: VecDeque<Job>,
+    delivery: VecDeque<(u64, String)>,
     next: u64,
+    notifications: VecDeque<String>,
+    ready: Arc<Notify>,
     running: Vec<Job>,
+    sequence: u64,
 }
 
 struct Job {
+    batch: Option<u64>,
     cancel: Option<oneshot::Sender<()>>,
     command: String,
     id: u64,
+    notify: bool,
     outcome: String,
     tail: VecDeque<u8>,
 }
 
 #[derive(serde::Deserialize)]
-#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     List,
-    Start { command: String },
-    Status { id: u64 },
-    Stop { id: u64 },
+    Start {
+        command: String,
+        #[serde(default)]
+        notify_on_exit: bool,
+    },
+    StartBatch {
+        commands: Vec<String>,
+    },
+    Status {
+        id: u64,
+    },
+    Stop {
+        id: u64,
+    },
 }
 
 fn describe(job: &Job) -> String {
@@ -52,9 +73,66 @@ pub async fn finish(registry: &Registry, id: u64, outcome: String) {
         let mut job = jobs.running.remove(index);
         job.cancel = None;
         job.outcome = outcome;
+        if job.notify {
+            notify(&mut jobs, &job);
+        }
         jobs.completed.push_front(job);
         jobs.completed.truncate(RETAIN);
     }
+}
+
+fn notify(jobs: &mut Jobs, job: &Job) {
+    let status = format!("Job {} [{}]", job.id, job.outcome);
+    let notice = if let Some(batch) = job.batch {
+        jobs.batches.entry(batch).or_default().push(status);
+        if jobs.running.iter().any(|other| other.batch == Some(batch)) {
+            return;
+        }
+        let Some(results) = jobs.batches.remove(&batch) else {
+            return;
+        };
+        let report = results.join("; ");
+        format!("Batch {batch} complete: {report}")
+    } else {
+        status
+    };
+    jobs.sequence += 1;
+    let copy = notice.clone();
+    jobs.delivery.push_back((jobs.sequence, copy));
+    jobs.notifications.push_back(notice);
+    jobs.ready.notify_one();
+}
+
+pub async fn next_notice(registry: &Registry) -> String {
+    loop {
+        let ready = {
+            let mut jobs = registry.lock().await;
+            if let Some(notice) = jobs.notifications.pop_front() {
+                return notice;
+            }
+            Arc::clone(&jobs.ready)
+        };
+        ready.notified().await;
+    }
+}
+
+pub async fn pending(registry: &Registry) -> Option<(u64, String)> {
+    let jobs = registry.lock().await;
+    let (sequence, _) = jobs.delivery.back()?;
+    let report = jobs
+        .delivery
+        .iter()
+        .map(|(_, message)| message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let through = *sequence;
+    drop(jobs);
+    Some((through, report))
+}
+
+pub async fn acknowledge(registry: &Registry, through: u64) {
+    let mut jobs = registry.lock().await;
+    jobs.delivery.retain(|(sequence, _)| *sequence > through);
 }
 
 pub async fn list(registry: &Registry) -> String {
@@ -119,19 +197,49 @@ pub async fn execute(registry: &Registry, args: &str) -> String {
         Ok(value) => value,
         Err(error) => return format!("Invalid background arguments: {error}"),
     };
-    let command = match request {
+    let (commands, notify, batch) = match request {
         Request::List => return list(registry).await,
         Request::Status { id } => return status(registry, id).await,
         Request::Stop { id } => return stop(registry, id).await,
-        Request::Start { command } => command,
+        Request::Start {
+            command,
+            notify_on_exit,
+        } => (vec![command], notify_on_exit, false),
+        Request::StartBatch { commands } => (commands, true, true),
     };
-    let mut jobs = registry.lock().await;
-    if jobs.running.len() >= LIMIT {
-        return "Eight jobs already running".to_owned();
+    if commands.is_empty() || commands.len() > LIMIT {
+        return "Expected 1-8 commands".to_owned();
     }
-    if command.trim().is_empty() || command.len() > TAIL {
+    if commands
+        .iter()
+        .any(|command| command.trim().is_empty() || command.len() > TAIL)
+    {
         return "Command must be 1-4096 bytes".to_owned();
     }
+    let mut jobs = registry.lock().await;
+    if jobs.running.len() == LIMIT {
+        return "Eight jobs already running".to_owned();
+    }
+    if jobs.running.len() + commands.len() > LIMIT {
+        return "Not enough free job slots".to_owned();
+    }
+    let group = batch.then_some(jobs.next + 1);
+    let mut reports = Vec::new();
+    for command in commands {
+        let report = launch(registry, &mut jobs, command, notify, group);
+        reports.push(report);
+    }
+    drop(jobs);
+    reports.join("\n")
+}
+
+fn launch(
+    registry: &Registry,
+    jobs: &mut Jobs,
+    command: String,
+    notify: bool,
+    batch: Option<u64>,
+) -> String {
     jobs.next += 1;
     let id = jobs.next;
     let (cancel, stopped) = oneshot::channel();
@@ -139,6 +247,8 @@ pub async fn execute(registry: &Registry, args: &str) -> String {
         return format!("Job launch failed: {error}");
     }
     let job = Job {
+        batch,
+        notify,
         id,
         command,
         outcome: "running".to_owned(),

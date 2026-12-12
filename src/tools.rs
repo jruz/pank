@@ -70,7 +70,7 @@ pub fn definitions() -> serde_json::Value {
         {"type":"function","name":"edit","description":"Atomically replace 1-64 exact text spans in one UTF-8 file up to 1 MiB. Each nonempty old must occur exactly once in the original. Spans cannot overlap. Use empty new to delete.","strict":true,"parameters":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}},
         {"type":"function","name":"codemode","description":"Read up to 8 paths concurrently (64 KiB each). Define a sandboxed Steel Scheme function (define (run a b) (string-append a b)) with one argument per path in order. Failed reads pass #f and report errors. Return only useful text (64 KiB, 2 seconds). No write or shell API. Use edit separately.","strict":true,"parameters":{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}},"source":{"type":"string"}},"required":["paths","source"],"additionalProperties":false}},
         {"type":"function","name":"chat_preview","description":"Render an explicitly synthetic pipeline card for layout tests. Never queries CI.","strict":true,"parameters":{"type":"object","properties":{"state":{"type":"string","enum":["pending","running","failure","monitoring-error"]}},"required":["state"],"additionalProperties":false}},
-        {"type":"function","name":"background","description":"Manage up to eight background shell jobs in this Pank process. start requires command; status and stop require id; list takes no additional fields. Status includes the last 4096 bytes. No automatic follow-up; check status later. Jobs stop on exit.","strict":false,"parameters":{"type":"object","properties":{"action":{"type":"string","enum":["start","list","status","stop"]},"id":{"type":"integer","minimum":1},"command":{"type":"string"}},"required":["action"],"additionalProperties":false}},
+        {"type":"function","name":"background","description":"Manage up to eight background shell jobs in this Pank process. start requires command; status and stop require id; list takes no additional fields. Start uses command and optional notify_on_exit:true. start_batch takes 1-8 commands, runs concurrently and sends one completion summary. Notifications reach the UI and next model request without starting a turn. Status includes the last 4096 bytes. Jobs stop on exit.","strict":false,"parameters":{"type":"object","properties":{"action":{"type":"string","enum":["start","start_batch","list","status","stop"]},"commands":{"type":"array","items":{"type":"string"}},"notify_on_exit":{"type":"boolean"},"id":{"type":"integer","minimum":1},"command":{"type":"string"}},"required":["action"],"additionalProperties":false}},
         {"type":"function","name":"usage_status","description":"Read the current context selection, estimated space remaining and per-request token counts for this turn, including this request. Cached tokens are a subset of input. -- means unavailable. Does not change the selection.","strict":true,"parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
         {"type":"function","name":"select_turn","description":"Reversibly change working context for the next request. Set include=false to omit a completed user turn with its replies and tool results, true to restore it verbatim. Full history is preserved.","strict":true,"parameters":{"type":"object","properties":{"turn":{"type":"integer","minimum":1},"include":{"type":"boolean"}},"required":["turn","include"],"additionalProperties":false}},
         {"type":"function","name":"shell","description":"Run a shell command from the current directory with the user environment. Maximum 65536 output bytes per stream.","strict":true,"parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}},
@@ -287,7 +287,7 @@ pub fn background(
     let stdout = child.stdout.take().ok_or(Error::Process)?;
     let stderr = child.stderr.take().ok_or(Error::Process)?;
     let registry = std::sync::Arc::clone(registry);
-    let _worker = tokio::spawn(async move {
+    let worker = tokio::spawn(async move {
         let outcome = {
             let completion = async {
                 tokio::try_join!(
@@ -315,6 +315,7 @@ pub fn background(
         };
         crate::jobs::finish(&registry, id, outcome).await;
     });
+    drop(worker);
     Ok(())
 }
 

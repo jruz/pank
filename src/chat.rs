@@ -195,6 +195,7 @@ async fn request(
     provider: &Provider,
     input: &Conversation,
     reminder: Option<&serde_json::Value>,
+    completion: Option<&serde_json::Value>,
 ) -> Result<reqwest::Response, Error> {
     // Keep the prefix identical as ordinary turns and tool results are appended.
     let omitted = &input.omitted;
@@ -210,6 +211,7 @@ async fn request(
     {
         working.insert(index, note);
     }
+    working.extend(completion);
     let mut body = serde_json::json!({
         "model": provider.model, "instructions": instructions,
         "input":working,"tools":tools::definitions(),"store":false,"stream":true,"reasoning":{"effort":provider.effort}
@@ -424,8 +426,15 @@ pub async fn send_with_handlers(
         if round == limit {
             return Err(Error::Limit);
         }
-        let reply = request(client, local_port, provider, input, note.as_ref()).await?;
+        let notices = jobs::pending(registry).await;
+        let completion = notices.as_ref().map(|(_,report)|serde_json::json!({"role":"developer","content":format!("Background jobs finished:\n{report}")}));
+        let stop = note.as_ref();
+        let notification = completion.as_ref();
+        let reply = request(client, local_port, provider, input, stop, notification).await?;
         let items = stream(reply, &mut metrics, output).await?;
+        if let Some((through, _)) = notices {
+            jobs::acknowledge(registry, through).await;
+        }
         let calls = items
             .iter()
             .filter(|item| {
