@@ -24,8 +24,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("Set OPENAI_API_KEY to use the OpenAI API provider")]
     Key,
-    #[error("Tool round limit reached")]
-    Limit,
+    #[error(transparent)]
+    Limit(#[from] std::num::TryFromIntError),
     #[error(transparent)]
     Receiver(#[from] mpsc::error::SendError<Update>),
     #[error("stop.scm: {0}")]
@@ -45,27 +45,35 @@ pub enum Update {
     Tool(String),
 }
 
-#[derive(Debug, Default)]
+pub struct Turn<'session> {
+    pub handlers: Option<&'session std::path::Path>,
+    pub limit: std::num::NonZeroUsize,
+    pub progress: Option<tokio::sync::watch::Sender<Metrics>>,
+    pub registry: &'session jobs::Registry,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Metrics {
     pub cache: Vec<String>,
     pub five_hour: Option<Window>,
+    pub paused: bool,
     pub usage: Option<Usage>,
     pub weekly: Option<Window>,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize)]
 pub struct Usage {
     pub input_tokens: u32,
     pub input_tokens_details: Option<Details>,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize)]
 pub struct Details {
     pub cache_write_tokens: Option<u32>,
     pub cached_tokens: Option<u32>,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize)]
 pub struct Window {
     #[serde(rename = "window_minutes")]
     pub minutes: u32,
@@ -486,8 +494,13 @@ pub async fn send(
     output: &mpsc::Sender<Update>,
 ) -> Result<Metrics, Error> {
     let registry = jobs::Registry::default();
-    let result =
-        send_with_handlers(client, local_port, provider, input, output, None, &registry).await;
+    let turn = Turn {
+        handlers: None,
+        limit: std::num::NonZeroUsize::try_from(128_usize)?,
+        progress: None,
+        registry: &registry,
+    };
+    let result = send_with_handlers(client, local_port, provider, input, output, turn).await;
     jobs::shutdown(&registry).await;
     result
 }
@@ -499,16 +512,17 @@ pub async fn send_with_handlers(
     provider: &Provider,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
-    handlers: Option<&std::path::Path>,
-    registry: &jobs::Registry,
+    turn: Turn<'_>,
 ) -> Result<Metrics, Error> {
+    let Turn {
+        handlers,
+        limit,
+        progress,
+        registry,
+    } = turn;
     let mut metrics = Metrics::default();
     let note = reminder(input, handlers).await?;
-    let limit: usize = 64;
-    for round in 0..=limit {
-        if round == limit {
-            return Err(Error::Limit);
-        }
+    for round in 1..=limit.get() {
         let notices = jobs::pending(registry).await;
         let completion = notices.as_ref().map(|(_,report)|serde_json::json!({"role":"developer","content":format!("Background jobs finished:\n{report}")}));
         let stop = note.as_ref();
@@ -517,6 +531,9 @@ pub async fn send_with_handlers(
         let items = stream(reply, &mut metrics, output).await?;
         if let Some((through, _)) = notices {
             jobs::acknowledge(registry, through).await;
+        }
+        if let Some(channel) = &progress {
+            channel.send_modify(|current| current.clone_from(&metrics));
         }
         let calls = items
             .iter()
@@ -531,7 +548,8 @@ pub async fn send_with_handlers(
             let result = run(call, handlers, registry, &metrics, input, output).await?;
             input.history.push(result);
         }
-        if complete {
+        if complete || round == limit.get() {
+            metrics.paused = !complete;
             input.last_input_tokens = metrics.usage.as_ref().map(|usage| usage.input_tokens);
             break;
         }

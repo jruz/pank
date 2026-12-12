@@ -506,17 +506,25 @@ async fn reply(
     port: Option<u16>,
 ) -> Result<bool, Error> {
     let (sender, mut receiver) = mpsc::channel(32);
+    let reviewing = request.is_none();
+    let limit = crate::extensions::request_limit(&screen.config)?;
+    let initial = chat::Metrics::default();
+    let (progress, mut updates) = tokio::sync::watch::channel(initial);
     let provider = extensions::active(&screen.settings).clone();
     let path = screen.handlers.clone();
     let registry = std::sync::Arc::clone(&screen.jobs);
     let mut pending = std::pin::pin!(async {
         if let Some(history) = request {
             let handlers = Some(path.as_path());
-            chat::send_with_handlers(
-                client, port, &provider, history, &sender, handlers, &registry,
-            )
-            .await
-            .map(Some)
+            let turn = chat::Turn {
+                handlers,
+                limit,
+                progress: Some(progress),
+                registry: &registry,
+            };
+            chat::send_with_handlers(client, port, &provider, history, &sender, turn)
+                .await
+                .map(Some)
         } else {
             chat::review(client, port, &provider, &sender)
                 .await
@@ -524,23 +532,27 @@ async fn reply(
         }
     });
 
-    let mut animation = tokio::time::interval(Duration::from_millis(100));
+    let period = Duration::from_millis(100);
+    let mut animation = tokio::time::interval(period);
     animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     screen.state = State::Working;
-    crate::herdr::publish(&mut screen.reporter,State::Working)?;
+    herdr::publish(&mut screen.reporter, State::Working)?;
     loop {
-        draw(terminal, screen,false)?;
+        draw(terminal, screen, false)?;
         tokio::select! {
-            _tick = animation.tick() => screen.spinner = screen.spinner.wrapping_add(1),
+            _tick = animation.tick(), if screen.spinner_enabled => screen.spinner = screen.spinner.wrapping_add(1),
             action = input(events, screen) => match action? {
                 Action::Cancel => {
                     screen.state = State::Idle;
+                    modal::finish(&mut screen.transcript.tools,"Cancelled".to_owned());
                     transcript::text(&mut screen.transcript," [cancelled]");
                     return Ok(false);
                 }
+                Action::Job(notice) => transcript::text(&mut screen.transcript,&notice),
                 Action::Submit(message) => screen.queued.push_back(message),
-                Action::Job(notice)=>transcript::text(&mut screen.transcript,&notice),Action::Refresh => {}
+                Action::Refresh => {}
             },
+            Ok(()) = updates.changed(), if !reviewing => screen.footer.metrics.clone_from(&updates.borrow_and_update()),
             Some(delta)=receiver.recv()=>transcript::append(&mut screen.transcript,delta),
             result=&mut pending=>{
                 receiver.close();
@@ -548,7 +560,13 @@ async fn reply(
                     transcript::append(&mut screen.transcript,delta);
                 }
                 match result {
-                    Ok(Some(metrics)) => screen.footer.metrics = metrics,
+                    Ok(Some(metrics)) => {
+                        if metrics.paused {
+                            let notice = format!("\nPaused at the request limit ({limit}). Tool results retained. Send a message to continue.\n");
+                            transcript::text(&mut screen.transcript,&notice);
+                        }
+                        screen.footer.metrics = metrics;
+                    }
                     Ok(None) => {},
                     Err(error) => {
                         screen.state = State::Error;

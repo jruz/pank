@@ -293,3 +293,19 @@ pub async fn refresh(settings: &mut Settings) -> bool {
         }
     }
 }
+
+pub fn request_limit(renderer: &Renderer) -> Result<std::num::NonZeroUsize, io::Error> {
+    let value = renderer
+        .active
+        .extract_value("round-limit")
+        .map_err(|error| {
+            let reason = error.to_string();
+            io::Error::other(reason)
+        })?;
+    let SteelVal::IntV(limit) = value else {
+        let error = io::Error::other("Expected integer round-limit");
+        return Err(error);
+    };
+    let count = usize::try_from(limit).map_err(io::Error::other)?;
+    std::num::NonZeroUsize::try_from(count).map_err(io::Error::other)
+}
