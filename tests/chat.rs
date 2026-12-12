@@ -424,10 +424,40 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
         let ((), result) = tokio::join!(mock, turn);
         let metrics = result.expect("request");
         assert_eq!(
-            metrics.cache_report(),
+            chat::cache_report(&metrics),
             format!("Request 1: input 4096, {expected}")
         );
     }
+}
+
+#[tokio::test]
+async fn malformed_quota_reset_preserves_reply_and_usage() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let mock = async {
+        let (mut socket, _, _) = capture(&server).await;
+        let response = concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n",
+            "x-codex-secondary-window-minutes: 300\r\n",
+            "x-codex-secondary-used-percent: 25\r\n",
+            "x-codex-secondary-reset-at: unknown\r\n\r\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"
+        );
+        let bytes = response.as_bytes();
+        socket.write_all(bytes).await.expect("reply");
+    };
+    let client = reqwest::Client::new();
+    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
+    let mut conversation = Conversation::default();
+    let (sender, mut receiver) = mpsc::channel(8);
+    let local = Some(port);
+    let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
+    let ((), result) = tokio::join!(mock, turn);
+    let window = result.expect("reply").five_hour.expect("quota");
+    assert_eq!(window.reset_at, None);
+    assert_eq!(window.used_percent.to_string(), "25");
+    assert!(matches!(receiver.try_recv(), Ok(chat::Update::Text(text)) if text == "hello"));
 }
 
 #[tokio::test]

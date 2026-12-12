@@ -71,59 +71,6 @@ pub struct Window {
     pub used_percent: f64,
 }
 
-impl Metrics {
-    #[must_use]
-    pub fn cache_report(&self) -> String {
-        if self.cache.is_empty() {
-            return "No completed requests for this turn.".to_owned();
-        }
-        self.cache.join("\n")
-    }
-
-    fn complete(&mut self, usage: Option<serde_json::Value>) {
-        self.usage = usage.and_then(|value| serde_json::from_value(value).ok());
-        let data = self.usage.as_ref();
-        let details = data.and_then(|item| item.input_tokens_details.as_ref());
-        let show =
-            |number: Option<u32>| number.map_or_else(|| "--".to_owned(), |value| value.to_string());
-        let input = show(data.map(|item| item.input_tokens));
-        let read = show(details.and_then(|item| item.cached_tokens));
-        let written = show(details.and_then(|item| item.cache_write_tokens));
-        let round = self.cache.len() + 1;
-        self.cache.push(format!(
-            "Request {round}: input {input}, cached {read}, written {written}"
-        ));
-    }
-
-    fn record(&mut self, window: Window) {
-        match window.minutes {
-            300 => self.five_hour = Some(window),
-            10080 => self.weekly = Some(window),
-            _ => {}
-        }
-    }
-
-    fn update_headers(&mut self, headers: &reqwest::header::HeaderMap) {
-        for name in ["primary", "secondary"] {
-            let get = |field: &str| {
-                headers
-                    .get(format!("x-codex-{name}-{field}"))?
-                    .to_str()
-                    .ok()
-            };
-            if let Some(window_minutes) = get("window-minutes").and_then(|value| value.parse().ok())
-                && let Some(used_percent) = get("used-percent").and_then(|value| value.parse().ok())
-            {
-                self.record(Window {
-                    minutes: window_minutes,
-                    used_percent,
-                    reset_at: get("reset-at").and_then(|value| value.parse().ok()),
-                });
-            }
-        }
-    }
-}
-
 #[derive(serde::Deserialize)]
 struct Invocation {
     arguments: String,
@@ -155,6 +102,92 @@ enum Event {
 struct Response {
     output: Vec<serde_json::Value>,
     usage: Option<serde_json::Value>,
+}
+
+#[must_use]
+pub fn cache_report(metrics: &Metrics) -> String {
+    if metrics.cache.is_empty() {
+        return "No completed requests for this turn.".to_owned();
+    }
+    metrics.cache.join("\n")
+}
+
+fn complete(metrics: &mut Metrics, usage: Option<Usage>) {
+    metrics.usage = usage;
+    let data = metrics.usage.as_ref();
+    let details = data.and_then(|item| item.input_tokens_details.as_ref());
+    let show = |number: Option<u32>| match number {
+        Some(value) => value.to_string(),
+        None => "--".to_owned(),
+    };
+    let input_count = data.map(|item| item.input_tokens);
+    let cached = details.and_then(|item| item.cached_tokens);
+    let writes = details.and_then(|item| item.cache_write_tokens);
+    let input = show(input_count);
+    let read = show(cached);
+    let written = show(writes);
+    let round = metrics.cache.len() + 1;
+    metrics.cache.push(format!(
+        "Request {round}: input {input}, cached {read}, written {written}"
+    ));
+}
+
+fn record(metrics: &mut Metrics, window: Window) {
+    match window.minutes {
+        300 => metrics.five_hour = Some(window),
+        10080 => metrics.weekly = Some(window),
+        _ => {}
+    }
+}
+
+fn header<T>(
+    headers: &reqwest::header::HeaderMap,
+    name: &str,
+    field: &str,
+) -> Result<Option<T>, Error>
+where
+    T: std::str::FromStr,
+{
+    let key = format!("x-codex-{name}-{field}");
+    let Some(value) = headers.get(&key) else {
+        return Ok(None);
+    };
+    let text = value.to_str().map_err(|error| {
+        let reason = format!("Invalid {key}: {error}");
+        Error::Failed(reason)
+    })?;
+    let Ok(number) = text.parse() else {
+        let reason = format!("Invalid number in {key}");
+        let failure = Error::Failed(reason);
+        return Err(failure);
+    };
+    let parsed = Some(number);
+    Ok(parsed)
+}
+
+fn update_window(
+    metrics: &mut Metrics,
+    headers: &reqwest::header::HeaderMap,
+    name: &str,
+) -> Result<(), Error> {
+    if let Some(minutes) = header(headers, name, "window-minutes")?
+        && let Some(used_percent) = header(headers, name, "used-percent")?
+    {
+        let mut window = Window {
+            minutes,
+            reset_at: None,
+            used_percent,
+        };
+        match header(headers, name, "reset-at") {
+            Ok(timestamp) => window.reset_at = timestamp,
+            Err(error) => {
+                record(metrics, window);
+                return Err(error);
+            }
+        }
+        record(metrics, window);
+    }
+    Ok(())
 }
 
 async fn post(
@@ -280,14 +313,28 @@ async fn stream(
     metrics: &mut Metrics,
     output: &mpsc::Sender<Update>,
 ) -> Result<Vec<serde_json::Value>, Error> {
-    metrics.update_headers(reply.headers());
+    let headers = reply.headers();
+    for name in ["primary", "secondary"] {
+        if let Err(error) = update_window(metrics, headers, name) {
+            tracing::warn!(%error);
+        }
+    }
     let mut events = reply.bytes_stream().eventsource();
     loop {
         let event = events.next().await.ok_or(Error::Interrupted)??;
         match serde_json::from_str(&event.data)? {
-            Event::Delta { delta } => output.send(Update::Text(delta)).await?,
+            Event::Delta { delta } => {
+                let text = Update::Text(delta);
+                output.send(text).await?;
+            }
             Event::Completed { response } => {
-                metrics.complete(response.usage);
+                match response.usage.map(Usage::deserialize).transpose() {
+                    Ok(usage) => complete(metrics, usage),
+                    Err(error) => {
+                        tracing::warn!(%error,"Invalid optional usage");
+                        complete(metrics, None);
+                    }
+                }
                 break Ok(response.output);
             }
             Event::Limits { rate_limits } => {
@@ -295,7 +342,7 @@ async fn stream(
                     if let Some(value) = rate_limits.get(name)
                         && let Ok(window) = Window::deserialize(value)
                     {
-                        metrics.record(window);
+                        record(metrics, window);
                     }
                 }
             }
@@ -322,7 +369,7 @@ pub fn usage_report(input: &Conversation, metrics: &Metrics) -> String {
         None => "--".to_owned(),
         Some(usage) => BUDGET.saturating_sub(usage.input_tokens).to_string(),
     };
-    let requests = metrics.cache_report();
+    let requests = cache_report(metrics);
     format!(
         "{summary}\nLast request: {remaining} input tokens left against Pank's {BUDGET} budget.\n{requests}"
     )

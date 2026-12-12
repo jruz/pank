@@ -175,7 +175,7 @@ fn context_command(
     let mut words = command.split_whitespace();
     let include = match words.next()? {
         "/usage" => return Some(chat::usage_report(conversation, metrics)),
-        "/cache" => return Some(metrics.cache_report()),
+        "/cache" => return Some(chat::cache_report(metrics)),
         "/context" => return Some(context::report(conversation)),
         "/omit" => false,
         "/restore" => true,
