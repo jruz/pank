@@ -316,8 +316,9 @@ try {
     exec tmux send-keys -t $pane -X begin-selection
     exec tmux send-keys -t $pane -X -N 7 cursor-down
     exec tmux send-keys -t $pane -X copy-selection-and-cancel $pane
-    set copied [exec tmux show-buffer -b ${pane}0]
-    exec tmux delete-buffer -b ${pane}0
+    set buffer [exec tmux list-buffers -F {#{buffer_name}} -f "#{m:${pane}*,#{buffer_name}}"]
+    set copied [exec tmux show-buffer -b $buffer]
+    exec tmux delete-buffer -b $buffer
     if {[string first "\n" $copied] < 0} {error "Missing multiline selection"}
     exec tmux send-keys -t $pane PageUp
     screen " beta"
