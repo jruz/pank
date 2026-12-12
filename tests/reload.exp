@@ -71,7 +71,7 @@ try {
     set savedDir $home/.config/pank/sessions/rust
     file mkdir $savedDir
     set checkpoint [open $savedDir/continue.json w]
-    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}","call_id":"fixture"},{"type":"function_call_output","call_id":"fixture","output":"saved-command-output"},{"role":"assistant","content":"Use `main`\n```rust\nfn main() { let n = 42; }\n```"}],"omitted":[1]}} $home]
+    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}","call_id":"fixture"},{"type":"function_call_output","call_id":"fixture","output":"saved-command-output"},{"role":"assistant","content":"## **Use** `main`\n```rust\nfn main() { let n = 42; }\n```"}],"omitted":[1]}} $home]
     close $checkpoint
     exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank' -c); echo continued-exited" Enter
     screen "checkpoint marker"

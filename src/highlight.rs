@@ -90,7 +90,7 @@ fn code<'source>(mut rest: &'source str, lang: &Language, colors: &Palette) -> L
     line
 }
 
-pub fn command<'a>(value: &'a str, colors: &Palette) -> Line<'a> {
+pub fn command<'source>(value: &'source str, colors: &Palette) -> Line<'source> {
     let shell = Language {
         comment: "#",
         keywords: "case cd do done echo else export fi for if in just local then while",
@@ -104,11 +104,48 @@ pub fn command<'a>(value: &'a str, colors: &Palette) -> Line<'a> {
 
 fn prose<'source>(mut rest: &'source str, colors: &Palette) -> Line<'source> {
     let mut line = Line::default();
-    while let Some((before, after)) = rest.split_once('`')
-        && let Some((inline, tail)) = after.split_once('`')
+    let heading = rest.trim_start_matches('#');
+    if heading.len() < rest.len()
+        && let Some(title) = heading.strip_prefix(' ')
     {
+        line = line.bold().fg(colors.accent);
+        rest = title;
+    }
+    if let Some(item) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")) {
+        let bullet = Span::raw("• ").fg(colors.accent);
+        line.push_span(bullet);
+        rest = item;
+    }
+    if let Some(quote) = rest.strip_prefix("> ") {
+        line = line.italic().fg(colors.muted);
+        line.push_span("│ ");
+        rest = quote;
+    }
+    while let Some(index) = rest.find(['`', '*', '~']) {
+        let (before, marked) = rest.split_at(index);
         line.push_span(before);
-        let highlighted = Span::raw(inline).fg(colors.accent).bg(colors.code);
+        let Some(marker) = ["**", "~~", "`", "*"]
+            .into_iter()
+            .find(|token| marked.starts_with(token))
+        else {
+            line.push_span("~");
+            let (_, tail) = marked.split_at(1);
+            rest = tail;
+            continue;
+        };
+        let (_, body) = marked.split_at(marker.len());
+        let Some((inline, tail)) = body.split_once(marker) else {
+            line.push_span(marker);
+            rest = body;
+            continue;
+        };
+        let span = Span::raw(inline);
+        let highlighted = match marker {
+            "**" => span.bold(),
+            "*" => span.italic(),
+            "~~" => span.crossed_out(),
+            _ => span.fg(colors.accent).bg(colors.code),
+        };
         line.push_span(highlighted);
         rest = tail;
     }
