@@ -3,6 +3,7 @@ use crate::{
     extensions::{Extension, Renderer, Settings},
     footer,
     herdr::{Reporter, State},
+    transcript::{self, Transcript},
 };
 use crossterm::event;
 use futures_util::StreamExt as _;
@@ -40,7 +41,7 @@ struct Screen {
     spinner: usize,
     state: State,
     status: Renderer,
-    transcript: String,
+    transcript: Transcript,
 }
 
 impl Screen {
@@ -48,7 +49,7 @@ impl Screen {
         Ok(Self {
             handlers: extensions.join(Extension::Tools.file()),
             prompt: Renderer::new(extensions, Extension::Prompt),
-            transcript: String::new(),
+            transcript: Transcript::default(),
             editor: Editor::default(),
             queued: VecDeque::new(),
             spinner: 0,
@@ -146,7 +147,7 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, screen: &mut Screen) -> Result<
     let queue_height = u16::try_from(screen.queued.len())?.min(remaining.min(4));
     let activity = activity(screen, usize::from(queue_height));
     let activity_height = queue_height + u16::from(busy);
-    let transcript = screen.transcript.as_str();
+    let transcript = screen.transcript.visible.as_str();
     let chat = widgets::Paragraph::new(transcript).wrap(widgets::Wrap { trim: false });
     let count = chat.line_count(area.width);
     let rows = u16::try_from(count)?;
@@ -161,6 +162,9 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, screen: &mut Screen) -> Result<
     }
     if let Some(reason) = screen.settings.error() {
         line.insert_str(0, &format!("Provider error: {reason} | "));
+    }
+    if screen.transcript.hidden {
+        line.insert_str(0, "Tool text hidden | ");
     }
     let footer = footer::styled(&line);
     let footer_height = u16::try_from(footer.height())?.min(remaining.saturating_sub(queue_height));
@@ -201,7 +205,21 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
         event = events.next() => event,
     };
     let event = next.ok_or(Error::Disconnected)??;
-    Ok(screen.editor.handle(event))
+    if let event::Event::Key(key) = &event
+        && key.kind != event::KeyEventKind::Release
+        && key.code == event::KeyCode::Char('o')
+        && key.modifiers.contains(event::KeyModifiers::ALT)
+    {
+        transcript::toggle(&mut screen.transcript);
+        return Ok(Action::Refresh);
+    }
+    match screen.editor.handle(event) {
+        Action::Submit(message) if message.trim() == "/toggle-tools" => {
+            transcript::toggle(&mut screen.transcript);
+            Ok(Action::Refresh)
+        }
+        action @ (Action::Cancel | Action::Refresh | Action::Submit(_)) => Ok(action),
+    }
 }
 
 async fn next_message(
@@ -271,24 +289,24 @@ async fn reply(
             action = input(events, screen) => match action? {
                 Action::Cancel => {
                     screen.state = State::Idle;
-                    screen.transcript.push_str(" [cancelled]");
+                    transcript::text(&mut screen.transcript," [cancelled]");
                     return Ok(false);
                 }
                 Action::Submit(message) => screen.queued.push_back(message),
                 Action::Refresh => {}
             },
-            Some(delta)=receiver.recv()=>screen.transcript.push_str(&delta),
+            Some(delta)=receiver.recv()=>transcript::append(&mut screen.transcript,delta),
             result=&mut pending=>{
                 receiver.close();
                 while let Some(delta)=receiver.recv().await {
-                    screen.transcript.push_str(&delta);
+                    transcript::append(&mut screen.transcript,delta);
                 }
                 match result {
                     Ok(metrics) => screen.footer.metrics = metrics,
                     Err(error) => {
                         screen.state = State::Error;
                         let notice = format!(" [error: {error}]");
-                        screen.transcript.push_str(&notice);
+                        transcript::text(&mut screen.transcript,&notice);
                         return Ok(false);
                     }
                 }
@@ -304,32 +322,6 @@ fn session_id() -> Result<String, Error> {
     let elapsed = now.duration_since(std::time::UNIX_EPOCH)?;
     let id = elapsed.as_nanos().to_string();
     Ok(id)
-}
-
-fn transcript(items: &[serde_json::Value]) -> String {
-    let mut text = String::new();
-    for item in items {
-        let Some(role) = item.get("role").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Some(content) = item.get("content") else {
-            continue;
-        };
-        text.push_str(role);
-        text.push_str(": ");
-        if let Some(message) = content.as_str() {
-            text.push_str(message);
-        }
-        if let Some(parts) = content.as_array() {
-            for part in parts {
-                if let Some(value) = part.get("text").and_then(serde_json::Value::as_str) {
-                    text.push_str(value);
-                }
-            }
-        }
-        text.push_str("\n\n");
-    }
-    text
 }
 
 async fn session(
@@ -358,13 +350,13 @@ async fn session(
         if let Some(notice) =
             context_command(&mut conversation, draft.trim(), &screen.footer.metrics)
         {
-            screen.transcript.push_str(&notice);
-            screen.transcript.push('\n');
+            transcript::text(&mut screen.transcript, &notice);
+            transcript::text(&mut screen.transcript, "\n");
             if previous != conversation.omitted
                 && let Err(error) = sessions::save(&root, &project, &id, &conversation).await
             {
                 let warning = format!("Cannot save selection: {error}\n");
-                screen.transcript.push_str(&warning);
+                transcript::text(&mut screen.transcript, &warning);
             }
             continue;
         }
@@ -373,7 +365,7 @@ async fn session(
                 screen.state = State::Idle;
                 conversation = Conversation::default();
                 screen.footer.metrics = chat::Metrics::default();
-                screen.transcript.clear();
+                screen.transcript = Transcript::default();
                 id = session_id()?;
                 continue;
             }
@@ -383,13 +375,13 @@ async fn session(
                         screen.state = State::Idle;
                         conversation = saved;
                         screen.footer.metrics = chat::Metrics::default();
-                        screen.transcript = transcript(&conversation.history);
-                        screen.transcript.push_str("Resumed conversation.\n\n");
+                        screen.transcript = transcript::replay(&conversation.history);
+                        transcript::text(&mut screen.transcript, "Resumed conversation.\n\n");
                         id = session_id()?;
                     }
                     Err(error) => {
                         let notice = format!("Cannot resume: {error}\n");
-                        screen.transcript.push_str(&notice);
+                        transcript::text(&mut screen.transcript, &notice);
                     }
                 }
                 continue;
@@ -400,7 +392,7 @@ async fn session(
             .cache_key
             .get_or_insert_with(|| format!("pank-{id}"));
         let heading = format!("You: {draft}\n\nPank: ");
-        screen.transcript.push_str(&heading);
+        transcript::text(&mut screen.transcript, &heading);
         let start = conversation.history.len();
         let user = serde_json::json!({"role":"user","content":draft});
         conversation.history.push(user);
@@ -416,13 +408,13 @@ async fn session(
         {
             if let Err(error) = sessions::save(&root, &project, &id, &conversation).await {
                 let notice = format!("\nCannot save conversation: {error}");
-                screen.transcript.push_str(&notice);
+                transcript::text(&mut screen.transcript, &notice);
             }
         } else {
             conversation.history.truncate(start);
             conversation.omitted = previous;
         }
-        screen.transcript.push_str("\n\n");
+        transcript::text(&mut screen.transcript, "\n\n");
     }
     Ok(())
 }

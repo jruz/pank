@@ -125,7 +125,7 @@ async fn turns(port: u16) {
             .await
             .expect("send");
         let reply = receiver.recv().await.expect("delta");
-        assert_eq!(reply, expected);
+        assert_eq!(reply, chat::Update::Text(expected.to_owned()));
     }
 }
 
@@ -160,8 +160,14 @@ async fn tool_continuation() {
     let turn = chat::send(&client, local, &provider, &mut history, &sender);
     let ((), result) = tokio::join!(mock, turn);
     result.expect("tool");
-    assert_eq!(receiver.recv().await.expect("notice"), "\n[read]\n");
-    assert_eq!(receiver.recv().await.expect("answer"), "done");
+    assert_eq!(
+        receiver.recv().await.expect("notice"),
+        chat::Update::Tool("read".to_owned())
+    );
+    assert_eq!(
+        receiver.recv().await.expect("answer"),
+        chat::Update::Text("done".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -252,10 +258,13 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
     let ((), result) = tokio::join!(mock, turn);
     result.expect("completed");
     assert!(conversation.omitted.is_empty());
-    assert_eq!(receiver.recv().await.expect("omit"), "\n[Omitted turn 1]\n");
+    assert_eq!(
+        receiver.recv().await.expect("omit"),
+        chat::Update::Tool("Omitted turn 1".to_owned())
+    );
     assert_eq!(
         receiver.recv().await.expect("restore"),
-        "\n[Restored turn 1]\n"
+        chat::Update::Tool("Restored turn 1".to_owned())
     );
     conversation.select_tool(r#"{"turn":2,"include":false}"#);
     assert!(conversation.omitted.is_empty());

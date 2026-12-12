@@ -27,9 +27,15 @@ pub enum Error {
     #[error("Tool round limit reached")]
     Limit,
     #[error(transparent)]
-    Receiver(#[from] mpsc::error::SendError<String>),
+    Receiver(#[from] mpsc::error::SendError<Update>),
     #[error(transparent)]
     Stream(#[from] eventsource_stream::EventStreamError<reqwest::Error>),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum Update {
+    Text(String),
+    Tool(String),
 }
 
 #[derive(Debug, Default)]
@@ -220,14 +226,14 @@ async fn request(
 async fn stream(
     reply: reqwest::Response,
     metrics: &mut Metrics,
-    output: &mpsc::Sender<String>,
+    output: &mpsc::Sender<Update>,
 ) -> Result<Vec<serde_json::Value>, Error> {
     metrics.update_headers(reply.headers());
     let mut events = reply.bytes_stream().eventsource();
     loop {
         let event = events.next().await.ok_or(Error::Interrupted)??;
         match serde_json::from_str(&event.data)? {
-            Event::Delta { delta } => output.send(delta).await?,
+            Event::Delta { delta } => output.send(Update::Text(delta)).await?,
             Event::Completed { response } => {
                 metrics.complete(response.usage);
                 break Ok(response.output);
@@ -275,7 +281,7 @@ async fn run(
     handlers: Option<&std::path::Path>,
     metrics: &Metrics,
     input: &mut Conversation,
-    output: &mpsc::Sender<String>,
+    output: &mpsc::Sender<Update>,
 ) -> Result<serde_json::Value, Error> {
     let replacement = if let Some(path) = handlers {
         let args = [call.name.as_str(), call.arguments.as_str()];
@@ -288,18 +294,18 @@ async fn run(
     };
     let result = if let Some(text) = replacement {
         output
-            .send(format!("\n[{}: tools.scm]\n", call.name))
+            .send(Update::Tool(format!("{}: tools.scm", call.name)))
             .await?;
         text
     } else if call.name == "usage_status" {
-        output.send("\n[usage_status]\n".to_owned()).await?;
+        output.send(Update::Tool(call.name)).await?;
         usage_report(input, metrics)
     } else if call.name == "select_turn" {
         let notice = input.select_tool(&call.arguments);
-        output.send(format!("\n[{notice}]\n")).await?;
+        output.send(Update::Tool(notice.clone())).await?;
         notice
     } else {
-        let label = format!("\n[{}]\n", call.name);
+        let label = Update::Tool(call.name.clone());
         output.send(label).await?;
         match tools::execute(&call.name, &call.arguments).await {
             Ok(text) => text,
@@ -317,7 +323,7 @@ pub async fn send(
     local_port: Option<u16>,
     provider: &Provider,
     input: &mut Conversation,
-    output: &mpsc::Sender<String>,
+    output: &mpsc::Sender<Update>,
 ) -> Result<Metrics, Error> {
     send_with_handlers(client, local_port, provider, input, output, None).await
 }
@@ -328,7 +334,7 @@ pub async fn send_with_handlers(
     local_port: Option<u16>,
     provider: &Provider,
     input: &mut Conversation,
-    output: &mpsc::Sender<String>,
+    output: &mpsc::Sender<Update>,
     handlers: Option<&std::path::Path>,
 ) -> Result<Metrics, Error> {
     let mut metrics = Metrics::default();

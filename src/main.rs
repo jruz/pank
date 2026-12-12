@@ -4,6 +4,7 @@ mod extensions;
 mod footer;
 mod herdr;
 mod terminal;
+mod transcript;
 mod utils;
 use std::io::IsTerminal as _;
 
