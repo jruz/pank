@@ -78,6 +78,17 @@ async fn overridden(server: &net::TcpListener, original: &[serde_json::Value]) {
     next.push(serde_json::json!({"role":"user","content":"probe"}));
     let request_body = serde_json::json!(next);
     let mut socket = request(server, &request_body).await;
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let release = std::path::PathBuf::from(home).join("steer-release");
+    let timeout = std::time::Duration::from_secs(30);
+    tokio::time::timeout(timeout, async {
+        while !release.exists() {
+            let interval = std::time::Duration::from_millis(25);
+            tokio::time::sleep(interval).await;
+        }
+    })
+    .await
+    .expect("steering release");
     let call = serde_json::json!({"type":"function_call","name":"read","call_id":"probe","arguments":"{\"path\":\"missing-fixture\"}"});
     let completed = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
     let response = format!(
@@ -89,6 +100,7 @@ async fn overridden(server: &net::TcpListener, original: &[serde_json::Value]) {
     next.push(
         serde_json::json!({"type":"function_call_output","call_id":"probe","output":"custom read"}),
     );
+    next.push(serde_json::json!({"role":"user","content":"steer fixture"}));
     let expected = serde_json::json!(next);
     answer(server, &expected, "overridden").await;
 }

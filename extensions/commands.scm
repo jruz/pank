@@ -7,6 +7,7 @@
      (string-append
        "Sessions: /new  /clear  /clw  /sessions  /resume [id]\n"
        "Instructions: /instructions  /reload\n"
+       "Queue: /steer sends the oldest queued message at the next model request\n"
        "Context: /context  /omit N  /restore N  /usage  /cache\n"
        "Plan: /handoff (update PLAN.md)  /continue (fresh session from PLAN.md)\n"
        "Jobs: /jobs  /job N  /stop-job N\n"

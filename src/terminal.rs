@@ -386,6 +386,10 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
         return Ok(Action::Refresh);
     }
     match editor::handle(&mut screen.editor, event) {
+        Action::Submit(message) if message.trim() == "/steer" && screen.state != State::Working => {
+            transcript::text(&mut screen.transcript, "No active turn to steer.\n");
+            Ok(Action::Refresh)
+        }
         Action::Submit(message) if modal::command(&mut screen.transcript.tools, &message) => {
             Ok(Action::Refresh)
         }
@@ -497,6 +501,33 @@ async fn next_message(
     }
 }
 
+fn steer(
+    screen: &mut Screen,
+    sender: &mpsc::UnboundedSender<String>,
+    promoted: &mut VecDeque<String>,
+) {
+    let Some(next) = screen.queued.front() else {
+        transcript::text(&mut screen.transcript, "No queued message to steer with.\n");
+        return;
+    };
+    if next.trim_start().starts_with('/') {
+        transcript::text(
+            &mut screen.transcript,
+            "Queued commands cannot steer a turn.\n",
+        );
+        return;
+    }
+    let copy = next.clone();
+    if let Err(error) = sender.send(copy) {
+        let reason = format!("Cannot steer: {error}. Message remains queued.\n");
+        transcript::text(&mut screen.transcript, &reason);
+        return;
+    }
+    if let Some(message) = screen.queued.pop_front() {
+        promoted.push_back(message);
+    }
+}
+
 async fn reply(
     terminal: &mut ratatui::DefaultTerminal,
     screen: &mut Screen,
@@ -506,6 +537,8 @@ async fn reply(
     port: Option<u16>,
 ) -> Result<bool, Error> {
     let (sender, mut receiver) = mpsc::channel(32);
+    let (steer_tx, steering) = mpsc::unbounded_channel();
+    let mut promoted = VecDeque::new();
     let reviewing = request.is_none();
     let limit = crate::extensions::request_limit(&screen.config)?;
     let initial = chat::Metrics::default();
@@ -521,6 +554,7 @@ async fn reply(
                 limit,
                 progress: Some(progress),
                 registry: &registry,
+                steering,
             };
             chat::send_with_handlers(client, port, &provider, history, &sender, turn)
                 .await
@@ -546,7 +580,15 @@ async fn reply(
                     screen.state = State::Idle;
                     modal::finish(&mut screen.transcript.tools,"Cancelled".to_owned());
                     transcript::text(&mut screen.transcript," [cancelled]");
+                    while let Some(message) = promoted.pop_back() {screen.queued.push_front(message);}
                     return Ok(false);
+                }
+                Action::Submit(message) if message.trim() == "/steer" => {
+                    if reviewing {
+                        transcript::text(&mut screen.transcript,"Isolated reviews cannot be steered.\n");
+                    } else {
+                        steer(screen,&steer_tx,&mut promoted);
+                    }
                 }
                 Action::Job(notice) => transcript::text(&mut screen.transcript,&notice),
                 Action::Submit(message) => screen.queued.push_back(message),
@@ -570,6 +612,7 @@ async fn reply(
                     Ok(None) => {},
                     Err(error) => {
                         screen.state = State::Error;
+                        while let Some(message) = promoted.pop_back() {screen.queued.push_front(message);}
                         let notice = format!(" [error: {error}]");
                         transcript::text(&mut screen.transcript,&notice);
                         return Ok(false);

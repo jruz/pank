@@ -41,6 +41,7 @@ pub enum Error {
 pub enum Update {
     Finished(String),
     Started { arguments: String, name: String },
+    Steered(String),
     Text(String),
     Tool(String),
 }
@@ -50,6 +51,7 @@ pub struct Turn<'session> {
     pub limit: std::num::NonZeroUsize,
     pub progress: Option<tokio::sync::watch::Sender<Metrics>>,
     pub registry: &'session jobs::Registry,
+    pub steering: mpsc::UnboundedReceiver<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -494,11 +496,13 @@ pub async fn send(
     output: &mpsc::Sender<Update>,
 ) -> Result<Metrics, Error> {
     let registry = jobs::Registry::default();
+    let (_, steering) = mpsc::unbounded_channel();
     let turn = Turn {
         handlers: None,
         limit: std::num::NonZeroUsize::try_from(128_usize)?,
         progress: None,
         registry: &registry,
+        steering,
     };
     let result = send_with_handlers(client, local_port, provider, input, output, turn).await;
     jobs::shutdown(&registry).await;
@@ -519,6 +523,7 @@ pub async fn send_with_handlers(
         limit,
         progress,
         registry,
+        mut steering,
     } = turn;
     let mut metrics = Metrics::default();
     let note = reminder(input, handlers).await?;
@@ -543,10 +548,18 @@ pub async fn send_with_handlers(
             .map(Invocation::deserialize)
             .collect::<Result<Vec<_>, _>>()?;
         input.history.extend(items);
-        let complete = calls.is_empty();
+        let mut complete = calls.is_empty();
         for call in calls {
             let result = run(call, handlers, registry, &metrics, input, output).await?;
             input.history.push(result);
+        }
+        for _pending in 0..steering.len() {
+            let message = steering.recv().await.ok_or(Error::Interrupted)?;
+            let user = serde_json::json!({"role":"user","content":message});
+            input.history.push(user);
+            let event = Update::Steered(message);
+            output.send(event).await?;
+            complete = false;
         }
         if complete || round == limit.get() {
             metrics.paused = !complete;

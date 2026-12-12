@@ -25,6 +25,7 @@ pub enum Row {
 
 pub fn append(view: &mut Transcript, row: Update) {
     match row {
+        Update::Steered(message) => user(view, &message),
         Update::Text(value) => {
             if let Some(Row::Assistant(last)) = view.rows.last_mut() {
                 last.push_str(&value);

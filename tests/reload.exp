@@ -303,6 +303,14 @@ try {
     screen "│ y "
     extension tools {(define (handle-tool name args) (if (equal? name "read") "custom read" #f))}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace probe Enter
+    screen " Working"
+    exec tmux send-keys -t $pane "steer fixture" Enter /context Enter
+    screen " Queued 2"
+    exec tmux send-keys -t $pane /steer Enter
+    screen " Queued 1"
+    close [open $home/steer-release w]
+    puts [screen "Context: 6 of 6 turns active"]
+    screen "steer fixture"
     screen "overridden"
     set hidden [screen "overridden"]
     if {[string first "read: tools.scm" $hidden] >= 0} {error "tool leaked into chat"}
@@ -318,7 +326,7 @@ try {
     exec tmux send-keys -t $pane /review Enter
     screen " review feedback"
     exec tmux send-keys -t $pane /context Enter
-    screen "Context: 5 of 5 turns active"
+    screen "Context: 6 of 6 turns active"
     exec tmux send-keys -t $pane /continue Enter
     screen "Session unchanged"
     set plan [open $home/fixture/PLAN.md w]
