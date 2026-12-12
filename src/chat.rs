@@ -4,7 +4,7 @@ use crate::{
     hooks, jobs,
     provider::{Backend, Provider},
     runtime::{self, Event, Runtime},
-    tools,
+    tools::{self, Capability},
 };
 use eventsource_stream::Eventsource as _;
 use futures_util::StreamExt as _;
@@ -25,8 +25,6 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("Set OPENAI_API_KEY to use the OpenAI API provider")]
     Key,
-    #[error(transparent)]
-    Limit(#[from] std::num::TryFromIntError),
     #[error(transparent)]
     Receiver(#[from] mpsc::error::SendError<Update>),
     #[error("stop.scm: {0}")]
@@ -121,24 +119,20 @@ fn complete(metrics: &mut Metrics, usage: Option<Usage>) {
     ));
 }
 
-fn record(metrics: &mut Metrics, window: Window) {
-    match window.minutes {
-        300 => metrics.five_hour = Some(window),
-        10080 => metrics.weekly = Some(window),
-        _ => {}
+fn record(runtime: &mut Runtime, metrics: &mut Metrics, window: Window) -> Result<(), Error> {
+    match runtime::slot(runtime, window.minutes)? {
+        runtime::Slot::Short => metrics.five_hour = Some(window),
+        runtime::Slot::Long => metrics.weekly = Some(window),
+        runtime::Slot::Ignore => {}
     }
+    Ok(())
 }
 
-fn header<T>(
-    headers: &reqwest::header::HeaderMap,
-    name: &str,
-    field: &str,
-) -> Result<Option<T>, Error>
+fn header<T>(headers: &reqwest::header::HeaderMap, key: &str) -> Result<Option<T>, Error>
 where
     T: std::str::FromStr,
 {
-    let key = format!("x-codex-{name}-{field}");
-    let Some(value) = headers.get(&key) else {
+    let Some(value) = headers.get(key) else {
         return Ok(None);
     };
     let text = value.to_str().map_err(|error| {
@@ -155,26 +149,24 @@ where
 }
 
 fn update_window(
+    runtime: &mut Runtime,
     metrics: &mut Metrics,
     headers: &reqwest::header::HeaderMap,
-    name: &str,
+    [duration, percent, reset]: [String; 3],
 ) -> Result<(), Error> {
-    if let Some(minutes) = header(headers, name, "window-minutes")?
-        && let Some(used_percent) = header(headers, name, "used-percent")?
+    if let Some(minutes) = header(headers, &duration)?
+        && let Some(used_percent) = header(headers, &percent)?
     {
         let mut window = Window {
             minutes,
             reset_at: None,
             used_percent,
         };
-        match header(headers, name, "reset-at") {
+        match header(headers, &reset) {
             Ok(timestamp) => window.reset_at = timestamp,
-            Err(error) => {
-                record(metrics, window);
-                return Err(error);
-            }
+            Err(error) => tracing::warn!(%error),
         }
-        record(metrics, window);
+        record(runtime, metrics, window)?;
     }
     Ok(())
 }
@@ -222,11 +214,8 @@ async fn request(
     completion: Option<&serde_json::Value>,
 ) -> Result<reqwest::Response, Error> {
     // Keep the prefix identical as ordinary turns and tool results are appended.
-    let omitted = &input.omitted;
-    let mut instructions = format!(
-        "You are Pank, a coding assistant. Work in the current project. Never display credentials. User turns are numbered from 1 in original order, skipping omitted numbers. Use select_turn to omit completed turns that are no longer relevant, or restore them for exact details. Never omit the current turn. Omitted turn numbers: {omitted:?}."
-    );
-    instructions.push_str(&input.instructions.prompt);
+    let omitted = format!("{:?}", input.omitted);
+    let instructions = runtime::instructions(runtime, omitted, &input.instructions.prompt)?;
     let mut working = context::working(input);
     if let Some(note) = reminder
         && let Some(index) = working
@@ -244,27 +233,21 @@ async fn request(
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     });
     let serialized = serde_json::to_string(&working)?;
-    let definitions = tools::definitions();
-    let body = runtime::body(
-        runtime,
-        provider,
-        &instructions,
-        serialized,
-        &definitions,
-        key,
-    )?;
-    dispatch(client, local_port, provider, key, &body).await
+    let body = runtime::body(runtime, provider, &instructions, serialized, true, key)?;
+    dispatch(runtime, client, local_port, provider, key, &body).await
 }
 
 async fn dispatch(
+    runtime: &mut Runtime,
     client: &reqwest::Client,
     local_port: Option<u16>,
     provider: &Provider,
     key: Option<&str>,
     body: &serde_json::Value,
 ) -> Result<reqwest::Response, Error> {
-    let session_headers = |builder: reqwest::RequestBuilder| match (provider.backend, key) {
-        (Backend::Codex, Some(value)) => builder
+    let (session, refresh) = runtime::transport(runtime, provider)?;
+    let session_headers = |builder: reqwest::RequestBuilder| match (session, key) {
+        (true, Some(value)) => builder
             .header("session-id", value)
             .header("thread-id", value),
         _ => builder,
@@ -286,7 +269,7 @@ async fn dispatch(
         let builder = auth::codex(client, false).await?;
         let authenticated = session_headers(builder);
         let first = post(authenticated, body).await?;
-        if first.status() == reqwest::StatusCode::UNAUTHORIZED {
+        if refresh && first.status() == reqwest::StatusCode::UNAUTHORIZED {
             let retry = auth::codex(client, true).await?;
             let refreshed = session_headers(retry);
             post(refreshed, body).await?
@@ -305,8 +288,9 @@ async fn stream(
     output: &mpsc::Sender<Update>,
 ) -> Result<Vec<serde_json::Value>, Error> {
     let headers = reply.headers();
-    for name in ["primary", "secondary"] {
-        if let Err(error) = update_window(metrics, headers, name) {
+    let groups: Vec<[String; 3]> = runtime::adapter(runtime, "quota-headers", vec![])?;
+    for group in groups {
+        if let Err(error) = update_window(runtime, metrics, headers, group) {
             tracing::warn!(%error);
         }
     }
@@ -339,18 +323,24 @@ async fn stream(
                         complete(metrics, None);
                     }
                 }
-                break Ok(response.output);
+                let items = response
+                    .output
+                    .iter()
+                    .map(|item| runtime::normalize(runtime, "normalize-item", item))
+                    .collect::<Result<Vec<_>, _>>()?;
+                break Ok(items);
             }
             Event::Limits { rate_limits } => {
                 if capture.is_some() {
                     let sanitized = crate::fixture::limits(&rate_limits);
                     windows = Some(sanitized);
                 }
-                for name in ["primary", "secondary"] {
-                    if let Some(value) = rate_limits.get(name)
+                let paths: Vec<String> = runtime::adapter(runtime, "quota-paths", vec![])?;
+                for path in paths {
+                    if let Some(value) = rate_limits.pointer(&path)
                         && let Ok(window) = Window::deserialize(value)
                     {
-                        record(metrics, window);
+                        record(runtime, metrics, window)?;
                     }
                 }
             }
@@ -369,18 +359,25 @@ async fn stream(
 }
 
 // Usage is queried on demand instead of mutating the cacheable instructions.
-#[must_use]
-pub fn usage_report(input: &Conversation, metrics: &Metrics) -> String {
-    const BUDGET: u32 = 400_000;
+pub async fn usage_report(
+    input: &Conversation,
+    metrics: &Metrics,
+    handlers: Option<&std::path::Path>,
+) -> String {
     let summary = context::report(input);
-    let remaining = match &metrics.usage {
-        None => "--".to_owned(),
-        Some(usage) => BUDGET.saturating_sub(usage.input_tokens).to_string(),
+    let count = match &metrics.usage {
+        None => String::new(),
+        Some(usage) => usage.input_tokens.to_string(),
     };
     let requests = cache_report(metrics);
-    format!(
-        "{summary}\nLast request: {remaining} input tokens left against Pank's {BUDGET} budget.\n{requests}"
-    )
+    let args = [summary.as_str(), &count, &requests];
+    let file = handlers.map(|path| path.with_file_name("status.scm"));
+    let path = file.as_deref();
+    let source = include_str!("../extensions/status.scm");
+    match hooks::policy(path, source, "usage-report", &args).await {
+        Ok(Some(report)) => report,
+        other => format!("status.scm: {other:?}"),
+    }
 }
 
 pub async fn preview(directory: Option<&std::path::Path>, state: &str) -> String {
@@ -396,7 +393,54 @@ pub async fn preview(directory: Option<&std::path::Path>, state: &str) -> String
     }
 }
 
+fn invocations(
+    runtime: &mut Runtime,
+    items: &[serde_json::Value],
+) -> Result<Vec<Invocation>, Error> {
+    let mut calls = Vec::new();
+    for item in items {
+        if let Some(call) = runtime::normalize(runtime, "invocation", item)? {
+            calls.push(call);
+        }
+    }
+    Ok(calls)
+}
+
+async fn native_tool(action: Option<&Capability>, arguments: &str) -> String {
+    let native = match action {
+        Some(Capability::Read) => "read",
+        Some(Capability::Write) => "write",
+        Some(Capability::Shell) => "shell",
+        Some(Capability::Edit) => "edit",
+        Some(Capability::Codemode) => "codemode",
+        _ => return tools::Error::Registry.to_string(),
+    };
+    match tools::execute(native, arguments).await {
+        Ok(text) => text,
+        Err(error) => format!("Tool failed: {error}"),
+    }
+}
+
+async fn replacement(
+    action: Option<&Capability>,
+    handlers: Option<&std::path::Path>,
+    call: &Invocation,
+) -> Option<String> {
+    if action.is_none() {
+        Some(format!("Tool failed: unknown tool {}", call.name))
+    } else if handlers.is_some() {
+        let args = [call.name.as_str(), call.arguments.as_str()];
+        match hooks::policy(handlers, hooks::TOOLS, "handle-tool", &args).await {
+            Ok(value) => value,
+            Err(error) => Some(format!("Tool failed: tools.scm: {error}")),
+        }
+    } else {
+        None
+    }
+}
+
 async fn run(
+    runtime: &mut Runtime,
     call: Invocation,
     handlers: Option<&std::path::Path>,
     registry: &jobs::Registry,
@@ -409,20 +453,13 @@ async fn run(
         name: call.name.clone(),
     };
     output.send(started).await?;
-    let replacement = if let Some(path) = handlers {
-        let args = [call.name.as_str(), call.arguments.as_str()];
-        match hooks::invoke(path, hooks::TOOLS, "handle-tool", &args).await {
-            Ok(value) => value,
-            Err(error) => Some(format!("Tool failed: tools.scm: {error}")),
-        }
-    } else {
-        None
-    };
+    let action = runtime::capability(runtime, &call.name);
+    let replacement = replacement(action, handlers, &call).await;
     let result = if let Some(text) = replacement {
         let event = Update::Tool(format!("{}: tools.scm", call.name));
         output.send(event).await?;
         text
-    } else if call.name == "chat_preview" {
+    } else if matches!(action, Some(Capability::Preview)) {
         let arguments: serde_json::Value = serde_json::from_str(&call.arguments)?;
         let state = arguments.get("state").and_then(serde_json::Value::as_str);
         let directory = handlers.and_then(std::path::Path::parent);
@@ -434,16 +471,20 @@ async fn run(
         let label = Update::Tool(copy);
         output.send(label).await?;
         card
-    } else if call.name == "background" {
-        let result = jobs::execute(registry, &call.arguments).await;
+    } else if matches!(action, Some(Capability::Jobs)) {
+        let running = jobs::running(registry).await;
+        let request = runtime::job_request(runtime, call.arguments, running)?;
+        let file = handlers.map(|path| path.with_file_name("agent.scm"));
+        let path = file.as_deref();
+        let result = jobs::dispatch(registry, path, "tool", &request).await;
         let label = Update::Tool(call.name);
         output.send(label).await?;
         result
-    } else if call.name == "usage_status" {
+    } else if matches!(action, Some(Capability::Usage)) {
         let label = Update::Tool(call.name);
         output.send(label).await?;
-        usage_report(input, metrics)
-    } else if call.name == "select_turn" {
+        usage_report(input, metrics, handlers).await
+    } else if matches!(action, Some(Capability::Selection)) {
         let notice = context::select_tool(input, &call.arguments);
         let copy = notice.clone();
         let label = Update::Tool(copy);
@@ -453,16 +494,16 @@ async fn run(
         let name = call.name.clone();
         let label = Update::Tool(name);
         output.send(label).await?;
-        match tools::execute(&call.name, &call.arguments).await {
-            Ok(text) => text,
-            Err(error) => format!("Tool failed: {error}"),
-        }
+        native_tool(action, &call.arguments).await
     };
     let copy = result.clone();
     let finished = Update::Finished(copy);
     output.send(finished).await?;
-    let item =
-        serde_json::json!({"type":"function_call_output","call_id":call.call_id,"output":result});
+    let args = vec![
+        serde_json::to_string(&call.call_id)?,
+        serde_json::to_string(&result)?,
+    ];
+    let item = runtime::adapter(runtime, "tool-output", args)?;
     Ok(item)
 }
 
@@ -478,7 +519,7 @@ pub async fn send(
     let (_, steering) = mpsc::unbounded_channel();
     let turn = Turn {
         handlers: None,
-        limit: std::num::NonZeroUsize::try_from(128_usize)?,
+        limit: runtime::bundled_limit()?,
         progress: None,
         registry: &registry,
         steering,
@@ -508,9 +549,15 @@ pub async fn send_with_handlers(
     let directory = handlers.and_then(std::path::Path::parent);
     let mut runtime = runtime::runtime(directory).await?;
     let note = reminder(input, handlers).await?;
-    for round in 1..=limit.get() {
+    let limit = limit.get();
+    for round in 1..=limit {
         let notices = jobs::pending(registry).await;
-        let completion = notices.as_ref().map(|(_,report)|serde_json::json!({"role":"developer","content":format!("Background jobs finished:\n{report}")}));
+        let completion = if let Some((_, report)) = &notices {
+            let content = runtime::job_notice(&mut runtime, report)?;
+            Some(serde_json::json!({"role":"developer","content":content}))
+        } else {
+            None
+        };
         let stop = note.as_ref();
         let notification = completion.as_ref();
         let reply = request(
@@ -530,34 +577,61 @@ pub async fn send_with_handlers(
         if let Some(channel) = &progress {
             channel.send_modify(|current| current.clone_from(&metrics));
         }
-        let calls = items
-            .iter()
-            .filter(|item| {
-                item.get("type").and_then(serde_json::Value::as_str) == Some("function_call")
-            })
-            .map(Invocation::deserialize)
-            .collect::<Result<Vec<_>, _>>()?;
+        let calls = invocations(&mut runtime, &items)?;
         input.history.extend(items);
         let count = calls.len();
-        for call in calls {
-            let result = run(call, handlers, registry, &metrics, input, output).await?;
-            input.history.push(result);
+        let mut calls = std::collections::VecDeque::from(calls);
+        let mut messages = 0;
+        let mut output_index = input.history.len();
+        let mut pending = None;
+        loop {
+            let waiting = *pending.get_or_insert_with(|| steering.len());
+            if calls.is_empty() && waiting == 0 {
+                break;
+            }
+            let remaining = calls.len();
+            let next = runtime::schedule(&mut runtime, remaining, waiting)?;
+            let invalid = runtime::Error::Action("schedule");
+            let call = match next {
+                runtime::Schedule::First => calls.pop_front(),
+                runtime::Schedule::Last => calls.pop_back(),
+                runtime::Schedule::Steer if waiting > 0 => {
+                    let message = steering.recv().await.ok_or(Error::Interrupted)?;
+                    let user = serde_json::json!({"role":"user","content":message});
+                    input.history.push(user);
+                    let event = Update::Steered(message);
+                    output.send(event).await?;
+                    messages += 1;
+                    pending = Some(waiting - 1);
+                    continue;
+                }
+                runtime::Schedule::Steer => None,
+            }
+            .ok_or(invalid)?;
+            let result = run(
+                &mut runtime,
+                call,
+                handlers,
+                registry,
+                &metrics,
+                input,
+                output,
+            )
+            .await?;
+            input.history.insert(output_index, result);
+            output_index += 1;
+            pending = None;
         }
-        let messages = steering.len();
-        for _pending in 0..messages {
-            let message = steering.recv().await.ok_or(Error::Interrupted)?;
-            let user = serde_json::json!({"role":"user","content":message});
-            input.history.push(user);
-            let event = Update::Steered(message);
-            output.send(event).await?;
-        }
-        let complete = runtime::finished(&mut runtime, count, messages)?;
-        if complete || round == limit.get() {
-            metrics.paused = !complete;
-            input.last_input_tokens = metrics.usage.as_ref().map(|usage| usage.input_tokens);
-            break;
+        match runtime::round_action(&mut runtime, count, messages, round, limit)? {
+            runtime::Round::Continue => {}
+            runtime::Round::Finish => break,
+            runtime::Round::Pause => {
+                metrics.paused = true;
+                break;
+            }
         }
     }
+    input.last_input_tokens = metrics.usage.as_ref().map(|usage| usage.input_tokens);
     Ok(metrics)
 }
 
@@ -579,14 +653,11 @@ pub async fn review(
         let mut runtime = runtime::runtime(directory).await?;
         let prompt = runtime::review(&mut runtime)?;
         let input = serde_json::json!([{"role":"user","content":diff}]).to_string();
-        let empty = serde_json::json!([]);
-        let body = runtime::body(&mut runtime, provider, &prompt, input, &empty, None)?;
-        let reply = dispatch(client, local_port, provider, None, &body).await?;
+        let body = runtime::body(&mut runtime, provider, &prompt, input, false, None)?;
+        let reply = dispatch(&mut runtime, client, local_port, provider, None, &body).await?;
         let mut metrics = Metrics::default();
         let items = stream(&mut runtime, reply, &mut metrics, output).await?;
-        if items.iter().any(|item| {
-            item.get("type").and_then(serde_json::Value::as_str) == Some("function_call")
-        }) {
+        if !invocations(&mut runtime, &items)?.is_empty() {
             let reason = "Reviewer cannot run tools".to_owned();
             let error = Error::Failed(reason);
             return Err(error);

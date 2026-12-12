@@ -1,5 +1,7 @@
 //! A per-Pank registry, shared by the UI and all tool rounds, never serialized.
-use crate::tools;
+use crate::{hooks, runtime, tools};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
@@ -14,7 +16,6 @@ pub type Registry = Arc<Mutex<Jobs>>;
 
 #[derive(Default)]
 pub struct Jobs {
-    batches: BTreeMap<u64, Vec<String>>,
     completed: VecDeque<Job>,
     delivery: VecDeque<(u64, String)>,
     next: u64,
@@ -24,38 +25,62 @@ pub struct Jobs {
     sequence: u64,
 }
 
+struct Group {
+    file: Option<PathBuf>,
+    first: u64,
+    mode: String,
+    state: Mutex<String>,
+}
+
 struct Job {
-    batch: Option<u64>,
     cancel: Option<oneshot::Sender<()>>,
     command: String,
+    group: Arc<Group>,
     id: u64,
-    notify: bool,
     outcome: String,
     tail: VecDeque<u8>,
 }
 
 #[derive(serde::Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
-    List,
-    Start {
-        command: String,
-        #[serde(default)]
-        notify_on_exit: bool,
-    },
-    StartBatch {
-        commands: Vec<String>,
-    },
-    Status {
-        id: u64,
-    },
-    Stop {
-        id: u64,
-    },
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    Cancel { id: u64 },
+    Inspect { id: u64 },
+    Launch { commands: Vec<String>, mode: String },
+    Notice { text: String },
+    Snapshot,
 }
 
-fn describe(job: &Job) -> String {
-    format!("Job {} [{}]: {}", job.id, job.outcome, job.command)
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delivery {
+    model: Option<String>,
+    state: String,
+    ui: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error("agent.scm: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("agent.scm: {0}")]
+    Policy(&'static str),
+}
+
+async fn policy(
+    file: Option<&Path>,
+    function: &'static str,
+    args: &[&str],
+) -> Result<String, Error> {
+    let missing = Error::Policy(function);
+    hooks::policy(file, runtime::AGENT, function, args)
+        .await
+        .map_err(Error::Policy)?
+        .ok_or(missing)
+}
+
+fn row(job: &Job) -> Value {
+    json!([job.id, job.outcome, job.command])
 }
 
 pub async fn append(registry: &Registry, id: u64, bytes: &[u8]) {
@@ -67,40 +92,74 @@ pub async fn append(registry: &Registry, id: u64, bytes: &[u8]) {
     }
 }
 
+async fn completion(
+    group: &Group,
+    id: u64,
+    outcome: &str,
+    remaining: usize,
+    state: &str,
+) -> Result<Delivery, Error> {
+    let args: [&str; 6] = [
+        &id.to_string(),
+        outcome,
+        &group.first.to_string(),
+        &group.mode,
+        &remaining.to_string(),
+        state,
+    ];
+    let file = group.file.as_deref();
+    let response = policy(file, "job-complete", &args).await?;
+    let delivery = serde_json::from_str(&response)?;
+    Ok(delivery)
+}
+
 pub async fn finish(registry: &Registry, id: u64, outcome: String) {
+    let group = {
+        let jobs = registry.lock().await;
+        let Some(job) = jobs.running.iter().find(|job| job.id == id) else {
+            return;
+        };
+        let shared = Arc::clone(&job.group);
+        drop(jobs);
+        shared
+    };
+    let mut state = group.state.lock().await;
+    let remaining = registry
+        .lock()
+        .await
+        .running
+        .iter()
+        .filter(|job| job.id != id && Arc::ptr_eq(&job.group, &group))
+        .count();
+    let result = completion(&group, id, &outcome, remaining, &state).await;
     let mut jobs = registry.lock().await;
     if let Some(index) = jobs.running.iter().position(|job| job.id == id) {
         let mut job = jobs.running.remove(index);
         job.cancel = None;
         job.outcome = outcome;
-        if job.notify {
-            notify(&mut jobs, &job);
-        }
         jobs.completed.push_front(job);
         jobs.completed.truncate(RETAIN);
     }
-}
-
-fn notify(jobs: &mut Jobs, job: &Job) {
-    let status = format!("Job {} [{}]", job.id, job.outcome);
-    let notice = if let Some(batch) = job.batch {
-        jobs.batches.entry(batch).or_default().push(status);
-        if jobs.running.iter().any(|other| other.batch == Some(batch)) {
-            return;
+    let ui = match result {
+        Ok(delivery) => {
+            *state = delivery.state;
+            if let Some(message) = delivery.model {
+                jobs.sequence += 1;
+                let sequence = jobs.sequence;
+                jobs.delivery.push_back((sequence, message));
+            }
+            delivery.ui
         }
-        let Some(results) = jobs.batches.remove(&batch) else {
-            return;
-        };
-        let report = results.join("; ");
-        format!("Batch {batch} complete: {report}")
-    } else {
-        status
+        Err(error) => {
+            let message = error.to_string();
+            Some(message)
+        }
     };
-    jobs.sequence += 1;
-    let copy = notice.clone();
-    jobs.delivery.push_back((jobs.sequence, copy));
-    jobs.notifications.push_back(notice);
-    jobs.ready.notify_one();
+    drop(state);
+    if let Some(message) = ui {
+        jobs.notifications.push_back(message);
+        jobs.ready.notify_one();
+    }
 }
 
 pub async fn next_notice(registry: &Registry) -> String {
@@ -152,48 +211,6 @@ pub async fn running(registry: &Registry) -> usize {
     registry.lock().await.running.len()
 }
 
-pub async fn list(registry: &Registry) -> String {
-    let jobs = registry.lock().await;
-    if jobs.running.is_empty() && jobs.completed.is_empty() {
-        return "No background jobs.".to_owned();
-    }
-    jobs.running
-        .iter()
-        .chain(&jobs.completed)
-        .map(describe)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-pub async fn status(registry: &Registry, id: u64) -> String {
-    let jobs = registry.lock().await;
-    let Some(job) = jobs
-        .running
-        .iter()
-        .chain(&jobs.completed)
-        .find(|job| job.id == id)
-    else {
-        return format!("Unknown job {id}");
-    };
-    let heading = describe(job);
-    let bytes = job.tail.iter().copied().collect::<Vec<_>>();
-    drop(jobs);
-    let tail = String::from_utf8_lossy(&bytes);
-    format!("{heading}\n{tail}")
-}
-
-pub async fn stop(registry: &Registry, id: u64) -> String {
-    let mut jobs = registry.lock().await;
-    let Some(job) = jobs.running.iter_mut().find(|job| job.id == id) else {
-        return format!("No running job {id}");
-    };
-    job.cancel = None;
-    "stopping".clone_into(&mut job.outcome);
-    let message = describe(job);
-    drop(jobs);
-    message
-}
-
 pub async fn stop_all(registry: &Registry) {
     let mut jobs = registry.lock().await;
     for job in &mut jobs.running {
@@ -212,70 +229,114 @@ pub async fn shutdown(registry: &Registry) {
     }
 }
 
-pub async fn execute(registry: &Registry, args: &str) -> String {
-    let request = match serde_json::from_str::<Request>(args) {
-        Ok(value) => value,
-        Err(error) => return format!("Invalid background arguments: {error}"),
-    };
-    let (commands, notify, batch) = match request {
-        Request::List => return list(registry).await,
-        Request::Status { id } => return status(registry, id).await,
-        Request::Stop { id } => return stop(registry, id).await,
-        Request::Start {
-            command,
-            notify_on_exit,
-        } => (vec![command], notify_on_exit, false),
-        Request::StartBatch { commands } => (commands, true, true),
-    };
-    if commands.is_empty() || commands.len() > LIMIT {
-        return "Expected 1-8 commands".to_owned();
+pub async fn dispatch(registry: &Registry, file: Option<&Path>, route: &str, args: &str) -> String {
+    match workflow(registry, file, route, args).await {
+        Ok(message) => message,
+        Err(error) => error.to_string(),
     }
-    if commands
-        .iter()
-        .any(|command| command.trim().is_empty() || command.len() > TAIL)
-    {
-        return "Command must be 1-4096 bytes".to_owned();
+}
+
+async fn workflow(
+    registry: &Registry,
+    file: Option<&Path>,
+    route: &str,
+    args: &str,
+) -> Result<String, Error> {
+    let raw = policy(file, "job-command", &[route, args]).await?;
+    let action = serde_json::from_str(&raw)?;
+    if let Action::Notice { text } = action {
+        return Ok(text);
     }
+    let event = apply(registry, file, action).await;
+    let data = event.to_string();
+    policy(file, "job-feedback", &[&data]).await
+}
+
+async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Value {
     let mut jobs = registry.lock().await;
-    if jobs.running.len() == LIMIT {
-        return "Eight jobs already running".to_owned();
-    }
-    if jobs.running.len() + commands.len() > LIMIT {
-        return "Not enough free job slots".to_owned();
-    }
-    let group = batch.then_some(jobs.next + 1);
-    let mut reports = Vec::new();
-    for command in commands {
-        let report = launch(registry, &mut jobs, command, notify, group);
-        reports.push(report);
-    }
+    let event = match action {
+        Action::Snapshot => {
+            let rows = jobs
+                .running
+                .iter()
+                .chain(&jobs.completed)
+                .map(row)
+                .collect::<Vec<_>>();
+            json!({"rows":rows})
+        }
+        Action::Inspect { id } => {
+            let Some(job) = jobs
+                .running
+                .iter()
+                .chain(&jobs.completed)
+                .find(|job| job.id == id)
+            else {
+                return json!({"missing":id});
+            };
+            let bytes = job.tail.iter().copied().collect::<Vec<_>>();
+            json!({"rows":[row(job)],"tail":String::from_utf8_lossy(&bytes)})
+        }
+        Action::Cancel { id } => {
+            let Some(job) = jobs.running.iter_mut().find(|job| job.id == id) else {
+                return json!({"inactive":id});
+            };
+            job.cancel = None;
+            "stopping".clone_into(&mut job.outcome);
+            json!({"rows":[row(job)]})
+        }
+        Action::Launch { commands, mode } => launch(registry, &mut jobs, file, commands, mode),
+        Action::Notice { text } => json!({"notice":text}),
+    };
     drop(jobs);
-    reports.join("\n")
+    event
 }
 
 fn launch(
     registry: &Registry,
     jobs: &mut Jobs,
-    command: String,
-    notify: bool,
-    batch: Option<u64>,
-) -> String {
-    jobs.next += 1;
-    let id = jobs.next;
-    let (cancel, stopped) = oneshot::channel();
-    if let Err(error) = tools::background(registry, id, &command, stopped) {
-        return format!("Job launch failed: {error}");
+    file: Option<&Path>,
+    commands: Vec<String>,
+    mode: String,
+) -> Value {
+    if commands.is_empty() || commands.len() > LIMIT {
+        return json!({"limit":LIMIT});
     }
-    let job = Job {
-        batch,
-        notify,
-        id,
-        command,
-        outcome: "running".to_owned(),
-        cancel: Some(cancel),
-        tail: VecDeque::new(),
-    };
-    let message = describe(&job);
-    jobs.running.push(job);
-    message
+    if commands
+        .iter()
+        .any(|command| command.trim().is_empty() || command.len() > TAIL)
+    {
+        return json!({"bytes":TAIL});
+    }
+    let free = LIMIT - jobs.running.len();
+    if commands.len() > free {
+        return json!({"free":free});
+    }
+    let group = Arc::new(Group {
+        file: file.map(Path::to_owned),
+        first: jobs.next + 1,
+        mode,
+        state: Mutex::default(),
+    });
+    let mut rows = Vec::new();
+    for command in commands {
+        jobs.next += 1;
+        let id = jobs.next;
+        let (cancel, stopped) = oneshot::channel();
+        if let Err(error) = tools::background(registry, id, &command, stopped) {
+            rows.push(json!({"error":error.to_string()}));
+            continue;
+        }
+        let job = Job {
+            group: Arc::clone(&group),
+            id,
+            command,
+            outcome: "running".to_owned(),
+            cancel: Some(cancel),
+            tail: VecDeque::new(),
+        };
+        let summary = row(&job);
+        rows.push(summary);
+        jobs.running.push(job);
+    }
+    json!({"rows":rows})
 }

@@ -28,6 +28,8 @@ pub enum Error {
     OutputLimit,
     #[error("Shell did not provide a process ID or output pipe")]
     Process,
+    #[error("Invalid tools.scm registry")]
+    Registry,
     #[error(transparent)]
     Signal(#[from] nix::errno::Errno),
     #[error(transparent)]
@@ -64,19 +66,51 @@ struct Write {
     path: String,
 }
 
-#[must_use]
-pub fn definitions() -> serde_json::Value {
-    serde_json::json!([
-        {"type":"function","name":"edit","description":"Atomically replace 1-64 exact text spans in one UTF-8 file up to 1 MiB. Each nonempty old must occur exactly once in the original. Spans cannot overlap. Use empty new to delete.","strict":true,"parameters":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}},
-        {"type":"function","name":"codemode","description":"Read up to 8 paths concurrently (64 KiB each). Define a sandboxed Steel Scheme function (define (run a b) (string-append a b)) with one argument per path in order. Failed reads pass #f and report errors. Return only useful text (64 KiB, 2 seconds). No write or shell API. Use edit separately.","strict":true,"parameters":{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}},"source":{"type":"string"}},"required":["paths","source"],"additionalProperties":false}},
-        {"type":"function","name":"chat_preview","description":"Render an explicitly synthetic pipeline card for layout tests. Never queries CI.","strict":true,"parameters":{"type":"object","properties":{"state":{"type":"string","enum":["pending","running","failure","monitoring-error"]}},"required":["state"],"additionalProperties":false}},
-        {"type":"function","name":"background","description":"Manage up to eight background shell jobs in this Pank process. start requires command; status and stop require id; list takes no additional fields. Start uses command and optional notify_on_exit:true. start_batch takes 1-8 commands, runs concurrently and sends one completion summary. Notifications reach the UI and next model request without starting a turn. Status includes the last 4096 bytes. Jobs stop on exit.","strict":false,"parameters":{"type":"object","properties":{"action":{"type":"string","enum":["start","start_batch","list","status","stop"]},"commands":{"type":"array","items":{"type":"string"}},"notify_on_exit":{"type":"boolean"},"id":{"type":"integer","minimum":1},"command":{"type":"string"}},"required":["action"],"additionalProperties":false}},
-        {"type":"function","name":"usage_status","description":"Read the current context selection, estimated space remaining and per-request token counts for this turn, including this request. Cached tokens are a subset of input. -- means unavailable. Does not change the selection.","strict":true,"parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
-        {"type":"function","name":"select_turn","description":"Reversibly change working context for the next request. Set include=false to omit a completed user turn with its replies and tool results, true to restore it verbatim. Full history is preserved.","strict":true,"parameters":{"type":"object","properties":{"turn":{"type":"integer","minimum":1},"include":{"type":"boolean"}},"required":["turn","include"],"additionalProperties":false}},
-        {"type":"function","name":"shell","description":"Run a shell command from the current directory with the user environment. Maximum 65536 output bytes per stream.","strict":true,"parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}},
-        {"type":"function","name":"read","description":"Read a regular file by absolute or relative path, up to 65536 bytes.","strict":true,"parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}},
-        {"type":"function","name":"write","description":"Write a regular file by absolute or relative path, up to 1048576 bytes. Parent directories must exist.","strict":true,"parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}}
-    ])
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Capability {
+    Codemode,
+    Edit,
+    Jobs,
+    Preview,
+    Read,
+    Scheme,
+    Selection,
+    Shell,
+    Usage,
+    Write,
+}
+
+pub struct Registry {
+    pub actions: std::collections::BTreeMap<String, Capability>,
+    pub definitions: serde_json::Value,
+}
+
+pub async fn registry(path: Option<&std::path::Path>) -> Result<Registry, Error> {
+    let source = crate::hooks::policy(path, crate::hooks::TOOLS, "tool-registry", &[]).await;
+    let Ok(Some(json)) = source else {
+        return Err(Error::Registry);
+    };
+    let entries: Vec<(Capability, serde_json::Value)> = serde_json::from_str(&json)?;
+    let mut actions = std::collections::BTreeMap::new();
+    let mut definitions = Vec::new();
+    for (action, schema) in entries {
+        let name = schema
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|field| !field.is_empty())
+            .ok_or(Error::Registry)?;
+        let key = name.to_owned();
+        if actions.insert(key, action).is_some() {
+            return Err(Error::Registry);
+        }
+        definitions.push(schema);
+    }
+    let definitions = serde_json::Value::Array(definitions);
+    Ok(Registry {
+        actions,
+        definitions,
+    })
 }
 
 fn open_file(value: &str, write: bool) -> Result<fs::File, Error> {

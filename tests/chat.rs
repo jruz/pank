@@ -156,7 +156,7 @@ async fn workers(server: &net::TcpListener) {
 }
 
 async fn background_request(server: &net::TcpListener) {
-    let input = serde_json::json!([{"role":"user","content":"continue fixture"},{"role":"assistant","content":"fresh reply"},{"role":"user","content":"job probe"}]);
+    let input = serde_json::json!([{"role":"user","content":"Read PLAN.md and continue the plan. Follow AGENTS.md."},{"role":"assistant","content":"fresh reply"},{"role":"user","content":"job probe"}]);
     let mut socket = request(server, &input).await;
     let args =
         serde_json::json!({"action":"start","command":"printf job-output","notify_on_exit":true})
@@ -224,7 +224,7 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         answer(server, &expected, "delta").await;
         overridden(server, &next).await;
         review_request(server).await;
-        let fresh = serde_json::json!([{"role":"user","content":"continue fixture"}]);
+        let fresh = serde_json::json!([{"role":"user","content":"Read PLAN.md and continue the plan. Follow AGENTS.md."}]);
         answer(server, &fresh, "fresh reply").await;
         workers(server).await;
         background_request(server).await;
@@ -247,6 +247,115 @@ async fn turns(port: u16) {
         let reply = receiver.recv().await.expect("delta");
         assert_eq!(reply, chat::Update::Text(expected.to_owned()));
     }
+}
+
+#[tokio::test]
+async fn round_limit_only_pauses_unfinished_work() {
+    let mut runtime = pank::runtime::runtime(None).await.expect("runtime");
+    let limit = pank::runtime::bundled_limit().expect("limit").get();
+    let mut action = |calls, messages, round| {
+        pank::runtime::round_action(&mut runtime, calls, messages, round, limit).expect("round")
+    };
+    assert!(matches!(action(1, 0, 1), pank::runtime::Round::Continue));
+    assert!(matches!(action(1, 0, limit), pank::runtime::Round::Pause));
+    assert!(matches!(action(0, 1, limit), pank::runtime::Round::Pause));
+    assert!(matches!(action(0, 0, limit), pank::runtime::Round::Finish));
+}
+
+#[tokio::test]
+async fn live_policy() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let dir = std::env::temp_dir().join(format!("live-{port}"));
+    tokio::fs::create_dir(&dir).await.expect("extensions");
+    let handlers = dir.join("tools.scm");
+    tokio::fs::write(&handlers,r#"
+(define (tool-registry) "[[\"scheme\",{\"name\":\"echo\",\"type\":\"function\",\"parameters\":{\"type\":\"object\"}}]]")
+(define (handle-tool name args) (string-append "live " args))"#).await.expect("tool");
+    let agent = dir.join("agent.scm");
+    tokio::fs::write(
+        agent,
+        r#"(define (schedule calls messages) (if (equal? messages "0") "last" "steer"))"#,
+    )
+    .await
+    .expect("scheduler");
+    let adapter = dir.join("adapter.scm");
+    tokio::fs::write(
+        adapter,
+        r#"
+(define (event-kind raw) (json-at raw "/kind"))
+(define (normalize-complete payload) (json-at payload "/body"))
+(define (invocation item) (json-at item "/invoke"))
+(define (tool-output id result) (string-append "{\"value\":" result "}"))"#,
+    )
+    .await
+    .expect("adapter");
+    let registry = pank::jobs::Registry::default();
+    let (sender, steering) = mpsc::unbounded_channel();
+    let first = "first".to_owned();
+    sender.send(first).expect("steer");
+    let turn = chat::Turn {
+        registry: &registry,
+        steering,
+        handlers: Some(&handlers),
+        progress: None,
+        limit: std::num::NonZeroUsize::MIN,
+    };
+    let (updates, _receiver) = mpsc::channel(20);
+    let mut input = Conversation::default();
+    input
+        .history
+        .push(serde_json::json!({"role":"user","content":"original"}));
+    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let client = reqwest::Client::new();
+    let local = Some(port);
+    let send = chat::send_with_handlers(&client, local, &provider, &mut input, &updates, turn);
+    let serve = async {
+        let (mut socket, body, _headers) = capture(&server).await;
+        assert_eq!(
+            body.pointer("/tools/0/name"),
+            Some(&serde_json::json!("echo"))
+        );
+        let calls = serde_json::json!([{"invoke":{"name":"read","arguments":"{}","call_id":"a"}},{"invoke":{"name":"echo","arguments":"{}","call_id":"b"}}]);
+        let event =
+            serde_json::json!({"kind":"response.completed","response":{"body":{"output":calls}}});
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+        );
+        let bytes = reply.as_bytes();
+        socket.write_all(bytes).await.expect("reply");
+    };
+    let fixture = async {
+        serve.await;
+        Ok::<(), chat::Error>(())
+    };
+    let (metrics, ()) = tokio::try_join!(send, fixture).expect("live");
+    assert!(metrics.paused);
+    assert_eq!(
+        input.history.get(5),
+        Some(&serde_json::json!({"role":"user","content":"first"}))
+    );
+    assert_eq!(
+        input.history.get(3),
+        Some(&serde_json::json!({"value":"live {}"}))
+    );
+    assert_eq!(
+        input.history.get(4),
+        Some(&serde_json::json!({"value":"Tool failed: unknown tool read"}))
+    );
+    let archive = input.history.clone();
+    pank::context::select(&mut input, 1, false, 1);
+    assert_eq!(
+        pank::context::working(&input),
+        vec![archive.last().expect("steer")]
+    );
+    pank::context::select(&mut input, 1, true, 1);
+    assert_eq!(
+        pank::context::working(&input),
+        archive.iter().collect::<Vec<_>>()
+    );
+    assert_eq!(input.history, archive);
+    tokio::fs::remove_dir_all(&dir).await.expect("cleanup");
 }
 
 #[tokio::test]

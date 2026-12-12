@@ -13,6 +13,8 @@ use steel::{
 pub enum Error {
     #[error("Invalid UI action: {0}")]
     Action(String),
+    #[error(transparent)]
+    Dimension(#[from] std::num::TryFromIntError),
     #[error("Expected a UI action or text")]
     Shape,
 }
@@ -255,6 +257,29 @@ fn append(target: &mut Line<'static>, line: Line<'static>) {
     }
 }
 
+fn grid_rows(
+    rows: &SteelVal,
+    colors: &Palette,
+    width: usize,
+) -> Result<Vec<Vec<Line<'static>>>, Error> {
+    let SteelVal::ListV(rows) = rows else {
+        return Err(Error::Shape);
+    };
+    let mut grid = Vec::new();
+    for row in rows.iter() {
+        let SteelVal::ListV(cells) = row else {
+            return Err(Error::Shape);
+        };
+        let mut columns = Vec::new();
+        for cell in cells.iter() {
+            let pieces = draw(cell, colors, width)?;
+            columns.extend(pieces);
+        }
+        grid.push(columns);
+    }
+    Ok(grid)
+}
+
 pub fn draw(value: &SteelVal, colors: &Palette, width: usize) -> Result<Vec<Line<'static>>, Error> {
     if let SteelVal::StringV(content) = value {
         let rows = content
@@ -317,21 +342,11 @@ pub fn draw(value: &SteelVal, colors: &Palette, width: usize) -> Result<Vec<Line
                 highlight::fill(&mut lines, line, width);
             }
         }
-        ("grid", [bar, rule, cross, end, SteelVal::ListV(rows)]) => {
-            let mut grid = Vec::new();
-            for row in rows.iter() {
-                let SteelVal::ListV(cells) = row else {
-                    return Err(Error::Shape);
-                };
-                let mut columns = Vec::new();
-                for cell in cells.iter() {
-                    let pieces = draw(cell, colors, width)?;
-                    columns.extend(pieces);
-                }
-                grid.push(columns);
-            }
+        ("grid", [SteelVal::IntV(minimum), bar, rule, cross, end, rows]) => {
+            let grid = grid_rows(rows, colors, width)?;
             let markers = [text(bar)?, text(rule)?, text(cross)?, text(end)?];
-            lines = highlight::table(grid, colors, width, markers);
+            let minimum = usize::try_from(*minimum)?;
+            lines = highlight::table(grid, colors, width, minimum, markers);
         }
         ("highlight", [name, source]) => {
             let language = text(name)?;

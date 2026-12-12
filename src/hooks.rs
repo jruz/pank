@@ -9,17 +9,20 @@ pub const TOOLS: &str = include_str!("../extensions/tools.scm");
 // The caller owns the sender. Dropping the request (Ctrl+C) also interrupts
 // the worker, instead of leaving Scheme running behind the next turn.
 async fn evaluate(
-    source: String,
+    source: Vec<String>,
     function: &'static str,
     args: Vec<SteelVal>,
     cancelled: oneshot::Receiver<()>,
 ) -> Result<Option<String>, &'static str> {
     let mut engine = Engine::new_sandboxed();
+    crate::runtime::register_json(&mut engine);
     let control = engine.get_thread_state_controller();
     let mut worker = task::spawn_blocking(move || {
-        let Ok(_values) = engine.run(source) else {
-            return Err("cannot evaluate extension");
-        };
+        for script in source {
+            let Ok(_values) = engine.run(script) else {
+                return Err("cannot evaluate extension");
+            };
+        }
         let result = engine.call_function_by_name_with_args(function, args);
         let Ok(value) = result else {
             return Err("extension call failed");
@@ -68,16 +71,39 @@ pub async fn invoke(
             bundled.to_owned()
         }
     };
+    invoke_source(vec![source], function, args).await
+}
+
+pub async fn policy(
+    path: Option<&path::Path>,
+    bundled: &'static str,
+    function: &'static str,
+    args: &[&str],
+) -> Result<Option<String>, &'static str> {
+    let mut source = vec![bundled.to_owned()];
+    if let Some(file) = path {
+        match tokio::fs::read_to_string(file).await {
+            Ok(text) if text != bundled => {
+                source.push(text);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    return Err("cannot read extension");
+                }
+            }
+        }
+    }
     invoke_source(source, function, args).await
 }
 
 pub async fn bundled_stop(args: &[&str]) -> Result<Option<String>, &'static str> {
     let source = STOP.to_owned();
-    invoke_source(source, "on-stop", args).await
+    invoke_source(vec![source], "on-stop", args).await
 }
 
 async fn invoke_source(
-    source: String,
+    source: Vec<String>,
     function: &'static str,
     args: &[&str],
 ) -> Result<Option<String>, &'static str> {
@@ -103,13 +129,13 @@ pub async fn code(source: String, files: Vec<Option<String>>) -> Result<String, 
             None => SteelVal::BoolV(false),
         })
         .collect();
-    execute(source, "run", values)
+    execute(vec![source], "run", values)
         .await?
         .ok_or("run must return a string")
 }
 
 async fn execute(
-    source: String,
+    source: Vec<String>,
     function: &'static str,
     values: Vec<SteelVal>,
 ) -> Result<Option<String>, &'static str> {

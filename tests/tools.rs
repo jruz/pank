@@ -143,7 +143,13 @@ async fn cancellation() {
 async fn tools_contract() {
     if env::var_os("PANK_TOOLS_FIXTURE").is_some() {
         assert_eq!(
-            tools::definitions().as_array().expect("definitions").len(),
+            tools::registry(None)
+                .await
+                .expect("registry")
+                .definitions
+                .as_array()
+                .expect("definitions")
+                .len(),
             9
         );
         files().await;

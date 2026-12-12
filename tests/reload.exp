@@ -357,6 +357,10 @@ try {
     extension tools {(define (handle-tool name args) (if (equal? name "read") "custom read" #f))}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace probe Enter
     screen " Working"
+    extension agent {(define (worker-workflow route args running) "notice active rejection")}
+    exec tmux send-keys -t $pane "/worker-steer 1 ignored" Enter
+    screen "active rejection"
+    file delete $home/extensions/agent.scm
     exec tmux send-keys -t $pane "steer fixture" Enter draft
     screen "│ draft "
     close [open $home/steer-release w]
@@ -388,14 +392,23 @@ try {
     file delete $home/extensions/agent.scm $home/extensions/adapter.scm
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 6 of 6 turns active"
+    extension handoff {(define (session-workflow route pending plan empty) "notice workflow override")}
+    exec tmux send-keys -t $pane /new Enter
+    screen "workflow override"
+    file delete $home/extensions/handoff.scm
+    extension agent {(define (worker-workflow route args running) "notice worker override")}
+    exec tmux send-keys -t $pane /workers Enter
+    screen "worker override"
+    file delete $home/extensions/agent.scm
     exec tmux send-keys -t $pane /continue Enter
     screen "Session unchanged"
     set plan [open $home/fixture/PLAN.md w]
     puts $plan "- \[ \] Example"
     close $plan
-    extension handoff {(define (handoff action) "continue fixture")}
+    extension handoff {(define (session-workflow route pending plan empty) "checkpoint")}
     exec tmux send-keys -t $pane /continue Enter
     screen "fresh reply"
+    file delete $home/extensions/handoff.scm
     exec tmux send-keys -t $pane "/spawn task-a" Enter "/spawn task-b" Enter
     screen "2 subagents"
     exec tmux send-keys -t $pane Escape Escape
@@ -460,7 +473,18 @@ try {
     set chat [screen "│ draft "]
     if {[string first "job_complete" $chat] >= 0} {error "Completion leaked into chat"}
     screen " 1 process"
-    exec tmux send-keys -t $pane Escape
+    extension agent {(define (worker-workflow route args running) "checkpoint broken")
+                     (define (job-command route args) (job-message "live jobs"))}
+    extension handoff {(define (session-workflow route pending plan empty) "bad-session")}
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /workers Enter
+    screen "invalid action checkpoint broken"
+    exec tmux send-keys -t $pane /new Enter
+    screen "invalid action bad-session"
+    exec tmux send-keys -t $pane /jobs Enter
+    puts [screen "live jobs"]
+    screen " 1 process"
+    file delete $home/extensions/agent.scm $home/extensions/handoff.scm
+    exec tmux send-keys -t $pane draft Escape
     screen "Press Esc again to stop background jobs"
     after 1300
     exec tmux send-keys -t $pane Escape

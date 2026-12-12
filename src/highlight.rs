@@ -121,6 +121,7 @@ pub fn table(
     grid: Vec<Vec<Line<'static>>>,
     colors: &Palette,
     width: usize,
+    minimum: usize,
     markers: [&str; 4],
 ) -> Vec<Line<'static>> {
     let [bar, rule_char, cross, label_end] = markers;
@@ -138,7 +139,7 @@ pub fn table(
     let total = widths.iter().sum::<usize>()
         + widths.len().saturating_sub(1) * unicode_width::UnicodeWidthStr::width(bar);
     let mut lines = Vec::new();
-    if total > width
+    if total.max(minimum) > width
         && let Some((headers, records)) = grid.split_first()
         && !records.is_empty()
     {

@@ -23,7 +23,7 @@
     ((equal? kind "open") (if (equal? value "") (ui-column) (ui-fill (ui-style "code" (ui-style "accent" value)))))
     ((equal? kind "code") (ui-fill (ui-style "code" (ui-highlight (caddr node) value))))
     ((equal? kind "close") (ui-column))
-    ((equal? kind "table") (list "grid" " │ " "─" "─┼─" ": " (map (lambda (row) (map prose row)) value)))
+    ((equal? kind "table") (list "grid" 28 " │ " "─" "─┼─" ": " (map (lambda (row) (map prose row)) value)))
     (else (prose value))))
 
 (define (render-markdown message)

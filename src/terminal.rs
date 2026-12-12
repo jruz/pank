@@ -74,6 +74,16 @@ pub enum Error {
     Time(#[from] std::time::SystemTimeError),
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SessionStep {
+    Checkpoint,
+    Fresh,
+    List,
+    Prompt,
+    Reset,
+    Resume,
+}
+
 struct Screen {
     activity: Renderer,
     agents: usize,
@@ -192,6 +202,23 @@ async fn load_instructions(screen: &Screen) -> Result<instructions::Snapshot, Er
     Ok(snapshot)
 }
 
+async fn feedback(
+    handlers: &std::path::Path,
+    event: &str,
+    detail: &(impl std::fmt::Display + Sync),
+) -> String {
+    let file = handlers.with_file_name("interface.scm");
+    let file = file.as_path();
+    let path = Some(file);
+    let source = extensions::source(Extension::Interface);
+    let detail = detail.to_string();
+    let args = [event, &detail];
+    match pank::hooks::policy(path, source, "feedback", &args).await {
+        Ok(Some(value)) => value,
+        other => format!("interface.scm: {other:?}"),
+    }
+}
+
 async fn instruction_command(
     screen: &mut Screen,
     conversation: &mut Conversation,
@@ -203,9 +230,9 @@ async fn instruction_command(
             Ok(snapshot) => {
                 conversation.instructions = snapshot;
                 let report = instructions::report(&conversation.instructions);
-                format!("Instructions reloaded. {report}")
+                feedback(&screen.handlers, "reloaded", &report).await
             }
-            Err(error) => format!("Reload failed; instructions unchanged: {error}"),
+            Err(error) => feedback(&screen.handlers, "reload", &error).await,
         },
         Command::Cache
         | Command::Continue
@@ -252,7 +279,8 @@ async fn command_alias(screen: &mut Screen, draft: String) -> Option<String> {
     None
 }
 
-fn context_command(
+async fn context_command(
+    handlers: &std::path::Path,
     conversation: &mut Conversation,
     command: Command,
     arguments: &str,
@@ -261,7 +289,8 @@ fn context_command(
     let mut words = arguments.split_whitespace();
     let include = match command {
         Command::Usage => {
-            let report = chat::usage_report(conversation, metrics);
+            let path = Some(handlers);
+            let report = chat::usage_report(conversation, metrics, path).await;
             return Some(report);
         }
         Command::Cache => {
@@ -300,7 +329,7 @@ fn context_command(
         let notice = context::select(conversation, turn, include, completed);
         return Some(notice);
     }
-    let hint = "Choose a completed turn: /omit N or /restore N.".to_owned();
+    let hint = feedback(handlers, "turn", &"").await;
     Some(hint)
 }
 
@@ -579,7 +608,7 @@ async fn apply_key(screen: &mut Screen, key: event::KeyEvent) -> Result<Action, 
         return Ok(Action::Refresh);
     }
     if matches!(action, Binding::WorkerSteer) {
-        steer_worker(screen);
+        steer_worker(screen).await;
         return Ok(Action::Refresh);
     }
     if matches!(action, Binding::Steer) {
@@ -610,17 +639,60 @@ fn toggle_mouse(screen: &mut Screen) -> io::Result<()> {
     Ok(())
 }
 
-fn steer_worker(screen: &mut Screen) {
+fn invalid_action(screen: &mut Screen, file: &str, action: &str) {
+    let notice = format!("{file}: invalid action {action}\n");
+    transcript::text(&mut screen.transcript, &notice);
+}
+
+async fn worker_policy(screen: &mut Screen, original: &str, args: &str) -> Option<String> {
+    let file = screen.handlers.with_file_name("agent.scm");
+    let file = file.as_path();
+    let path = Some(file);
+    let running = workers::running(&screen.workers).to_string();
+    let values = [original, args, &running];
+    let policy = pank::hooks::policy(path, pank::runtime::AGENT, "worker-workflow", &values).await;
+    let action = match policy {
+        Ok(Some(value)) => value,
+        other => {
+            let notice = format!("agent.scm: {other:?}\n");
+            transcript::text(&mut screen.transcript, &notice);
+            return None;
+        }
+    };
+    if let Some(notice) = action.strip_prefix("notice ") {
+        transcript::text(&mut screen.transcript, notice);
+        transcript::newline(&mut screen.transcript);
+        return None;
+    }
+
+    Some(action)
+}
+
+async fn steer_worker(screen: &mut Screen) {
     let message = editor::take(&mut screen.editor);
     if let Some((_, text)) = message.trim().split_once(char::is_whitespace) {
         let args = text.trim();
-        let notice = match workers::command(&screen.workers, "worker-steer", args) {
+        let Some(route) = worker_policy(screen, "worker-steer", args).await else {
+            return;
+        };
+        if !matches!(
+            clap::ValueEnum::from_str(&route, false),
+            Ok(Command::WorkerSteer)
+        ) {
+            invalid_action(screen, "agent.scm", &route);
+            return;
+        }
+        let notice = match workers::command(&screen.workers, &route, args) {
             Ok(value) => value,
-            Err(error @ workers::Error::Usage) => {
-                tracing::debug!(%error);
-                extensions::text(&mut screen.interface, &["worker"])
-            }
-            Err(error) => error.to_string(),
+            Err(error) => match error {
+                workers::Error::Usage => {
+                    let usage = extensions::text(&mut screen.interface, &["worker"]);
+                    format!("{error}: {usage}")
+                }
+                workers::Error::Closed(..)
+                | workers::Error::Invalid(_)
+                | workers::Error::Missing(_) => error.to_string(),
+            },
         };
         let line = format!("\n{notice}\n");
         transcript::text(&mut screen.transcript, &line);
@@ -679,14 +751,14 @@ async fn worker_action(
 }
 
 async fn local_action(
-    request: (Command, &str),
+    request: (Command, &str, &str),
     terminal: &mut ratatui::DefaultTerminal,
     screen: &mut Screen,
     events: &mut event::EventStream,
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<bool, Error> {
-    let (command, arguments) = request;
+    let (command, route, arguments) = request;
     match command {
         Command::Preview => {
             let state = arguments;
@@ -695,19 +767,10 @@ async fn local_action(
             transcript::text(&mut screen.transcript, &card);
             transcript::newline(&mut screen.transcript);
         }
-        Command::Jobs => {
-            let list = jobs::list(&screen.jobs).await;
-            transcript::text(&mut screen.transcript, &list);
-            transcript::newline(&mut screen.transcript);
-        }
-        Command::Job | Command::StopJob => {
-            let mut words = arguments.split_whitespace();
-            let stop = command == Command::StopJob;
-            let message = match (words.next().map(str::parse::<u64>), words.next()) {
-                (Some(Ok(id)), None) if stop => jobs::stop(&screen.jobs, id).await,
-                (Some(Ok(id)), None) => jobs::status(&screen.jobs, id).await,
-                _ => extensions::text(&mut screen.interface, &["job"]),
-            };
+        Command::Jobs | Command::Job | Command::StopJob => {
+            let path = screen.handlers.with_file_name("agent.scm");
+            let file = Some(&*path);
+            let message = jobs::dispatch(&screen.jobs, file, route, arguments).await;
             transcript::text(&mut screen.transcript, &message);
             transcript::newline(&mut screen.transcript);
         }
@@ -915,7 +978,7 @@ async fn run_turn(
                 match result {
                     Ok(Some(metrics)) => {
                         if metrics.paused {
-                            let notice = format!("\nPaused at the request limit ({limit}). Tool results retained. Send a message to continue.\n");
+                            let notice = feedback(&screen.handlers,"paused",&limit).await;
                             transcript::text(&mut screen.transcript,&notice);
                         }
                         screen.footer.metrics = metrics;
@@ -944,27 +1007,59 @@ fn session_id() -> Result<String, Error> {
 
 async fn session_action(
     terminal: &mut ratatui::DefaultTerminal,
-    message: (String, Command, String),
+    message: (String, Command, String, String),
     screen: &mut Screen,
     conversation: &mut Conversation,
     id: &mut String,
     root: &std::path::Path,
     project: &str,
 ) -> Result<Option<String>, Error> {
-    let (draft, command, arguments) = message;
-    match command {
-        Command::New => {
+    let (draft, command, arguments, route) = message;
+    if !matches!(
+        command,
+        Command::New | Command::Sessions | Command::Resume | Command::Continue | Command::Handoff
+    ) {
+        let sent = Some(draft);
+        return Ok(sent);
+    }
+    let pending = (!editor::draft(&screen.editor).is_empty()).to_string();
+    let plan = valid_plan().await.to_string();
+    let empty = conversation.history.is_empty().to_string();
+    let args = [route.as_str(), &pending, &plan, &empty];
+    let file = screen.handoff.as_path();
+    let path = Some(file);
+    let source = extensions::source(Extension::Handoff);
+    let result = pank::hooks::policy(path, source, "session-workflow", &args).await;
+    let action = match result {
+        Ok(Some(value)) => value,
+        other => {
+            let notice = format!("handoff.scm: {other:?}\n");
+            transcript::text(&mut screen.transcript, &notice);
+            return Ok(None);
+        }
+    };
+    if let Some(notice) = action.strip_prefix("notice ") {
+        transcript::text(&mut screen.transcript, notice);
+        transcript::newline(&mut screen.transcript);
+        return Ok(None);
+    }
+    let Ok(step) = <SessionStep as clap::ValueEnum>::from_str(&action, false) else {
+        invalid_action(screen, "handoff.scm", &action);
+        return Ok(None);
+    };
+    match step {
+        SessionStep::Reset => {
             reset(screen, conversation, id).await?;
         }
-        Command::Sessions => {
+        SessionStep::List => {
             let notice = match sessions::list(root, project).await {
                 Ok(list) => list,
-                Err(error) => format!("Cannot list sessions: {error}"),
+                Err(error) => feedback(&screen.handlers, "sessions", &error).await,
             };
             transcript::text(&mut screen.transcript, &notice);
             transcript::newline(&mut screen.transcript);
         }
-        Command::Resume => {
+        SessionStep::Resume => {
             draw(terminal, screen, true)?;
             match sessions::load(root, project, &arguments).await {
                 Ok(mut saved) => {
@@ -976,45 +1071,27 @@ async fn session_action(
                     replay_session(terminal, screen, conversation)?;
                 }
                 Err(error) => {
-                    let notice = format!("Cannot resume: {error}\n");
+                    let notice = feedback(&screen.handlers, "resume", &error).await;
                     transcript::text(&mut screen.transcript, &notice);
                 }
             }
         }
-        Command::Continue | Command::Handoff => {
-            let source = extensions::source(Extension::Handoff);
+        SessionStep::Prompt | SessionStep::Fresh | SessionStep::Checkpoint => {
             let original = draft;
-            let prompt =
-                pank::hooks::invoke(&screen.handoff, source, "handoff", &[original.as_str()]).await;
+            let prompt = pank::hooks::policy(path, source, "handoff", &[original.as_str()]).await;
             let prompt = match prompt {
                 Ok(Some(value)) if !value.trim().is_empty() => value,
                 _ => {
-                    transcript::text(
-                        &mut screen.transcript,
-                        "Missing or invalid handoff prompt. Session unchanged.\n",
-                    );
+                    let notice = feedback(&screen.handlers, "handoff", &"").await;
+                    transcript::text(&mut screen.transcript, &notice);
                     return Ok(None);
                 }
             };
-            if command == Command::Continue {
-                if !editor::draft(&screen.editor).is_empty() {
-                    transcript::text(
-                        &mut screen.transcript,
-                        "Finish pending messages before /continue.\n",
-                    );
-                    return Ok(None);
-                }
-                if !valid_plan().await {
-                    transcript::text(
-                        &mut screen.transcript,
-                        "Need a readable, nonempty PLAN.md. Session unchanged.\n",
-                    );
-                    return Ok(None);
-                }
-                if !conversation.history.is_empty()
+            if !matches!(step, SessionStep::Prompt) {
+                if matches!(step, SessionStep::Checkpoint)
                     && let Err(error) = sessions::save(root, project, id, conversation).await
                 {
-                    let warning = format!("Could not checkpoint; session unchanged: {error}\n");
+                    let warning = feedback(&screen.handlers, "checkpoint", &error).await;
                     transcript::text(&mut screen.transcript, &warning);
                     return Ok(None);
                 }
@@ -1026,26 +1103,6 @@ async fn session_action(
                 let next = Some(prompt);
                 return Ok(next);
             };
-        }
-        Command::Cache
-        | Command::Context
-        | Command::Instructions
-        | Command::Job
-        | Command::Jobs
-        | Command::Omit
-        | Command::Preview
-        | Command::Reload
-        | Command::Restore
-        | Command::Review
-        | Command::Send
-        | Command::Spawn
-        | Command::StopJob
-        | Command::Usage
-        | Command::Worker
-        | Command::WorkerSteer
-        | Command::Workers => {
-            let sent = Some(draft);
-            return Ok(sent);
         }
     }
     Ok(None)
@@ -1070,7 +1127,7 @@ async fn reset(
     let snapshot = match load_instructions(screen).await {
         Ok(value) => value,
         Err(error) => {
-            let notice = format!("Session unchanged: {error}\n");
+            let notice = feedback(&screen.handlers, "reset", &error).await;
             transcript::text(&mut screen.transcript, &notice);
             return Ok(false);
         }
@@ -1130,7 +1187,7 @@ async fn startup(
                     let failure = Error::Sessions(error);
                     return Err(failure);
                 }
-                let notice = format!("{error}. Starting fresh.\n");
+                let notice = feedback(&screen.handlers, "startup", &error).await;
                 transcript::text(&mut screen.transcript, &notice);
             }
         }
@@ -1169,6 +1226,53 @@ fn locations(
     };
     Ok((root, extensions, project))
 }
+async fn worker_workflow(
+    screen: &mut Screen,
+    workspace: (&std::path::Path, &str, &str, &Conversation),
+    request: (Command, &str, &str),
+    client: &reqwest::Client,
+    port: Option<u16>,
+) -> Result<bool, Error> {
+    let (root, project, id, conversation) = workspace;
+    let (command, original, args) = request;
+    if matches!(
+        command,
+        Command::Spawn | Command::Worker | Command::WorkerSteer | Command::Workers
+    ) {
+        let Some(action) = worker_policy(screen, original, args).await else {
+            return Ok(true);
+        };
+        let checkpoint = action.strip_prefix("checkpoint ");
+        let route = match checkpoint {
+            Some(next) => next,
+            None => &action,
+        };
+        let Ok(step @ (Command::Spawn | Command::Worker | Command::WorkerSteer | Command::Workers)) =
+            clap::ValueEnum::from_str(route, false)
+        else {
+            invalid_action(screen, "agent.scm", &action);
+            return Ok(true);
+        };
+        if checkpoint.is_some() {
+            sessions::save(root, project, id, conversation).await?;
+        }
+        worker_action(screen, route, step, args, client, port).await?;
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+fn draw_initial(
+    resume: bool,
+    terminal: &mut ratatui::DefaultTerminal,
+    screen: &mut Screen,
+) -> Result<(), Error> {
+    if resume {
+        draw(terminal, screen, true)?;
+    }
+    Ok(())
+}
+
 async fn session(
     jobs: jobs::Registry,
     terminal: &mut ratatui::DefaultTerminal,
@@ -1180,9 +1284,7 @@ async fn session(
     let mut id = session_id()?;
     let mut events = event::EventStream::new();
     let mut screen = new_screen(&extensions, jobs)?;
-    if continue_session {
-        draw(terminal, &mut screen, true)?;
-    }
+    draw_initial(continue_session, terminal, &mut screen)?;
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
     let mut conversation =
@@ -1202,35 +1304,36 @@ async fn session(
         let (route, args) = route_message(&mut screen, &draft);
         let command: Command =
             clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
-        if matches!(
-            command,
-            Command::Spawn | Command::Worker | Command::WorkerSteer | Command::Workers
-        ) {
-            if command == Command::Spawn {
-                sessions::save(&root, &project, &id, &conversation).await?;
-            }
-            worker_action(&mut screen, &route, command, args, &client, port).await?;
+        let workspace = (root.as_path(), project.as_str(), id.as_str(), &conversation);
+        let worker = (command, route.as_str(), args);
+        if worker_workflow(&mut screen, workspace, worker, &client, port).await? {
             continue;
         }
         if instruction_command(&mut screen, &mut conversation, command).await {
             continue;
         }
         let previous = conversation.omitted.clone();
-        if let Some(notice) =
-            context_command(&mut conversation, command, args, &screen.footer.metrics)
+        if let Some(notice) = context_command(
+            &screen.handlers,
+            &mut conversation,
+            command,
+            args,
+            &screen.footer.metrics,
+        )
+        .await
         {
             transcript::text(&mut screen.transcript, &notice);
             transcript::newline(&mut screen.transcript);
             if previous != conversation.omitted
                 && let Err(error) = sessions::save(&root, &project, &id, &conversation).await
             {
-                let warning = format!("Cannot save selection: {error}\n");
+                let warning = feedback(&screen.handlers, "selection", &error).await;
                 transcript::text(&mut screen.transcript, &warning);
             }
             continue;
         }
         if local_action(
-            (command, args),
+            (command, &route, args),
             terminal,
             &mut screen,
             &mut events,
@@ -1244,7 +1347,7 @@ async fn session(
         let arguments = args.to_owned();
         let Some(draft) = session_action(
             terminal,
-            (draft, command, arguments),
+            (draft, command, arguments, route),
             &mut screen,
             &mut conversation,
             &mut id,
@@ -1265,7 +1368,7 @@ async fn session(
         let request = Some(&mut conversation);
         if reply(terminal, &mut screen, &mut events, request, &client, port).await? {
             if let Err(error) = sessions::save(&root, &project, &id, &conversation).await {
-                let notice = format!("\nCannot save conversation: {error}");
+                let notice = feedback(&screen.handlers, "save", &error).await;
                 transcript::text(&mut screen.transcript, &notice);
             }
         } else {

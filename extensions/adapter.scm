@@ -9,6 +9,11 @@
     (if (equal? cache "null") "" (string-append ",\"prompt_cache_key\":" cache))
     "}"))
 
+(define (transport backend)
+  (cond ((equal? backend "codex") "session-refresh")
+        ((equal? backend "openai") "stateless")
+        (else #f)))
+
 (define (response-event type)
   (cond
     ((equal? type "response.output_text.delta") "text /delta")
@@ -17,3 +22,21 @@
     ((equal? type "error") "error /message")
     ((or (equal? type "response.failed") (equal? type "response.incomplete")) "failed /response")
     (else "ignore")))
+
+(define (event-kind raw) (json-at raw "/type"))
+(define (normalize-complete payload)
+  (string-append "{\"output\":" (json-at payload "/output")
+                 ",\"usage\":" (json-at payload "/usage") "}"))
+(define (normalize-limits payload) payload)
+(define (normalize-item item) item)
+(define (invocation item)
+  (if (equal? (json-at item "/type") "\"function_call\"") item "null"))
+(define (tool-output id result)
+  (string-append "{\"type\":\"function_call_output\",\"call_id\":" id ",\"output\":" result "}"))
+(define (quota-headers)
+  "[[\"x-codex-primary-window-minutes\",\"x-codex-primary-used-percent\",\"x-codex-primary-reset-at\"],[\"x-codex-secondary-window-minutes\",\"x-codex-secondary-used-percent\",\"x-codex-secondary-reset-at\"]]")
+(define (quota-paths) "[\"/primary\",\"/secondary\"]")
+(define (quota-slot minutes)
+  (cond ((equal? minutes "300") "short")
+        ((equal? minutes "10080") "long")
+        (else "ignore")))

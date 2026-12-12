@@ -4,6 +4,13 @@ const RENDERERS = [capabilities/render.rs capabilities/layout.rs capabilities/hi
 const INPUT = [runtime/events.rs capabilities/input.rs]
 const RULES = [
     [name pattern];
+    [tool-schema '"(?:parameters|additionalProperties|description)"\s*:|\bcall\.name\s*==\s*"']
+    [provider-wire '"(?:response\.(?:completed|output_text|failed)|codex\.rate_limits|function_call_output|x-codex-(?:primary|secondary))']
+    [worker-policy 'workers::command\([^)]*"worker|(?:worker|route)\s*==\s*"spawn"|"(?:checkpoint spawn|notice worker)']
+    [job-dispatch 'jobs::(?:list|status|stop|execute)\(|Request::StartBatch|"start_batch"|Command::StopJob\s*==']
+    [job-delivery '\b(?:job\.notify|jobs\.batches|notify_on_exit)\b|"(?:Batch \{|Background jobs finished|No background jobs|Unknown job |No running job |Eight jobs already|Job launch failed|Job \{[^"]*\[)']
+    [context-budget '\b(?:400_?000|BUDGET)\b']
+    [feedback '"(?:Instructions reloaded|Cannot resume:|Finish pending messages|Paused at the request limit|Choose a completed turn)']
     [keybinding '\bKeyCode::(?:Char\(\x27|Enter|Esc|Tab|BackTab|F\(\d|PageUp|PageDown|Home|End|Up|Down|Left|Right|Backspace|Delete)']
     [command '"/[a-z][a-z0-9_-]*"|\b(?:command|draft|route)\s*(?:==|!=)\s*"']
     [command-arm '"[a-z][\w-]*"\s*=>']
@@ -53,28 +60,11 @@ export def findings [source: path] {
     glob ($root | path join '**/*.rs') | sort | each {|file| inspect-file $root $file } | flatten
 }
 
-def main [source: path, baseline: path, --prune] {
+def main [source: path] {
     let current = (findings $source)
-    let expected = (open --raw $baseline | lines | group-by {|id| $id })
-    let actual = ($current | group-by id)
-    mut errors = []
-    for id in ($actual | columns) {
-        let allowed = ($expected | get --optional $id | length)
-        for row in ($actual | get $id | skip $allowed) {
-            $errors = ($errors | append $"($row.location): new Rust policy: ($id)")
-        }
+    for row in $current {
+        log error $"($row.location): Rust policy: ($row.id)"
     }
-    if ($errors | is-not-empty) {
-        for message in $errors { log error $message }
-        exit 1
-    }
-    let count = ($expected | values | flatten | length) - ($current | length)
-    if $count > 0 {
-        if not $prune {
-            log error $"Remove ($count) resolved policy entries with just rust::boundary-prune"
-            exit 1
-        }
-        $current | each {|row| $row.id } | sort | str join (char nl) | save --force $baseline
-    }
-    log ok $"Rust–Scheme boundary: ($current | length) existing findings, no additions"
+    if ($current | is-not-empty) { exit 1 }
+    log ok "Rust–Scheme boundary: no findings"
 }

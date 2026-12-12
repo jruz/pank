@@ -8,10 +8,7 @@ architecture-check:
     nu scripts/architecture-check.nu src
 
 boundary-check:
-    nu scripts/boundary-check.nu src scripts/rust-policy.baseline
-
-boundary-prune:
-    nu scripts/boundary-check.nu src scripts/rust-policy.baseline --prune
+    nu scripts/boundary-check.nu src
 
 build TARGET PROFILE:
     nu scripts/build.nu {{ TARGET }} {{ PROFILE }}

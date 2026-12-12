@@ -1,7 +1,15 @@
 ;; Pi-style footer. Each bar is ten cells; columns start at 0, 35, and 57.
+(define context-budget 400000)
+
+(define (usage-report summary count requests)
+  (define remaining (if (equal? count "") "--"
+    (number->string (max 0 (- context-budget (string->number count))))))
+  (string-append summary "\nLast request: " remaining " input tokens left against Pank's "
+    (number->string context-budget) " budget.\n" requests))
+
 (define (paint role value)
   (define palette (list (list "accent" "cyan") (list "success" "green") (list "warning" "yellow") (list "error" "red") (list "dim" "darkgray")))
-  (string-append "[[" (ui-field palette role) "]]" value "[[reset]]"))
+  (string-append "[[" (cadr (assoc role palette)) "]]" value "[[reset]]"))
 (define (muted value) (paint "dim" value))
 (define (spaces n) (make-string (max 0 n) #\space))
 (define (pad value width) (string-append value (spaces (- width (string-length value)))))
@@ -36,7 +44,7 @@
 
 (define (render-dashboard model state effort path input cached completed total short short-reset long long-reset account)
   (let* ((count (numeric input)) (hits (numeric cached))
-         (context (and count (percent count 400000)))
+         (context (and count (percent count context-budget)))
          (cache (and count hits (percent hits count)))
          (tasks (numeric total)) (done (numeric completed))
          (plan (and tasks (if (= tasks 0) 100 (percent done tasks))))
