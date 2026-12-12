@@ -7,6 +7,7 @@
      (string-append
        "Sessions: /new  /clear  /clw  /resume\n"
        "Context: /context  /omit N  /restore N  /usage  /cache\n"
+       "Plan: /handoff (update PLAN.md)  /continue (fresh session from PLAN.md)\n"
        "Review: /review (send staged diff only to an isolated reviewer)\n"
        "Display: /toggle-tools (Alt+O)\n"
        "Enter sends or queues. Shift+Enter or Ctrl+J adds a line. Ctrl+C cancels or exits."))

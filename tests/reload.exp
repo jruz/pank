@@ -185,9 +185,19 @@ if {$argv eq "rust"} {
         screen "Staged review: review feedback"
         exec tmux send-keys -t $pane /context Enter
         screen "Context: 5 of 5 turns active"
+        exec tmux send-keys -t $pane /continue Enter
+        screen "Session unchanged"
+        set plan [open $home/fixture/PLAN.md w]
+        puts $plan "- \[ \] Example"
+        close $plan
+        extension handoff {(define (handoff action) "continue fixture")}
+        exec tmux send-keys -t $pane /continue Enter
+        screen "fresh reply"
+        exec tmux send-keys -t $pane /context Enter
+        screen "Context: 1 of 1 turns active"
         exec tmux send-keys -t $pane C-c
         screen "1 passed"
-        statuses {idle working done idle working idle working done working done working done clear}
+        statuses {idle working done idle working idle working done working done working done working done clear}
     } finally {
         file delete -force $home
         exec tmux kill-session -t $pane

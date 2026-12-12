@@ -129,6 +129,8 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         }
         overridden(server, &next).await;
         review_request(server).await;
+        let fresh = serde_json::json!([{"role":"user","content":"continue fixture"}]);
+        answer(server, &fresh, "fresh reply").await;
     }
 }
 

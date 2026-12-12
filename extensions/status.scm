@@ -48,7 +48,8 @@
       (meter "PLAN.md: " plan "accent" (if plan (string-append (share plan) " (" completed "/" total ")") "not-available"))
       (muted (pad "Hooks:" 22)) (muted "Path: ") path "\n"
       (muted "Account: ") (paint "accent" account) (spaces (- 26 (string-length account))) (muted "Process:")
-      (if (equal? state "streaming") (paint "warning" " Streaming") ""))))
+      (if (equal? state "streaming") (paint "warning" " Streaming")
+          (if (and context (>= context 80)) (paint "warning" " Consider /handoff") "")))))
 
 ;; Older Pank binaries only support a single plain-text line.
 (define (render-status model state)

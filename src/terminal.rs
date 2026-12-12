@@ -35,6 +35,7 @@ struct Screen {
     editor: Editor,
     footer: footer::Footer,
     handlers: std::path::PathBuf,
+    handoff: std::path::PathBuf,
     prompt: Renderer,
     queued: VecDeque<String>,
     reporter: Reporter,
@@ -49,6 +50,7 @@ impl Screen {
     fn new(extensions: &std::path::Path) -> io::Result<Self> {
         Ok(Self {
             handlers: extensions.join(Extension::Tools.file()),
+            handoff: extensions.join(Extension::Handoff.file()),
             commands: extensions.join(Extension::Commands.file()),
             prompt: Renderer::new(extensions, Extension::Prompt),
             transcript: Transcript::default(),
@@ -370,6 +372,98 @@ fn session_id() -> Result<String, Error> {
     Ok(id)
 }
 
+async fn session_action(
+    draft: String,
+    screen: &mut Screen,
+    conversation: &mut Conversation,
+    id: &mut String,
+    root: &std::path::Path,
+    project: &str,
+) -> Result<Option<String>, Error> {
+    let command = draft.trim();
+    match command {
+        "/new" => reset(screen, conversation, id)?,
+        "/resume" => match sessions::resume(root, project).await {
+            Ok(saved) => {
+                reset(screen, conversation, id)?;
+                *conversation = saved;
+                screen.transcript = transcript::replay(&conversation.history);
+                transcript::text(&mut screen.transcript, "Resumed conversation.\n\n");
+            }
+            Err(error) => {
+                let notice = format!("Cannot resume: {error}\n");
+                transcript::text(&mut screen.transcript, &notice);
+            }
+        },
+        "/continue" | "/handoff" => {
+            let source = Extension::Handoff.source();
+            let args = [command];
+            let prompt = pank::hooks::invoke(&screen.handoff, source, "handoff", &args).await;
+            let prompt = match prompt {
+                Ok(Some(value)) if !value.trim().is_empty() => value,
+                _ => {
+                    transcript::text(
+                        &mut screen.transcript,
+                        "Missing or invalid handoff prompt. Session unchanged.\n",
+                    );
+                    return Ok(None);
+                }
+            };
+            if command == "/continue" {
+                if !screen.queued.is_empty() || !screen.editor.draft().is_empty() {
+                    transcript::text(
+                        &mut screen.transcript,
+                        "Finish pending messages before /continue.\n",
+                    );
+                    return Ok(None);
+                }
+                if !valid_plan().await {
+                    transcript::text(
+                        &mut screen.transcript,
+                        "Need a readable, nonempty PLAN.md. Session unchanged.\n",
+                    );
+                    return Ok(None);
+                }
+                if !conversation.history.is_empty()
+                    && let Err(error) = sessions::save(root, project, id, conversation).await
+                {
+                    let warning = format!("Could not checkpoint; session unchanged: {error}\n");
+                    transcript::text(&mut screen.transcript, &warning);
+                    return Ok(None);
+                }
+                reset(screen, conversation, id)?;
+            }
+            return Ok(Some(prompt));
+        }
+        _ => return Ok(Some(draft)),
+    }
+    Ok(None)
+}
+
+async fn valid_plan() -> bool {
+    let Ok(meta) = tokio::fs::metadata("PLAN.md").await else {
+        return false;
+    };
+    meta.is_file()
+        && meta.len() <= 0x0001_0000
+        && tokio::fs::read_to_string("PLAN.md")
+            .await
+            .is_ok_and(|plan| !plan.trim().is_empty())
+}
+
+fn reset(
+    screen: &mut Screen,
+    conversation: &mut Conversation,
+    id: &mut String,
+) -> Result<(), Error> {
+    *id = session_id()?;
+    *conversation = Conversation::default();
+    screen.state = State::Idle;
+    screen.footer.metrics = chat::Metrics::default();
+    screen.transcript = Transcript::default();
+    Ok(())
+}
+
 async fn session(
     terminal: &mut ratatui::DefaultTerminal,
     port: Option<u16>,
@@ -413,34 +507,18 @@ async fn session(
         if local_action(command, terminal, &mut screen, &mut events, &client, port).await? {
             continue;
         }
-        match command {
-            "/new" => {
-                screen.state = State::Idle;
-                conversation = Conversation::default();
-                screen.footer.metrics = chat::Metrics::default();
-                screen.transcript = Transcript::default();
-                id = session_id()?;
-                continue;
-            }
-            "/resume" => {
-                match sessions::resume(&root, &project).await {
-                    Ok(saved) => {
-                        screen.state = State::Idle;
-                        conversation = saved;
-                        screen.footer.metrics = chat::Metrics::default();
-                        screen.transcript = transcript::replay(&conversation.history);
-                        transcript::text(&mut screen.transcript, "Resumed conversation.\n\n");
-                        id = session_id()?;
-                    }
-                    Err(error) => {
-                        let notice = format!("Cannot resume: {error}\n");
-                        transcript::text(&mut screen.transcript, &notice);
-                    }
-                }
-                continue;
-            }
-            _ => {}
-        }
+        let Some(draft) = session_action(
+            draft,
+            &mut screen,
+            &mut conversation,
+            &mut id,
+            &root,
+            &project,
+        )
+        .await?
+        else {
+            continue;
+        };
         conversation
             .cache_key
             .get_or_insert_with(|| format!("pank-{id}"));
