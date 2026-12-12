@@ -298,6 +298,19 @@ pub async fn refresh(settings: &mut Settings) -> bool {
     }
 }
 
+pub async fn configured_limit(directory: &path::Path) -> io::Result<std::num::NonZeroUsize> {
+    let mut config = renderer(directory, Extension::Config)?;
+    match tokio::fs::read_to_string(&config.path).await {
+        Ok(code) => config.active = compile(&code)?,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(error);
+            }
+        }
+    }
+    request_limit(&config)
+}
+
 pub fn request_limit(renderer: &Renderer) -> Result<std::num::NonZeroUsize, io::Error> {
     let value = renderer
         .active

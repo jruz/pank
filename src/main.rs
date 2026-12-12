@@ -2,6 +2,7 @@ mod commands;
 mod editor;
 mod extensions;
 mod footer;
+mod headless;
 mod herdr;
 mod highlight;
 mod modal;
@@ -35,9 +36,21 @@ struct Arguments {
     extensions_dir: Option<std::path::PathBuf>,
     #[arg(
         long,
+        help = "Print one JSON result instead of plain text (requires -p or piped input)"
+    )]
+    json: bool,
+    #[arg(
+        long,
         help = "Use a local Responses server without sending credentials"
     )]
     local_port: Option<u16>,
+    #[arg(
+        short = 'p',
+        long = "print",
+        value_name = "PROMPT",
+        help = "Send one prompt with tools enabled, print the reply and exit. Piped stdin also runs one turn."
+    )]
+    print: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, clap::Subcommand)]
@@ -62,13 +75,21 @@ fn run(command: Command) -> Output {
 async fn main() -> ExitCode {
     let arguments = Arguments::parse();
     let Some(command) = arguments.command else {
-        if std::io::stdin().is_terminal()
-            && let Err(error) = terminal::run(
-                arguments.local_port,
-                arguments.extensions_dir,
-                arguments.continue_session,
-            )
-            .await
+        if arguments.print.is_some() || arguments.json || !std::io::stdin().is_terminal() {
+            return match headless::run(arguments).await {
+                Ok(code) => code,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        if let Err(error) = terminal::run(
+            arguments.local_port,
+            arguments.extensions_dir,
+            arguments.continue_session,
+        )
+        .await
         {
             eprintln!("{error}");
             return ExitCode::FAILURE;

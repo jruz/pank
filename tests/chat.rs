@@ -683,3 +683,77 @@ async fn capture_only_allowed_metadata() {
     let metrics = replay_fixture(&fixture).await;
     assert!(metrics.usage.is_none());
 }
+
+#[tokio::test]
+async fn headless_chat() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port().to_string();
+    let home = std::env::temp_dir().join(format!("pank-print-{port}"));
+    std::fs::create_dir_all(&home).expect("home");
+    let binary = std::fs::canonicalize(env!("CARGO_BIN_EXE_pank")).expect("binary");
+    let command = || {
+        let mut cmd = process::Command::new(&binary);
+        cmd.current_dir(&home)
+            .env("HOME", &home)
+            .env_remove("CODEX_HOME")
+            .args(["--local-port", &port])
+            .kill_on_drop(true);
+        cmd
+    };
+    let mock = async {
+        let user = serde_json::json!({"role":"user","content":"first"});
+        let first = serde_json::json!([user]);
+        let mut socket = request(&server, &first).await;
+        let call = serde_json::json!({"type":"function_call","call_id":"check","name":"read","arguments":"{\"path\":\"probe\"}"});
+        let response =
+            serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+        let wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {response}\n\n"
+        );
+        let bytes = wire.as_bytes();
+        socket.write_all(bytes).await.expect("tool");
+        let result =
+            serde_json::json!({"type":"function_call_output","call_id":"check","output":"hidden"});
+        let continuation = serde_json::json!([user, call, result]);
+        answer(&server, &continuation, "alpha").await;
+        let second = serde_json::json!([user,call,result,{"role":"assistant","content":"alpha"},{"role":"user","content":"second\nline\n"}]);
+        answer(&server, &second, "beta").await;
+    };
+    let run = async {
+        let empty = command()
+            .args(["-p", " "])
+            .output()
+            .await
+            .expect("empty prompt");
+        assert!(!empty.status.success());
+        assert_eq!(empty.stdout, b"");
+        assert!(String::from_utf8_lossy(&empty.stderr).contains("Provide a prompt"));
+        let probe = home.join("probe");
+        std::fs::write(probe, "hidden").expect("fixture");
+        let first = command()
+            .args(["-p", "first"])
+            .output()
+            .await
+            .expect("print");
+        assert!(first.status.success(), "{:?}", first.stderr);
+        assert_eq!(first.stdout, b"alpha\n");
+        let input_path = home.join("stdin");
+        std::fs::write(&input_path, b"second\nline\n").expect("write");
+        let input = std::fs::File::open(input_path).expect("open");
+        let second = command()
+            .args(["-c", "--json"])
+            .stdin(input)
+            .output()
+            .await
+            .expect("resume");
+        assert!(second.status.success());
+        let result: serde_json::Value = serde_json::from_slice(&second.stdout).expect("JSON");
+        assert_eq!(result.get("text"), Some(&serde_json::json!("beta")));
+        assert_eq!(result.get("paused"), Some(&serde_json::json!(false)));
+    };
+    let deadline = std::time::Duration::from_secs(20);
+    tokio::time::timeout(deadline, async { tokio::join!(mock, run) })
+        .await
+        .expect("headless completion");
+    std::fs::remove_dir_all(home).expect("cleanup");
+}
