@@ -2,6 +2,7 @@ mod commands;
 mod editor;
 mod extensions;
 mod footer;
+mod herdr;
 mod terminal;
 mod utils;
 use std::io::IsTerminal as _;

@@ -25,10 +25,26 @@ if {$argv eq "rust"} {
         }
         error "Expected $pattern: $view"
     }
-    exec tmux new-session -d -s $pane -x 240 -y 24 -e PANK_TEST_HOME=$home -e PANK_TEST_BINARY=target/docker/debug/pank /bin/sh
+    proc statuses {expected} {
+        global home
+        for {set i 0} {$i < 40} {incr i} {
+            set file [open $home/terminal.log rb]
+            set raw [read $file]
+            close $file
+            set seen {}
+            foreach {record state} [regexp -all -inline {\x1b\]7501;state=([a-z]+):app=pank\x1b\\} $raw] {
+                lappend seen $state
+            }
+            if {$seen eq $expected} {return}
+            after 50
+        }
+        error "Expected Herdr states: $expected, got: $seen"
+    }
+    exec tmux new-session -d -s $pane -x 240 -y 24 -e HC_TERMINAL_ID=fixture -e PANK_TEST_HOME=$home -e PANK_TEST_BINARY=target/docker/debug/pank /bin/sh
     exec tmux set-window-option -t $pane window-size manual
     exec tmux resize-window -t $pane -x 240 -y 24
     try {
+        exec tmux pipe-pane -t $pane -o "cat > '$home/terminal.log'"
         exec env HOME=$home target/docker/debug/pank eject prompt
         set userPrompt $home/.config/pank/prompt.scm
         exec cmp extensions/prompt.scm $userPrompt
@@ -47,6 +63,7 @@ if {$argv eq "rust"} {
         screen "Thinking: medium"
         screen "Account: Codex"
         screen "repo:"
+        statuses {idle}
         screen "╭─"
         exec tmux send-keys -t $pane frst Left Left Left Left Right i End
         screen "repo: first"
@@ -73,6 +90,7 @@ if {$argv eq "rust"} {
         screen "live: first"
         exec tmux send-keys -t $pane Enter
         screen alpha
+        statuses {idle working done}
         file delete $home/extensions/prompt.scm
         screen "> ▏"
         file delete $home/extensions/status.scm
@@ -109,6 +127,7 @@ if {$argv eq "rust"} {
         exec tmux send-keys -t $pane C-c
         screen cancelled
         screen "changed: idle"
+        statuses {idle working done idle working idle}
         exec tmux send-keys -t $pane second Enter
         screen "Working..."
         exec tmux send-keys -t $pane third
@@ -124,8 +143,10 @@ if {$argv eq "rust"} {
         screen "Queued 1/2: third line"
         screen "Queued 2/2: fourth"
         puts [screen "dra▏ft"]
+        statuses {idle working done idle working idle working}
         close [open $home/release w]
         screen "Pank: delta"
+        statuses {idle working done idle working idle working done}
         screen "dra▏ft"
         exec tmux send-keys -t $pane End C-j
         screen "draft"
@@ -133,6 +154,7 @@ if {$argv eq "rust"} {
         screen "y▏"
         exec tmux send-keys -t $pane C-c
         screen "1 passed"
+        statuses {idle working done idle working idle working done clear}
     } finally {
         file delete -force $home
         exec tmux kill-session -t $pane

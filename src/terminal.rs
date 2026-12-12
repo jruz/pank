@@ -2,6 +2,7 @@ use crate::{
     editor::{Action, Editor},
     extensions::{Extension, Renderer, Settings},
     footer,
+    herdr::{Reporter, State},
 };
 use crossterm::event;
 use futures_util::StreamExt as _;
@@ -28,19 +29,12 @@ pub enum Error {
     Time(#[from] std::time::SystemTimeError),
 }
 
-#[derive(Eq, PartialEq)]
-enum State {
-    Done,
-    Error,
-    Idle,
-    Working,
-}
-
 struct Screen {
     editor: Editor,
     footer: footer::Footer,
     prompt: Renderer,
     queued: VecDeque<String>,
+    reporter: Reporter,
     settings: Settings,
     spinner: usize,
     state: State,
@@ -58,6 +52,7 @@ impl Screen {
             spinner: 0,
             footer: footer::Footer::new(&std::env::current_dir()?),
             settings: Settings::new(extensions),
+            reporter: Reporter::default(),
             state: State::Idle,
             status: Renderer::new(extensions, Extension::Status),
         })
@@ -218,6 +213,14 @@ async fn next_message(
         {
             return Ok(Some(message));
         }
+        // Only publish the outcome when waiting for input, never between queued turns.
+        screen.reporter.publish(
+            if screen.settings.error().is_some() && !screen.queued.is_empty() {
+                State::Error
+            } else {
+                screen.state
+            },
+        )?;
         draw(terminal, screen)?;
         match input(events, screen).await? {
             Action::Cancel => return Ok(None),
@@ -249,6 +252,7 @@ async fn reply(
     let mut animation = tokio::time::interval(Duration::from_millis(100));
     animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     screen.state = State::Working;
+    screen.reporter.publish(State::Working)?;
     loop {
         draw(terminal, screen)?;
         tokio::select! {
@@ -429,6 +433,7 @@ pub async fn run(
         session(&mut terminal, port, extensions_dir).await
     }
     .await;
+    let clear = State::Clear.write();
     let cleanup = crossterm::execute!(
         io::stdout(),
         event::PopKeyboardEnhancementFlags,
@@ -436,5 +441,6 @@ pub async fn run(
     );
     ratatui::try_restore()?;
     cleanup?;
+    clear?;
     result
 }
