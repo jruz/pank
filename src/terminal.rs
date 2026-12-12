@@ -31,6 +31,7 @@ pub enum Error {
 }
 
 struct Screen {
+    commands: std::path::PathBuf,
     editor: Editor,
     footer: footer::Footer,
     handlers: std::path::PathBuf,
@@ -48,6 +49,7 @@ impl Screen {
     fn new(extensions: &std::path::Path) -> io::Result<Self> {
         Ok(Self {
             handlers: extensions.join(Extension::Tools.file()),
+            commands: extensions.join(Extension::Commands.file()),
             prompt: Renderer::new(extensions, Extension::Prompt),
             transcript: Transcript::default(),
             editor: Editor::default(),
@@ -100,6 +102,25 @@ fn activity(screen: &Screen, visible: usize) -> Vec<ratatui::text::Line<'static>
         lines.push(ratatui::text::Line::from(text).yellow());
     }
     lines
+}
+
+async fn command_alias(screen: &mut Screen, draft: String) -> Option<String> {
+    let command = draft.trim();
+    if !command.starts_with('/') || command.contains('\n') {
+        return Some(draft);
+    }
+    let source = Extension::Commands.source();
+    let args = [command];
+    let result = pank::hooks::invoke(&screen.commands, source, "handle-command", &args).await;
+    let notice = match result {
+        Ok(None) => return Some(draft),
+        Ok(Some(value)) if value.starts_with('/') => return Some(value),
+        Ok(Some(value)) => value,
+        Err(reason) => format!("commands.scm: {reason}"),
+    };
+    transcript::text(&mut screen.transcript, &notice);
+    transcript::text(&mut screen.transcript, "\n");
+    None
 }
 
 fn context_command(
@@ -346,6 +367,9 @@ async fn session(
         let Some(draft) = next_message(terminal, &mut events, &mut screen).await? else {
             break;
         };
+        let Some(draft) = command_alias(&mut screen, draft).await else {
+            continue;
+        };
         let previous = conversation.omitted.clone();
         if let Some(notice) =
             context_command(&mut conversation, draft.trim(), &screen.footer.metrics)
@@ -361,6 +385,10 @@ async fn session(
             continue;
         }
         match draft.trim() {
+            "/toggle-tools" => {
+                transcript::toggle(&mut screen.transcript);
+                continue;
+            }
             "/new" => {
                 screen.state = State::Idle;
                 conversation = Conversation::default();

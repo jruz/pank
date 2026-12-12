@@ -5,6 +5,7 @@ use tokio::time;
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum Extension {
+    Commands,
     Prompt,
     Provider,
     Status,
@@ -37,6 +38,7 @@ impl Extension {
 
     pub fn file(self) -> &'static str {
         match self {
+            Self::Commands => "commands.scm",
             Self::Prompt => "prompt.scm",
             Self::Provider => "provider.scm",
             Self::Status => "status.scm",
@@ -46,7 +48,7 @@ impl Extension {
 
     fn render(self, engine: &mut Engine, args: &[&str]) -> Option<String> {
         let (function, args) = match self {
-            Self::Provider | Self::Tools => return None,
+            Self::Commands | Self::Provider | Self::Tools => return None,
             Self::Prompt => ("render-prompt", args),
             Self::Status if engine.extract_value("render-dashboard").is_ok() => {
                 ("render-dashboard", args)
@@ -69,6 +71,7 @@ impl Extension {
 
     pub fn source(self) -> &'static str {
         match self {
+            Self::Commands => include_str!("../extensions/commands.scm"),
             Self::Prompt => include_str!("../extensions/prompt.scm"),
             Self::Provider => provider::BUNDLED,
             Self::Status => include_str!("../extensions/status.scm"),

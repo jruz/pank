@@ -1,0 +1,12 @@
+;; Match whole commands only. #f delegates to Pank. Strings starting with /
+;; are aliases of native commands. Other strings are local notices.
+(define (handle-command command)
+  (cond
+    ((or (equal? command "/clear") (equal? command "/clw")) "/new")
+    ((equal? command "/help")
+     (string-append
+       "Sessions: /new  /clear  /clw  /resume\n"
+       "Context: /context  /omit N  /restore N  /usage  /cache\n"
+       "Display: /toggle-tools (Alt+O)\n"
+       "Enter sends or queues. Shift+Enter or Ctrl+J adds a line. Ctrl+C cancels or exits."))
+    (else #f)))

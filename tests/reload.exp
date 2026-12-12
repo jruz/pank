@@ -66,6 +66,14 @@ if {$argv eq "rust"} {
         screen "Account: Codex"
         screen "repo:"
         statuses {idle}
+        exec tmux send-keys -t $pane /help Enter
+        screen "Sessions: /new"
+        extension commands {(define (handle-command cmd) (if (equal? cmd "/hello") "custom response" #f))}
+        exec tmux send-keys -t $pane /hello Enter
+        screen "custom response"
+        file delete $home/extensions/commands.scm
+        exec tmux send-keys -t $pane /clear Enter /context Enter
+        screen "0 of 0 turns active"
         screen "╭─"
         exec tmux send-keys -t $pane frst Left Left Left Left Right i End
         screen "repo: first"
@@ -107,7 +115,7 @@ if {$argv eq "rust"} {
         screen "200000 input tokens left"
         exec tmux send-keys -t $pane "/omit 1" Enter
         screen "Omitted turn 1"
-        exec tmux send-keys -t $pane /new Enter
+        exec tmux send-keys -t $pane /clw Enter
         exec tmux send-keys -t $pane /resume Enter
         screen "Resumed conversation"
         screen "assistant: alpha"
