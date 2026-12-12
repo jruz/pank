@@ -40,10 +40,11 @@ pub fn start(history: &mut History, label: String, arguments: String) {
 }
 
 pub fn notice(history: &mut History, detail: String) {
+    let empty = String::new();
     let entry = Entry {
         arguments: String::new(),
         label: detail,
-        output: Some(String::new()),
+        output: Some(empty),
     };
     history.entries.push(entry);
 }
@@ -176,7 +177,8 @@ fn heading(entry: &Entry, mode: Mode, colors: &crate::theme::Palette) -> Line<'s
         };
         let highlighted = crate::highlight::command(&preview, colors);
         for span in highlighted.spans {
-            let owned = ratatui::text::Span::styled(span.content.into_owned(), span.style);
+            let token = span.content.into_owned();
+            let owned = ratatui::text::Span::styled(token, span.style);
             line.push_span(owned);
         }
         return line;
@@ -199,7 +201,8 @@ pub fn render(frame: &mut Frame<'_>, history: &mut History, colors: &crate::them
     for entry in history.entries.iter().rev() {
         let name = &entry.label;
         if entry.arguments.is_empty() {
-            let notice = Line::from(name.as_str()).yellow();
+            let value = name.as_str();
+            let notice = Line::from(value).yellow();
             lines.push(notice);
             continue;
         }

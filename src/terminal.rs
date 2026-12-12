@@ -484,7 +484,8 @@ async fn apply_key(screen: &mut Screen, key: event::KeyEvent) -> Result<Action, 
     }
     if matches!(action, Binding::Steer) {
         let message = editor::take(&mut screen.editor);
-        return Ok(Action::Steer(message));
+        let steer = Action::Steer(message);
+        return Ok(steer);
     }
     if modal::handle(&mut screen.transcript.tools, action) {
         if request.starts_with("consume:") {

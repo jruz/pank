@@ -112,28 +112,29 @@ fn prose<'source>(mut rest: &'source str, colors: &Palette) -> Line<'source> {
         rest = title;
     }
     if let Some(item) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")) {
-        let bullet = Span::raw("• ").fg(colors.accent);
+        let bullet = Span::raw("\u{2022} ").fg(colors.accent);
         line.push_span(bullet);
         rest = item;
     }
     if let Some(quote) = rest.strip_prefix("> ") {
         line = line.italic().fg(colors.muted);
-        line.push_span("│ ");
+        line.push_span("\u{2502} ");
         rest = quote;
     }
     while let Some(index) = rest.find(['`', '*', '~']) {
-        let (before, marked) = rest.split_at(index);
+        let (before, suffix) = rest.split_at(index);
         line.push_span(before);
         let Some(marker) = ["**", "~~", "`", "*"]
             .into_iter()
-            .find(|token| marked.starts_with(token))
+            .find(|token| suffix.starts_with(token))
         else {
             line.push_span("~");
-            let (_, tail) = marked.split_at(1);
+            let (_, tail) = suffix.split_at(1);
             rest = tail;
             continue;
         };
-        let (_, body) = marked.split_at(marker.len());
+        let width = marker.len();
+        let (_, body) = suffix.split_at(width);
         let Some((inline, tail)) = body.split_once(marker) else {
             line.push_span(marker);
             rest = body;
