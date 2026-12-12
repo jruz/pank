@@ -32,3 +32,12 @@ pub fn directory() -> Result<path::PathBuf, env::VarError> {
     let directory = path::PathBuf::from(home).join(".config/pank");
     Ok(directory)
 }
+
+pub fn instruction_roots() -> Result<(path::PathBuf, path::PathBuf), env::VarError> {
+    let home = path::PathBuf::from(env::var("HOME")?);
+    let codex = match env::var_os("CODEX_HOME") {
+        Some(value) if !value.is_empty() => path::PathBuf::from(value),
+        _ => home.join(".codex"),
+    };
+    Ok((home, codex))
+}

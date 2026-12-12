@@ -20,15 +20,38 @@ Run `pank eject status` to copy a bundled file into `~/.config/pank/` without ov
 Replace `status` with any module below, or use `--extensions-dir DIR` to watch another directory.
 Deleting the override restores the embedded implementation.
 
-| Module                              | Entry point                   | When evaluated               |
-| ----------------------------------- | ----------------------------- | ---------------------------- |
-| [commands](extensions/commands.scm) | `handle-command`              | Submitted slash command      |
-| [handoff](extensions/handoff.scm)   | `handoff`                     | `/handoff` or `/continue`    |
-| [preview](extensions/preview.scm)   | `render-preview`              | `/preview` or `chat_preview` |
-| [prompt](extensions/prompt.scm)     | `render-prompt`               | Editor redraw                |
-| [provider](extensions/provider.scm) | `provider`, `model`, `effort` | Idle and before each turn    |
-| [status](extensions/status.scm)     | `render-dashboard`            | Footer redraw                |
-| [tools](extensions/tools.scm)       | `handle-tool`                 | Before each model tool call  |
+| Module                                      | Entry point                   | When evaluated                         |
+| ------------------------------------------- | ----------------------------- | -------------------------------------- |
+| [commands](extensions/commands.scm)         | `handle-command`              | Submitted slash command                |
+| [handoff](extensions/handoff.scm)           | `handoff`                     | `/handoff` or `/continue`              |
+| [instructions](extensions/instructions.scm) | `instruction-order`           | Startup, session changes and `/reload` |
+| [preview](extensions/preview.scm)           | `render-preview`              | `/preview` or `chat_preview`           |
+| [prompt](extensions/prompt.scm)             | `render-prompt`               | Editor redraw                          |
+| [provider](extensions/provider.scm)         | `provider`, `model`, `effort` | Idle and before each turn              |
+| [status](extensions/status.scm)             | `render-dashboard`            | Footer redraw                          |
+| [tools](extensions/tools.scm)               | `handle-tool`                 | Before each model tool call            |
+
+### Project instructions
+
+`/instructions` lists selected paths from lowest to highest priority.
+`/reload` rereads the policy and files together, retaining the previous snapshot on failure.
+Starting a new chat or resuming a checkpoint reads current instructions, not a saved copy.
+
+| Scope          | Search order (first nonblank file wins)                                  |
+| -------------- | ------------------------------------------------------------------------ |
+| Global         | `~/.config/pank/`, `~/.pank/`, then `$CODEX_HOME/` (default `~/.codex/`) |
+| Each directory | `.pank/`, `.codex/`, then the directory itself                           |
+
+Each location checks `AGENTS.override.md` before `AGENTS.md`.
+Under your home directory, Pank applies parent rules down to the working directory, excluding home itself.
+Elsewhere, it starts at the nearest Git root, or just the working directory if there is none.
+
+Only use trusted workspaces: selected files become model instructions, with deeper rules taking precedence.
+The combined prompt addition is limited to 64 KiB and stays stable between reloads.
+The isolated `/review` request does not include these instructions.
+
+Use `pank eject instructions` to customize lookup order in `instructions.scm`.
+The two lines returned by `instruction-order` can reorder or omit the bundled sources.
 
 ### Commands and tools
 

@@ -7,7 +7,7 @@ use crate::{
 };
 use crossterm::event;
 use futures_util::StreamExt as _;
-use pank::{chat, config, context::Conversation, jobs, sessions};
+use pank::{chat, config, context::Conversation, instructions, jobs, sessions};
 use ratatui::{layout, style::Stylize as _, widgets};
 use std::{collections::VecDeque, io, time::Duration};
 use tokio::sync::mpsc;
@@ -20,6 +20,8 @@ pub enum Error {
     Disconnected,
     #[error(transparent)]
     Http(#[from] reqwest::Error),
+    #[error(transparent)]
+    Instructions(#[from] instructions::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -36,6 +38,7 @@ struct Screen {
     footer: footer::Footer,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
+    instructions: std::path::PathBuf,
     jobs: jobs::Registry,
     prompt: Renderer,
     queued: VecDeque<String>,
@@ -50,6 +53,7 @@ struct Screen {
 impl Screen {
     fn new(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<Self> {
         Ok(Self {
+            instructions: extensions.join(Extension::Instructions.file()),
             handlers: extensions.join(Extension::Tools.file()),
             handoff: extensions.join(Extension::Handoff.file()),
             commands: extensions.join(Extension::Commands.file()),
@@ -106,6 +110,35 @@ fn activity(screen: &Screen, visible: usize) -> Vec<ratatui::text::Line<'static>
         lines.push(ratatui::text::Line::from(text).yellow());
     }
     lines
+}
+
+async fn load_instructions(screen: &Screen) -> Result<instructions::Snapshot, Error> {
+    let (home, codex) = config::instruction_roots()?;
+    let cwd = std::env::current_dir()?;
+    let snapshot = instructions::discover(&home, &codex, &cwd, &screen.instructions).await?;
+    Ok(snapshot)
+}
+
+async fn instruction_command(
+    screen: &mut Screen,
+    conversation: &mut Conversation,
+    command: &str,
+) -> bool {
+    let notice = match command {
+        "/instructions" => instructions::report(&conversation.instructions),
+        "/reload" => match load_instructions(screen).await {
+            Ok(snapshot) => {
+                conversation.instructions = snapshot;
+                let report = instructions::report(&conversation.instructions);
+                format!("Instructions reloaded. {report}")
+            }
+            Err(error) => format!("Reload failed; instructions unchanged: {error}"),
+        },
+        _ => return false,
+    };
+    transcript::text(&mut screen.transcript, &notice);
+    transcript::text(&mut screen.transcript, "\n");
+    true
 }
 
 async fn command_alias(screen: &mut Screen, draft: String) -> Option<String> {
@@ -410,7 +443,9 @@ async fn session_action(
 ) -> Result<Option<String>, Error> {
     let command = draft.trim();
     match command {
-        "/new" => reset(screen, conversation, id)?,
+        "/new" => {
+            reset(screen, conversation, id).await?;
+        }
         "/sessions" => {
             let notice = match sessions::list(root, project).await {
                 Ok(list) => list,
@@ -422,8 +457,11 @@ async fn session_action(
         value if value.split_whitespace().next() == Some("/resume") => {
             let selected = value.trim_start_matches("/resume").trim();
             match sessions::load(root, project, selected).await {
-                Ok(saved) => {
-                    reset(screen, conversation, id)?;
+                Ok(mut saved) => {
+                    if !reset(screen, conversation, id).await? {
+                        return Ok(None);
+                    }
+                    saved.instructions = std::mem::take(&mut conversation.instructions);
                     *conversation = saved;
                     screen.transcript = transcript::replay(&conversation.history);
                     transcript::text(&mut screen.transcript, "Resumed conversation.\n\n");
@@ -470,7 +508,9 @@ async fn session_action(
                     transcript::text(&mut screen.transcript, &warning);
                     return Ok(None);
                 }
-                reset(screen, conversation, id)?;
+                if !reset(screen, conversation, id).await? {
+                    return Ok(None);
+                }
             }
             return Ok(Some(prompt));
         }
@@ -490,17 +530,28 @@ async fn valid_plan() -> bool {
             .is_ok_and(|plan| !plan.trim().is_empty())
 }
 
-fn reset(
+async fn reset(
     screen: &mut Screen,
     conversation: &mut Conversation,
     id: &mut String,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
+    let snapshot = match load_instructions(screen).await {
+        Ok(value) => value,
+        Err(error) => {
+            let notice = format!("Session unchanged: {error}\n");
+            transcript::text(&mut screen.transcript, &notice);
+            return Ok(false);
+        }
+    };
     *id = session_id()?;
-    *conversation = Conversation::default();
+    *conversation = Conversation {
+        instructions: snapshot,
+        ..Conversation::default()
+    };
     screen.state = State::Idle;
     screen.footer.metrics = chat::Metrics::default();
     screen.transcript = Transcript::default();
-    Ok(())
+    Ok(true)
 }
 
 async fn session(
@@ -522,10 +573,14 @@ async fn session(
     let mut id = session_id()?;
     let mut events = event::EventStream::new();
     let mut screen = Screen::new(&extensions, jobs)?;
+    conversation.instructions = load_instructions(&screen).await?;
     loop {
         let Some(draft) = next_message(terminal, &mut events, &mut screen).await? else {
             break;
         };
+        if instruction_command(&mut screen, &mut conversation, draft.trim()).await {
+            continue;
+        }
         let Some(draft) = command_alias(&mut screen, draft).await else {
             continue;
         };

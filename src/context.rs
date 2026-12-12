@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 pub struct Conversation {
     pub cache_key: Option<String>,
     pub history: Vec<Value>,
+    #[serde(skip)]
+    pub instructions: crate::instructions::Snapshot,
     #[serde(default)]
     pub omitted: BTreeSet<usize>,
 }

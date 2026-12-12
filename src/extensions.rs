@@ -7,6 +7,7 @@ use tokio::time;
 pub enum Extension {
     Commands,
     Handoff,
+    Instructions,
     Preview,
     Prompt,
     Provider,
@@ -42,6 +43,7 @@ impl Extension {
         match self {
             Self::Commands => "commands.scm",
             Self::Handoff => "handoff.scm",
+            Self::Instructions => "instructions.scm",
             Self::Preview => "preview.scm",
             Self::Prompt => "prompt.scm",
             Self::Provider => "provider.scm",
@@ -52,7 +54,12 @@ impl Extension {
 
     fn render(self, engine: &mut Engine, args: &[&str]) -> Option<String> {
         let (function, args) = match self {
-            Self::Commands | Self::Handoff | Self::Preview | Self::Provider | Self::Tools => {
+            Self::Commands
+            | Self::Handoff
+            | Self::Instructions
+            | Self::Preview
+            | Self::Provider
+            | Self::Tools => {
                 return None;
             }
             Self::Prompt => ("render-prompt", args),
@@ -79,6 +86,7 @@ impl Extension {
         match self {
             Self::Commands => include_str!("../extensions/commands.scm"),
             Self::Handoff => include_str!("../extensions/handoff.scm"),
+            Self::Instructions => pank::instructions::BUNDLED,
             Self::Preview => pank::hooks::PREVIEW,
             Self::Prompt => include_str!("../extensions/prompt.scm"),
             Self::Provider => provider::BUNDLED,

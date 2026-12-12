@@ -54,7 +54,7 @@ try {
     exec tmux pipe-pane -t $pane -o "cat > '$home/terminal.log'"
     # Smoke-test the embedded UI outside the checkout with no configured project.
     file copy target/docker/debug/pank $home/pank
-    exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID HOME='$home' '$home/pank'); echo standalone-exited" Enter
+    exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank'); echo standalone-exited" Enter
     screen "Account: Codex"
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 0 turns active"
@@ -64,6 +64,18 @@ try {
     exec env HOME=$home target/docker/debug/pank eject prompt
     set userPrompt $home/.config/pank/prompt.scm
     exec cmp extensions/prompt.scm $userPrompt
+    exec env HOME=$home target/docker/debug/pank eject instructions
+    exec cmp extensions/instructions.scm $home/.config/pank/instructions.scm
+    proc rule {path text} {
+        file mkdir [file dirname $path]
+        set output [open $path w]
+        puts $output $text
+        close $output
+    }
+    rule $home/.config/pank/AGENTS.md fixture-global-pank
+    rule $home/.codex/AGENTS.md fixture-shadowed-global
+    rule $home/fixture/.codex/AGENTS.md fixture-project-codex
+    rule $home/fixture/AGENTS.md fixture-shadowed-project
     exec env HOME=$home target/docker/debug/pank eject provider
     exec cmp extensions/provider.scm $home/.config/pank/provider.scm
     exec env HOME=$home target/docker/debug/pank eject tools
@@ -82,6 +94,8 @@ try {
     screen "Account: Codex"
     screen "repo:"
     statuses {idle}
+    exec tmux send-keys -t $pane /instructions Enter
+    screen "fixture/.codex/AGENTS.md"
     exec tmux send-keys -t $pane /help Enter
     screen "Sessions: /new"
     exec tmux send-keys -t $pane "/preview running" Enter
@@ -96,6 +110,15 @@ try {
     file delete $home/extensions/commands.scm
     exec tmux send-keys -t $pane /clear Enter /context Enter
     screen "0 of 0 turns active"
+    rule $home/fixture/.pank/AGENTS.md fixture-reloaded
+    exec tmux send-keys -t $pane /reload Enter
+    screen "Instructions reloaded"
+    screen "fixture/.pank/AGENTS.md"
+    extension instructions {(define (instruction-order) "invalid")}
+    exec tmux send-keys -t $pane /reload Enter
+    screen "Reload failed; instructions unchanged"
+    file delete $home/extensions/instructions.scm
+    rule $home/fixture/.pank/AGENTS.md fixture-edited-not-reloaded
     screen "╭─"
     exec tmux send-keys -t $pane frst Left Left Left Left Right i End
     screen "repo: first"
@@ -141,6 +164,8 @@ try {
     set saved [screen "(1 turn)"]
     if {![regexp {/resume ([0-9]+)} $saved _ firstSession]} {error "Missing saved ID"}
     exec tmux send-keys -t $pane /clw Enter
+    screen "Context: ────────── --"
+    rule $home/fixture/.pank/AGENTS.md fixture-resumed
     exec tmux send-keys -t $pane /resume Enter
     screen "Resumed conversation"
     screen "assistant: alpha"

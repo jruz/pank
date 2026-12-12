@@ -175,9 +175,10 @@ async fn request(
 ) -> Result<reqwest::Response, Error> {
     // Keep the prefix identical as ordinary turns and tool results are appended.
     let omitted = &input.omitted;
-    let instructions = format!(
-        "You are Pank, a coding assistant. Work in the current project. Follow AGENTS.md. Never display credentials. User turns are numbered from 1 in original order, skipping omitted numbers. Use select_turn to omit completed turns that are no longer relevant, or restore them for exact details. Never omit the current turn. Omitted turn numbers: {omitted:?}."
+    let mut instructions = format!(
+        "You are Pank, a coding assistant. Work in the current project. Never display credentials. User turns are numbered from 1 in original order, skipping omitted numbers. Use select_turn to omit completed turns that are no longer relevant, or restore them for exact details. Never omit the current turn. Omitted turn numbers: {omitted:?}."
     );
+    instructions.push_str(&input.instructions.prompt);
     let mut body = serde_json::json!({
         "model": provider.model, "instructions": instructions,
         "input":input.working(),"tools":tools::definitions(),"store":false,"stream":true,"reasoning":{"effort":provider.effort}

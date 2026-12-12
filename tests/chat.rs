@@ -8,6 +8,25 @@ use tokio::{
 async fn request(server: &net::TcpListener, expected: &serde_json::Value) -> net::TcpStream {
     let (socket, data, _) = capture(server).await;
     assert_eq!(data.get("input"), Some(expected));
+    if std::env::var_os("PANK_TEST_HOME").is_some() {
+        let prompt = data
+            .get("instructions")
+            .and_then(serde_json::Value::as_str)
+            .expect("prompt");
+        assert!(prompt.contains("fixture-global-pank"));
+        assert!(!prompt.contains("fixture-shadowed"));
+        let initial = expected.as_array().is_some_and(|items| items.len() == 1)
+            && expected
+                .pointer("/0/content")
+                .and_then(serde_json::Value::as_str)
+                == Some("first");
+        let rule = if initial {
+            "fixture-reloaded"
+        } else {
+            "fixture-resumed"
+        };
+        assert!(prompt.ends_with(rule));
+    }
     socket
 }
 
@@ -251,6 +270,7 @@ async fn terminal_chat() {
         let project = std::path::PathBuf::from(&home).join("fixture");
         child
             .current_dir(project)
+            .env_remove("CODEX_HOME")
             .env("HOME", home)
             .arg("--extensions-dir")
             .arg(extensions);

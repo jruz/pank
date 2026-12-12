@@ -1,0 +1,40 @@
+use pank::instructions;
+use tokio::fs;
+
+#[tokio::test]
+async fn picks_one_nonblank_file_per_level_in_order() {
+    let base = std::env::temp_dir().join(format!("pank-instructions-{}", std::process::id()));
+    let home = base.join("home");
+    let codex = base.join("custom-codex");
+    let cwd = home.join("work/repo/src");
+    let policy = home.join("instructions.scm");
+    let global = codex.join("AGENTS.override.md");
+    let parent = home.join("work/AGENTS.md");
+    let project = home.join("work/repo/.pank/AGENTS.md");
+    let nested = cwd.join(".codex/AGENTS.md");
+    for path in [&global, &parent, &project, &nested] {
+        let directory = path.parent().expect("directory");
+        fs::create_dir_all(directory).await.expect("mkdir");
+        fs::write(path, "selected").await.expect("rule");
+    }
+    let ignored = cwd.join("AGENTS.md");
+    fs::write(&ignored, "ignored").await.expect("root fallback");
+    let blank = project.with_file_name("AGENTS.override.md");
+    fs::write(&blank, " \n").await.expect("blank");
+    let load = || instructions::discover(&home, &codex, &cwd, &policy);
+    let snapshot = load().await.expect("discover");
+    assert_eq!(snapshot.files, [global, parent, project, nested]);
+    assert!(!snapshot.prompt.contains("ignored"));
+    fs::write(
+        &policy,
+        r#"(define (instruction-order) "global:codex\nproject:.")"#,
+    )
+    .await
+    .expect("policy");
+    let custom = load().await.expect("custom search order");
+    assert_eq!(custom.files.last(), Some(&ignored));
+    let large = "x".repeat(0x0001_0000);
+    fs::write(ignored, large).await.expect("too large");
+    assert!(matches!(load().await, Err(instructions::Error::Limit(_))));
+    fs::remove_dir_all(base).await.expect("cleanup");
+}
