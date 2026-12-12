@@ -195,9 +195,15 @@ if {$argv eq "rust"} {
         screen "fresh reply"
         exec tmux send-keys -t $pane /context Enter
         screen "Context: 1 of 1 turns active"
+        exec tmux send-keys -t $pane "job probe" Enter
+        screen "started job"
+        exec tmux send-keys -t $pane /jobs Enter
+        screen "Job 1 \[exit status: 0\]"
+        exec tmux send-keys -t $pane "/job 1" Enter
+        screen "\njob-output"
         exec tmux send-keys -t $pane C-c
         screen "1 passed"
-        statuses {idle working done idle working idle working done working done working done working done clear}
+        statuses {idle working done idle working idle working done working done working done working done working done clear}
     } finally {
         file delete -force $home
         exec tmux kill-session -t $pane

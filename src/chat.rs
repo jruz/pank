@@ -1,7 +1,7 @@
 use crate::{
     auth,
     context::Conversation,
-    hooks,
+    hooks, jobs,
     provider::{Backend, Provider},
     tools,
 };
@@ -292,6 +292,7 @@ pub fn usage_report(input: &Conversation, metrics: &Metrics) -> String {
 async fn run(
     call: Invocation,
     handlers: Option<&std::path::Path>,
+    registry: &jobs::Registry,
     metrics: &Metrics,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
@@ -310,6 +311,11 @@ async fn run(
             .send(Update::Tool(format!("{}: tools.scm", call.name)))
             .await?;
         text
+    } else if call.name == "background" {
+        let result = jobs::execute(registry, &call.arguments).await;
+        let label = Update::Tool("background".to_owned());
+        output.send(label).await?;
+        result
     } else if call.name == "usage_status" {
         output.send(Update::Tool(call.name)).await?;
         usage_report(input, metrics)
@@ -338,7 +344,11 @@ pub async fn send(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<Metrics, Error> {
-    send_with_handlers(client, local_port, provider, input, output, None).await
+    let registry = jobs::Registry::default();
+    let result =
+        send_with_handlers(client, local_port, provider, input, output, None, &registry).await;
+    jobs::shutdown(&registry).await;
+    result
 }
 
 #[tracing::instrument(skip_all)]
@@ -349,6 +359,7 @@ pub async fn send_with_handlers(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
     handlers: Option<&std::path::Path>,
+    registry: &jobs::Registry,
 ) -> Result<Metrics, Error> {
     let mut metrics = Metrics::default();
     let limit: usize = 64;
@@ -370,7 +381,7 @@ pub async fn send_with_handlers(
             break;
         }
         for call in calls {
-            let result = run(call, handlers, &metrics, input, output).await?;
+            let result = run(call, handlers, registry, &metrics, input, output).await?;
             input.history.push(result);
         }
     }

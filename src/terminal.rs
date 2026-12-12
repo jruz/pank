@@ -7,7 +7,7 @@ use crate::{
 };
 use crossterm::event;
 use futures_util::StreamExt as _;
-use pank::{chat, config, context::Conversation, sessions};
+use pank::{chat, config, context::Conversation, jobs, sessions};
 use ratatui::{layout, style::Stylize as _, widgets};
 use std::{collections::VecDeque, io, time::Duration};
 use tokio::sync::mpsc;
@@ -36,6 +36,7 @@ struct Screen {
     footer: footer::Footer,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
+    jobs: jobs::Registry,
     prompt: Renderer,
     queued: VecDeque<String>,
     reporter: Reporter,
@@ -47,11 +48,12 @@ struct Screen {
 }
 
 impl Screen {
-    fn new(extensions: &std::path::Path) -> io::Result<Self> {
+    fn new(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<Self> {
         Ok(Self {
             handlers: extensions.join(Extension::Tools.file()),
             handoff: extensions.join(Extension::Handoff.file()),
             commands: extensions.join(Extension::Commands.file()),
+            jobs,
             prompt: Renderer::new(extensions, Extension::Prompt),
             transcript: Transcript::default(),
             editor: Editor::default(),
@@ -254,6 +256,22 @@ async fn local_action(
     port: Option<u16>,
 ) -> Result<bool, Error> {
     match command {
+        "/jobs" => {
+            let list = jobs::list(&screen.jobs).await;
+            transcript::text(&mut screen.transcript, &list);
+            transcript::text(&mut screen.transcript, "\n");
+        }
+        value if matches!(value.split_whitespace().next(), Some("/job" | "/stop-job")) => {
+            let mut words = value.split_whitespace();
+            let stop = words.next() == Some("/stop-job");
+            let message = match (words.next().map(str::parse::<u64>), words.next()) {
+                (Some(Ok(id)), None) if stop => jobs::stop(&screen.jobs, id).await,
+                (Some(Ok(id)), None) => jobs::status(&screen.jobs, id).await,
+                _ => "Usage: /job N or /stop-job N".to_owned(),
+            };
+            transcript::text(&mut screen.transcript, &message);
+            transcript::text(&mut screen.transcript, "\n");
+        }
         "/review" => {
             transcript::text(&mut screen.transcript, "Staged review: ");
             reply(terminal, screen, events, None, client, port).await?;
@@ -312,12 +330,15 @@ async fn reply(
     let (sender, mut receiver) = mpsc::channel(32);
     let provider = screen.settings.active().clone();
     let path = screen.handlers.clone();
+    let registry = std::sync::Arc::clone(&screen.jobs);
     let mut pending = std::pin::pin!(async {
         if let Some(history) = request {
             let handlers = Some(path.as_path());
-            chat::send_with_handlers(client, port, &provider, history, &sender, handlers)
-                .await
-                .map(Some)
+            chat::send_with_handlers(
+                client, port, &provider, history, &sender, handlers, &registry,
+            )
+            .await
+            .map(Some)
         } else {
             chat::review(client, port, &provider, &sender)
                 .await
@@ -465,6 +486,7 @@ fn reset(
 }
 
 async fn session(
+    jobs: jobs::Registry,
     terminal: &mut ratatui::DefaultTerminal,
     port: Option<u16>,
     extensions_dir: Option<std::path::PathBuf>,
@@ -481,7 +503,7 @@ async fn session(
     };
     let mut id = session_id()?;
     let mut events = event::EventStream::new();
-    let mut screen = Screen::new(&extensions)?;
+    let mut screen = Screen::new(&extensions, jobs)?;
     loop {
         let Some(draft) = next_message(terminal, &mut events, &mut screen).await? else {
             break;
@@ -564,7 +586,11 @@ pub async fn run(
                 event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
             )
         )?;
-        session(&mut terminal, port, extensions_dir).await
+        let registry = jobs::Registry::default();
+        let owned = std::sync::Arc::clone(&registry);
+        let result = session(owned, &mut terminal, port, extensions_dir).await;
+        jobs::shutdown(&registry).await;
+        result
     }
     .await;
     let clear = State::Clear.write();

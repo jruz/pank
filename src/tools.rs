@@ -56,6 +56,7 @@ struct Write {
 #[must_use]
 pub fn definitions() -> serde_json::Value {
     serde_json::json!([
+        {"type":"function","name":"background","description":"Manage up to eight background shell jobs in this Pank process. start requires command; status and stop require id; list takes no additional fields. Status includes the last 4096 bytes. No automatic follow-up; check status later. Jobs stop on exit.","strict":false,"parameters":{"type":"object","properties":{"action":{"type":"string","enum":["start","list","status","stop"]},"id":{"type":"integer","minimum":1},"command":{"type":"string"}},"required":["action"],"additionalProperties":false}},
         {"type":"function","name":"usage_status","description":"Read the current context selection, estimated space remaining and per-request token counts for this turn, including this request. Cached tokens are a subset of input. -- means unavailable. Does not change the selection.","strict":true,"parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
         {"type":"function","name":"select_turn","description":"Reversibly change working context for the next request. Set include=false to omit a completed user turn with its replies and tool results, true to restore it verbatim. Full history is preserved.","strict":true,"parameters":{"type":"object","properties":{"turn":{"type":"integer","minimum":1},"include":{"type":"boolean"}},"required":["turn","include"],"additionalProperties":false}},
         {"type":"function","name":"shell","description":"Run a shell command from the current directory with the user environment. Maximum 65536 output bytes per stream.","strict":true,"parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}},
@@ -230,4 +231,66 @@ pub async fn staged_diff() -> Result<String, Error> {
         return Err(Error::Diff);
     }
     Ok(diff)
+}
+
+async fn drain_tail(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    registry: &crate::jobs::Registry,
+    id: u64,
+) -> io::Result<()> {
+    let mut bytes = [0_u8; 4096];
+    loop {
+        let size = reader.read(&mut bytes).await?;
+        if size == 0 {
+            break;
+        }
+        if let Some(chunk) = bytes.get(..size) {
+            crate::jobs::append(registry, id, chunk).await;
+        }
+    }
+    Ok(())
+}
+
+pub fn background(
+    registry: &crate::jobs::Registry,
+    id: u64,
+    script: &str,
+    stopped: oneshot::Receiver<()>,
+) -> Result<(), Error> {
+    let mut child = shell_command(script).spawn()?;
+    let pid = child.id().ok_or(Error::Process)?;
+    let raw = i32::try_from(pid)?;
+    let group = nix::unistd::Pid::from_raw(raw);
+    let stdout = child.stdout.take().ok_or(Error::Process)?;
+    let stderr = child.stderr.take().ok_or(Error::Process)?;
+    let registry = std::sync::Arc::clone(registry);
+    let _worker = tokio::spawn(async move {
+        let outcome = {
+            let completion = async {
+                tokio::try_join!(
+                    drain_tail(stdout, &registry, id),
+                    drain_tail(stderr, &registry, id),
+                    child.wait()
+                )
+            };
+            tokio::select! {
+                result = completion => match result {
+                    Ok(((),(),status)) => status.to_string(),
+                    Err(error) => format!("failed: {error}"),
+                },
+                _stop = stopped => "stopped".to_owned(),
+            }
+        };
+        let signal = nix::sys::signal::Signal::SIGKILL;
+        let outcome = match nix::sys::signal::killpg(group, signal) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => outcome,
+            Err(error) => format!("cleanup failed: {error}"),
+        };
+        let outcome = match child.wait().await {
+            Ok(_) => outcome,
+            Err(error) => format!("wait failed: {error}"),
+        };
+        crate::jobs::finish(&registry, id, outcome).await;
+    });
+    Ok(())
 }

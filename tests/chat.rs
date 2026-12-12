@@ -91,6 +91,26 @@ async fn review_request(server: &net::TcpListener) {
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"review feedback\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("review feedback");
 }
 
+async fn background_request(server: &net::TcpListener) {
+    let input = serde_json::json!([{"role":"user","content":"continue fixture"},{"role":"assistant","content":"fresh reply"},{"role":"user","content":"job probe"}]);
+    let mut socket = request(server, &input).await;
+    let args = serde_json::json!({"action":"start","command":"printf job-output"}).to_string();
+    let call = serde_json::json!({"type":"function_call","name":"background","call_id":"job","arguments":args});
+    let completed = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
+    );
+    socket
+        .write_all(response.as_bytes())
+        .await
+        .expect("job request");
+    let mut expected = input.as_array().expect("input").clone();
+    expected.push(call);
+    expected.push(serde_json::json!({"type":"function_call_output","call_id":"job","output":"Job 1 [running]: printf job-output"}));
+    let body = serde_json::json!(expected);
+    answer(server, &body, "started job").await;
+}
+
 async fn fixture(server: &net::TcpListener, interactive: bool) {
     let first = serde_json::json!({"role":"user","content":"first"});
     let reply = serde_json::json!({"role":"assistant","content":"alpha"});
@@ -131,6 +151,7 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         review_request(server).await;
         let fresh = serde_json::json!([{"role":"user","content":"continue fixture"}]);
         answer(server, &fresh, "fresh reply").await;
+        background_request(server).await;
     }
 }
 
