@@ -9,7 +9,10 @@ pub fn project() -> std::io::Result<String> {
                 std::io::Error::other(format!("Non-UTF8 project path: {}", path.display()))
             })
         }
-        Err(error) => Err(std::io::Error::other(error)),
+        Err(error) => {
+            let failure = std::io::Error::other(error);
+            Err(failure)
+        }
     }
 }
 
@@ -34,7 +37,8 @@ pub fn directory() -> Result<path::PathBuf, env::VarError> {
 }
 
 pub fn instruction_roots() -> Result<(path::PathBuf, path::PathBuf), env::VarError> {
-    let home = path::PathBuf::from(env::var("HOME")?);
+    let root = env::var("HOME")?;
+    let home = path::PathBuf::from(root);
     let codex = match env::var_os("CODEX_HOME") {
         Some(value) if !value.is_empty() => path::PathBuf::from(value),
         _ => home.join(".codex"),

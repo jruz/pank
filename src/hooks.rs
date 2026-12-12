@@ -20,13 +20,20 @@ async fn evaluate(
         let Ok(_values) = engine.run(source) else {
             return Err("cannot evaluate extension");
         };
-        match engine.call_function_by_name_with_args(function, args) {
-            Ok(SteelVal::BoolV(false)) => Ok(None),
-            Ok(SteelVal::StringV(value)) if value.len() <= 0x0001_0000 => {
-                Ok(Some(value.to_string()))
-            }
-            Ok(_) => Err("expected #f or a string of at most 65536 bytes"),
-            Err(_) => Err("extension call failed"),
+        let result = engine.call_function_by_name_with_args(function, args);
+        let Ok(value) = result else {
+            return Err("extension call failed");
+        };
+        if matches!(value, SteelVal::BoolV(false)) {
+            Ok(None)
+        } else if let SteelVal::StringV(text) = value
+            && text.len() <= 0x0001_0000
+        {
+            let notice = text.to_string();
+            let message = Some(notice);
+            Ok(message)
+        } else {
+            Err("expected #f or a string of at most 65536 bytes")
         }
     });
     let limit = Duration::from_secs(2);
@@ -53,9 +60,13 @@ pub async fn invoke(
     args: &[&str],
 ) -> Result<Option<String>, &'static str> {
     let source = match tokio::fs::read_to_string(path).await {
-        Ok(value) => value,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => bundled.to_owned(),
-        Err(_) => return Err("cannot read extension"),
+        Ok(text) => text,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err("cannot read extension");
+            }
+            bundled.to_owned()
+        }
     };
     invoke_source(source, function, args).await
 }
@@ -72,7 +83,11 @@ async fn invoke_source(
 ) -> Result<Option<String>, &'static str> {
     let values = args
         .iter()
-        .map(|arg| SteelVal::StringV((*arg).to_owned().into()))
+        .map(|arg| {
+            let text = (*arg).to_owned();
+            let value = text.into();
+            SteelVal::StringV(value)
+        })
         .collect();
     execute(source, function, values).await
 }
@@ -81,7 +96,10 @@ pub async fn code(source: String, files: Vec<Option<String>>) -> Result<String, 
     let values = files
         .into_iter()
         .map(|file| match file {
-            Some(text) => SteelVal::StringV(text.into()),
+            Some(text) => {
+                let value = text.into();
+                SteelVal::StringV(value)
+            }
             None => SteelVal::BoolV(false),
         })
         .collect();
@@ -99,8 +117,8 @@ async fn execute(
     let task = evaluate(source, function, values, cancelled);
     let result = tokio::spawn(task).await;
     drop(guard);
-    match result {
-        Ok(value) => value,
-        Err(_) => Err("extension task failed"),
-    }
+    let Ok(value) = result else {
+        return Err("extension task failed");
+    };
+    value
 }

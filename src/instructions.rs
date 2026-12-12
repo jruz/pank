@@ -41,7 +41,8 @@ pub fn report(snapshot: &Snapshot) -> String {
 async fn read(path: &Path) -> io::Result<String> {
     let metadata = fs::metadata(path).await?;
     if !metadata.is_file() {
-        return Err(io::Error::other("expected a regular file"));
+        let error = io::Error::other("expected a regular file");
+        return Err(error);
     }
     let mut text = String::new();
     let file = fs::File::open(path).await?;
@@ -51,16 +52,22 @@ async fn read(path: &Path) -> io::Result<String> {
 }
 
 async fn first(snapshot: &mut Snapshot, directories: &[PathBuf]) -> Result<(), Error> {
-    for directory in directories {
+    'search: for directory in directories {
         for name in ["AGENTS.override.md", "AGENTS.md"] {
             let path = directory.join(name);
             let text = match read(&path).await {
                 Ok(text) => text,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(Error::File(path, error)),
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::NotFound {
+                        continue;
+                    }
+                    let failure = Error::File(path, error);
+                    return Err(failure);
+                }
             };
             if text.len() > LIMIT {
-                return Err(Error::Limit(path));
+                let failure = Error::Limit(path);
+                return Err(failure);
             }
             if text.trim().is_empty() {
                 continue;
@@ -71,12 +78,14 @@ async fn first(snapshot: &mut Snapshot, directories: &[PathBuf]) -> Result<(), E
                 "\n\n---\n\n"
             };
             snapshot.prompt.push_str(header);
-            snapshot.prompt.push_str(text.trim());
+            let body = text.trim();
+            snapshot.prompt.push_str(body);
             if snapshot.prompt.len() > LIMIT {
-                return Err(Error::Limit(path));
+                let failure = Error::Limit(path);
+                return Err(failure);
             }
             snapshot.files.push(path);
-            return Ok(());
+            break 'search;
         }
     }
     Ok(())
@@ -88,26 +97,31 @@ pub async fn discover(
     cwd: &Path,
     policy: &Path,
 ) -> Result<Snapshot, Error> {
+    let absent = Error::Policy("expected an order string");
     let order = hooks::invoke(policy, BUNDLED, "instruction-order", &[])
         .await
         .map_err(Error::Policy)?
-        .ok_or(Error::Policy("expected an order string"))?;
+        .ok_or(absent)?;
     let Some((global, project)) = order.trim().split_once('\n') else {
-        return Err(Error::Policy("expected global and project lines"));
+        {
+            let failure = Error::Policy("expected global and project lines");
+            return Err(failure);
+        };
     };
-    let global = global
-        .strip_prefix("global:")
-        .ok_or(Error::Policy("missing global order"))?;
-    let project = project
-        .strip_prefix("project:")
-        .ok_or(Error::Policy("missing project order"))?;
+    let missing_global = Error::Policy("missing global order");
+    let global = global.strip_prefix("global:").ok_or(missing_global)?;
+    let missing_project = Error::Policy("missing project order");
+    let project = project.strip_prefix("project:").ok_or(missing_project)?;
     let mut roots = Vec::new();
     for source in global.split(',') {
         roots.push(match source.trim() {
             "pank" => home.join(".config/pank"),
             "home-pank" => home.join(".pank"),
             "codex" => codex.to_path_buf(),
-            _ => return Err(Error::Policy("unknown global source")),
+            _ => {
+                let failure = Error::Policy("unknown global source");
+                return Err(failure);
+            }
         });
     }
     let names = project.split(',').map(str::trim).collect::<Vec<_>>();
@@ -115,7 +129,10 @@ pub async fn discover(
         .iter()
         .any(|name| !matches!(*name, ".pank" | ".codex" | "."))
     {
-        return Err(Error::Policy("unknown project source"));
+        {
+            let failure = Error::Policy("unknown project source");
+            return Err(failure);
+        };
     }
     let mut snapshot = Snapshot::default();
     first(&mut snapshot, &roots).await?;
@@ -127,10 +144,11 @@ pub async fn discover(
             break;
         }
         ancestors.push(dir);
+        let marker = dir.join(".git");
         if !bounded
-            && fs::try_exists(dir.join(".git"))
+            && fs::try_exists(&marker)
                 .await
-                .map_err(|error| Error::File(dir.to_path_buf(), error))?
+                .map_err(|error| Error::File(marker, error))?
         {
             bounded = true;
             break;
