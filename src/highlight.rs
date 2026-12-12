@@ -193,7 +193,7 @@ fn separator(row: &str) -> bool {
     row.contains('|')
         && cells(row).all(|cell| {
             let rule = cell.trim_matches(':');
-            rule.len() >= 3 && rule.chars().all(|ch| ch == '-')
+            !rule.is_empty() && rule.chars().all(|ch| ch == '-')
         })
 }
 
@@ -216,6 +216,24 @@ fn table<'source>(rows: &[&'source str], colors: &Palette, width: usize) -> Vec<
     }
     let total = widths.iter().sum::<usize>() + widths.len().saturating_sub(1) * 3;
     let mut lines = Vec::new();
+    if total > width
+        && let Some((headers, records)) = grid.split_first()
+        && !records.is_empty()
+    {
+        for record in records {
+            for (index, value) in record.iter().enumerate() {
+                let mut field = Line::default();
+                if let Some(header) = headers.get(index) {
+                    let label = Span::raw(format!("{header}: ")).bold().fg(colors.accent);
+                    field.push_span(label);
+                }
+                let spans = value.spans.iter().cloned();
+                field.spans.extend(spans);
+                lines.push(field);
+            }
+        }
+        return lines;
+    }
     for (number, columns) in grid.into_iter().enumerate() {
         let mut line = Line::default();
         for (index, (cell, size)) in columns.into_iter().zip(&widths).enumerate() {
@@ -231,7 +249,16 @@ fn table<'source>(rows: &[&'source str], colors: &Palette, width: usize) -> Vec<
             }
         }
         if number == 0 {
-            line = line.bold().fg(colors.accent);
+            let rule = widths
+                .iter()
+                .map(|size| "\u{2500}".repeat(*size))
+                .collect::<Vec<_>>()
+                .join("\u{2500}\u{253c}\u{2500}");
+            let divider = Line::from(rule).fg(colors.muted);
+            let header = line.bold().fg(colors.accent);
+            lines.push(header);
+            lines.push(divider);
+            continue;
         }
         lines.push(line);
     }

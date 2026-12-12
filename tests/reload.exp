@@ -87,6 +87,7 @@ try {
     if {$start < 0 || [string first "Context:" $loading] < 0 || [string first "╭" [encoding convertfrom utf-8 $loading]] < 0} {error "Missing prompt or footer during resume"}
     puts [screen "fn main()"]
     puts [screen "build │ ok"]
+    screen "──────┼──────"
     screen "  • docs https://example.org"
     exec tmux send-keys -t $pane z
     screen "│ z "
@@ -116,6 +117,9 @@ try {
     exec tmux resize-window -t $pane -x 32 -y 24
     screen "build │ ok"
     screen "let n = 42;"
+    exec tmux resize-window -t $pane -x 30 -y 40
+    screen "Tool:"
+    screen "State: ok"
     exec tmux resize-window -t $pane -x 240 -y 24
     set themePath $home/.config/pank/theme.scm
     file mkdir [file dirname $themePath]
@@ -376,6 +380,8 @@ try {
         (if (equal? type "fixture.text") "text /fragment" "complete /response"))}
     exec tmux send-keys -t $pane /review Enter
     screen " review feedback"
+    screen "─────┼──────"
+    puts [screen "live │ ok"]
     file delete $home/extensions/agent.scm $home/extensions/adapter.scm
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 6 of 6 turns active"

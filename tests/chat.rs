@@ -127,7 +127,7 @@ async fn review_request(server: &net::TcpListener) {
         .expect("diff");
     assert!(diff.contains("+fixture-stage"));
     assert!(!diff.contains("not-staged"));
-    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"review feedback\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("review feedback");
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"review feedback\\n| Task | State |\\n\"}\n\ndata: {\"type\":\"fixture.text\",\"fragment\":\"| :- | -: |\\n| live | ok |\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("review feedback");
 }
 
 async fn workers(server: &net::TcpListener) {
