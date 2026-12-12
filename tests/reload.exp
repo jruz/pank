@@ -1,577 +1,239 @@
-set timeout 20
-if {$argv eq "rust"} {
-    set pane pank-check-[pid]
-    # Build both executables in Docker and run them on the host like `just run`.
-    set artifacts [exec env REVISION=uncommitted sandbox cargo test --locked --test chat --no-run --message-format=json 2>@stderr]
-    if {![regexp {"executable":"/app/(target/docker/[^" ]+/chat-[a-f0-9]+)"} $artifacts _ fixture]} {
-        error "Missing chat test executable"
-    }
-    set home [file normalize [exec mktemp -d tmp/pank-test-XXXXXXXX]]
-    file mkdir $home/extensions $home/.local/share/steel $home/fixture
-    exec git -C $home/fixture init -q
-    set staged [open $home/fixture/example.txt w]
-    puts $staged "fixture-stage"
-    close $staged
-    exec git -C $home/fixture add example.txt
-    set unstaged [open $home/fixture/example.txt a]
-    puts $unstaged "not-staged"
-    close $unstaged
-    proc extension {name code} {
-        global home
-        set path $home/extensions/$name.scm
-        set file [open $path.tmp w]
-        puts $file $code
-        close $file
-        file rename -force $path.tmp $path
-    }
-    proc screen {pattern} {
-        global pane
-        for {set i 0} {$i < 200} {incr i} {
-            set view [exec tmux capture-pane -pt $pane]
-            if {[string first $pattern $view] >= 0} {return $view}
-            after 100
-        }
-        error "Expected $pattern: $view"
-    }
-    proc statuses {expected} {
-        global home
-        for {set i 0} {$i < 40} {incr i} {
-            set file [open $home/terminal.log rb]
-            set raw [read $file]
-            close $file
-            set seen {}
-            foreach {record state} [regexp -all -inline {\x1b\]7501;state=([a-z]+):app=pank\x1b\\} $raw] {
-                lappend seen $state
-            }
-            if {$seen eq $expected} {return}
-            after 50
-        }
-        error "Expected Herdr states: $expected, got: $seen"
-    }
-    exec tmux new-session -d -s $pane -x 240 -y 24 -e HC_TERMINAL_ID=fixture -e PANK_TEST_HOME=$home -e PANK_TEST_BINARY=target/docker/debug/pank /bin/sh
-    exec tmux set-window-option -t $pane window-size manual
-    exec tmux resize-window -t $pane -x 240 -y 24
-    try {
-        exec tmux pipe-pane -t $pane -o "cat > '$home/terminal.log'"
-        # Smoke-test the embedded UI outside the checkout with no configured project.
-        file copy target/docker/debug/pank $home/pank
-        exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID HOME='$home' '$home/pank'); echo standalone-exited" Enter
-        screen "Account: Codex"
-        exec tmux send-keys -t $pane /context Enter
-        screen "Context: 0 of 0 turns active"
-        exec tmux send-keys -t $pane C-c
-        screen "\nstandalone-exited"
-        statuses {}
-        exec env HOME=$home target/docker/debug/pank eject prompt
-        set userPrompt $home/.config/pank/prompt.scm
-        exec cmp extensions/prompt.scm $userPrompt
-        exec env HOME=$home target/docker/debug/pank eject provider
-        exec cmp extensions/provider.scm $home/.config/pank/provider.scm
-        exec env HOME=$home target/docker/debug/pank eject tools
-        exec cmp extensions/tools.scm $home/.config/pank/tools.scm
-        exec env HOME=$home target/docker/debug/pank eject status
-        exec cmp extensions/status.scm $home/.config/pank/status.scm
-        set file [open $userPrompt w]
-        puts $file {(define (render-prompt draft) "personal") }
-        close $file
-        if {![catch {exec env HOME=$home target/docker/debug/pank eject prompt}]} {error "Overwrote user extension"}
-        exec grep -q personal $userPrompt
-        extension prompt {(define (render-prompt draft) (string-append "repo: " draft))}
-        exec tmux send-keys -t $pane "$fixture terminal_chat --nocapture" Enter
-        screen "Context:"
-        screen "Thinking: medium"
-        screen "Account: Codex"
-        screen "repo:"
-        statuses {idle}
-        exec tmux send-keys -t $pane /help Enter
-        screen "Sessions: /new"
-        exec tmux send-keys -t $pane "/preview running" Enter
-        screen "Sample pipeline"
-        screen "step 2/4"
-        extension preview {(define (render-preview state) (string-append "custom card: " state))}
-        exec tmux send-keys -t $pane "/preview pending" Enter
-        screen "custom card: pending"
-        extension commands {(define (handle-command cmd) (if (equal? cmd "/hello") "custom response" #f))}
-        exec tmux send-keys -t $pane /hello Enter
-        screen "custom response"
-        file delete $home/extensions/commands.scm
-        exec tmux send-keys -t $pane /clear Enter /context Enter
-        screen "0 of 0 turns active"
-        screen "╭─"
-        exec tmux send-keys -t $pane frst Left Left Left Left Right i End
-        screen "repo: first"
-        extension provider {(define provider "openai") (define model "test-model") (define effort "low")}
-        screen "Account: OpenAI"
-        screen "Model: test-model"
-        screen "Thinking: low"
-        extension provider {(define provider "invalid")}
-        screen "Provider error:"
-        exec tmux send-keys -t $pane Enter
-        screen "repo: first"
-        file delete $home/extensions/provider.scm
-        screen "Account: Codex"
-        extension status {(define (render-status model state) (string-append "bar: " state " / " model))}
-        screen "bar: idle / gpt-"
-        extension status {(define (render-status model state) 42)}
-        screen "Status error"
-        screen "bar: idle"
-        screen "repo: first"
-        extension prompt {(define (render-prompt draft) (string-append "live: " draft))}
-        screen "live: first"
-        extension prompt {(define (render-prompt draft) 42)}
-        screen "Prompt error"
-        screen "live: first"
-        exec tmux send-keys -t $pane Enter
-        screen alpha
-        statuses {idle working done}
-        file delete $home/extensions/prompt.scm
-        screen "> ▏"
-        file delete $home/extensions/status.scm
-        screen "Context:"
-        screen "Context: ━━━━━───── 50% (200k)"
-        screen "Cache:   ━━━─────── 25% (50k)"
-        screen "5h: ━━━━━━━━── 75% (--)"
-        puts [screen "7d: ━━━━━━━━━─ 90% (1d 1h)"]
-        exec tmux send-keys -t $pane /cache Enter
-        screen "Request 1: input 200000, cached 50000, written --"
-        exec tmux send-keys -t $pane /usage Enter
-        screen "200000 input tokens left"
-        exec tmux send-keys -t $pane "/omit 1" Enter
-        screen "Omitted turn 1"
-        exec tmux send-keys -t $pane /sessions Enter
-        set saved [screen "(1 turn)"]
-        if {![regexp {/resume ([0-9]+)} $saved _ firstSession]} {error "Missing saved ID"}
-        exec tmux send-keys -t $pane /clw Enter
-        exec tmux send-keys -t $pane /resume Enter
-        screen "Resumed conversation"
-        screen "assistant: alpha"
-        exec tmux send-keys -t $pane /context Enter
-        screen "Context: 0 of 1 turns active. Omitted: \[1\]"
-        exec tmux send-keys -t $pane "/restore 1" Enter
-        screen "Restored turn 1"
-        screen "Context: ────────── --"
-        extension status {(define (render-status model state) (string-append "new: " state))}
-        screen "new: idle"
-        exec tmux send-keys -t $pane stall Enter
-        screen waiting
-        screen "new: streaming"
-        extension status {(define (render-status model state) (string-append "changed: " state))}
-        screen "changed: streaming"
-        extension prompt {(define (render-prompt draft) (string-append "updated: " draft))}
-        screen "updated:"
-        file delete $home/extensions/prompt.scm
-        screen "> ▏"
-        screen waiting
-        exec tmux send-keys -t $pane C-c
-        screen cancelled
-        screen "changed: idle"
-        statuses {idle working done idle working idle}
-        exec tmux send-keys -t $pane second Enter
-        screen "Working..."
-        exec tmux send-keys -t $pane third
-        # Kitty keyboard protocol: Shift+Enter.
-        exec tmux send-keys -t $pane -H 1b 5b 31 33 3b 32 75
-        exec tmux send-keys -t $pane line
-        screen "line▏"
-        exec tmux send-keys -t $pane Enter
-        screen "Queued 1/1: third line"
-        exec tmux send-keys -t $pane fourth Enter
-        exec tmux send-keys -t $pane -l "dra👩‍💻ft"
-        exec tmux send-keys -t $pane Left Left BSpace
-        screen "Queued 1/2: third line"
-        screen "Queued 2/2: fourth"
-        puts [screen "dra▏ft"]
-        statuses {idle working done idle working idle working}
-        close [open $home/release w]
-        screen "Pank: delta"
-        statuses {idle working done idle working idle working done}
-        screen "dra▏ft"
-        exec tmux send-keys -t $pane End C-j
-        screen "draft"
-        exec tmux send-keys -t $pane -H 1b 5b 32 30 30 7e 78 0d 79 1b 5b 32 30 31 7e
-        screen "y▏"
-        extension tools {(define (handle-tool name args) (if (equal? name "read") "custom read" #f))}
-        exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace probe Enter
-        screen "overridden"
-        screen "read: tools.scm"
-        exec tmux send-keys -t $pane /toggle-tools Enter
-        set hidden [screen "Tool text hidden"]
-        if {[string first "read: tools.scm" $hidden] >= 0 || [string first "overridden" $hidden] < 0} {error "Tool toggle affected wrong rows"}
-        exec tmux send-keys -t $pane M-o
-        screen "read: tools.scm"
-        exec tmux send-keys -t $pane /review Enter
-        screen "Staged review: review feedback"
-        exec tmux send-keys -t $pane /context Enter
-        screen "Context: 5 of 5 turns active"
-        exec tmux send-keys -t $pane /continue Enter
-        screen "Session unchanged"
-        set plan [open $home/fixture/PLAN.md w]
-        puts $plan "- \[ \] Example"
-        close $plan
-        extension handoff {(define (handoff action) "continue fixture")}
-        exec tmux send-keys -t $pane /continue Enter
-        screen "fresh reply"
-        exec tmux send-keys -t $pane /context Enter
-        screen "Context: 1 of 1 turns active"
-        exec tmux send-keys -t $pane "job probe" Enter
-        screen "started job"
-        exec tmux send-keys -t $pane /jobs Enter
-        screen "Job 1 \[exit status: 0\]"
-        exec tmux send-keys -t $pane "/job 1" Enter
-        screen "\njob-output"
-        exec tmux send-keys -t $pane "/resume $firstSession" Enter
-        screen "assistant: alpha"
-        exec tmux send-keys -t $pane /context Enter
-        screen "0 of 1 turns active"
-        file delete $home/extensions/tools.scm
-        exec tmux send-keys -t $pane hang Enter
-        screen "\[shell\]"
-        for {set i 0} {$i < 50 && ![file exists $home/fixture/tool-started]} {incr i} {after 50}
-        if {![file exists $home/fixture/tool-started]} {error "Shell did not start"}
-        exec tmux send-keys -t $pane C-c
-        screen cancelled
-        screen "changed: idle"
-        exec tmux send-keys -t $pane C-c
-        screen "1 passed"
-        statuses {idle working done idle working idle working done working done working done working done working done idle working idle clear}
-    } finally {
-        file delete -force $home
-        exec tmux kill-session -t $pane
-    }
-    exit 0
+if {$argv ne "" && $argv ne "rust"} {error "Usage: expect tests/reload.exp \[rust\]"}
+set pane pank-check-[pid]
+# Build both executables in Docker and run them on the host like `just run`.
+set artifacts [exec env REVISION=uncommitted sandbox cargo test --locked --test chat --no-run --message-format=json 2>@stderr]
+if {![regexp {"executable":"/app/(target/docker/[^" ]+/chat-[a-f0-9]+)"} $artifacts _ fixture]} {
+    error "Missing chat test executable"
 }
-set root [pwd]
-set work [exec mktemp -d]
-file copy src $work
-cd $work
-file mkdir .agents/skills/check .pi/agent
-foreach {path text} {.pi/agent/AGENTS.md global-rule AGENTS.md project-rule .agents/skills/check/SKILL.md skill-rule} {
-    set file [open $path w]
-    puts $file $text
+set home [file normalize [exec mktemp -d tmp/pank-test-XXXXXXXX]]
+file mkdir $home/extensions $home/.local/share/steel $home/fixture
+exec git -C $home/fixture init -q
+set staged [open $home/fixture/example.txt w]
+puts $staged "fixture-stage"
+close $staged
+exec git -C $home/fixture add example.txt
+set unstaged [open $home/fixture/example.txt a]
+puts $unstaged "not-staged"
+close $unstaged
+proc extension {name code} {
+    global home
+    set path $home/extensions/$name.scm
+    set file [open $path.tmp w]
+    puts $file $code
     close $file
+    file rename -force $path.tmp $path
 }
-
-proc receive {text} {
-    expect {
-        -exact $text { return }
-        timeout { error "Timed out waiting for $text" }
-        eof { error "Session ended before $text" }
+proc screen {pattern} {
+    global pane
+    for {set i 0} {$i < 200} {incr i} {
+        set view [exec tmux capture-pane -pt $pane]
+        if {[string first $pattern $view] >= 0} {return $view}
+        after 100
     }
+    error "Expected $pattern: $view"
 }
-
-proc finish {} {
-    expect {
-        eof {}
-        timeout {error "Pank did not exit"}
+proc statuses {expected} {
+    global home
+    for {set i 0} {$i < 40} {incr i} {
+        set file [open $home/terminal.log rb]
+        set raw [read $file]
+        close $file
+        set seen {}
+        foreach {record state} [regexp -all -inline {\x1b\]7501;state=([a-z]+):app=pank\x1b\\} $raw] {
+            lappend seen $state
+        }
+        if {$seen eq $expected} {return}
+        after 50
     }
-    set result [wait]
-    if {[lrange $result 2 end] ne "0 0"} {error $result}
+    error "Expected Herdr states: $expected, got: $seen"
 }
-
-proc respond {sock host port} {
-    set size 0
-    gets $sock request
-    while {[gets $sock line] > 0} {
-        regexp -nocase {^Content-Length: (\d+)} $line _ size
-    }
-    fconfigure $sock -translation binary
-    set data [encoding convertfrom utf-8 [read $sock $size]]
-    set status 200
-    switch [lindex [split [lindex $request 1] ?] 0] {
-        /api/accounts/deviceauth/usercode {
-            set body {{"device_auth_id":"test","user_code":"TEST-CODE","interval":"1"}}
-        }
-        /api/accounts/deviceauth/token {
-            if {[incr ::polls] == 1} {set status 403}
-            set body {{"authorization_code":"a+b","code_verifier":"v"}}
-        }
-        /oauth/token {
-            if {[string match "*code=a%2Bb&code_verifier=v" $data]} {
-                set exp 1
-            } elseif {[string match "*refresh_token=fake" $data]} {
-                set exp 4000000000
-                incr ::refreshes
-            } else {error "Unexpected token request"}
-            set claims [format {{"exp":%d,"https://api.openai.com/auth":{"chatgpt_account_id":"test"}}} $exp]
-            set encoded [string trimright [binary encode base64 $claims] =]
-            set body [format {{"access_token":"x.%s.x","refresh_token":"fake"}} $encoded]
-        }
-        /wham/usage {
-            set body {{"rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":3600,"reset_after_seconds":100}}}}
-        }
-        /codex/models {
-            set body {{"models":[{"slug":"gpt-6.3-astra","context_window":500000,"visibility":"list","supported_reasoning_levels":[{"effort":"medium"}]},{"slug":"test-model","context_window":200,"visibility":"list","supported_reasoning_levels":[{"effort":"medium"}]}]}}
-        }
-        /codex/responses {
-            regexp {"model"\s*:\s*"([^"]+)"} $data _ ::lastModel
-            incr ::turn
-            set ::requestBody($::turn) $data
-            if {$::turn == 1} {after 1500}
-            if {$::turn == 0} {
-                set body {data: {"type":"response.completed","response":{"output":[{"type":"function_call","name":"shell","call_id":"probe","arguments":"{\"command\":\"echo checkpoint-ok\"}"}]}}
-}
-            } elseif {$::turn == 6} {
-                set body {data: {"type":"response.completed","response":{"output":[{"type":"function_call","name":"select_turn","call_id":"hide","arguments":"{\"turn\":1,\"include\":false}"},{"type":"function_call","name":"load_skill","call_id":"load","arguments":"{\"name\":\"check\"}"}]}}
-}
-            } elseif {$::turn == 8} {
-                set body {data: {"type":"response.completed","response":{"output":[{"type":"function_call","name":"select_turn","call_id":"recall","arguments":"{\"turn\":1,\"include\":true}"}]}}
-}
-            } elseif {$::turn in {2 4}} {
-                set body {data: {"type":"response.completed","response":{"output":[{"type":"function_call","name":"shell","call_id":"c","arguments":"{\"command\":\"echo ok >> runs\\necho ready\"}"}]}}
-}
-                if {$::turn == 2} {
-                    set body [string map [list {echo ready} {printf '\\\\200after\\\\000end\\\\342'; echo ready}] $body]
-                }
-                if {$::turn == 4} {
-                    set body [string map [list {echo ready} {seq 8; exit 7}] $body]
-                }
-            } else {
-                set body {data: {"type":"response.output_text.delta","delta":"Hello there"}
-
-data: {"type":"response.completed","response":{"usage":{"total_tokens":42,"input_tokens":32,"output_tokens":10,"input_tokens_details":{"cached_tokens":12},"output_tokens_details":{"reasoning_tokens":5}},"output":[{"role":"assistant","content":"Hello there"}]}}
-}
-            }
-        }
-    }
-    if {[info exists ::turn] && $::turn == 5} {set body [string map [list {"total_tokens":42} {"total_tokens":140}] $body]}
-    fconfigure $sock -translation crlf
-    puts $sock "HTTP/1.1 $status Test\nConnection: close\n\n$body"
-    close $sock
-}
-
-set turn 0
-set polls 0
-set refreshes 0
-set server [socket -server respond -myaddr 127.0.0.1 0]
-set port [lindex [fconfigure $server -sockname] end]
-set source [open src/auth.jank r]
-set auth [read $source]
-close $source
-set file [open src/auth.jank w]
-puts $file [string map [list https://auth.openai.com http://127.0.0.1:$port] $auth]
-close $file
-set source [open src/provider.jank r]
-set provider [read $source]
-close $source
-set file [open src/provider.jank w]
-puts $file [string map [list https://chatgpt.com/backend-api http://127.0.0.1:$port] $provider]
-close $file
-set env(HOME) $work
-set env(HC_TERMINAL_ID) test
-proc herdr {state} { receive "\033\]7501;state=${state}:app=pank\033\\" }
-set env(NO_PROXY) 127.0.0.1
-
+exec tmux new-session -d -s $pane -x 240 -y 24 -e HC_TERMINAL_ID=fixture -e PANK_TEST_HOME=$home -e PANK_TEST_BINARY=target/docker/debug/pank /bin/sh
+exec tmux set-window-option -t $pane window-size manual
+exec tmux resize-window -t $pane -x 240 -y 24
 try {
-    spawn $root/tmp/pank jank -I src -I $env(PANK_CURL_INCLUDE) -L $env(PANK_CURL_LIB) -lcurl run src/main.jank
-    herdr idle
-    receive "pank> "
-    send "/help\r"
-    receive "Available commands:"
-    foreach command {/help /login /logout /model {/model <name>} /usage /new /reload /quit} {
-        receive $command
-    }
-    receive "pank> "
-    send "/login\r"
-    receive "TEST-CODE"
-    receive "Logged in."
-    receive "pank> "
-    set path .config/pank/auth.json
-    file stat $path info
-    if {($info(mode) & 0777) != 0600 || $polls != 2} {error "Login contract failed"}
-    send "/usage\r"
-    receive "10% used"
-    receive "gpt-6.3-astra  medium  3600s: 10% used"
-    receive "pank> "
-    set turn -1
-    send "interrupted-request\r"
-    receive "  │ checkpoint-ok"
-    receive "Working... 0s"
-    send "\003\003"
-    finish
-    set turn 0
-    spawn $root/tmp/pank jank -I src -I $env(PANK_CURL_INCLUDE) -L $env(PANK_CURL_LIB) -lcurl run src/main.jank
-    receive "pank> "
-    send "/resume\r"
-    expect {
-        -exact "Resumed conversation" {}
-        -exact "No saved conversation" {error "Lost interrupted request"}
-        timeout {error "Resume timed out"}
-    }
-    receive "pank> "
-    send "/usage\r"
-    receive "10% used"
-    receive "pank> "
-    send "hellworld\033\[D\033\[D\033\[D\033\[D\033\[Dox\033\[D\033\[C\177\033\[13;2u\r"
-    receive "Working... 0s"
-    send "/context\r"
-    receive "Queued"
-    receive "Working... 1s"
-    receive "Hello there"
-    expect {
-        -re {medium  [1-9][0-9]*\.[0-9]s  3600s: 10% used.*ctx 42/400k .*399k left} {}
-        timeout {error "Missing elapsed time or context usage"}
-        eof {error "Session ended before turn status"}
-    }
-    receive "pank> "
-
-    if {[string first {hello\nworld} $requestBody(1)] < 0} {error "Missing multiline input"}
-    if {[string first checkpoint-ok $requestBody(1)] < 0} {error "Lost completed tool on restart"}
-    receive "Input: 32, cached: 12, output: 10, reasoning: 5"
-    receive "Instructions: $work/.pi/agent/AGENTS.md, AGENTS.md"
-    receive "pank> "
-    send "/skills\r"
-    receive "check .agents/skills/check/SKILL.md"
-    receive "pank> "
-    send "/skill check\r"
-    receive "Loaded .agents/skills/check/SKILL.md"
-    receive "pank> "
-    send "/model\r"
-    receive "* gpt-6.3-astra"
-    receive "test-model"
-    receive "pank> "
-    send "/model test-model\r"
-    receive "Model: test-model"
-    receive "test-model  medium"
-    receive "ctx 42/200 (21%)"
-    receive "158 left"
-    receive "pank> "
-    send "/new\r"
-    receive "test-model  medium  3600s: 10% used"
-    receive "pank> "
-    send "/model unknown\r"
-    receive "Unsupported model."
-    receive "pank> "
-    send "first\r"
-    herdr working
-    receive "Working... 0s"
-    receive {$ echo ok >> runs}
-    receive {  > printf}
-    receive {  │ �after�end�ready}
-    receive "Working... 0s"
-    receive "Hello there"
-    herdr done
-    set file [open AGENTS.md w]
-    puts $file updated-rule
+    exec tmux pipe-pane -t $pane -o "cat > '$home/terminal.log'"
+    # Smoke-test the embedded UI outside the checkout with no configured project.
+    file copy target/docker/debug/pank $home/pank
+    exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID HOME='$home' '$home/pank'); echo standalone-exited" Enter
+    screen "Account: Codex"
+    exec tmux send-keys -t $pane /context Enter
+    screen "Context: 0 of 0 turns active"
+    exec tmux send-keys -t $pane C-c
+    screen "\nstandalone-exited"
+    statuses {}
+    exec env HOME=$home target/docker/debug/pank eject prompt
+    set userPrompt $home/.config/pank/prompt.scm
+    exec cmp extensions/prompt.scm $userPrompt
+    exec env HOME=$home target/docker/debug/pank eject provider
+    exec cmp extensions/provider.scm $home/.config/pank/provider.scm
+    exec env HOME=$home target/docker/debug/pank eject tools
+    exec cmp extensions/tools.scm $home/.config/pank/tools.scm
+    exec env HOME=$home target/docker/debug/pank eject status
+    exec cmp extensions/status.scm $home/.config/pank/status.scm
+    set file [open $userPrompt w]
+    puts $file {(define (render-prompt draft) "personal") }
     close $file
-    send "/reload\r"
-    receive "Reloaded."
-    send "second\r"
-    receive {5 earlier lines omitted}
-    receive {  │ 6}
-    receive {  │ 8}
-    receive {  ! exit 7}
-    receive "Hello there"
-    if {$lastModel ne "test-model"} {error "Wrong model: $lastModel"}
-    if {[file size runs] != 6} {error "Expected two automatic commands"}
-
-    receive "pank> "
-    send "latest-request\r"
-    receive "Loaded .agents/skills/check/SKILL.md"
-    receive "Hello there"
-    receive "pank> "
-    foreach needle {{140/200 tokens. Remaining: 60} {Actively curate context now}} {
-        if {[string first $needle $requestBody(6)] < 0} {error "Missing $needle at 70%"}
-    }
-    foreach needle {global-rule updated-rule latest-request skill-rule function_call_output load} {
-        if {[string first $needle $requestBody(7)] < 0} {error "Missing $needle after skill activation"}
-    }
-    if {[string first project-rule $requestBody(1)] < 0 || [string first {echo ready} $requestBody(7)] >= 0 || [string first skill-rule $requestBody(2)] >= 0} {
-        error "Retained stale context or skill"
-    }
-    send "/quit\r"
-    finish
-    set files [glob .config/pank/sessions/*/*.json]
-    if {[llength $files] != 2} {error "Expected two conversations"}
-    foreach saved $files {
-        file stat $saved info
-        if {($info(mode) & 0777) != 0600} {error "Session not private"}
-    }
-    unset env(HC_TERMINAL_ID)
-    file rename src/status.jank src/status.saved
-    file rename src/agent.jank src/agent.saved
-    spawn $root/tmp/pank jank -I src -I $env(PANK_CURL_INCLUDE) -L $env(PANK_CURL_LIB) -lcurl run src/main.jank
-    receive "pank> "
-    set file [open AGENTS.md w]
-    send "/modules\r"
-    receive "commands unavailable"
-    receive "status unavailable"
-    receive "pank> "
-    file rename src/agent.saved src/agent.jank
-    send "/reload commands\r"
-    receive "Restart required for code changes."
-    receive "pank> "
-    file rename src/status.saved src/status.jank
-    send "/reload status\r"
-    receive "Restart required for code changes."
-    receive "pank> "
-    send "/quit\r"
-    finish
-    spawn $root/tmp/pank jank -I src -I $env(PANK_CURL_INCLUDE) -L $env(PANK_CURL_LIB) -lcurl run src/main.jank
-    receive "pank> "
-    puts $file resumed-rule
-    close $file
-    send "/resume\r"
-    receive "Resumed conversation with test-model"
-    receive "pank> "
-    send "continue\r"
-    receive "Hello there"
-    receive "pank> "
-    if {[string first {echo ready} $requestBody(8)] >= 0} {error "Lost working selection"}
-    foreach needle {resumed-rule latest-request skill-rule continue {echo ready}} {
-        if {[string first $needle $requestBody(9)] < 0} {error "Missing $needle after resume"}
-    }
-    set file [open src/status.jank w]
-    puts $file {(fn [model stats] (throw "broken renderer"))}
-    close $file
-    send "/reload\r"
-    receive "Restart required for code changes."
-    receive "test-model  medium"
-    receive "pank> "
-    send "/modules\r"
-    receive "status ready"
-    receive "Restart required: src/status.jank"
-    receive "pank> "
-    set file [open src/agent.jank w]
-    puts $file {(fn [history input] (cpp/pank.shell "sleep 120 & echo $! > hung; wait") history)}
-    close $file
-    send "/help\r"
-    receive "Available commands:"
-    receive "pank> "
-    if {$refreshes != 1} {error "Refresh failed"}
-    send "/logout\r"
-    receive "Logged out."
-    receive "pank> "
-    if {[file exists $path]} {error "Credentials still present"}
-    send "/quit\r"
-    finish
-    spawn $root/tmp/pank jank -I src -I $env(PANK_CURL_INCLUDE) -L $env(PANK_CURL_LIB) -lcurl run src/main.jank
-    receive "Status error: broken renderer"
-    receive "pank> "
-    send "hang\r"
-    receive "Running shell 1s"
-    send "queued\r"
-    receive "Queued"
-    set file [open hung]
-    set pid [string trim [read $file]]
-    close $file
-    set timeout 2
-    send "\003"
-    receive "Cancelled."
-    send "\003"
-    expect {
-        eof {}
-        timeout {error "Double Ctrl-C did not exit"}
-    }
-    set result [wait]
-    if {[lrange $result 2 end] ne "0 0"} { error $result }
-    if {![catch {exec ps -p $pid -o stat=} state] && ![string match Z* $state]} {error "Tool survived exit"}
-    file stat .config/pank/events.log info
-    if {($info(mode) & 0777) != 0600} {error "Diagnostics not private"}
-    set file [open .config/pank/events.log]
-    set events [read $file]
-    close $file
-    if {![string match *Cancelled.* $events] || [regexp {interrupted-request|checkpoint-ok|latest-request} $events]} {error "Invalid diagnostics"}
+    if {![catch {exec env HOME=$home target/docker/debug/pank eject prompt}]} {error "Overwrote user extension"}
+    exec grep -q personal $userPrompt
+    extension prompt {(define (render-prompt draft) (string-append "repo: " draft))}
+    exec tmux send-keys -t $pane "$fixture terminal_chat --nocapture" Enter
+    screen "Context:"
+    screen "Thinking: medium"
+    screen "Account: Codex"
+    screen "repo:"
+    statuses {idle}
+    exec tmux send-keys -t $pane /help Enter
+    screen "Sessions: /new"
+    exec tmux send-keys -t $pane "/preview running" Enter
+    screen "Sample pipeline"
+    screen "step 2/4"
+    extension preview {(define (render-preview state) (string-append "custom card: " state))}
+    exec tmux send-keys -t $pane "/preview pending" Enter
+    screen "custom card: pending"
+    extension commands {(define (handle-command cmd) (if (equal? cmd "/hello") "custom response" #f))}
+    exec tmux send-keys -t $pane /hello Enter
+    screen "custom response"
+    file delete $home/extensions/commands.scm
+    exec tmux send-keys -t $pane /clear Enter /context Enter
+    screen "0 of 0 turns active"
+    screen "╭─"
+    exec tmux send-keys -t $pane frst Left Left Left Left Right i End
+    screen "repo: first"
+    extension provider {(define provider "openai") (define model "test-model") (define effort "low")}
+    screen "Account: OpenAI"
+    screen "Model: test-model"
+    screen "Thinking: low"
+    extension provider {(define provider "invalid")}
+    screen "Provider error:"
+    exec tmux send-keys -t $pane Enter
+    screen "repo: first"
+    file delete $home/extensions/provider.scm
+    screen "Account: Codex"
+    extension status {(define (render-status model state) (string-append "bar: " state " / " model))}
+    screen "bar: idle / gpt-"
+    extension status {(define (render-status model state) 42)}
+    screen "Status error"
+    screen "bar: idle"
+    screen "repo: first"
+    extension prompt {(define (render-prompt draft) (string-append "live: " draft))}
+    screen "live: first"
+    extension prompt {(define (render-prompt draft) 42)}
+    screen "Prompt error"
+    screen "live: first"
+    exec tmux send-keys -t $pane Enter
+    screen alpha
+    statuses {idle working done}
+    file delete $home/extensions/prompt.scm
+    screen "> ▏"
+    file delete $home/extensions/status.scm
+    screen "Context:"
+    screen "Context: ━━━━━───── 50% (200k)"
+    screen "Cache:   ━━━─────── 25% (50k)"
+    screen "5h: ━━━━━━━━── 75% (--)"
+    puts [screen "7d: ━━━━━━━━━─ 90% (1d 1h)"]
+    exec tmux send-keys -t $pane /cache Enter
+    screen "Request 1: input 200000, cached 50000, written --"
+    exec tmux send-keys -t $pane /usage Enter
+    screen "200000 input tokens left"
+    exec tmux send-keys -t $pane "/omit 1" Enter
+    screen "Omitted turn 1"
+    exec tmux send-keys -t $pane /sessions Enter
+    set saved [screen "(1 turn)"]
+    if {![regexp {/resume ([0-9]+)} $saved _ firstSession]} {error "Missing saved ID"}
+    exec tmux send-keys -t $pane /clw Enter
+    exec tmux send-keys -t $pane /resume Enter
+    screen "Resumed conversation"
+    screen "assistant: alpha"
+    exec tmux send-keys -t $pane /context Enter
+    screen "Context: 0 of 1 turns active. Omitted: \[1\]"
+    exec tmux send-keys -t $pane "/restore 1" Enter
+    screen "Restored turn 1"
+    screen "Context: ────────── --"
+    extension status {(define (render-status model state) (string-append "new: " state))}
+    screen "new: idle"
+    exec tmux send-keys -t $pane stall Enter
+    screen waiting
+    screen "new: streaming"
+    extension status {(define (render-status model state) (string-append "changed: " state))}
+    screen "changed: streaming"
+    extension prompt {(define (render-prompt draft) (string-append "updated: " draft))}
+    screen "updated:"
+    file delete $home/extensions/prompt.scm
+    screen "> ▏"
+    screen waiting
+    exec tmux send-keys -t $pane C-c
+    screen cancelled
+    screen "changed: idle"
+    statuses {idle working done idle working idle}
+    exec tmux send-keys -t $pane second Enter
+    screen "Working..."
+    exec tmux send-keys -t $pane third
+    # Kitty keyboard protocol: Shift+Enter.
+    exec tmux send-keys -t $pane -H 1b 5b 31 33 3b 32 75
+    exec tmux send-keys -t $pane line
+    screen "line▏"
+    exec tmux send-keys -t $pane Enter
+    screen "Queued 1/1: third line"
+    exec tmux send-keys -t $pane fourth Enter
+    exec tmux send-keys -t $pane -l "dra👩‍💻ft"
+    exec tmux send-keys -t $pane Left Left BSpace
+    screen "Queued 1/2: third line"
+    screen "Queued 2/2: fourth"
+    puts [screen "dra▏ft"]
+    statuses {idle working done idle working idle working}
+    close [open $home/release w]
+    screen "Pank: delta"
+    statuses {idle working done idle working idle working done}
+    screen "dra▏ft"
+    exec tmux send-keys -t $pane End C-j
+    screen "draft"
+    exec tmux send-keys -t $pane -H 1b 5b 32 30 30 7e 78 0d 79 1b 5b 32 30 31 7e
+    screen "y▏"
+    extension tools {(define (handle-tool name args) (if (equal? name "read") "custom read" #f))}
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace probe Enter
+    screen "overridden"
+    screen "read: tools.scm"
+    exec tmux send-keys -t $pane /toggle-tools Enter
+    set hidden [screen "Tool text hidden"]
+    if {[string first "read: tools.scm" $hidden] >= 0 || [string first "overridden" $hidden] < 0} {error "Tool toggle affected wrong rows"}
+    exec tmux send-keys -t $pane M-o
+    screen "read: tools.scm"
+    exec tmux send-keys -t $pane /review Enter
+    screen "Staged review: review feedback"
+    exec tmux send-keys -t $pane /context Enter
+    screen "Context: 5 of 5 turns active"
+    exec tmux send-keys -t $pane /continue Enter
+    screen "Session unchanged"
+    set plan [open $home/fixture/PLAN.md w]
+    puts $plan "- \[ \] Example"
+    close $plan
+    extension handoff {(define (handoff action) "continue fixture")}
+    exec tmux send-keys -t $pane /continue Enter
+    screen "fresh reply"
+    exec tmux send-keys -t $pane /context Enter
+    screen "Context: 1 of 1 turns active"
+    exec tmux send-keys -t $pane "job probe" Enter
+    screen "started job"
+    exec tmux send-keys -t $pane /jobs Enter
+    screen "Job 1 \[exit status: 0\]"
+    exec tmux send-keys -t $pane "/job 1" Enter
+    screen "\njob-output"
+    exec tmux send-keys -t $pane "/resume $firstSession" Enter
+    screen "assistant: alpha"
+    exec tmux send-keys -t $pane /context Enter
+    screen "0 of 1 turns active"
+    file delete $home/extensions/tools.scm
+    exec tmux send-keys -t $pane hang Enter
+    screen "\[shell\]"
+    for {set i 0} {$i < 50 && ![file exists $home/fixture/tool-started]} {incr i} {after 50}
+    if {![file exists $home/fixture/tool-started]} {error "Shell did not start"}
+    exec tmux send-keys -t $pane C-c
+    screen cancelled
+    screen "changed: idle"
+    exec tmux send-keys -t $pane C-c
+    screen "1 passed"
+    statuses {idle working done idle working idle working done working done working done working done working done idle working idle clear}
 } finally {
-    cd $root
-    file delete -force $work
+    file delete -force $home
+    exec tmux kill-session -t $pane
 }
