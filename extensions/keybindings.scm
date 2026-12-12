@@ -22,6 +22,7 @@
     ((and ctrl (equal? key "0")) "chat")
     ((and ctrl (equal? key "1")) "compact")
     ((and ctrl (equal? key "2")) "full")
+    ((and meta (equal? key "m")) "toggle-mouse")
     ((and meta (equal? key "o")) (toggle mode))
     ((and (not (equal? mode "chat")) (member key '("Esc" "Up" "Down" "PageUp" "PageDown" "Home" "End")))
      (cond

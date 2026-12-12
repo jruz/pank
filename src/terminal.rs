@@ -56,6 +56,7 @@ struct Screen {
     instructions: std::path::PathBuf,
     jobs: jobs::Registry,
     layout: Renderer,
+    native_mouse: bool,
     processes: usize,
     prompt: Renderer,
     reporter: Reporter,
@@ -81,6 +82,7 @@ fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<
     Ok(Screen {
         agents: 0,
         workers: workers::Pool::default(),
+        native_mouse: false,
         processes: 0,
         activity: extensions::renderer(extensions, Extension::Activity)?,
         bindings: extensions::renderer(extensions, Extension::Keybindings)?,
@@ -255,6 +257,9 @@ fn status_line(screen: &mut Screen) -> String {
     if screen.stop_until.is_some() && screen.processes > 0 {
         line.insert_str(0, "Press Esc again to stop background jobs | ");
     }
+    if screen.native_mouse {
+        line.insert_str(0, "Native selection | Alt+M to scroll | ");
+    }
     if screen.exit_until.is_some() {
         line.insert_str(0, "Press Ctrl-C again to exit | ");
     }
@@ -413,7 +418,11 @@ async fn apply_input(screen: &mut Screen, event: event::Event) -> Result<Action,
         }
         event::Event::Mouse(mouse) => {
             let kind = Some(mouse.kind);
-            transcript::scroll(&mut screen.transcript, Binding::Ignore, kind);
+            if modal::open(&screen.transcript.tools) {
+                modal::wheel(&mut screen.transcript.tools, mouse.kind);
+            } else {
+                transcript::scroll(&mut screen.transcript, Binding::Ignore, kind);
+            }
             return Ok(Action::Refresh);
         }
         event::Event::FocusGained
@@ -499,6 +508,10 @@ async fn apply_key(screen: &mut Screen, key: event::KeyEvent) -> Result<Action, 
     if matches!(action, Binding::Cancel) {
         return Ok(Action::Cancel);
     }
+    if matches!(action, Binding::ToggleMouse) {
+        toggle_mouse(screen)?;
+        return Ok(Action::Refresh);
+    }
     if matches!(action, Binding::WorkerSteer) {
         steer_worker(screen);
         return Ok(Action::Refresh);
@@ -519,6 +532,16 @@ async fn apply_key(screen: &mut Screen, key: event::KeyEvent) -> Result<Action, 
     }
     let result = editor::handle(&mut screen.editor, action, &name);
     Ok(result)
+}
+
+fn toggle_mouse(screen: &mut Screen) -> io::Result<()> {
+    if screen.native_mouse {
+        crossterm::execute!(io::stdout(), event::EnableMouseCapture)?;
+    } else {
+        crossterm::execute!(io::stdout(), event::DisableMouseCapture)?;
+    }
+    screen.native_mouse = !screen.native_mouse;
+    Ok(())
 }
 
 fn steer_worker(screen: &mut Screen) {
@@ -1112,6 +1135,7 @@ pub async fn run(
     let result = async {
         crossterm::execute!(
             io::stdout(),
+            event::EnableMouseCapture,
             event::EnableBracketedPaste,
             event::PushKeyboardEnhancementFlags(
                 event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
@@ -1128,6 +1152,7 @@ pub async fn run(
     let cleanup = crossterm::execute!(
         io::stdout(),
         event::PopKeyboardEnhancementFlags,
+        event::DisableMouseCapture,
         event::DisableBracketedPaste
     );
     ratatui::try_restore()?;

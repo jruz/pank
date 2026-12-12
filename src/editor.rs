@@ -36,6 +36,7 @@ pub enum Binding {
     Steer,
     StopJobs,
     Submit,
+    ToggleMouse,
     Top,
     Up,
     WorkerSteer,
@@ -113,6 +114,7 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::PageDown
         | Binding::PageUp
         | Binding::Steer
+        | Binding::ToggleMouse
         | Binding::WorkerSteer
         | Binding::Submit
         | Binding::Top

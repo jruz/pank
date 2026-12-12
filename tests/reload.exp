@@ -105,6 +105,12 @@ try {
         if {![regexp {38;2;198;160;246mpwd} $commands]} {error "Missing command color: $commands"}
         exec tmux send-keys -t $pane "/tools 1" Enter
     }
+    exec tmux resize-window -t $pane -x 120 -y 8
+    exec tmux send-keys -t $pane -H 1b 5b 3c 36 35 3b 35 3b 35 4d
+    screen "src/jobs.rs"
+    exec tmux send-keys -t $pane -H 1b 5b 3c 36 34 3b 35 3b 35 4d
+    screen "shell  pwd"
+    exec tmux resize-window -t $pane -x 120 -y 24
     exec tmux send-keys -t $pane "/tools 0" Enter
     screen "checkpoint marker"
     exec tmux resize-window -t $pane -x 32 -y 24
@@ -315,6 +321,8 @@ try {
     puts [screen " first"]
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
+    exec tmux send-keys -t $pane M-m
+    screen "Native selection"
     foreach flag {mouse_any_flag mouse_button_flag mouse_standard_flag} {
         if {[exec tmux display-message -pt $pane "#{$flag}"] eq "1"} {error "Mouse captured"}
     }
@@ -327,9 +335,11 @@ try {
     set copied [exec tmux show-buffer -b $buffer]
     exec tmux delete-buffer -b $buffer
     if {[string first "\n" $copied] < 0} {error "Missing multiline selection"}
-    exec tmux send-keys -t $pane PageUp
-    screen " beta"
-    exec tmux send-keys -t $pane PageDown PageDown
+    exec tmux send-keys -t $pane M-m
+    after 100
+    exec tmux send-keys -t $pane -H 1b 5b 3c 36 34 3b 35 3b 35 4d
+    puts [screen "  line"]
+    exec tmux send-keys -t $pane -H 1b 5b 3c 36 35 3b 35 3b 35 4d
     screen " delta"
     exec tmux resize-window -t $pane -x 240 -y 24
     screen "│ draft "

@@ -156,6 +156,7 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         | Binding::Newline
         | Binding::Right
         | Binding::Steer
+        | Binding::ToggleMouse
         | Binding::WorkerSteer
         | Binding::Submit => return false,
     }
@@ -437,6 +438,20 @@ pub fn render(
     let canvas = frame.area();
     frame.render_widget(Clear, canvas);
     frame.render_widget(visible, area);
+}
+
+pub fn wheel(history: &mut History, kind: crossterm::event::MouseEventKind) {
+    use crossterm::event::MouseEventKind;
+    match kind {
+        MouseEventKind::ScrollUp => history.offset = history.offset.saturating_sub(3),
+        MouseEventKind::ScrollDown => history.offset = history.offset.saturating_add(3),
+        MouseEventKind::Down(_)
+        | MouseEventKind::Up(_)
+        | MouseEventKind::Drag(_)
+        | MouseEventKind::Moved
+        | MouseEventKind::ScrollLeft
+        | MouseEventKind::ScrollRight => {}
+    }
 }
 
 pub fn open(history: &History) -> bool {
