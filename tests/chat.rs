@@ -301,3 +301,36 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
         );
     }
 }
+
+#[tokio::test]
+async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let user = serde_json::json!({"role":"user","content":"report usage"});
+    let mut conversation = Conversation {
+        history: vec![user.clone()],
+        ..Conversation::default()
+    };
+    let mock = async {
+        let (mut socket, first, _) = capture(&server).await;
+        let call = serde_json::json!({"type":"function_call","name":"usage_status","call_id":"status","arguments":"{}"});
+        let result = serde_json::json!({"type":"response.completed","response":{"output":[call],"usage":{"input_tokens":250_000_u32,"input_tokens_details":{"cached_tokens":210_000_u32,"cache_write_tokens":1000_u32}}}});
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {result}\n\n"
+        );
+        socket.write_all(response.as_bytes()).await.expect("reply");
+        let (mut final_socket, next, _) = capture(&server).await;
+        assert_eq!(next.get("instructions"), first.get("instructions"));
+        let report = "Context: 1 of 1 turns active. Omitted: []\nLast request: 150000 input tokens left against Pank's 400000 budget.\nRequest 1: input 250000, cached 210000, written 1000";
+        let expected = serde_json::json!([user,call,{"type":"function_call_output","call_id":"status","output":report}]);
+        assert_eq!(next.get("input"), Some(&expected));
+        final_socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("finish");
+    };
+    let client = reqwest::Client::new();
+    let provider = Provider::default();
+    let (sender, _receiver) = mpsc::channel(8);
+    let turn = chat::send(&client, Some(port), &provider, &mut conversation, &sender);
+    let ((), result) = tokio::join!(mock, turn);
+    assert_eq!(result.expect("metrics").cache.len(), 2);
+    assert!(conversation.omitted.is_empty());
+}

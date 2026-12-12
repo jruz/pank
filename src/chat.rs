@@ -254,12 +254,31 @@ async fn stream(
     }
 }
 
+// Usage is queried on demand instead of mutating the cacheable instructions.
+#[must_use]
+pub fn usage_report(input: &Conversation, metrics: &Metrics) -> String {
+    const BUDGET: u32 = 400_000;
+    let summary = input.report();
+    let remaining = match &metrics.usage {
+        None => "--".to_owned(),
+        Some(usage) => BUDGET.saturating_sub(usage.input_tokens).to_string(),
+    };
+    let requests = metrics.cache_report();
+    format!(
+        "{summary}\nLast request: {remaining} input tokens left against Pank's {BUDGET} budget.\n{requests}"
+    )
+}
+
 async fn run(
     call: Invocation,
+    metrics: &Metrics,
     input: &mut Conversation,
     output: &mpsc::Sender<String>,
 ) -> Result<serde_json::Value, Error> {
-    let result = if call.name == "select_turn" {
+    let result = if call.name == "usage_status" {
+        output.send("\n[usage_status]\n".to_owned()).await?;
+        usage_report(input, metrics)
+    } else if call.name == "select_turn" {
         let notice = input.select_tool(&call.arguments);
         output.send(format!("\n[{notice}]\n")).await?;
         notice
@@ -304,7 +323,7 @@ pub async fn send(
             break;
         }
         for call in calls {
-            let result = run(call, input, output).await?;
+            let result = run(call, &metrics, input, output).await?;
             input.history.push(result);
         }
     }

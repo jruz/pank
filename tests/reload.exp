@@ -101,6 +101,8 @@ if {$argv eq "rust"} {
         puts [screen "7d: ━━━━━━━━━─ 90% (1d 1h)"]
         exec tmux send-keys -t $pane /cache Enter
         screen "Request 1: input 200000, cached 50000, written --"
+        exec tmux send-keys -t $pane /usage Enter
+        screen "200000 input tokens left"
         exec tmux send-keys -t $pane "/omit 1" Enter
         screen "Omitted turn 1"
         exec tmux send-keys -t $pane /new Enter
