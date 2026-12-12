@@ -311,6 +311,14 @@ try {
     foreach flag {mouse_any_flag mouse_button_flag mouse_standard_flag} {
         if {[exec tmux display-message -pt $pane "#{$flag}"] eq "1"} {error "Mouse captured"}
     }
+    exec tmux copy-mode -t $pane
+    exec tmux send-keys -t $pane -X history-top
+    exec tmux send-keys -t $pane -X begin-selection
+    exec tmux send-keys -t $pane -X -N 7 cursor-down
+    exec tmux send-keys -t $pane -X copy-selection-and-cancel $pane
+    set copied [exec tmux show-buffer -b ${pane}0]
+    exec tmux delete-buffer -b ${pane}0
+    if {[string first "\n" $copied] < 0} {error "Missing multiline selection"}
     exec tmux send-keys -t $pane PageUp
     screen " beta"
     exec tmux send-keys -t $pane PageDown PageDown
@@ -396,6 +404,7 @@ try {
     after 400
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /jobs Enter
     set stopped [screen "Job 2 "]
+    if {[string first " 1 process" $stopped] >= 0} {error "Stale job count"}
     if {[string first "Job 2 \[running" $stopped] >= 0} {error "Background job still running"}
     screen "Job 1 \[exit status: 0\]"
     exec tmux send-keys -t $pane "/job 1" Enter
