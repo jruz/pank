@@ -276,3 +276,32 @@ async fn flat_history_without_omissions_and_io_errors() {
     ));
     fs::remove_dir_all(root).await.expect("cleanup");
 }
+
+#[tokio::test]
+async fn named_recovery_is_scoped_to_native_project_checkpoints() {
+    let root = root().await;
+    let saved = Conversation::default();
+    sessions::save(&root, "a", "here", &saved)
+        .await
+        .expect("save");
+    sessions::save(&root, "b", "other", &saved)
+        .await
+        .expect("save other");
+    assert_eq!(
+        sessions::list(&root, "a").await.expect("list"),
+        "/resume here  (0 turns)"
+    );
+    assert_eq!(
+        sessions::load(&root, "a", "here").await.expect("load"),
+        saved
+    );
+    assert!(matches!(
+        sessions::load(&root, "a", "other").await,
+        Err(sessions::Error::NotFound)
+    ));
+    assert!(matches!(
+        sessions::load(&root, "a", "../other").await,
+        Err(sessions::Error::InvalidId)
+    ));
+    fs::remove_dir_all(root).await.expect("cleanup");
+}

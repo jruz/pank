@@ -5,7 +5,7 @@
     ((or (equal? command "/clear") (equal? command "/clw")) "/new")
     ((equal? command "/help")
      (string-append
-       "Sessions: /new  /clear  /clw  /resume\n"
+       "Sessions: /new  /clear  /clw  /sessions  /resume [id]\n"
        "Context: /context  /omit N  /restore N  /usage  /cache\n"
        "Plan: /handoff (update PLAN.md)  /continue (fresh session from PLAN.md)\n"
        "Jobs: /jobs  /job N  /stop-job N\n"

@@ -123,6 +123,9 @@ if {$argv eq "rust"} {
         screen "200000 input tokens left"
         exec tmux send-keys -t $pane "/omit 1" Enter
         screen "Omitted turn 1"
+        exec tmux send-keys -t $pane /sessions Enter
+        set saved [screen "(1 turn)"]
+        if {![regexp {/resume ([0-9]+)} $saved _ firstSession]} {error "Missing saved ID"}
         exec tmux send-keys -t $pane /clw Enter
         exec tmux send-keys -t $pane /resume Enter
         screen "Resumed conversation"
@@ -201,9 +204,13 @@ if {$argv eq "rust"} {
         screen "Job 1 \[exit status: 0\]"
         exec tmux send-keys -t $pane "/job 1" Enter
         screen "\njob-output"
+        exec tmux send-keys -t $pane "/resume $firstSession" Enter
+        screen "assistant: alpha"
+        exec tmux send-keys -t $pane /context Enter
+        screen "0 of 1 turns active"
         exec tmux send-keys -t $pane C-c
         screen "1 passed"
-        statuses {idle working done idle working idle working done working done working done working done working done clear}
+        statuses {idle working done idle working idle working done working done working done working done working done idle clear}
     } finally {
         file delete -force $home
         exec tmux kill-session -t $pane

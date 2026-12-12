@@ -47,10 +47,68 @@ async fn candidates(root: &path::Path) -> Result<Vec<path::PathBuf>, Error> {
     Ok(files)
 }
 
-#[tracing::instrument(skip_all)]
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+// List only native checkpoints with stable, unambiguous ids. Unqualified
+// /resume also understands older project layouts.
+pub async fn list(root: &path::Path, project: &str) -> Result<String, Error> {
+    let mut entries = Vec::new();
+    let native = root.join("rust");
+    for file in candidates(root).await? {
+        if file.parent() != Some(native.as_path()) {
+            continue;
+        }
+        let Some(id) = file
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .filter(|id| valid_id(id))
+        else {
+            continue;
+        };
+        let bytes = fs::read(&file).await?;
+        let session: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if session.get("project").and_then(serde_json::Value::as_str) != Some(project) {
+            continue;
+        }
+        let saved = decode(session)?;
+        let count = saved.turns();
+        let date = fs::metadata(&file).await?.modified()?;
+        let unit = if count == 1 { "turn" } else { "turns" };
+        entries.push((date, format!("/resume {id}  ({count} {unit})")));
+    }
+    if entries.is_empty() {
+        return Err(Error::NotFound);
+    }
+    entries.sort_unstable();
+    let lines = entries
+        .into_iter()
+        .rev()
+        .take(10)
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>();
+    Ok(lines.join("\n"))
+}
+
 pub async fn resume(root: &path::Path, project: &str) -> Result<Conversation, Error> {
+    load(root, project, "").await
+}
+
+#[tracing::instrument(skip_all)]
+pub async fn load(root: &path::Path, project: &str, id: &str) -> Result<Conversation, Error> {
+    if !id.is_empty() && !valid_id(id) {
+        return Err(Error::InvalidId);
+    }
+    let target = root.join("rust").join(format!("{id}.json"));
     let mut latest: Option<(time::SystemTime, path::PathBuf, serde_json::Value)> = None;
     for file in candidates(root).await? {
+        if !id.is_empty() && file != target {
+            continue;
+        }
         let bytes = fs::read(&file).await?;
         let session: serde_json::Value = serde_json::from_slice(&bytes)?;
         let saved_project = session
@@ -69,8 +127,13 @@ pub async fn resume(root: &path::Path, project: &str) -> Result<Conversation, Er
         }
     }
     let (_, _, session) = latest.ok_or(Error::NotFound)?;
-    let saved: Conversation =
-        serde_json::from_value(session).map_err(|_error| Error::InvalidSession)?;
+    decode(session)
+}
+
+fn decode(session: serde_json::Value) -> Result<Conversation, Error> {
+    let Ok(saved) = serde_json::from_value::<Conversation>(session) else {
+        return Err(Error::InvalidSession);
+    };
     if saved.omitted.contains(&0)
         || saved
             .omitted
@@ -95,11 +158,7 @@ pub async fn save(
     id: &str,
     conversation: &Conversation,
 ) -> Result<(), Error> {
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    {
+    if !valid_id(id) {
         return Err(Error::InvalidId);
     }
     let bytes = serde_json::to_vec(&serde_json::json!({

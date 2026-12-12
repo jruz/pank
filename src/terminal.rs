@@ -404,18 +404,29 @@ async fn session_action(
     let command = draft.trim();
     match command {
         "/new" => reset(screen, conversation, id)?,
-        "/resume" => match sessions::resume(root, project).await {
-            Ok(saved) => {
-                reset(screen, conversation, id)?;
-                *conversation = saved;
-                screen.transcript = transcript::replay(&conversation.history);
-                transcript::text(&mut screen.transcript, "Resumed conversation.\n\n");
+        "/sessions" => {
+            let notice = match sessions::list(root, project).await {
+                Ok(list) => list,
+                Err(error) => format!("Cannot list sessions: {error}"),
+            };
+            transcript::text(&mut screen.transcript, &notice);
+            transcript::text(&mut screen.transcript, "\n");
+        }
+        value if value.split_whitespace().next() == Some("/resume") => {
+            let selected = value.trim_start_matches("/resume").trim();
+            match sessions::load(root, project, selected).await {
+                Ok(saved) => {
+                    reset(screen, conversation, id)?;
+                    *conversation = saved;
+                    screen.transcript = transcript::replay(&conversation.history);
+                    transcript::text(&mut screen.transcript, "Resumed conversation.\n\n");
+                }
+                Err(error) => {
+                    let notice = format!("Cannot resume: {error}\n");
+                    transcript::text(&mut screen.transcript, &notice);
+                }
             }
-            Err(error) => {
-                let notice = format!("Cannot resume: {error}\n");
-                transcript::text(&mut screen.transcript, &notice);
-            }
-        },
+        }
         "/continue" | "/handoff" => {
             let source = Extension::Handoff.source();
             let args = [command];
