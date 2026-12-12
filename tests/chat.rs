@@ -110,6 +110,8 @@ async fn review_request(server: &net::TcpListener) {
     assert!(!headers.contains("session-id:"));
     assert!(data.get("prompt_cache_key").is_none());
     assert_eq!(data.get("tools"), Some(&serde_json::json!([])));
+    let prompt = data.get("instructions").and_then(serde_json::Value::as_str);
+    assert_eq!(prompt, Some("Review fixture"));
     let items = data
         .get("input")
         .and_then(serde_json::Value::as_array)
@@ -121,7 +123,7 @@ async fn review_request(server: &net::TcpListener) {
         .expect("diff");
     assert!(diff.contains("+fixture-stage"));
     assert!(!diff.contains("not-staged"));
-    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"review feedback\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("review feedback");
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"review feedback\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("review feedback");
 }
 
 async fn background_request(server: &net::TcpListener) {

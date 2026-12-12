@@ -1,4 +1,3 @@
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -6,9 +5,38 @@ const CARET: &str = "\u{258f}";
 
 pub enum Action {
     Cancel,
+    Exit,
     Job(String),
     Refresh,
+    Steer,
     Submit(String),
+}
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Binding {
+    Backspace,
+    Bottom,
+    Cancel,
+    Chat,
+    Compact,
+    ConfirmExit,
+    Delete,
+    Down,
+    End,
+    Exit,
+    Full,
+    Home,
+    Ignore,
+    Insert,
+    Left,
+    Newline,
+    PageDown,
+    PageUp,
+    Queue,
+    Right,
+    Steer,
+    Submit,
+    Top,
+    Up,
 }
 
 #[derive(Default)]
@@ -21,43 +49,31 @@ pub fn draft(editor: &Editor) -> &str {
     &editor.text
 }
 
-pub fn handle(editor: &mut Editor, event: Event) -> Action {
-    let key = match event {
-        Event::Paste(value) => {
-            let lines = value.replace("\r\n", "\n").replace('\r', "\n");
-            insert(editor, &lines);
-            return Action::Refresh;
-        }
-        Event::Key(key) if key.kind != KeyEventKind::Release => key,
-        Event::FocusGained
-        | Event::FocusLost
-        | Event::Key(_)
-        | Event::Mouse(_)
-        | Event::Resize(..) => return Action::Refresh,
+pub fn binding(name: &str) -> Result<Binding, String> {
+    let action = match name.strip_prefix("consume:") {
+        Some(value) => value,
+        None => name,
     };
-    let control = key.modifiers.contains(KeyModifiers::CONTROL);
-    match key.code {
-        KeyCode::Char('c') if control => return Action::Cancel,
-        KeyCode::Enter
-            if key
-                .modifiers
-                .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
-        {
-            insert(editor, "\n");
-        }
-        KeyCode::Char('j') if control => insert(editor, "\n"),
-        KeyCode::Enter if !editor.text.trim().is_empty() => {
+    clap::ValueEnum::from_str(action, false)
+}
+
+pub fn take(editor: &mut Editor) -> String {
+    editor.cursor = 0;
+    std::mem::take(&mut editor.text)
+}
+
+pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
+    match binding {
+        Binding::Newline => insert(editor, "\n"),
+        Binding::Submit if !editor.text.trim().is_empty() => {
             editor.cursor = 0;
             let message = std::mem::take(&mut editor.text);
             return Action::Submit(message);
         }
-        KeyCode::Char(ch) if !control => {
-            editor.text.insert(editor.cursor, ch);
-            editor.cursor += ch.len_utf8();
-        }
-        KeyCode::Left => editor.cursor = previous(editor),
-        KeyCode::Right => editor.cursor = next(editor),
-        KeyCode::Home => {
+        Binding::Insert => insert(editor, key),
+        Binding::Left => editor.cursor = previous(editor),
+        Binding::Right => editor.cursor = next(editor),
+        Binding::Home => {
             editor.cursor = editor
                 .text
                 .split_at(editor.cursor)
@@ -65,48 +81,43 @@ pub fn handle(editor: &mut Editor, event: Event) -> Action {
                 .rfind('\n')
                 .map_or(0, |index| index + 1);
         }
-        KeyCode::End => {
+        Binding::End => {
             let after = editor.text.split_at(editor.cursor).1;
             editor.cursor += match after.find('\n') {
                 Some(end) => end,
                 None => after.len(),
             };
         }
-        KeyCode::Backspace => {
+        Binding::Backspace => {
             let start = previous(editor);
             editor.text.replace_range(start..editor.cursor, "");
             editor.cursor = start;
         }
-        KeyCode::Delete => {
+        Binding::Delete => {
             let end = next(editor);
             editor.text.replace_range(editor.cursor..end, "");
         }
-        KeyCode::Up
-        | KeyCode::Down
-        | KeyCode::PageUp
-        | KeyCode::PageDown
-        | KeyCode::Tab
-        | KeyCode::BackTab
-        | KeyCode::Insert
-        | KeyCode::F(_)
-        | KeyCode::Char(_)
-        | KeyCode::Enter
-        | KeyCode::Null
-        | KeyCode::Esc
-        | KeyCode::CapsLock
-        | KeyCode::ScrollLock
-        | KeyCode::NumLock
-        | KeyCode::PrintScreen
-        | KeyCode::Pause
-        | KeyCode::Menu
-        | KeyCode::KeypadBegin
-        | KeyCode::Media(_)
-        | KeyCode::Modifier(_) => {}
+        Binding::Bottom
+        | Binding::Cancel
+        | Binding::Chat
+        | Binding::Compact
+        | Binding::ConfirmExit
+        | Binding::Exit
+        | Binding::Down
+        | Binding::Full
+        | Binding::Ignore
+        | Binding::PageDown
+        | Binding::PageUp
+        | Binding::Queue
+        | Binding::Steer
+        | Binding::Submit
+        | Binding::Top
+        | Binding::Up => {}
     }
     Action::Refresh
 }
 
-fn insert(editor: &mut Editor, value: &str) {
+pub fn insert(editor: &mut Editor, value: &str) {
     editor.text.insert_str(editor.cursor, value);
     editor.cursor += value.len();
 }

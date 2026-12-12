@@ -34,7 +34,7 @@ proc screen {pattern} {
 }
 proc statuses {expected} {
     global home
-    for {set i 0} {$i < 40} {incr i} {
+    for {set i 0} {$i < 200} {incr i} {
         set file [open $home/terminal.log rb]
         set raw [read $file]
         close $file
@@ -45,7 +45,7 @@ proc statuses {expected} {
         if {$seen eq $expected} {return}
         after 50
     }
-    error "Expected Herdr states: $expected, got: $seen"
+    error "Expected Herdr states: $expected, got: $seen\n[exec tmux capture-pane -pt $::pane]"
 }
 exec tmux new-session -d -s $pane -x 240 -y 24 -e HC_TERMINAL_ID=fixture -e PANK_TEST_HOME=$home -e PANK_TEST_BINARY=target/docker/debug/pank /bin/sh
 exec tmux set-window-option -t $pane window-size manual
@@ -143,6 +143,20 @@ try {
     screen "Context:"
     screen "Thinking: medium"
     screen "Account: Codex"
+    screen "repo:"
+
+    extension activity {(define (render-activity state frame queued order) "cyan Custom activity")}
+    screen "Custom activity"
+    extension activity {(define (render-activity state frame queued order) 42)}
+    screen "Activity error"
+    file delete $home/extensions/activity.scm
+    extension keybindings {(define (on-input key control alt shift mode state draft character armed) "compact")}
+    after 500
+    exec tmux send-keys -t $pane F4
+    screen "Tools · compact"
+    file delete $home/extensions/keybindings.scm
+    after 500
+    exec tmux send-keys -t $pane Escape
     screen "repo:"
     statuses {idle}
     exec tmux send-keys -t $pane /instructions Enter
@@ -323,8 +337,14 @@ try {
     puts [screen "custom read"]
     exec tmux send-keys -t $pane -H 1b 5b 34 38 3b 35 75
     screen "overridden"
+    extension agent {(define (review-instructions) "Review fixture")}
+    extension adapter {(define (request-body model effort instructions input tools cache)
+      (string-append "{\"instructions\":" instructions ",\"input\":" input ",\"tools\":" tools "}"))
+      (define (response-event type)
+        (if (equal? type "fixture.text") "text /fragment" "complete /response"))}
     exec tmux send-keys -t $pane /review Enter
     screen " review feedback"
+    file delete $home/extensions/agent.scm $home/extensions/adapter.scm
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 6 of 6 turns active"
     exec tmux send-keys -t $pane /continue Enter

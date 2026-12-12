@@ -1,6 +1,6 @@
 use crate::modal;
 use crate::{
-    editor::{self, Action, Editor},
+    editor::{self, Action, Binding, Editor},
     extensions::{self, Extension, Renderer, Settings},
     footer,
     herdr::{self, Reporter, State},
@@ -41,6 +41,9 @@ pub enum Error {
 }
 
 struct Screen {
+    activity: Renderer,
+    bindings: Renderer,
+    builtins: Renderer,
     commands: std::path::PathBuf,
     config: Renderer,
     editor: Editor,
@@ -71,9 +74,12 @@ fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<
         extensions.join(name)
     };
     Ok(Screen {
+        activity: extensions::renderer(extensions, Extension::Activity)?,
+        bindings: extensions::renderer(extensions, Extension::Keybindings)?,
         instructions: path(Extension::Instructions),
         handlers: path(Extension::Tools),
         handoff: path(Extension::Handoff),
+        builtins: extensions::renderer(extensions, Extension::Builtins)?,
         commands: path(Extension::Commands),
         config: extensions::renderer(extensions, Extension::Config)?,
         exit_until: None,
@@ -109,33 +115,27 @@ async fn reload_provider(screen: &mut Screen) {
     }
 }
 
-fn activity(screen: &Screen, queue_above: bool) -> Vec<ratatui::text::Line<'static>> {
-    let mut lines = Vec::new();
-    if screen.state == State::Working {
-        let text = if screen.spinner_enabled {
-            let frames =
-                "\u{280b}\u{2819}\u{2839}\u{2838}\u{283c}\u{2834}\u{2826}\u{2827}\u{2807}\u{280f}";
-            let index = screen.spinner.rem_euclid(10);
-            match frames.chars().nth(index) {
-                Some(glyph) => format!(" {glyph} Working"),
-                None => " Spinner frame missing".to_owned(),
+fn activity(screen: &mut Screen, queue_above: bool) -> Vec<ratatui::text::Line<'static>> {
+    let frame = if screen.spinner_enabled {
+        screen.spinner.to_string()
+    } else {
+        String::new()
+    };
+    let count = screen.queued.len().to_string();
+    let order = if queue_above { "above" } else { "below" };
+    let args = [phase(screen), &frame, &count, order];
+    let rows = extensions::text(&mut screen.activity, &args);
+    rows.lines()
+        .map(|row| {
+            if let Some((name, text)) = row.split_once(' ')
+                && let Ok(color) = name.parse::<ratatui::style::Color>()
+            {
+                return ratatui::text::Line::from(format!(" {text}")).fg(color);
             }
-        } else {
-            " Working".to_owned()
-        };
-        let line = ratatui::text::Line::from(text).cyan();
-        lines.push(line);
-    }
-    let total = screen.queued.len();
-    if total > 0 {
-        let text = format!(" Queued {total}");
-        let line = ratatui::text::Line::from(text).yellow();
-        lines.push(line);
-        if queue_above {
-            lines.reverse();
-        }
-    }
-    lines
+            let value = row.to_owned();
+            ratatui::text::Line::from(value)
+        })
+        .collect()
 }
 
 async fn load_instructions(screen: &Screen) -> Result<instructions::Snapshot, Error> {
@@ -151,8 +151,8 @@ async fn instruction_command(
     command: &str,
 ) -> bool {
     let notice = match command {
-        "/instructions" => instructions::report(&conversation.instructions),
-        "/reload" => match load_instructions(screen).await {
+        "instructions" => instructions::report(&conversation.instructions),
+        "reload" => match load_instructions(screen).await {
             Ok(snapshot) => {
                 conversation.instructions = snapshot;
                 let report = instructions::report(&conversation.instructions);
@@ -193,20 +193,20 @@ fn context_command(
 ) -> Option<String> {
     let mut words = command.split_whitespace();
     let include = match words.next()? {
-        "/usage" => {
+        "usage" => {
             let report = chat::usage_report(conversation, metrics);
             return Some(report);
         }
-        "/cache" => {
+        "cache" => {
             let report = chat::cache_report(metrics);
             return Some(report);
         }
-        "/context" => {
+        "context" => {
             let report = context::report(conversation);
             return Some(report);
         }
-        "/omit" => false,
-        "/restore" => true,
+        "omit" => false,
+        "restore" => true,
         _ => return None,
     };
     let number = words.next().map(str::parse::<usize>);
@@ -228,6 +228,9 @@ fn status_line(screen: &mut Screen) -> String {
     let values = args.iter().map(String::as_str).collect::<Vec<_>>();
     let mut line = extensions::text(&mut screen.status, &values);
     for (renderer, label) in [
+        (&screen.activity, "Activity error | "),
+        (&screen.builtins, "Builtins error | "),
+        (&screen.bindings, "Keybindings error | "),
         (&screen.layout, "Layout error | "),
         (&screen.config, "Config error | "),
         (&screen.responses, "Responses error | "),
@@ -356,6 +359,9 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
             screen.spinner_enabled = extensions::text(&mut screen.config,&[]) == "true";
             return Ok(Action::Refresh);
         },
+        () = extensions::changed(&mut screen.activity,&["streaming","0","1","above"]) => return Ok(Action::Refresh),
+        () = extensions::changed(&mut screen.builtins,&["/help", ""]) => return Ok(Action::Refresh),
+        () = extensions::changed(&mut screen.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.layout,&[]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.responses,&["sample", "80"]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.theme,&[]) => return Ok(Action::Refresh),
@@ -364,39 +370,98 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
         event = events.next() => event,
     };
     let event = next.ok_or(Error::Disconnected)??;
-    if let event::Event::Key(key) = &event
-        && key.kind != event::KeyEventKind::Release
-        && key.code == event::KeyCode::Char('c')
-        && key.modifiers.contains(event::KeyModifiers::CONTROL)
-    {
-        return if key.kind == event::KeyEventKind::Press {
-            Ok(Action::Cancel)
+    apply_input(screen, event)
+}
+
+fn apply_input(screen: &mut Screen, event: event::Event) -> Result<Action, Error> {
+    let key = match event {
+        event::Event::Key(key) if key.kind != event::KeyEventKind::Release => key,
+        event::Event::Paste(value) => {
+            screen.exit_until = None;
+            let lines = value.replace("\r\n", "\n").replace('\r', "\n");
+            editor::insert(&mut screen.editor, &lines);
+            return Ok(Action::Refresh);
+        }
+        event::Event::Mouse(mouse) => {
+            let kind = Some(mouse.kind);
+            transcript::scroll(&mut screen.transcript, Binding::Ignore, kind);
+            return Ok(Action::Refresh);
+        }
+        event::Event::FocusGained
+        | event::Event::FocusLost
+        | event::Event::Key(_)
+        | event::Event::Resize(..) => return Ok(Action::Refresh),
+    };
+    let name = if let event::KeyCode::Char(ch) = key.code {
+        ch.to_string()
+    } else {
+        format!("{:?}", key.code)
+    };
+    let flag = |modifier| {
+        if key.modifiers.contains(modifier) {
+            "true"
         } else {
-            Ok(Action::Refresh)
-        };
-    }
-    if matches!(&event, event::Event::Key(key) if key.kind != event::KeyEventKind::Release)
-        || matches!(event, event::Event::Paste(_))
-    {
-        screen.exit_until = None;
-    }
-    if modal::handle(&mut screen.transcript.tools, &event)
-        || transcript::scroll(&mut screen.transcript, &event)
+            "false"
+        }
+    };
+    let mode = modal::mode(&screen.transcript.tools);
+    let draft = editor::draft(&screen.editor).trim();
+    let character = matches!(key.code, event::KeyCode::Char(_)).to_string();
+    let armed = screen
+        .exit_until
+        .is_some_and(|deadline| tokio::time::Instant::now() < deadline)
+        .to_string();
+    let args = [
+        name.as_str(),
+        flag(event::KeyModifiers::CONTROL),
+        flag(event::KeyModifiers::ALT),
+        flag(event::KeyModifiers::SHIFT),
+        mode,
+        phase(screen),
+        draft,
+        &character,
+        &armed,
+    ];
+    let request = extensions::text(&mut screen.bindings, &args);
+    let action = editor::binding(&request).map_err(io::Error::other)?;
+    if matches!(
+        action,
+        Binding::Cancel | Binding::ConfirmExit | Binding::Exit
+    ) && key.kind != event::KeyEventKind::Press
     {
         return Ok(Action::Refresh);
     }
-    match editor::handle(&mut screen.editor, event) {
-        Action::Submit(message) if message.trim() == "/steer" && screen.state != State::Working => {
-            transcript::text(&mut screen.transcript, "No active turn to steer.\n");
-            Ok(Action::Refresh)
-        }
-        Action::Submit(message) if modal::command(&mut screen.transcript.tools, &message) => {
-            Ok(Action::Refresh)
-        }
-        action @ (Action::Cancel | Action::Job(_) | Action::Refresh | Action::Submit(_)) => {
-            Ok(action)
-        }
+    screen.exit_until = None;
+    if matches!(action, Binding::ConfirmExit) {
+        let window = Duration::from_secs(2);
+        screen.exit_until = Some(tokio::time::Instant::now() + window);
+        return Ok(Action::Refresh);
     }
+    if matches!(action, Binding::Exit) {
+        return Ok(Action::Exit);
+    }
+    if matches!(action, Binding::Cancel) {
+        return Ok(Action::Cancel);
+    }
+    if matches!(action, Binding::Queue | Binding::Steer) {
+        let message = editor::take(&mut screen.editor);
+        if matches!(action, Binding::Steer) {
+            return Ok(Action::Steer);
+        }
+        screen.queued.push_back(message);
+        return Ok(Action::Refresh);
+    }
+    if modal::handle(&mut screen.transcript.tools, action) {
+        if request.starts_with("consume:") {
+            editor::take(&mut screen.editor);
+        }
+        return Ok(Action::Refresh);
+    }
+    if transcript::scroll(&mut screen.transcript, action, None) {
+        return Ok(Action::Refresh);
+    }
+    let result = editor::handle(&mut screen.editor, action, &name);
+    Ok(result)
 }
 
 async fn local_action(
@@ -408,21 +473,21 @@ async fn local_action(
     port: Option<u16>,
 ) -> Result<bool, Error> {
     match command {
-        value if value.split_whitespace().next() == Some("/preview") => {
-            let state = value.trim_start_matches("/preview").trim();
+        value if value.split_whitespace().next() == Some("preview") => {
+            let state = value.trim_start_matches("preview").trim();
             let directory = screen.handlers.parent();
             let card = chat::preview(directory, state).await;
             transcript::text(&mut screen.transcript, &card);
             transcript::text(&mut screen.transcript, "\n");
         }
-        "/jobs" => {
+        "jobs" => {
             let list = jobs::list(&screen.jobs).await;
             transcript::text(&mut screen.transcript, &list);
             transcript::text(&mut screen.transcript, "\n");
         }
-        value if matches!(value.split_whitespace().next(), Some("/job" | "/stop-job")) => {
+        value if matches!(value.split_whitespace().next(), Some("job" | "stop-job")) => {
             let mut words = value.split_whitespace();
-            let stop = words.next() == Some("/stop-job");
+            let stop = words.next() == Some("stop-job");
             let message = match (words.next().map(str::parse::<u64>), words.next()) {
                 (Some(Ok(id)), None) if stop => jobs::stop(&screen.jobs, id).await,
                 (Some(Ok(id)), None) => jobs::status(&screen.jobs, id).await,
@@ -431,11 +496,10 @@ async fn local_action(
             transcript::text(&mut screen.transcript, &message);
             transcript::text(&mut screen.transcript, "\n");
         }
-        "/review" => {
+        "review" => {
             transcript::text(&mut screen.transcript, "Staged review: ");
             reply(terminal, screen, events, None, client, port).await?;
         }
-        "/toggle-tools" => modal::toggle(&mut screen.transcript.tools),
         _ => return Ok(false),
     }
     Ok(true)
@@ -476,16 +540,10 @@ async fn next_message(
             input(events, screen).await?
         };
         match action {
-            Action::Cancel => {
-                let now = tokio::time::Instant::now();
-                if screen.exit_until.is_some_and(|deadline| now < deadline) {
-                    return Ok(None);
-                }
-                let window = Duration::from_secs(2);
-                screen.exit_until = Some(now + window);
-            }
+            Action::Steer => transcript::text(&mut screen.transcript, "No active turn to steer.\n"),
+            Action::Exit => return Ok(None),
+            Action::Cancel | Action::Refresh => {}
             Action::Job(notice) => lifecycle(screen, "job_complete", &notice).await,
-            Action::Refresh => {}
             Action::Submit(message) => {
                 reload_provider(screen).await;
                 if extensions::error(&screen.settings).is_some() {
@@ -604,7 +662,7 @@ async fn run_turn(
                 .await
                 .map(Some)
         } else {
-            chat::review(client, port, &provider, &sender)
+            chat::review(client, port, &provider, &sender, path.parent())
                 .await
                 .map(|()| None)
         }
@@ -620,14 +678,14 @@ async fn run_turn(
         tokio::select! {
             _tick = animation.tick(), if screen.spinner_enabled => screen.spinner = screen.spinner.wrapping_add(1),
             action = input(events, screen) => match action? {
-                Action::Cancel => {
+                Action::Cancel | Action::Exit => {
                     screen.state = State::Idle;
                     modal::finish(&mut screen.transcript.tools,"Cancelled".to_owned());
                     transcript::text(&mut screen.transcript," [cancelled]");
                     while let Some(message) = promoted.pop_back() {screen.queued.push_front(message);}
                     return Ok(false);
                 }
-                Action::Submit(message) if message.trim() == "/steer" => {
+                Action::Steer => {
                     if reviewing {
                         transcript::text(&mut screen.transcript,"Isolated reviews cannot be steered.\n");
                     } else {
@@ -678,19 +736,20 @@ fn session_id() -> Result<String, Error> {
 
 async fn session_action(
     terminal: &mut ratatui::DefaultTerminal,
-    draft: String,
+    message: (String, String),
     screen: &mut Screen,
     conversation: &mut Conversation,
     id: &mut String,
     root: &std::path::Path,
     project: &str,
 ) -> Result<Option<String>, Error> {
-    let command = draft.trim();
+    let (draft, route) = message;
+    let command = route.trim();
     match command {
-        "/new" => {
+        "new" => {
             reset(screen, conversation, id).await?;
         }
-        "/sessions" => {
+        "sessions" => {
             let notice = match sessions::list(root, project).await {
                 Ok(list) => list,
                 Err(error) => format!("Cannot list sessions: {error}"),
@@ -698,9 +757,9 @@ async fn session_action(
             transcript::text(&mut screen.transcript, &notice);
             transcript::text(&mut screen.transcript, "\n");
         }
-        value if value.split_whitespace().next() == Some("/resume") => {
+        value if value.split_whitespace().next() == Some("resume") => {
             draw(terminal, screen, true)?;
-            let selected = value.trim_start_matches("/resume").trim();
+            let selected = value.trim_start_matches("resume").trim();
             match sessions::load(root, project, selected).await {
                 Ok(mut saved) => {
                     if !reset(screen, conversation, id).await? {
@@ -716,9 +775,10 @@ async fn session_action(
                 }
             }
         }
-        "/continue" | "/handoff" => {
+        "continue" | "handoff" => {
             let source = extensions::source(Extension::Handoff);
-            let args = [command];
+            let original = format!("/{command}");
+            let args = [original.as_str()];
             let prompt = pank::hooks::invoke(&screen.handoff, source, "handoff", &args).await;
             let prompt = match prompt {
                 Ok(Some(value)) if !value.trim().is_empty() => value,
@@ -730,7 +790,7 @@ async fn session_action(
                     return Ok(None);
                 }
             };
-            if command == "/continue" {
+            if command == "continue" {
                 if !screen.queued.is_empty() || !editor::draft(&screen.editor).is_empty() {
                     transcript::text(
                         &mut screen.transcript,
@@ -888,14 +948,24 @@ async fn session(
         let Some(draft) = next_message(terminal, &mut events, &mut screen).await? else {
             break;
         };
-        let instruction = draft.trim();
-        if instruction_command(&mut screen, &mut conversation, instruction).await {
-            continue;
-        }
         let Some(draft) = command_alias(&mut screen, draft).await else {
             continue;
         };
-        let command = draft.trim();
+        let raw = draft.trim();
+        let (name, args) = match raw.split_once(char::is_whitespace) {
+            Some((name, args)) => (name, args.trim()),
+            None => (raw, ""),
+        };
+        let route = if name.starts_with('/') {
+            extensions::text(&mut screen.builtins, &[name, args])
+        } else {
+            "send".to_owned()
+        };
+        let routed = format!("{route} {args}");
+        let command = routed.trim();
+        if instruction_command(&mut screen, &mut conversation, command).await {
+            continue;
+        }
         let previous = conversation.omitted.clone();
         if let Some(notice) = context_command(&mut conversation, command, &screen.footer.metrics) {
             transcript::text(&mut screen.transcript, &notice);
@@ -913,7 +983,7 @@ async fn session(
         }
         let Some(draft) = session_action(
             terminal,
-            draft,
+            (draft, routed),
             &mut screen,
             &mut conversation,
             &mut id,

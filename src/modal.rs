@@ -1,4 +1,4 @@
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use crate::editor::Binding;
 use ratatui::{
     Frame,
     layout::Margin,
@@ -89,67 +89,41 @@ fn show(history: &mut History, mode: Mode) {
     history.offset = 0;
 }
 
-pub fn toggle(history: &mut History) {
-    let mode = if history.mode == Mode::Chat {
-        Mode::Compact
-    } else {
-        Mode::Chat
-    };
-    show(history, mode);
+pub fn mode(history: &History) -> &'static str {
+    match history.mode {
+        Mode::Chat => "chat",
+        Mode::Compact => "compact",
+        Mode::Full => "full",
+    }
 }
 
-pub fn command(history: &mut History, value: &str) -> bool {
-    match value.trim() {
-        "/tools 0" => show(history, Mode::Chat),
-        "/tools" | "/tools 1" => show(history, Mode::Compact),
-        "/tools 2" => show(history, Mode::Full),
-        "/toggle-tools" => toggle(history),
-        _ => return false,
-    }
-    true
-}
-
-pub fn handle(history: &mut History, event: &Event) -> bool {
-    let Event::Key(key) = event else {
-        return false;
-    };
-    if key.kind == KeyEventKind::Release {
-        return false;
-    }
-    let control = key.modifiers.contains(KeyModifiers::CONTROL);
-    match key.code {
-        KeyCode::Char('0') if control => show(history, Mode::Chat),
-        KeyCode::Char('1') if control => show(history, Mode::Compact),
-        KeyCode::Char('2') if control => show(history, Mode::Full),
-        KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::ALT) => toggle(history),
+pub fn handle(history: &mut History, binding: Binding) -> bool {
+    match binding {
+        Binding::Chat => show(history, Mode::Chat),
+        Binding::Compact => show(history, Mode::Compact),
+        Binding::Full => show(history, Mode::Full),
         _ if history.mode == Mode::Chat => return false,
-        KeyCode::Esc => show(history, Mode::Chat),
-        KeyCode::Up => history.offset = history.offset.saturating_sub(1),
-        KeyCode::Down => history.offset = history.offset.saturating_add(1),
-        KeyCode::PageUp => history.offset = history.offset.saturating_sub(10),
-        KeyCode::PageDown => history.offset = history.offset.saturating_add(10),
-        KeyCode::Home => history.offset = 0,
-        KeyCode::End => history.offset = u16::MAX,
-        KeyCode::Backspace
-        | KeyCode::Enter
-        | KeyCode::Left
-        | KeyCode::Right
-        | KeyCode::Tab
-        | KeyCode::BackTab
-        | KeyCode::Delete
-        | KeyCode::Insert
-        | KeyCode::F(_)
-        | KeyCode::Char(_)
-        | KeyCode::Null
-        | KeyCode::CapsLock
-        | KeyCode::ScrollLock
-        | KeyCode::NumLock
-        | KeyCode::PrintScreen
-        | KeyCode::Pause
-        | KeyCode::Menu
-        | KeyCode::KeypadBegin
-        | KeyCode::Media(_)
-        | KeyCode::Modifier(_) => return false,
+        Binding::Up => history.offset = history.offset.saturating_sub(1),
+        Binding::Down => history.offset = history.offset.saturating_add(1),
+        Binding::PageUp => history.offset = history.offset.saturating_sub(10),
+        Binding::PageDown => history.offset = history.offset.saturating_add(10),
+        Binding::Top => history.offset = 0,
+        Binding::Bottom => history.offset = u16::MAX,
+        Binding::Backspace
+        | Binding::Cancel
+        | Binding::ConfirmExit
+        | Binding::Exit
+        | Binding::Delete
+        | Binding::End
+        | Binding::Home
+        | Binding::Ignore
+        | Binding::Insert
+        | Binding::Left
+        | Binding::Newline
+        | Binding::Queue
+        | Binding::Right
+        | Binding::Steer
+        | Binding::Submit => return false,
     }
     true
 }

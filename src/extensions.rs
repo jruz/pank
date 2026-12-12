@@ -5,10 +5,15 @@ use tokio::time;
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum Extension {
+    Activity,
+    Adapter,
+    Agent,
+    Builtins,
     Commands,
     Config,
     Handoff,
     Instructions,
+    Keybindings,
     Layout,
     Lifecycle,
     Preview,
@@ -60,6 +65,11 @@ fn compile(source: &str) -> io::Result<Engine> {
 
 pub fn file(extension: Extension) -> &'static str {
     match extension {
+        Extension::Activity => "activity.scm",
+        Extension::Keybindings => "keybindings.scm",
+        Extension::Builtins => "builtins.scm",
+        Extension::Adapter => "adapter.scm",
+        Extension::Agent => "agent.scm",
         Extension::Commands => "commands.scm",
         Extension::Config => "config.scm",
         Extension::Handoff => "handoff.scm",
@@ -91,7 +101,9 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
                 _ => None,
             };
         }
-        Extension::Commands
+        Extension::Adapter
+        | Extension::Agent
+        | Extension::Commands
         | Extension::Handoff
         | Extension::Instructions
         | Extension::Lifecycle
@@ -101,6 +113,9 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         | Extension::Tools => {
             return None;
         }
+        Extension::Activity => ("render-activity", args),
+        Extension::Keybindings => ("on-input", args),
+        Extension::Builtins => ("route-command", args),
         Extension::Layout => ("layout", args),
         Extension::Prompt => ("render-prompt", args),
         Extension::Responses => ("render-response", args),
@@ -132,41 +147,63 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         })
         .collect();
     let result = engine.call_function_by_name_with_args(function, values);
-    match result {
-        Ok(SteelVal::StringV(text)) if matches!(extension, Extension::Layout) => {
-            let input = text.as_str();
-            let Ok(_validated) = crate::theme::spacing(input) else {
+    let Ok(SteelVal::StringV(text)) = result else {
+        return None;
+    };
+    let input = text.as_str();
+    validate(extension, input)
+}
+
+fn validate(extension: Extension, input: &str) -> Option<String> {
+    match extension {
+        Extension::Layout => {
+            let Ok(_spacing) = crate::theme::spacing(input) else {
                 return None;
             };
-            let output = text.to_string();
-            Some(output)
         }
-        Ok(SteelVal::StringV(text)) if matches!(extension, Extension::Responses) => {
-            let input = text.as_str();
-            let Ok(_validated) = crate::theme::layout(input) else {
+        Extension::Responses => {
+            let Ok(_layout) = crate::theme::layout(input) else {
                 return None;
             };
-            let output = text.to_string();
-            Some(output)
         }
-        Ok(SteelVal::StringV(text)) if matches!(extension, Extension::Theme) => {
-            let input = text.as_str();
-            let Ok(_validated) = crate::theme::parse(input) else {
+        Extension::Theme => {
+            let Ok(_palette) = crate::theme::parse(input) else {
                 return None;
             };
-            let output = text.to_string();
-            Some(output)
         }
-        Ok(SteelVal::StringV(text)) if !text.is_empty() => {
-            let output = text.to_string();
-            Some(output)
+        Extension::Keybindings => {
+            let Ok(_binding) = crate::editor::binding(input) else {
+                return None;
+            };
         }
-        _ => None,
+        Extension::Activity => {}
+        _ if input.is_empty() => return None,
+        Extension::Adapter
+        | Extension::Agent
+        | Extension::Builtins
+        | Extension::Commands
+        | Extension::Config
+        | Extension::Handoff
+        | Extension::Instructions
+        | Extension::Lifecycle
+        | Extension::Preview
+        | Extension::Prompt
+        | Extension::Provider
+        | Extension::Status
+        | Extension::Stop
+        | Extension::Tools => {}
     }
+    let output = input.to_owned();
+    Some(output)
 }
 
 pub fn source(extension: Extension) -> &'static str {
     match extension {
+        Extension::Activity => include_str!("../extensions/activity.scm"),
+        Extension::Keybindings => include_str!("../extensions/keybindings.scm"),
+        Extension::Builtins => include_str!("../extensions/builtins.scm"),
+        Extension::Adapter => pank::runtime::ADAPTER,
+        Extension::Agent => pank::runtime::AGENT,
         Extension::Commands => include_str!("../extensions/commands.scm"),
         Extension::Config => include_str!("../extensions/config.scm"),
         Extension::Handoff => include_str!("../extensions/handoff.scm"),

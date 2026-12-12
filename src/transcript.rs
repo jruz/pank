@@ -1,4 +1,5 @@
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
+use crate::editor::Binding;
+use crossterm::event::MouseEventKind;
 use pank::chat::Update;
 use serde_json::Value;
 
@@ -90,42 +91,32 @@ pub fn replay(items: &[Value]) -> Vec<Row> {
     rows
 }
 
-pub fn scroll(view: &mut Transcript, event: &Event) -> bool {
+pub fn scroll(view: &mut Transcript, binding: Binding, mouse: Option<MouseEventKind>) -> bool {
     if crate::modal::open(&view.tools) {
         return false;
     }
     let state = &mut view.scroll;
     let page = state.page.saturating_sub(1).max(1);
-    let down = match event {
-        Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollUp => {
+    let down = match (binding, mouse) {
+        (_, Some(MouseEventKind::ScrollUp)) => {
             state.up = 3;
             return true;
         }
-        Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollDown => 3,
-        Event::Key(key) if key.kind != KeyEventKind::Release => {
-            if key.code == KeyCode::PageUp {
-                state.up = page;
-                return true;
-            }
-            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::End {
-                state.position = None;
-                return true;
-            }
-            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Home {
-                state.position = Some(0);
-                return true;
-            }
-            if key.code != KeyCode::PageDown {
-                return false;
-            }
-            page
+        (_, Some(MouseEventKind::ScrollDown)) => 3,
+        (Binding::PageUp, _) => {
+            state.up = page;
+            return true;
         }
-        Event::FocusGained
-        | Event::FocusLost
-        | Event::Mouse(_)
-        | Event::Key(_)
-        | Event::Paste(_)
-        | Event::Resize(..) => return false,
+        (Binding::Bottom, _) => {
+            state.position = None;
+            return true;
+        }
+        (Binding::Top, _) => {
+            state.position = Some(0);
+            return true;
+        }
+        (Binding::PageDown, _) => page,
+        _ => return false,
     };
     if let Some(position) = &mut state.position {
         *position = position.saturating_add(down);
