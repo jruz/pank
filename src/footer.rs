@@ -99,19 +99,17 @@ pub fn styled(source: &str) -> text::Text<'_> {
     for row in source.lines() {
         let mut line = text::Line::default();
         let mut rest = row;
-        let mut color = Color::Reset;
+        let mut color = Color::default();
         while let Some((before, after)) = rest.split_once("[[") {
             let Some((tag, tail)) = after.split_once("]]") else {
                 break;
             };
-            let next = match tag {
-                "dim" => Color::DarkGray,
-                "accent" => Color::Cyan,
-                "success" => Color::Green,
-                "warning" => Color::Yellow,
-                "error" => Color::Red,
-                "text" => Color::Reset,
-                _ => break,
+            let next = match tag.parse::<Color>() {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(%error);
+                    break;
+                }
             };
             let span = text::Span::styled(before, color);
             line.push_span(span);

@@ -13,6 +13,7 @@ pub enum Extension {
     Config,
     Handoff,
     Instructions,
+    Interface,
     Keybindings,
     Layout,
     Lifecycle,
@@ -77,6 +78,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Config => "config.scm",
         Extension::Handoff => "handoff.scm",
         Extension::Instructions => "instructions.scm",
+        Extension::Interface => "interface.scm",
         Extension::Layout => "layout.scm",
         Extension::Lifecycle => "lifecycle.scm",
         Extension::Preview => "preview.scm",
@@ -120,6 +122,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         Extension::Activity => ("render-activity", args),
         Extension::Keybindings => ("on-input", args),
         Extension::Builtins => ("route-command", args),
+        Extension::Interface => ("interface", args),
         Extension::Layout => ("layout", args),
         Extension::Prompt => ("render-prompt", args),
         Extension::Responses => ("render-response", args),
@@ -190,6 +193,7 @@ fn validate(extension: Extension, input: &str) -> Option<String> {
         | Extension::Config
         | Extension::Handoff
         | Extension::Instructions
+        | Extension::Interface
         | Extension::Lifecycle
         | Extension::Preview
         | Extension::Prompt
@@ -214,6 +218,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Config => include_str!("../extensions/config.scm"),
         Extension::Handoff => include_str!("../extensions/handoff.scm"),
         Extension::Instructions => pank::instructions::BUNDLED,
+        Extension::Interface => include_str!("../extensions/interface.scm"),
         Extension::Layout => include_str!("../extensions/layout.scm"),
         Extension::Lifecycle => include_str!("../extensions/lifecycle.scm"),
         Extension::Preview => pank::hooks::PREVIEW,

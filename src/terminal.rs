@@ -1,3 +1,4 @@
+use crate::capabilities::layout;
 use crate::modal;
 use crate::workers;
 use crate::{
@@ -15,9 +16,41 @@ use pank::{
     context::{self, Conversation},
     instructions, jobs, sessions,
 };
-use ratatui::{layout, style::Stylize as _, widgets};
+use ratatui::style::Stylize as _;
 use std::{io, time::Duration};
 use tokio::sync::mpsc;
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Destination {
+    Chat,
+    Tools,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Command {
+    Cache,
+    Context,
+    Continue,
+    Handoff,
+    Instructions,
+    Job,
+    Jobs,
+    New,
+    Omit,
+    Preview,
+    Reload,
+    Restore,
+    Resume,
+    Review,
+    Send,
+    Sessions,
+    Spawn,
+    StopJob,
+    Usage,
+    Worker,
+    WorkerSteer,
+    Workers,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -54,6 +87,7 @@ struct Screen {
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
     instructions: std::path::PathBuf,
+    interface: Renderer,
     jobs: jobs::Registry,
     layout: Renderer,
     native_mouse: bool,
@@ -87,6 +121,7 @@ fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<
         activity: extensions::renderer(extensions, Extension::Activity)?,
         bindings: extensions::renderer(extensions, Extension::Keybindings)?,
         instructions: path(Extension::Instructions),
+        interface: extensions::renderer(extensions, Extension::Interface)?,
         handlers: path(Extension::Tools),
         handoff: path(Extension::Handoff),
         builtins: extensions::renderer(extensions, Extension::Builtins)?,
@@ -141,7 +176,8 @@ fn activity(screen: &mut Screen) -> Vec<ratatui::text::Line<'static>> {
             if let Some((name, text)) = row.split_once(' ')
                 && let Ok(color) = name.parse::<ratatui::style::Color>()
             {
-                return ratatui::text::Line::from(format!(" {text}")).fg(color);
+                let padded = format!(" {text}");
+                return ratatui::text::Line::from(padded).fg(color);
             }
             let value = row.to_owned();
             ratatui::text::Line::from(value)
@@ -159,11 +195,11 @@ async fn load_instructions(screen: &Screen) -> Result<instructions::Snapshot, Er
 async fn instruction_command(
     screen: &mut Screen,
     conversation: &mut Conversation,
-    command: &str,
+    command: Command,
 ) -> bool {
     let notice = match command {
-        "instructions" => instructions::report(&conversation.instructions),
-        "reload" => match load_instructions(screen).await {
+        Command::Instructions => instructions::report(&conversation.instructions),
+        Command::Reload => match load_instructions(screen).await {
             Ok(snapshot) => {
                 conversation.instructions = snapshot;
                 let report = instructions::report(&conversation.instructions);
@@ -171,10 +207,29 @@ async fn instruction_command(
             }
             Err(error) => format!("Reload failed; instructions unchanged: {error}"),
         },
-        _ => return false,
+        Command::Cache
+        | Command::Continue
+        | Command::Context
+        | Command::Handoff
+        | Command::Job
+        | Command::Jobs
+        | Command::New
+        | Command::Omit
+        | Command::Preview
+        | Command::Restore
+        | Command::Resume
+        | Command::Review
+        | Command::Send
+        | Command::Sessions
+        | Command::Spawn
+        | Command::StopJob
+        | Command::Usage
+        | Command::Worker
+        | Command::WorkerSteer
+        | Command::Workers => return false,
     };
     transcript::text(&mut screen.transcript, &notice);
-    transcript::text(&mut screen.transcript, "\n");
+    transcript::newline(&mut screen.transcript);
     true
 }
 
@@ -193,32 +248,49 @@ async fn command_alias(screen: &mut Screen, draft: String) -> Option<String> {
         Err(reason) => format!("commands.scm: {reason}"),
     };
     transcript::text(&mut screen.transcript, &notice);
-    transcript::text(&mut screen.transcript, "\n");
+    transcript::newline(&mut screen.transcript);
     None
 }
 
 fn context_command(
     conversation: &mut Conversation,
-    command: &str,
+    command: Command,
+    arguments: &str,
     metrics: &chat::Metrics,
 ) -> Option<String> {
-    let mut words = command.split_whitespace();
-    let include = match words.next()? {
-        "usage" => {
+    let mut words = arguments.split_whitespace();
+    let include = match command {
+        Command::Usage => {
             let report = chat::usage_report(conversation, metrics);
             return Some(report);
         }
-        "cache" => {
+        Command::Cache => {
             let report = chat::cache_report(metrics);
             return Some(report);
         }
-        "context" => {
+        Command::Context => {
             let report = context::report(conversation);
             return Some(report);
         }
-        "omit" => false,
-        "restore" => true,
-        _ => return None,
+        Command::Omit => false,
+        Command::Restore => true,
+        Command::Continue
+        | Command::Handoff
+        | Command::Instructions
+        | Command::Job
+        | Command::Jobs
+        | Command::New
+        | Command::Preview
+        | Command::Reload
+        | Command::Resume
+        | Command::Review
+        | Command::Send
+        | Command::Sessions
+        | Command::Spawn
+        | Command::StopJob
+        | Command::Worker
+        | Command::WorkerSteer
+        | Command::Workers => return None,
     };
     let number = words.next().map(str::parse::<usize>);
     if let Some(Ok(turn)) = number
@@ -255,13 +327,16 @@ fn status_line(screen: &mut Screen) -> String {
         }
     }
     if screen.stop_until.is_some() && screen.processes > 0 {
-        line.insert_str(0, "Press Esc again to stop background jobs | ");
+        let hint = extensions::text(&mut screen.interface, &["interrupt"]);
+        line.insert_str(0, &hint);
     }
     if screen.native_mouse {
-        line.insert_str(0, "Native selection | Alt+M to scroll | ");
+        let hint = extensions::text(&mut screen.interface, &["selection"]);
+        line.insert_str(0, &hint);
     }
     if screen.exit_until.is_some() {
-        line.insert_str(0, "Press Ctrl-C again to exit | ");
+        let hint = extensions::text(&mut screen.interface, &["exit"]);
+        line.insert_str(0, &hint);
     }
     if let Some(reason) = extensions::error(&screen.settings) {
         line.insert_str(0, &format!("Provider error: {reason} | "));
@@ -294,18 +369,14 @@ fn draw(
     let cursor_y = u16::try_from(caret)? - editor_offset + u16::from(boxed);
     let palette = extensions::text(&mut screen.theme, &[]);
     let colors = theme::parse(&palette)?;
-    let mut prompt = widgets::Paragraph::new(content)
-        .scroll((editor_offset, 0))
-        .fg(colors.text);
-    if boxed {
-        let border_style = ratatui::style::Style::default().fg(colors.border);
-        let inset = widgets::Padding::horizontal(padding);
-        let block = widgets::Block::bordered()
-            .padding(inset)
-            .border_type(widgets::BorderType::Rounded)
-            .border_style(border_style);
-        prompt = prompt.block(block);
-    }
+    let frame_border = if boxed {
+        let style = extensions::text(&mut screen.interface, &["border"]);
+        let kind = style.parse().map_err(io::Error::other)?;
+        Some((padding, kind))
+    } else {
+        None
+    };
+    let prompt = layout::prompt(content, editor_offset, frame_border, &colors);
     let activity = activity(screen);
     let count = activity.len();
     let activity_height = u16::try_from(count)?;
@@ -316,19 +387,15 @@ fn draw(
     let lines = footer.height();
     let available_rows = remaining.saturating_sub(gap);
     let footer_height = u16::try_from(lines)?.min(available_rows);
+    let order = extensions::text(&mut screen.interface, &["rows"]);
+    let rect = ratatui::layout::Rect::new(0, 0, area.width, area.height);
+    let [body, _gap, above, editor, bar] =
+        layout::regions(rect, &order, [gap, activity_height, height, footer_height])?;
     terminal.draw(|frame| {
-        let constraints = [
-            layout::Constraint::Fill(1),
-            layout::Constraint::Length(gap),
-            layout::Constraint::Length(activity_height),
-            layout::Constraint::Length(height),
-            layout::Constraint::Length(footer_height),
-        ];
-        let rect = frame.area();
-        let [body, _gap, above, editor, bar] = layout::Layout::vertical(constraints).areas(rect);
         if loading {
-            let notice = widgets::Paragraph::new(" Loading conversation\u{2026}").cyan();
-            frame.render_widget(notice, body);
+            let notice = extensions::text(&mut screen.interface, &["loading"]);
+            let loading_line = ratatui::text::Line::from(notice).fg(colors.accent);
+            layout::paragraph(frame, body, loading_line);
         } else {
             crate::capabilities::layout::render(
                 frame,
@@ -339,9 +406,8 @@ fn draw(
                 &spacing,
             );
         }
-        let indicator = widgets::Paragraph::new(activity);
-        frame.render_widget(indicator, above);
-        frame.render_widget(prompt, editor);
+        layout::paragraph(frame, above, activity);
+        layout::paint(frame, editor, prompt);
         if cursor_x < editor.width
             && cursor_y < editor.height
             && !modal::open(&screen.transcript.tools)
@@ -349,8 +415,7 @@ fn draw(
             let position = (editor.x + cursor_x, editor.y + cursor_y);
             frame.set_cursor_position(position);
         }
-        let status = widgets::Paragraph::new(footer);
-        frame.render_widget(status, bar);
+        layout::paragraph(frame, bar, footer);
         if !loading {
             modal::render(
                 frame,
@@ -393,8 +458,9 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
             return Ok(Action::Refresh);
         },
         () = extensions::changed(&mut screen.activity,&["streaming","0","1","1"]) => return Ok(Action::Refresh),
-        () = extensions::changed(&mut screen.builtins,&["/help", ""]) => return Ok(Action::Refresh),
+        () = extensions::changed(&mut screen.builtins,&["probe", ""]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => return Ok(Action::Refresh),
+        () = extensions::changed(&mut screen.interface,&["loading"]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.layout,&[]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.responses,&["sample", "80"]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.tool_view,&["compact"]) => return Ok(Action::Refresh),
@@ -550,22 +616,28 @@ fn steer_worker(screen: &mut Screen) {
         let args = text.trim();
         let notice = match workers::command(&screen.workers, "worker-steer", args) {
             Ok(value) => value,
+            Err(error @ workers::Error::Usage) => {
+                tracing::debug!(%error);
+                extensions::text(&mut screen.interface, &["worker"])
+            }
             Err(error) => error.to_string(),
         };
-        transcript::text(&mut screen.transcript, &format!("\n{notice}\n"));
+        let line = format!("\n{notice}\n");
+        transcript::text(&mut screen.transcript, &line);
     }
 }
 
 async fn worker_action(
     screen: &mut Screen,
     route: &str,
+    action: Command,
     args: &str,
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<(), Error> {
-    let notice = match route {
-        "spawn" if args.is_empty() => "Usage: /spawn task".to_owned(),
-        "spawn" => {
+    let notice = match action {
+        Command::Spawn if args.is_empty() => extensions::text(&mut screen.interface, &["spawn"]),
+        Command::Spawn => {
             let launch = workers::Launch {
                 client: client.clone(),
                 handlers: screen.handlers.clone(),
@@ -576,53 +648,91 @@ async fn worker_action(
             };
             workers::start(&mut screen.workers, launch, args)
         }
-        _ => match workers::command(&screen.workers, route, args) {
+        Command::Cache
+        | Command::Continue
+        | Command::Context
+        | Command::Handoff
+        | Command::Instructions
+        | Command::Job
+        | Command::Jobs
+        | Command::New
+        | Command::Omit
+        | Command::Preview
+        | Command::Reload
+        | Command::Restore
+        | Command::Resume
+        | Command::Review
+        | Command::Send
+        | Command::Sessions
+        | Command::StopJob
+        | Command::Usage
+        | Command::Worker
+        | Command::WorkerSteer
+        | Command::Workers => match workers::command(&screen.workers, route, args) {
             Ok(value) => value,
             Err(error) => error.to_string(),
         },
     };
     transcript::text(&mut screen.transcript, &notice);
-    transcript::text(&mut screen.transcript, "\n");
+    transcript::newline(&mut screen.transcript);
     Ok(())
 }
 
 async fn local_action(
-    command: &str,
+    request: (Command, &str),
     terminal: &mut ratatui::DefaultTerminal,
     screen: &mut Screen,
     events: &mut event::EventStream,
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<bool, Error> {
+    let (command, arguments) = request;
     match command {
-        value if value.split_whitespace().next() == Some("preview") => {
-            let state = value.trim_start_matches("preview").trim();
+        Command::Preview => {
+            let state = arguments;
             let directory = screen.handlers.parent();
             let card = chat::preview(directory, state).await;
             transcript::text(&mut screen.transcript, &card);
-            transcript::text(&mut screen.transcript, "\n");
+            transcript::newline(&mut screen.transcript);
         }
-        "jobs" => {
+        Command::Jobs => {
             let list = jobs::list(&screen.jobs).await;
             transcript::text(&mut screen.transcript, &list);
-            transcript::text(&mut screen.transcript, "\n");
+            transcript::newline(&mut screen.transcript);
         }
-        value if matches!(value.split_whitespace().next(), Some("job" | "stop-job")) => {
-            let mut words = value.split_whitespace();
-            let stop = words.next() == Some("stop-job");
+        Command::Job | Command::StopJob => {
+            let mut words = arguments.split_whitespace();
+            let stop = command == Command::StopJob;
             let message = match (words.next().map(str::parse::<u64>), words.next()) {
                 (Some(Ok(id)), None) if stop => jobs::stop(&screen.jobs, id).await,
                 (Some(Ok(id)), None) => jobs::status(&screen.jobs, id).await,
-                _ => "Usage: /job N or /stop-job N".to_owned(),
+                _ => extensions::text(&mut screen.interface, &["job"]),
             };
             transcript::text(&mut screen.transcript, &message);
-            transcript::text(&mut screen.transcript, "\n");
+            transcript::newline(&mut screen.transcript);
         }
-        "review" => {
-            transcript::text(&mut screen.transcript, "Staged review: ");
+        Command::Review => {
+            let heading = extensions::text(&mut screen.interface, &["review"]);
+            transcript::text(&mut screen.transcript, &heading);
             reply(terminal, screen, events, None, client, port).await?;
         }
-        _ => return Ok(false),
+        Command::Cache
+        | Command::Continue
+        | Command::Context
+        | Command::Handoff
+        | Command::Instructions
+        | Command::New
+        | Command::Omit
+        | Command::Reload
+        | Command::Restore
+        | Command::Resume
+        | Command::Send
+        | Command::Sessions
+        | Command::Spawn
+        | Command::Usage
+        | Command::Worker
+        | Command::WorkerSteer
+        | Command::Workers => return Ok(false),
     }
     Ok(true)
 }
@@ -674,9 +784,17 @@ async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
     let path = screen.handlers.with_file_name(file);
     let source = extensions::source(extension);
     let args = [event, detail];
+    let destination = extensions::text(&mut screen.interface, &[event]);
+    let target: Destination = match clap::ValueEnum::from_str(&destination, false) {
+        Ok(target) => target,
+        Err(reason) => {
+            transcript::text(&mut screen.transcript, &reason);
+            return;
+        }
+    };
     let line = match pank::hooks::invoke(&path, source, "on-event", &args).await {
         Ok(None) => return,
-        Ok(Some(text)) if event == "job_complete" => {
+        Ok(Some(text)) if matches!(target, Destination::Tools) => {
             return modal::notice(&mut screen.transcript.tools, text);
         }
         Ok(Some(text)) => format!("\n{text}\n"),
@@ -769,13 +887,13 @@ async fn run_turn(
                 Action::Cancel | Action::Exit => {
                     screen.state = State::Idle;
                     modal::finish(&mut screen.transcript.tools,"Cancelled".to_owned());
-                    transcript::text(&mut screen.transcript," [cancelled]");
+                    let notice=extensions::text(&mut screen.interface,&["cancelled"]);transcript::text(&mut screen.transcript,&notice);
                     return Ok(false);
                 }
                 Action::Steer(message) => {
                     if reviewing {
                         editor::restore(&mut screen.editor, message);
-                        transcript::text(&mut screen.transcript,"Isolated reviews cannot be steered.\n");
+                        let notice=extensions::text(&mut screen.interface,&["isolated"]);transcript::text(&mut screen.transcript,&notice);
                     } else {
                         let delivery = steer_tx.send(message);
                         if let Err(error) = delivery {
@@ -826,31 +944,29 @@ fn session_id() -> Result<String, Error> {
 
 async fn session_action(
     terminal: &mut ratatui::DefaultTerminal,
-    message: (String, String),
+    message: (String, Command, String),
     screen: &mut Screen,
     conversation: &mut Conversation,
     id: &mut String,
     root: &std::path::Path,
     project: &str,
 ) -> Result<Option<String>, Error> {
-    let (draft, route) = message;
-    let command = route.trim();
+    let (draft, command, arguments) = message;
     match command {
-        "new" => {
+        Command::New => {
             reset(screen, conversation, id).await?;
         }
-        "sessions" => {
+        Command::Sessions => {
             let notice = match sessions::list(root, project).await {
                 Ok(list) => list,
                 Err(error) => format!("Cannot list sessions: {error}"),
             };
             transcript::text(&mut screen.transcript, &notice);
-            transcript::text(&mut screen.transcript, "\n");
+            transcript::newline(&mut screen.transcript);
         }
-        value if value.split_whitespace().next() == Some("resume") => {
+        Command::Resume => {
             draw(terminal, screen, true)?;
-            let selected = value.trim_start_matches("resume").trim();
-            match sessions::load(root, project, selected).await {
+            match sessions::load(root, project, &arguments).await {
                 Ok(mut saved) => {
                     if !reset(screen, conversation, id).await? {
                         return Ok(None);
@@ -865,11 +981,11 @@ async fn session_action(
                 }
             }
         }
-        "continue" | "handoff" => {
+        Command::Continue | Command::Handoff => {
             let source = extensions::source(Extension::Handoff);
-            let original = format!("/{command}");
-            let args = [original.as_str()];
-            let prompt = pank::hooks::invoke(&screen.handoff, source, "handoff", &args).await;
+            let original = draft;
+            let prompt =
+                pank::hooks::invoke(&screen.handoff, source, "handoff", &[original.as_str()]).await;
             let prompt = match prompt {
                 Ok(Some(value)) if !value.trim().is_empty() => value,
                 _ => {
@@ -880,7 +996,7 @@ async fn session_action(
                     return Ok(None);
                 }
             };
-            if command == "continue" {
+            if command == Command::Continue {
                 if !editor::draft(&screen.editor).is_empty() {
                     transcript::text(
                         &mut screen.transcript,
@@ -911,9 +1027,25 @@ async fn session_action(
                 return Ok(next);
             };
         }
-        _ => {
-            let next = Some(draft);
-            return Ok(next);
+        Command::Cache
+        | Command::Context
+        | Command::Instructions
+        | Command::Job
+        | Command::Jobs
+        | Command::Omit
+        | Command::Preview
+        | Command::Reload
+        | Command::Restore
+        | Command::Review
+        | Command::Send
+        | Command::Spawn
+        | Command::StopJob
+        | Command::Usage
+        | Command::Worker
+        | Command::WorkerSteer
+        | Command::Workers => {
+            let sent = Some(draft);
+            return Ok(sent);
         }
     }
     Ok(None)
@@ -1021,13 +1153,10 @@ fn route_message<'draft>(screen: &mut Screen, draft: &'draft str) -> (String, &'
     (route, args)
 }
 
-async fn session(
-    jobs: jobs::Registry,
-    terminal: &mut ratatui::DefaultTerminal,
-    port: Option<u16>,
+fn locations(
     extensions_dir: Option<std::path::PathBuf>,
-    continue_session: bool,
-) -> Result<(), Error> {
+    port: Option<u16>,
+) -> Result<(std::path::PathBuf, std::path::PathBuf, String), Error> {
     let directory = config::directory()?;
     let root = directory.join("sessions");
     let extensions = match extensions_dir {
@@ -1038,6 +1167,16 @@ async fn session(
         None => config::project()?,
         Some(value) => format!("fixture-{value}"),
     };
+    Ok((root, extensions, project))
+}
+async fn session(
+    jobs: jobs::Registry,
+    terminal: &mut ratatui::DefaultTerminal,
+    port: Option<u16>,
+    extensions_dir: Option<std::path::PathBuf>,
+    continue_session: bool,
+) -> Result<(), Error> {
+    let (root, extensions, project) = locations(extensions_dir, port)?;
     let mut id = session_id()?;
     let mut events = event::EventStream::new();
     let mut screen = new_screen(&extensions, jobs)?;
@@ -1061,25 +1200,27 @@ async fn session(
             continue;
         };
         let (route, args) = route_message(&mut screen, &draft);
-        let routed = format!("{route} {args}");
-        let command = routed.trim();
+        let command: Command =
+            clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
         if matches!(
-            route.as_str(),
-            "spawn" | "workers" | "worker" | "worker-steer"
+            command,
+            Command::Spawn | Command::Worker | Command::WorkerSteer | Command::Workers
         ) {
-            if route == "spawn" {
+            if command == Command::Spawn {
                 sessions::save(&root, &project, &id, &conversation).await?;
             }
-            worker_action(&mut screen, &route, args, &client, port).await?;
+            worker_action(&mut screen, &route, command, args, &client, port).await?;
             continue;
         }
         if instruction_command(&mut screen, &mut conversation, command).await {
             continue;
         }
         let previous = conversation.omitted.clone();
-        if let Some(notice) = context_command(&mut conversation, command, &screen.footer.metrics) {
+        if let Some(notice) =
+            context_command(&mut conversation, command, args, &screen.footer.metrics)
+        {
             transcript::text(&mut screen.transcript, &notice);
-            transcript::text(&mut screen.transcript, "\n");
+            transcript::newline(&mut screen.transcript);
             if previous != conversation.omitted
                 && let Err(error) = sessions::save(&root, &project, &id, &conversation).await
             {
@@ -1088,12 +1229,22 @@ async fn session(
             }
             continue;
         }
-        if local_action(command, terminal, &mut screen, &mut events, &client, port).await? {
+        if local_action(
+            (command, args),
+            terminal,
+            &mut screen,
+            &mut events,
+            &client,
+            port,
+        )
+        .await?
+        {
             continue;
         }
+        let arguments = args.to_owned();
         let Some(draft) = session_action(
             terminal,
-            (draft, routed),
+            (draft, command, arguments),
             &mut screen,
             &mut conversation,
             &mut id,

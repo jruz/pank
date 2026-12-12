@@ -168,3 +168,67 @@ pub fn render(
         }
     }
 }
+
+pub fn prompt(
+    content: String,
+    offset: u16,
+    border: Option<(u16, ratatui::widgets::BorderType)>,
+    colors: &Palette,
+) -> Paragraph<'static> {
+    let body = Paragraph::new(content).scroll((offset, 0)).fg(colors.text);
+    let Some((padding, kind)) = border else {
+        return body;
+    };
+    let inset = Padding::horizontal(padding);
+    let style = ratatui::style::Style::default().fg(colors.border);
+    let block = Block::bordered()
+        .padding(inset)
+        .border_type(kind)
+        .border_style(style);
+    body.block(block)
+}
+
+pub fn regions(area: Rect, order: &str, sizes: [u16; 4]) -> std::io::Result<[Rect; 5]> {
+    use ratatui::layout::{Constraint, Layout};
+    let names = ["conversation", "gap", "activity", "prompt", "footer"];
+    let slots = order.split_whitespace().collect::<Vec<_>>();
+    let mut positions = Vec::new();
+    for name in names {
+        let missing = std::io::Error::other("Invalid interface row order");
+        let index = slots.iter().position(|item| *item == name).ok_or(missing)?;
+        positions.push(index);
+    }
+    let constraints = slots.iter().map(|name| match *name {
+        "conversation" => Constraint::Fill(1),
+        "gap" => Constraint::Length(sizes[0]),
+        "activity" => Constraint::Length(sizes[1]),
+        "prompt" => Constraint::Length(sizes[2]),
+        "footer" => Constraint::Length(sizes[3]),
+        _ => Constraint::Length(0),
+    });
+    let sections = Layout::vertical(constraints).split(area);
+    let mut regions = Vec::new();
+    for index in positions {
+        let missing = std::io::Error::other("Missing interface region");
+        let region = sections.get(index).ok_or(missing)?;
+        regions.push(*region);
+    }
+    regions.try_into().map_err(|invalid: Vec<Rect>| {
+        let reason = format!("Invalid regions: {invalid:?}");
+        std::io::Error::other(reason)
+    })
+}
+
+pub fn paint<W>(frame: &mut Frame<'_>, area: Rect, widget: W)
+where
+    W: ratatui::widgets::Widget,
+{
+    frame.render_widget(widget, area);
+}
+pub fn paragraph<'source, T>(frame: &mut Frame<'_>, area: Rect, value: T)
+where
+    T: Into<ratatui::text::Text<'source>>,
+{
+    let body = Paragraph::new(value);
+    frame.render_widget(body, area);
+}

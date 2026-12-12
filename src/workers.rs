@@ -11,7 +11,7 @@ pub enum Error {
     Invalid(#[from] std::num::ParseIntError),
     #[error("Unknown worker {0}")]
     Missing(usize),
-    #[error("Usage: /worker ID or /worker-steer ID message")]
+    #[error("Invalid worker arguments")]
     Usage,
 }
 

@@ -43,6 +43,10 @@ pub fn append(view: &mut Transcript, row: Update) {
     }
 }
 
+pub fn newline(view: &mut Transcript) {
+    text(view, "\n");
+}
+
 pub fn text(view: &mut Transcript, value: &str) {
     if let Some(Row::Notice(last)) = view.rows.last_mut() {
         last.push_str(value);

@@ -1,5 +1,7 @@
 ;; Pi-style footer. Each bar is ten cells; columns start at 0, 35, and 57.
-(define (paint role value) (string-append "[[" role "]]" value "[[text]]"))
+(define (paint role value)
+  (define palette (list (list "accent" "cyan") (list "success" "green") (list "warning" "yellow") (list "error" "red") (list "dim" "darkgray")))
+  (string-append "[[" (ui-field palette role) "]]" value "[[reset]]"))
 (define (muted value) (paint "dim" value))
 (define (spaces n) (make-string (max 0 n) #\space))
 (define (pad value width) (string-append value (spaces (- width (string-length value)))))
