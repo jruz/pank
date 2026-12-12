@@ -484,7 +484,7 @@ async fn next_message(
                 let window = Duration::from_secs(2);
                 screen.exit_until = Some(now + window);
             }
-            Action::Job(notice) => transcript::text(&mut screen.transcript,&notice),
+            Action::Job(notice) => lifecycle(screen, "job_complete", &notice).await,
             Action::Refresh => {}
             Action::Submit(message) => {
                 reload_provider(screen).await;
@@ -528,7 +528,51 @@ fn steer(
     }
 }
 
+async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
+    let extension = Extension::Lifecycle;
+    let file = extensions::file(extension);
+    let path = screen.handlers.with_file_name(file);
+    let source = extensions::source(extension);
+    let args = [event, detail];
+    let line = match pank::hooks::invoke(&path, source, "on-event", &args).await {
+        Ok(None) => return,
+        Ok(Some(text)) => format!("\n{text}\n"),
+        Err(error) => format!("\n{file}: {error} ({event}: {detail})\n"),
+    };
+    transcript::text(&mut screen.transcript, &line);
+}
+
 async fn reply(
+    terminal: &mut ratatui::DefaultTerminal,
+    screen: &mut Screen,
+    events: &mut event::EventStream,
+    request: Option<&mut Conversation>,
+    client: &reqwest::Client,
+    port: Option<u16>,
+) -> Result<bool, Error> {
+    let reviewing = request.is_none();
+    let (start, end) = if reviewing {
+        ("review_start", "review_end")
+    } else {
+        ("agent_start", "agent_end")
+    };
+    lifecycle(screen, start, "").await;
+    let result = run_turn(terminal, screen, events, request, client, port).await;
+    let outcome = match &result {
+        Err(error) => {
+            tracing::error!(%error);
+            "error"
+        }
+        Ok(false) if screen.state == State::Error => "error",
+        Ok(false) => "cancelled",
+        Ok(true) if !reviewing && screen.footer.metrics.paused => "paused",
+        Ok(true) => "done",
+    };
+    lifecycle(screen, end, outcome).await;
+    result
+}
+
+async fn run_turn(
     terminal: &mut ratatui::DefaultTerminal,
     screen: &mut Screen,
     events: &mut event::EventStream,
@@ -590,7 +634,7 @@ async fn reply(
                         steer(screen,&steer_tx,&mut promoted);
                     }
                 }
-                Action::Job(notice) => transcript::text(&mut screen.transcript,&notice),
+                Action::Job(notice) => lifecycle(screen,"job_complete",&notice).await,
                 Action::Submit(message) => screen.queued.push_back(message),
                 Action::Refresh => {}
             },

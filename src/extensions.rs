@@ -10,6 +10,7 @@ pub enum Extension {
     Handoff,
     Instructions,
     Layout,
+    Lifecycle,
     Preview,
     Prompt,
     Provider,
@@ -64,6 +65,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Handoff => "handoff.scm",
         Extension::Instructions => "instructions.scm",
         Extension::Layout => "layout.scm",
+        Extension::Lifecycle => "lifecycle.scm",
         Extension::Preview => "preview.scm",
         Extension::Prompt => "prompt.scm",
         Extension::Provider => "provider.scm",
@@ -92,6 +94,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         Extension::Commands
         | Extension::Handoff
         | Extension::Instructions
+        | Extension::Lifecycle
         | Extension::Preview
         | Extension::Provider
         | Extension::Stop
@@ -169,6 +172,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Handoff => include_str!("../extensions/handoff.scm"),
         Extension::Instructions => pank::instructions::BUNDLED,
         Extension::Layout => include_str!("../extensions/layout.scm"),
+        Extension::Lifecycle => include_str!("../extensions/lifecycle.scm"),
         Extension::Preview => pank::hooks::PREVIEW,
         Extension::Prompt => include_str!("../extensions/prompt.scm"),
         Extension::Provider => provider::BUNDLED,

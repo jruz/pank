@@ -344,9 +344,12 @@ try {
         if {[string first "Config error" [exec tmux capture-pane -pt $pane]] < 0} {break}
         after 100
     }
+    extension lifecycle {(define (on-event event detail) (string-append "hook: " event " " detail))}
     exec tmux send-keys -t $pane "job probe" Enter draft
     puts [screen "Paused at the request limit (1). Tool results retained."]
-    puts [screen "Job 1 \[exit status: 0\]"]
+    screen "hook: agent_start"
+    screen "hook: agent_end paused"
+    puts [screen "hook: job_complete Job 1 \[exit status: 0\]"]
     screen "│ draft "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /jobs Enter
     screen "Job 1 \[exit status: 0\]"
@@ -365,7 +368,10 @@ try {
     file delete $home/extensions/tools.scm
     extension status {(define (render-footer model state effort path tokens cached a b c d e f) (string-append "changed: " state " tokens=" tokens))}
     screen "changed: idle tokens="
+    extension lifecycle {(define (on-event event detail) 42)}
     exec tmux send-keys -t $pane hang Enter
+    screen "lifecycle.scm: expected"
+    extension lifecycle {(define (on-event event detail) (string-append event ": " detail))}
     puts [screen "changed: streaming tokens=123456"]
     exec tmux send-keys -t $pane "/tools 1" Enter
     screen "Tools · compact"
@@ -375,7 +381,7 @@ try {
     for {set i 0} {$i < 50 && ![file exists $home/fixture/tool-started]} {incr i} {after 50}
     if {![file exists $home/fixture/tool-started]} {error "Shell did not start"}
     exec tmux send-keys -t $pane C-c
-    screen "cancelled"
+    screen "agent_end: cancelled"
     screen "changed: idle"
     exec tmux send-keys -t $pane C-c
     screen "Press Ctrl-C again to exit"
