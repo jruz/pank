@@ -111,7 +111,13 @@ fn prose<'source>(mut rest: &'source str, colors: &Palette) -> Line<'source> {
         line = line.bold().fg(colors.accent);
         rest = title;
     }
-    if let Some(item) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")) {
+    let trimmed = rest.trim_start();
+    if let Some(item) = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+    {
+        let (indent, _) = rest.split_at(rest.len() - trimmed.len());
+        line.push_span(indent);
         let bullet = Span::raw("\u{2022} ").fg(colors.accent);
         line.push_span(bullet);
         rest = item;
@@ -121,9 +127,26 @@ fn prose<'source>(mut rest: &'source str, colors: &Palette) -> Line<'source> {
         line.push_span("\u{2502} ");
         rest = quote;
     }
-    while let Some(index) = rest.find(['`', '*', '~']) {
+    while let Some(index) = rest.find(['`', '*', '~', '[']) {
         let (before, suffix) = rest.split_at(index);
         line.push_span(before);
+        if let Some(link) = suffix.strip_prefix('[') {
+            if let Some((label, target)) = link.split_once("](")
+                && !label.contains(['[', ']'])
+                && let Some((url, tail)) = target.split_once(')')
+            {
+                let title = Span::raw(label).bold();
+                let address = Span::raw(url).fg(colors.accent).underlined();
+                line.push_span(title);
+                line.push_span(" ");
+                line.push_span(address);
+                rest = tail;
+                continue;
+            }
+            line.push_span("[");
+            rest = link;
+            continue;
+        }
         let Some(marker) = ["**", "~~", "`", "*"]
             .into_iter()
             .find(|token| suffix.starts_with(token))
@@ -154,10 +177,76 @@ fn prose<'source>(mut rest: &'source str, colors: &Palette) -> Line<'source> {
     line
 }
 
-pub fn reply<'source>(value: &'source str, colors: &Palette) -> Vec<Line<'source>> {
+fn cells(row: &str) -> impl Iterator<Item = &str> {
+    row.trim().trim_matches('|').split('|').map(str::trim)
+}
+
+fn separator(row: &str) -> bool {
+    row.contains('|')
+        && cells(row).all(|cell| {
+            let rule = cell.trim_matches(':');
+            rule.len() >= 3 && rule.chars().all(|ch| ch == '-')
+        })
+}
+
+fn table<'source>(rows: &[&'source str], colors: &Palette, width: usize) -> Vec<Line<'source>> {
+    let mut widths = Vec::new();
+    let mut grid = Vec::new();
+    for row in rows {
+        let mut columns = Vec::new();
+        for (index, cell) in cells(row).enumerate() {
+            let value = prose(cell, colors);
+            let size = value.width();
+            if let Some(current) = widths.get_mut(index) {
+                *current = size.max(*current);
+            } else {
+                widths.push(size);
+            }
+            columns.push(value);
+        }
+        grid.push(columns);
+    }
+    let total = widths.iter().sum::<usize>() + widths.len().saturating_sub(1) * 3;
+    let mut lines = Vec::new();
+    for (number, columns) in grid.into_iter().enumerate() {
+        let mut line = Line::default();
+        for (index, (cell, size)) in columns.into_iter().zip(&widths).enumerate() {
+            if index > 0 {
+                let divider = Span::raw(" \u{2502} ").fg(colors.muted);
+                line.push_span(divider);
+            }
+            let gap = size - cell.width();
+            line.spans.extend(cell.spans);
+            if total <= width && index + 1 < widths.len() {
+                let padding = " ".repeat(gap);
+                line.push_span(padding);
+            }
+        }
+        if number == 0 {
+            line = line.bold().fg(colors.accent);
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+pub fn reply<'source>(value: &'source str, colors: &Palette, width: usize) -> Vec<Line<'source>> {
     let mut lines = Vec::new();
     let mut fence = None;
-    for row in value.lines() {
+    let mut rows = value.lines().peekable();
+    while let Some(row) = rows.next() {
+        if fence.is_none() && row.contains('|') && rows.peek().is_some_and(|next| separator(next)) {
+            rows.next();
+            let mut grid = vec![row];
+            while let Some(data) =
+                rows.next_if(|data| data.contains('|') && !data.trim().starts_with("```"))
+            {
+                grid.push(data);
+            }
+            let rendered = table(&grid, colors, width);
+            lines.extend(rendered);
+            continue;
+        }
         let marker = row.trim().strip_prefix("```");
         if let Some(name) = marker
             && fence.is_none()

@@ -144,7 +144,10 @@ fn response<'source>(value: &'source str, colors: &Palette, area: Rect) -> Parag
         }
     };
     let body = if spec.highlight {
-        let lines = highlight::reply(spec.body, colors);
+        let margin = spec.horizontal.saturating_mul(2);
+        let width = area.width.saturating_sub(margin);
+        let available = usize::from(width);
+        let lines = highlight::reply(spec.body, colors, available);
         Paragraph::new(lines)
     } else {
         Paragraph::new(spec.body)

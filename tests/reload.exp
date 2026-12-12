@@ -71,7 +71,7 @@ try {
     set savedDir $home/.config/pank/sessions/rust
     file mkdir $savedDir
     set checkpoint [open $savedDir/continue.json w]
-    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}","call_id":"fixture"},{"type":"function_call_output","call_id":"fixture","output":"saved-command-output"},{"role":"assistant","content":"## **Use** `main`\n```rust\nfn main() { let n = 42; }\n```"}],"omitted":[1]}} $home]
+    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}","call_id":"fixture"},{"type":"function_call_output","call_id":"fixture","output":"saved-command-output"},{"role":"assistant","content":"## **Use** `main`\n```rust\nfn main() { let n = 42; }\n```\n| Tool | State |\n| --- | --- |\n| **build** | ok |\n  - [docs](https://example.org)"}],"omitted":[1]}} $home]
     close $checkpoint
     exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank' -c); echo continued-exited" Enter
     screen "checkpoint marker"
@@ -86,6 +86,8 @@ try {
     set loading [string range $output $start $end]
     if {$start < 0 || [string first "Context:" $loading] < 0 || [string first "╭" [encoding convertfrom utf-8 $loading]] < 0} {error "Missing prompt or footer during resume"}
     puts [screen "fn main()"]
+    puts [screen "build │ ok"]
+    screen "  • docs https://example.org"
     exec tmux send-keys -t $pane z
     screen "│ z "
     puts [exec tmux capture-pane -ept $pane]
@@ -102,6 +104,7 @@ try {
     exec tmux send-keys -t $pane "/tools 0" Enter
     screen "checkpoint marker"
     exec tmux resize-window -t $pane -x 32 -y 24
+    screen "build │ ok"
     screen "let n = 42;"
     exec tmux resize-window -t $pane -x 240 -y 24
     set themePath $home/.config/pank/theme.scm
