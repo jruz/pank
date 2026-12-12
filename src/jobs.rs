@@ -135,6 +135,10 @@ pub async fn acknowledge(registry: &Registry, through: u64) {
     jobs.delivery.retain(|(sequence, _)| *sequence > through);
 }
 
+pub async fn running(registry: &Registry) -> usize {
+    registry.lock().await.running.len()
+}
+
 pub async fn list(registry: &Registry) -> String {
     let jobs = registry.lock().await;
     if jobs.running.is_empty() && jobs.completed.is_empty() {

@@ -41,6 +41,8 @@ pub enum Error {
 }
 
 struct Screen {
+    agents: usize,
+    processes: usize,
     activity: Renderer,
     bindings: Renderer,
     builtins: Renderer,
@@ -73,6 +75,8 @@ fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<
         extensions.join(name)
     };
     Ok(Screen {
+        agents: 0,
+        processes: 0,
         activity: extensions::renderer(extensions, Extension::Activity)?,
         bindings: extensions::renderer(extensions, Extension::Keybindings)?,
         instructions: path(Extension::Instructions),
@@ -113,15 +117,15 @@ async fn reload_provider(screen: &mut Screen) {
     }
 }
 
-fn activity(screen: &mut Screen, queue_above: bool) -> Vec<ratatui::text::Line<'static>> {
+fn activity(screen: &mut Screen) -> Vec<ratatui::text::Line<'static>> {
     let frame = if screen.spinner_enabled {
         screen.spinner.to_string()
     } else {
         String::new()
     };
-    let count = "0";
-    let order = if queue_above { "above" } else { "below" };
-    let args = [phase(screen), &frame, count, order];
+    let count = screen.processes.to_string();
+    let agents = screen.agents.to_string();
+    let args = [phase(screen), &frame, &count, &agents];
     let rows = extensions::text(&mut screen.activity, &args);
     rows.lines()
         .map(|row| {
@@ -286,7 +290,7 @@ fn draw(
             .border_style(border_style);
         prompt = prompt.block(block);
     }
-    let activity = activity(screen, spacing.queue_above);
+    let activity = activity(screen);
     let count = activity.len();
     let activity_height = u16::try_from(count)?;
     let remaining = area.height.saturating_sub(height + 1 + activity_height);
@@ -357,7 +361,7 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
             screen.spinner_enabled = extensions::text(&mut screen.config,&[]) == "true";
             return Ok(Action::Refresh);
         },
-        () = extensions::changed(&mut screen.activity,&["streaming","0","1","above"]) => return Ok(Action::Refresh),
+        () = extensions::changed(&mut screen.activity,&["streaming","0","1","1"]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.builtins,&["/help", ""]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => return Ok(Action::Refresh),
         () = extensions::changed(&mut screen.layout,&[]) => return Ok(Action::Refresh),
@@ -506,7 +510,9 @@ async fn next_message(
 ) -> Result<Option<String>, Error> {
     reload_provider(screen).await;
     loop {
-        herdr::publish(&mut screen.reporter, screen.state)?;
+        screen.processes = jobs::running(&screen.jobs).await;
+        let state = screen.state;
+        herdr::publish(&mut screen.reporter, state)?;
         draw(terminal, screen, false)?;
         let action = if let Some(deadline) = screen.exit_until {
             tokio::select! {
@@ -566,7 +572,9 @@ async fn reply(
         ("agent_start", "agent_end")
     };
     lifecycle(screen, start, "").await;
+    screen.agents = usize::from(reviewing);
     let result = run_turn(terminal, screen, events, request, client, port).await;
+    screen.agents = 0;
     let outcome = match &result {
         Err(error) => {
             tracing::error!(%error);
@@ -624,6 +632,7 @@ async fn run_turn(
     screen.state = State::Working;
     herdr::publish(&mut screen.reporter, State::Working)?;
     loop {
+        screen.processes = jobs::running(&screen.jobs).await;
         draw(terminal, screen, false)?;
         tokio::select! {
             _tick = animation.tick(), if screen.spinner_enabled => screen.spinner = screen.spinner.wrapping_add(1),

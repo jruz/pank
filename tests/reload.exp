@@ -145,9 +145,9 @@ try {
     screen "Account: Codex"
     screen "repo:"
 
-    extension activity {(define (render-activity state frame queued order) "cyan Custom activity")}
+    extension activity {(define (render-activity state frame processes agents) "cyan Custom activity")}
     screen "Custom activity"
-    extension activity {(define (render-activity state frame queued order) 42)}
+    extension activity {(define (render-activity state frame processes agents) 42)}
     screen "Activity error"
     file delete $home/extensions/activity.scm
     extension keybindings {(define (on-input key control alt shift mode state draft character armed) "compact")}
@@ -285,7 +285,7 @@ try {
     puts [screen "│ draft "]
     set x [exec tmux display-message -pt $pane {#{cursor_x}}]
     if {$x != 5} {error "Expected cursor on f, got $x"}
-    extension layout {(define (layout) "2 2 2 1 below")}
+    extension layout {(define (layout) "2 2 2 1")}
     screen "│  draft "
     extension layout {(define (layout) "invalid")}
     screen "Layout error"
@@ -305,8 +305,8 @@ try {
         if {[exec tmux display-message -pt $pane "#{$flag}"] eq "1"} {error "Mouse captured"}
     }
     exec tmux send-keys -t $pane PageUp
-    screen " first"
-    exec tmux send-keys -t $pane PageDown
+    screen " beta"
+    exec tmux send-keys -t $pane PageDown PageDown
     screen " delta"
     exec tmux resize-window -t $pane -x 240 -y 24
     screen "│ draft "
