@@ -39,8 +39,25 @@ pub fn start(history: &mut History, label: String, arguments: String) {
     history.entries.push(entry);
 }
 
+pub fn notice(history: &mut History, detail: String) {
+    let entry = Entry {
+        arguments: String::new(),
+        label: detail,
+        output: Some(String::new()),
+    };
+    history.entries.push(entry);
+}
+
+fn active(history: &mut History) -> Option<&mut Entry> {
+    history
+        .entries
+        .iter_mut()
+        .rev()
+        .find(|entry| entry.output.is_none())
+}
+
 pub fn label(history: &mut History, value: String) {
-    if let Some(entry) = history.entries.last_mut()
+    if let Some(entry) = active(history)
         && !value.contains('\n')
     {
         entry.label = value;
@@ -48,9 +65,7 @@ pub fn label(history: &mut History, value: String) {
 }
 
 pub fn finish(history: &mut History, value: String) {
-    if let Some(entry) = history.entries.last_mut()
-        && entry.output.is_none()
-    {
+    if let Some(entry) = active(history) {
         entry.output = Some(value);
     }
 }
@@ -157,6 +172,11 @@ pub fn render(frame: &mut Frame<'_>, history: &mut History) {
     let mut lines = Vec::new();
     for entry in history.entries.iter().rev() {
         let name = &entry.label;
+        if entry.arguments.is_empty() {
+            let notice = Line::from(name.as_str()).yellow();
+            lines.push(notice);
+            continue;
+        }
         let detail = if history.mode == Mode::Full {
             entry.arguments.clone()
         } else {

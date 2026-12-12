@@ -588,6 +588,9 @@ async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
     let args = [event, detail];
     let line = match pank::hooks::invoke(&path, source, "on-event", &args).await {
         Ok(None) => return,
+        Ok(Some(text)) if event == "job_complete" => {
+            return modal::notice(&mut screen.transcript.tools, text);
+        }
         Ok(Some(text)) => format!("\n{text}\n"),
         Err(error) => format!("\n{file}: {error} ({event}: {detail})\n"),
     };

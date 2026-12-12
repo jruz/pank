@@ -368,8 +368,15 @@ try {
     puts [screen "Paused at the request limit (1). Tool results retained."]
     screen "hook: agent_start"
     screen "hook: agent_end paused"
+    exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
+    screen "Tools · compact"
+    screen "hook: job_complete Job 1 \[exit status: 0\]"
+    exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
+    screen "Tools · full"
     puts [screen "hook: job_complete Job 1 \[exit status: 0\]"]
-    screen "│ draft "
+    exec tmux send-keys -t $pane Escape
+    set chat [screen "│ draft "]
+    if {[string first "job_complete" $chat] >= 0} {error "Completion leaked into chat"}
     screen " 1 process"
     exec tmux send-keys -t $pane Escape
     screen "Press Esc again to stop background jobs"
