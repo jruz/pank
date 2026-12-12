@@ -6,8 +6,7 @@
     ((or (equal? draft "/tools") (equal? draft "/tools 1")) "consume:compact")
     ((equal? draft "/tools 2") "consume:full")
     ((equal? draft "/toggle-tools") (string-append "consume:" (toggle mode)))
-    ((equal? draft "/steer") "steer")
-    ((equal? state "streaming") "queue")
+    ((equal? state "streaming") "steer")
     (else "submit")))
 
 (define (on-input key control alt shift mode state draft character armed)

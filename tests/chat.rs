@@ -182,16 +182,11 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
     answer(server, &two, "beta").await;
     if interactive {
         let mut next = two.as_array().expect("history").clone();
-        for (previous, message, response) in [
-            ("beta", "third\nline", "gamma"),
-            ("gamma", "fourth", "delta"),
-        ] {
-            next.push(serde_json::json!({"role":"assistant","content":previous}));
-            next.push(serde_json::json!({"role":"user","content":message}));
-            let copy = next.clone();
-            let expected = serde_json::Value::Array(copy);
-            answer(server, &expected, response).await;
-        }
+        next.push(serde_json::json!({"role":"assistant","content":"beta"}));
+        next.push(serde_json::json!({"role":"user","content":"third\nline"}));
+        next.push(serde_json::json!({"role":"user","content":"fourth"}));
+        let expected = serde_json::json!(next);
+        answer(server, &expected, "delta").await;
         overridden(server, &next).await;
         review_request(server).await;
         let fresh = serde_json::json!([{"role":"user","content":"continue fixture"}]);

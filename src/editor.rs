@@ -8,7 +8,7 @@ pub enum Action {
     Exit,
     Job(String),
     Refresh,
-    Steer,
+    Steer(String),
     Submit(String),
 }
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -31,7 +31,6 @@ pub enum Binding {
     Newline,
     PageDown,
     PageUp,
-    Queue,
     Right,
     Steer,
     Submit,
@@ -108,7 +107,6 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::Ignore
         | Binding::PageDown
         | Binding::PageUp
-        | Binding::Queue
         | Binding::Steer
         | Binding::Submit
         | Binding::Top

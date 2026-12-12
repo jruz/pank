@@ -15,7 +15,7 @@ use pank::{
     instructions, jobs, sessions,
 };
 use ratatui::{layout, style::Stylize as _, widgets};
-use std::{collections::VecDeque, io, time::Duration};
+use std::{io, time::Duration};
 use tokio::sync::mpsc;
 
 #[derive(Debug, thiserror::Error)]
@@ -55,7 +55,6 @@ struct Screen {
     jobs: jobs::Registry,
     layout: Renderer,
     prompt: Renderer,
-    queued: VecDeque<String>,
     reporter: Reporter,
     responses: Renderer,
     settings: Settings,
@@ -89,7 +88,6 @@ fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<
         prompt: extensions::renderer(extensions, Extension::Prompt)?,
         transcript: Transcript::default(),
         editor: Editor::default(),
-        queued: VecDeque::new(),
         spinner: 0,
         footer: footer::new(&cwd),
         settings: extensions::settings(extensions)?,
@@ -121,9 +119,9 @@ fn activity(screen: &mut Screen, queue_above: bool) -> Vec<ratatui::text::Line<'
     } else {
         String::new()
     };
-    let count = screen.queued.len().to_string();
+    let count = "0";
     let order = if queue_above { "above" } else { "below" };
-    let args = [phase(screen), &frame, &count, order];
+    let args = [phase(screen), &frame, count, order];
     let rows = extensions::text(&mut screen.activity, &args);
     rows.lines()
         .map(|row| {
@@ -443,13 +441,9 @@ fn apply_input(screen: &mut Screen, event: event::Event) -> Result<Action, Error
     if matches!(action, Binding::Cancel) {
         return Ok(Action::Cancel);
     }
-    if matches!(action, Binding::Queue | Binding::Steer) {
+    if matches!(action, Binding::Steer) {
         let message = editor::take(&mut screen.editor);
-        if matches!(action, Binding::Steer) {
-            return Ok(Action::Steer);
-        }
-        screen.queued.push_back(message);
-        return Ok(Action::Refresh);
+        return Ok(Action::Steer(message));
     }
     if modal::handle(&mut screen.transcript.tools, action) {
         if request.starts_with("consume:") {
@@ -512,23 +506,7 @@ async fn next_message(
 ) -> Result<Option<String>, Error> {
     reload_provider(screen).await;
     loop {
-        if extensions::error(&screen.settings).is_none()
-            && let Some(message) = screen.queued.pop_front()
-        {
-            {
-                let next = Some(message);
-                return Ok(next);
-            };
-        }
-        // Only publish the outcome when waiting for input, never between queued turns.
-        herdr::publish(
-            &mut screen.reporter,
-            if extensions::error(&screen.settings).is_some() && !screen.queued.is_empty() {
-                State::Error
-            } else {
-                screen.state
-            },
-        )?;
+        herdr::publish(&mut screen.reporter, screen.state)?;
         draw(terminal, screen, false)?;
         let action = if let Some(deadline) = screen.exit_until {
             tokio::select! {
@@ -540,7 +518,7 @@ async fn next_message(
             input(events, screen).await?
         };
         match action {
-            Action::Steer => transcript::text(&mut screen.transcript, "No active turn to steer.\n"),
+            Action::Steer(message) => editor::restore(&mut screen.editor, message),
             Action::Exit => return Ok(None),
             Action::Cancel | Action::Refresh => {}
             Action::Job(notice) => lifecycle(screen, "job_complete", &notice).await,
@@ -556,33 +534,6 @@ async fn next_message(
                 };
             }
         }
-    }
-}
-
-fn steer(
-    screen: &mut Screen,
-    sender: &mpsc::UnboundedSender<String>,
-    promoted: &mut VecDeque<String>,
-) {
-    let Some(next) = screen.queued.front() else {
-        transcript::text(&mut screen.transcript, "No queued message to steer with.\n");
-        return;
-    };
-    if next.trim_start().starts_with('/') {
-        transcript::text(
-            &mut screen.transcript,
-            "Queued commands cannot steer a turn.\n",
-        );
-        return;
-    }
-    let copy = next.clone();
-    if let Err(error) = sender.send(copy) {
-        let reason = format!("Cannot steer: {error}. Message remains queued.\n");
-        transcript::text(&mut screen.transcript, &reason);
-        return;
-    }
-    if let Some(message) = screen.queued.pop_front() {
-        promoted.push_back(message);
     }
 }
 
@@ -640,7 +591,6 @@ async fn run_turn(
 ) -> Result<bool, Error> {
     let (sender, mut receiver) = mpsc::channel(32);
     let (steer_tx, steering) = mpsc::unbounded_channel();
-    let mut promoted = VecDeque::new();
     let reviewing = request.is_none();
     let limit = crate::extensions::request_limit(&screen.config)?;
     let initial = chat::Metrics::default();
@@ -682,18 +632,18 @@ async fn run_turn(
                     screen.state = State::Idle;
                     modal::finish(&mut screen.transcript.tools,"Cancelled".to_owned());
                     transcript::text(&mut screen.transcript," [cancelled]");
-                    while let Some(message) = promoted.pop_back() {screen.queued.push_front(message);}
                     return Ok(false);
                 }
-                Action::Steer => {
+                Action::Steer(message) => {
                     if reviewing {
+                        editor::restore(&mut screen.editor, message);
                         transcript::text(&mut screen.transcript,"Isolated reviews cannot be steered.\n");
-                    } else {
-                        steer(screen,&steer_tx,&mut promoted);
+                    } else if let Err(error) = steer_tx.send(message) {
+                        editor::restore(&mut screen.editor,error.0);
                     }
                 }
                 Action::Job(notice) => lifecycle(screen,"job_complete",&notice).await,
-                Action::Submit(message) => screen.queued.push_back(message),
+                Action::Submit(message) => editor::restore(&mut screen.editor,message),
                 Action::Refresh => {}
             },
             Ok(()) = updates.changed(), if !reviewing => screen.footer.metrics.clone_from(&updates.borrow_and_update()),
@@ -714,7 +664,6 @@ async fn run_turn(
                     Ok(None) => {},
                     Err(error) => {
                         screen.state = State::Error;
-                        while let Some(message) = promoted.pop_back() {screen.queued.push_front(message);}
                         let notice = format!(" [error: {error}]");
                         transcript::text(&mut screen.transcript,&notice);
                         return Ok(false);
@@ -791,7 +740,7 @@ async fn session_action(
                 }
             };
             if command == "continue" {
-                if !screen.queued.is_empty() || !editor::draft(&screen.editor).is_empty() {
+                if !editor::draft(&screen.editor).is_empty() {
                     transcript::text(
                         &mut screen.transcript,
                         "Finish pending messages before /continue.\n",

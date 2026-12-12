@@ -279,22 +279,18 @@ try {
     exec tmux send-keys -t $pane line
     screen "│ line "
     exec tmux send-keys -t $pane Enter
-    screen " Queued 1\n Working\n╭"
     exec tmux send-keys -t $pane fourth Enter
     exec tmux send-keys -t $pane -l "dra👩‍💻ft"
     exec tmux send-keys -t $pane Left Left BSpace
-    screen " Queued 2\n Working\n╭"
     puts [screen "│ draft "]
     set x [exec tmux display-message -pt $pane {#{cursor_x}}]
     if {$x != 5} {error "Expected cursor on f, got $x"}
     extension layout {(define (layout) "2 2 2 1 below")}
-    screen " Working\n Queued 2\n╭"
     screen "│  draft "
     extension layout {(define (layout) "invalid")}
     screen "Layout error"
     screen "│  draft "
     file delete $home/extensions/layout.scm
-    screen " Queued 2\n Working\n╭"
     exec tmux resize-window -t $pane -x 120 -y 14
     exec tmux send-keys -t $pane PageUp PageUp PageUp
     screen " first"
@@ -309,7 +305,7 @@ try {
         if {[exec tmux display-message -pt $pane "#{$flag}"] eq "1"} {error "Mouse captured"}
     }
     exec tmux send-keys -t $pane PageUp
-    screen " gamma"
+    screen " first"
     exec tmux send-keys -t $pane PageDown
     screen " delta"
     exec tmux resize-window -t $pane -x 240 -y 24
@@ -321,11 +317,11 @@ try {
     extension tools {(define (handle-tool name args) (if (equal? name "read") "custom read" #f))}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace probe Enter
     screen " Working"
-    exec tmux send-keys -t $pane "steer fixture" Enter /context Enter
-    screen " Queued 2"
-    exec tmux send-keys -t $pane /steer Enter
-    screen " Queued 1"
+    exec tmux send-keys -t $pane "steer fixture" Enter draft
+    screen "│ draft "
     close [open $home/steer-release w]
+    screen "overridden"
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /context Enter
     puts [screen "Context: 6 of 6 turns active"]
     screen "steer fixture"
     screen "overridden"
