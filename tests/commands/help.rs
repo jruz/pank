@@ -8,6 +8,7 @@ fn describes_pank() {
     assert!(help.contains("pank"));
     assert!(help.contains("--help"));
     assert!(help.contains("--version"));
+    assert!(help.contains("-c, --continue"));
     assert!(help.contains("version  Show version and build metadata"));
 }
 

@@ -20,6 +20,12 @@ struct Arguments {
     #[command(subcommand)]
     command: Option<Command>,
     #[arg(
+        long = "continue",
+        short = 'c',
+        help = "Resume the latest conversation in this project, or start fresh if none exists"
+    )]
+    continue_session: bool,
+    #[arg(
         long,
         help = "Watch this trusted extension directory instead of the user configuration"
     )]
@@ -54,7 +60,12 @@ async fn main() -> ExitCode {
     let arguments = Arguments::parse();
     let Some(command) = arguments.command else {
         if std::io::stdin().is_terminal()
-            && let Err(error) = terminal::run(arguments.local_port, arguments.extensions_dir).await
+            && let Err(error) = terminal::run(
+                arguments.local_port,
+                arguments.extensions_dir,
+                arguments.continue_session,
+            )
+            .await
         {
             eprintln!("{error}");
             return ExitCode::FAILURE;

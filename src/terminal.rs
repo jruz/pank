@@ -463,8 +463,7 @@ async fn session_action(
                     }
                     saved.instructions = std::mem::take(&mut conversation.instructions);
                     *conversation = saved;
-                    screen.transcript = transcript::replay(&conversation.history);
-                    transcript::text(&mut screen.transcript, "Resumed conversation.\n\n");
+                    replay_session(screen, conversation);
                 }
                 Err(error) => {
                     let notice = format!("Cannot resume: {error}\n");
@@ -554,15 +553,44 @@ async fn reset(
     Ok(true)
 }
 
+fn replay_session(screen: &mut Screen, conversation: &Conversation) {
+    screen.transcript = transcript::replay(&conversation.history);
+    transcript::text(&mut screen.transcript, "Resumed conversation.\n\n");
+}
+
+async fn startup(
+    screen: &mut Screen,
+    root: &std::path::Path,
+    project: &str,
+    continue_session: bool,
+) -> Result<Conversation, Error> {
+    let mut conversation = Conversation::default();
+    if continue_session {
+        match sessions::resume(root, project).await {
+            Ok(saved) => {
+                conversation = saved;
+                replay_session(screen, &conversation);
+            }
+            Err(sessions::Error::NotFound) => transcript::text(
+                &mut screen.transcript,
+                "No saved conversation in this project. Starting fresh.\n",
+            ),
+            Err(error) => return Err(Error::Sessions(error)),
+        }
+    }
+    conversation.instructions = load_instructions(screen).await?;
+    Ok(conversation)
+}
+
 async fn session(
     jobs: jobs::Registry,
     terminal: &mut ratatui::DefaultTerminal,
     port: Option<u16>,
     extensions_dir: Option<std::path::PathBuf>,
+    continue_session: bool,
 ) -> Result<(), Error> {
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
-    let mut conversation = Conversation::default();
     let directory = config::directory()?;
     let root = directory.join("sessions");
     let extensions = extensions_dir.unwrap_or(directory);
@@ -573,7 +601,7 @@ async fn session(
     let mut id = session_id()?;
     let mut events = event::EventStream::new();
     let mut screen = Screen::new(&extensions, jobs)?;
-    conversation.instructions = load_instructions(&screen).await?;
+    let mut conversation = startup(&mut screen, &root, &project, continue_session).await?;
     loop {
         let Some(draft) = next_message(terminal, &mut events, &mut screen).await? else {
             break;
@@ -649,6 +677,7 @@ async fn session(
 pub async fn run(
     port: Option<u16>,
     extensions_dir: Option<std::path::PathBuf>,
+    continue_session: bool,
 ) -> Result<(), Error> {
     let mut terminal = ratatui::try_init()?;
     let result = async {
@@ -661,7 +690,7 @@ pub async fn run(
         )?;
         let registry = jobs::Registry::default();
         let owned = std::sync::Arc::clone(&registry);
-        let result = session(owned, &mut terminal, port, extensions_dir).await;
+        let result = session(owned, &mut terminal, port, extensions_dir, continue_session).await;
         jobs::shutdown(&registry).await;
         result
     }

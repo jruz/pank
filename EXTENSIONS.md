@@ -4,6 +4,10 @@
 The executable embeds the same Scheme files and runs without a separate Scheme installation.
 Outside the checkout, Pank uses the current directory as the project unless `PANK_PROJECT` is set.
 
+Run `just run --continue` (or `pank -c`) to reopen this project's most recent conversation without sending a message.
+If there is no checkpoint, Pank starts fresh.
+The interactive `/continue` command is different: it starts a new session from `PLAN.md`.
+
 ## Trust boundary
 
 Use trusted projects and extensions only.
