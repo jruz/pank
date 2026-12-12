@@ -144,7 +144,7 @@ async fn tools_contract() {
     if env::var_os("PANK_TOOLS_FIXTURE").is_some() {
         assert_eq!(
             tools::definitions().as_array().expect("definitions").len(),
-            3
+            4
         );
         files().await;
         paths().await;

@@ -54,6 +54,7 @@ struct Write {
 #[must_use]
 pub fn definitions() -> serde_json::Value {
     serde_json::json!([
+        {"type":"function","name":"select_turn","description":"Reversibly change working context for the next request. Set include=false to omit a completed user turn with its replies and tool results, true to restore it verbatim. Full history is preserved.","strict":true,"parameters":{"type":"object","properties":{"turn":{"type":"integer","minimum":1},"include":{"type":"boolean"}},"required":["turn","include"],"additionalProperties":false}},
         {"type":"function","name":"shell","description":"Run a shell command from the current directory with the user environment. Maximum 65536 output bytes per stream.","strict":true,"parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}},
         {"type":"function","name":"read","description":"Read a regular file by absolute or relative path, up to 65536 bytes.","strict":true,"parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}},
         {"type":"function","name":"write","description":"Write a regular file by absolute or relative path, up to 1048576 bytes. Parent directories must exist.","strict":true,"parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}}

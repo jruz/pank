@@ -1,4 +1,4 @@
-use pank::sessions;
+use pank::{context::Conversation, sessions};
 
 use std::{path, sync::atomic, time};
 
@@ -72,7 +72,7 @@ async fn jank_recovery_matches_metadata_and_preserves_originals() {
         .expect("original metadata")
         .modified()
         .expect("original modified time");
-    let recovered = sessions::resume(&root, "/synthetic/project")
+    let mut recovered = sessions::resume(&root, "/synthetic/project")
         .await
         .expect("recover Jank");
     let expected: Vec<_> = history
@@ -83,7 +83,13 @@ async fn jank_recovery_matches_metadata_and_preserves_originals() {
         .filter(|(index, _)| *index == 0 || *index >= 5)
         .map(|(_, item)| item.clone())
         .collect();
-    assert_eq!(recovered, expected);
+    assert_eq!(
+        serde_json::json!(recovered.working()),
+        serde_json::json!(expected)
+    );
+    assert_eq!(serde_json::json!(recovered.history), history);
+    assert!(recovered.cache_key.is_none());
+    recovered.cache_key = Some("pank-stable".to_owned());
     sessions::save(&root, "/synthetic/project", "new-process", &recovered)
         .await
         .expect("save recovered history separately");
@@ -112,23 +118,47 @@ async fn saves_are_private_atomic_checkpoints_with_distinct_session_ids() {
     let parent = root().await;
     let root = parent.join("sessions");
     let first = vec![serde_json::json!({"role":"user","content":"first"})];
-    sessions::save(&root, "/project", "process-one", &first)
-        .await
-        .expect("first checkpoint");
+    sessions::save(
+        &root,
+        "/project",
+        "process-one",
+        &Conversation {
+            history: first.clone(),
+            ..Conversation::default()
+        },
+    )
+    .await
+    .expect("first checkpoint");
     let second = vec![
         serde_json::json!({"role":"user","content":"second"}),
         serde_json::json!({"type":"function_call_output","call_id":"x","output":"exact"}),
     ];
-    sessions::save(&root, "/project", "process-one", &second)
-        .await
-        .expect("replace checkpoint");
+    sessions::save(
+        &root,
+        "/project",
+        "process-one",
+        &Conversation {
+            history: second.clone(),
+            ..Conversation::default()
+        },
+    )
+    .await
+    .expect("replace checkpoint");
     let first_file = root.join("rust/process-one.json");
     let bytes = fs::read(&first_file).await.expect("checkpoint");
     let data: serde_json::Value = serde_json::from_slice(&bytes).expect("complete JSON");
     assert_eq!(data.get("history"), Some(&serde_json::json!(second)));
-    sessions::save(&root, "/project", "new-conversation", &first)
-        .await
-        .expect("new conversation");
+    sessions::save(
+        &root,
+        "/project",
+        "new-conversation",
+        &Conversation {
+            history: first,
+            ..Conversation::default()
+        },
+    )
+    .await
+    .expect("new conversation");
     assert_eq!(
         fs::read(&first_file).await.expect("previous session"),
         bytes
@@ -195,7 +225,7 @@ async fn invalid_ids_cannot_write_outside_session_directory() {
     let root = root().await;
     for id in ["", "..", "../escape", "/absolute", "a/b", "a\\b"] {
         assert!(matches!(
-            sessions::save(&root, "/project", id, &[]).await,
+            sessions::save(&root, "/project", id, &Conversation::default()).await,
             Err(sessions::Error::InvalidId)
         ));
     }
@@ -222,7 +252,8 @@ async fn flat_history_without_omissions_and_io_errors() {
     assert_eq!(
         sessions::resume(&root, "/project")
             .await
-            .expect("flat recovery"),
+            .expect("flat recovery")
+            .history,
         history
     );
     let file = root.join("flat.json");
@@ -231,7 +262,16 @@ async fn flat_history_without_omissions_and_io_errors() {
         Err(sessions::Error::Io(_))
     ));
     assert!(matches!(
-        sessions::save(&file, "/project", "valid", &history).await,
+        sessions::save(
+            &file,
+            "/project",
+            "valid",
+            &Conversation {
+                history,
+                ..Conversation::default()
+            }
+        )
+        .await,
         Err(sessions::Error::Io(_))
     ));
     fs::remove_dir_all(root).await.expect("cleanup");

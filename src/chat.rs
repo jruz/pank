@@ -1,10 +1,13 @@
-use crate::{auth, tools};
+use crate::{
+    auth,
+    context::Conversation,
+    provider::{Backend, Provider},
+    tools,
+};
 use eventsource_stream::Eventsource as _;
 use futures_util::StreamExt as _;
 use serde::Deserialize as _;
 use tokio::sync::mpsc;
-
-pub const MODEL: &str = "gpt-6.3-astra";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -18,12 +21,95 @@ pub enum Error {
     Interrupted,
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("Set OPENAI_API_KEY to use the OpenAI API provider")]
+    Key,
     #[error("Tool round limit reached")]
     Limit,
     #[error(transparent)]
     Receiver(#[from] mpsc::error::SendError<String>),
     #[error(transparent)]
     Stream(#[from] eventsource_stream::EventStreamError<reqwest::Error>),
+}
+
+#[derive(Debug, Default)]
+pub struct Metrics {
+    pub cache: Vec<String>,
+    pub five_hour: Option<Window>,
+    pub usage: Option<Usage>,
+    pub weekly: Option<Window>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct Usage {
+    pub input_tokens: u32,
+    pub input_tokens_details: Option<Details>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct Details {
+    pub cache_write_tokens: Option<u32>,
+    pub cached_tokens: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct Window {
+    #[serde(rename = "window_minutes")]
+    pub minutes: u32,
+    pub reset_at: Option<u64>,
+    pub used_percent: f64,
+}
+
+impl Metrics {
+    #[must_use]
+    pub fn cache_report(&self) -> String {
+        if self.cache.is_empty() {
+            return "No completed requests for this turn.".to_owned();
+        }
+        self.cache.join("\n")
+    }
+
+    fn complete(&mut self, usage: Option<serde_json::Value>) {
+        self.usage = usage.and_then(|value| serde_json::from_value(value).ok());
+        let data = self.usage.as_ref();
+        let details = data.and_then(|item| item.input_tokens_details.as_ref());
+        let show =
+            |number: Option<u32>| number.map_or_else(|| "--".to_owned(), |value| value.to_string());
+        let input = show(data.map(|item| item.input_tokens));
+        let read = show(details.and_then(|item| item.cached_tokens));
+        let written = show(details.and_then(|item| item.cache_write_tokens));
+        let round = self.cache.len() + 1;
+        self.cache.push(format!(
+            "Request {round}: input {input}, cached {read}, written {written}"
+        ));
+    }
+
+    fn record(&mut self, window: Window) {
+        match window.minutes {
+            300 => self.five_hour = Some(window),
+            10080 => self.weekly = Some(window),
+            _ => {}
+        }
+    }
+
+    fn update_headers(&mut self, headers: &reqwest::header::HeaderMap) {
+        for name in ["primary", "secondary"] {
+            let get = |field: &str| {
+                headers
+                    .get(format!("x-codex-{name}-{field}"))?
+                    .to_str()
+                    .ok()
+            };
+            if let Some(window_minutes) = get("window-minutes").and_then(|value| value.parse().ok())
+                && let Some(used_percent) = get("used-percent").and_then(|value| value.parse().ok())
+            {
+                self.record(Window {
+                    minutes: window_minutes,
+                    used_percent,
+                    reset_at: get("reset-at").and_then(|value| value.parse().ok()),
+                });
+            }
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -44,6 +130,11 @@ enum Event {
     Failed { response: serde_json::Value },
     #[serde(rename = "error")]
     Failure { message: String },
+    #[serde(rename = "codex.rate_limits")]
+    Limits {
+        #[serde(default)]
+        rate_limits: serde_json::Value,
+    },
     #[serde(other)]
     Metadata,
 }
@@ -51,6 +142,7 @@ enum Event {
 #[derive(serde::Deserialize)]
 struct Response {
     output: Vec<serde_json::Value>,
+    usage: Option<serde_json::Value>,
 }
 
 async fn post(
@@ -68,21 +160,54 @@ async fn post(
 async fn request(
     client: &reqwest::Client,
     local_port: Option<u16>,
-    input: &[serde_json::Value],
+    provider: &Provider,
+    input: &Conversation,
 ) -> Result<reqwest::Response, Error> {
-    let body = serde_json::json!({
-        "model": MODEL, "instructions": "You are Pank, a coding assistant. Work in the current project. Follow AGENTS.md. Never display credentials.",
-        "input":input,"tools":tools::definitions(),"store":false,"stream":true,"reasoning":{"effort":"medium"}
+    // Keep the prefix identical as ordinary turns and tool results are appended.
+    let omitted = &input.omitted;
+    let instructions = format!(
+        "You are Pank, a coding assistant. Work in the current project. Follow AGENTS.md. Never display credentials. User turns are numbered from 1 in original order, skipping omitted numbers. Use select_turn to omit completed turns that are no longer relevant, or restore them for exact details. Never omit the current turn. Omitted turn numbers: {omitted:?}."
+    );
+    let mut body = serde_json::json!({
+        "model": provider.model, "instructions": instructions,
+        "input":input.working(),"tools":tools::definitions(),"store":false,"stream":true,"reasoning":{"effort":provider.effort}
     });
+    let key = input.cache_key.as_deref().filter(|value| {
+        !value.is_empty()
+            && value.len() <= 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    });
+    if let Some(value) = key
+        && let Some(fields) = body.as_object_mut()
+    {
+        fields.insert("prompt_cache_key".to_owned(), serde_json::json!(value));
+    }
+    let session_headers = |builder: reqwest::RequestBuilder| match (provider.backend, key) {
+        (Backend::Codex, Some(value)) => builder
+            .header("session-id", value)
+            .header("thread-id", value),
+        _ => builder,
+    };
     let reply = if let Some(port) = local_port {
         let builder = client.post(format!("http://127.0.0.1:{port}/codex/responses"));
+        post(session_headers(builder), &body).await?
+    } else if provider.backend == Backend::OpenAi {
+        let token = std::env::var("OPENAI_API_KEY")
+            .ok()
+            .filter(|token| !token.trim().is_empty())
+            .ok_or(Error::Key)?;
+        let builder = client
+            .post("https://api.openai.com/v1/responses")
+            .bearer_auth(token);
         post(builder, &body).await?
     } else {
         let builder = auth::codex(client, false).await?;
-        let first = post(builder, &body).await?;
+        let first = post(session_headers(builder), &body).await?;
         if first.status() == reqwest::StatusCode::UNAUTHORIZED {
             let retry = auth::codex(client, true).await?;
-            post(retry, &body).await?
+            post(session_headers(retry), &body).await?
         } else {
             first
         }
@@ -93,14 +218,28 @@ async fn request(
 
 async fn stream(
     reply: reqwest::Response,
+    metrics: &mut Metrics,
     output: &mpsc::Sender<String>,
 ) -> Result<Vec<serde_json::Value>, Error> {
+    metrics.update_headers(reply.headers());
     let mut events = reply.bytes_stream().eventsource();
     loop {
         let event = events.next().await.ok_or(Error::Interrupted)??;
         match serde_json::from_str(&event.data)? {
             Event::Delta { delta } => output.send(delta).await?,
-            Event::Completed { response } => break Ok(response.output),
+            Event::Completed { response } => {
+                metrics.complete(response.usage);
+                break Ok(response.output);
+            }
+            Event::Limits { rate_limits } => {
+                for name in ["primary", "secondary"] {
+                    if let Some(value) = rate_limits.get(name)
+                        && let Ok(window) = Window::deserialize(value)
+                    {
+                        metrics.record(window);
+                    }
+                }
+            }
             Event::Failure { message } => {
                 let failure = Error::Failed(message);
                 break Err(failure);
@@ -115,12 +254,22 @@ async fn stream(
     }
 }
 
-async fn run(call: Invocation, output: &mpsc::Sender<String>) -> Result<serde_json::Value, Error> {
-    let label = format!("\n[{}]\n", call.name);
-    output.send(label).await?;
-    let result = match tools::execute(&call.name, &call.arguments).await {
-        Ok(text) => text,
-        Err(error) => format!("Tool failed: {error}"),
+async fn run(
+    call: Invocation,
+    input: &mut Conversation,
+    output: &mpsc::Sender<String>,
+) -> Result<serde_json::Value, Error> {
+    let result = if call.name == "select_turn" {
+        let notice = input.select_tool(&call.arguments);
+        output.send(format!("\n[{notice}]\n")).await?;
+        notice
+    } else {
+        let label = format!("\n[{}]\n", call.name);
+        output.send(label).await?;
+        match tools::execute(&call.name, &call.arguments).await {
+            Ok(text) => text,
+            Err(error) => format!("Tool failed: {error}"),
+        }
     };
     let item =
         serde_json::json!({"type":"function_call_output","call_id":call.call_id,"output":result});
@@ -131,16 +280,18 @@ async fn run(call: Invocation, output: &mpsc::Sender<String>) -> Result<serde_js
 pub async fn send(
     client: &reqwest::Client,
     local_port: Option<u16>,
-    input: &mut Vec<serde_json::Value>,
+    provider: &Provider,
+    input: &mut Conversation,
     output: &mpsc::Sender<String>,
-) -> Result<(), Error> {
+) -> Result<Metrics, Error> {
+    let mut metrics = Metrics::default();
     let limit: usize = 64;
     for round in 0..=limit {
         if round == limit {
             return Err(Error::Limit);
         }
-        let reply = request(client, local_port, input).await?;
-        let items = stream(reply, output).await?;
+        let reply = request(client, local_port, provider, input).await?;
+        let items = stream(reply, &mut metrics, output).await?;
         let calls = items
             .iter()
             .filter(|item| {
@@ -148,14 +299,14 @@ pub async fn send(
             })
             .map(Invocation::deserialize)
             .collect::<Result<Vec<_>, _>>()?;
-        input.extend(items);
+        input.history.extend(items);
         if calls.is_empty() {
             break;
         }
         for call in calls {
-            let result = run(call, output).await?;
-            input.push(result);
+            let result = run(call, input, output).await?;
+            input.history.push(result);
         }
     }
-    Ok(())
+    Ok(metrics)
 }

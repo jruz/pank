@@ -1,4 +1,4 @@
-use pank::chat;
+use pank::{chat, context::Conversation, provider::Provider};
 use tokio::{
     io::{self, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _},
     net, process,
@@ -6,6 +6,12 @@ use tokio::{
 };
 
 async fn request(server: &net::TcpListener, expected: &serde_json::Value) -> net::TcpStream {
+    let (socket, data, _) = capture(server).await;
+    assert_eq!(data.get("input"), Some(expected));
+    socket
+}
+
+async fn capture(server: &net::TcpListener) -> (net::TcpStream, serde_json::Value, String) {
     let (socket, _) = server.accept().await.expect("accept");
     let mut reader = io::BufReader::new(socket);
     let mut headers = String::new();
@@ -24,15 +30,20 @@ async fn request(server: &net::TcpListener, expected: &serde_json::Value) -> net
     let mut body = vec![0; length];
     reader.read_exact(&mut body).await.expect("body");
     let data: serde_json::Value = serde_json::from_slice(&body).expect("json");
-    assert_eq!(data.get("input"), Some(expected));
-    reader.into_inner()
+    (reader.into_inner(), data, headers)
 }
 
 async fn answer(server: &net::TcpListener, expected: &serde_json::Value, text: &str) {
     let mut socket = request(server, expected).await;
-    let completed = serde_json::json!({"type":"response.completed","response":{"output":[{"role":"assistant","content":text}]}});
+    let completed = serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":200_000_u32,"input_tokens_details":{"cached_tokens":50_000_u32},"output_tokens":12_345_u32},"output":[{"role":"assistant","content":text}]}});
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let reset = now + 90_000;
+    let limits = serde_json::json!({"type":"codex.rate_limits","rate_limits":{"primary":{"window_minutes":10_080_u32,"used_percent":10_u32,"reset_at":reset}}});
     let data = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"{text}\"}}\n\ndata: {completed}\n\n"
+        "HTTP/1.1 200 OK\r\nx-codex-secondary-window-minutes: 300\r\nx-codex-secondary-used-percent: 25\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {limits}\n\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"{text}\"}}\n\ndata: {completed}\n\n"
     );
     let bytes = data.as_bytes();
     socket.write_all(bytes).await.expect("write");
@@ -51,18 +62,42 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         assert_eq!(closed, 0);
     }
     let two = serde_json::json!([first,reply,{"role":"user","content":"second"}]);
+    if interactive && let Some(home) = std::env::var_os("PANK_TEST_HOME") {
+        let release = std::path::PathBuf::from(home).join("release");
+        let limit = std::time::Duration::from_secs(30);
+        tokio::time::timeout(limit, async {
+            while !release.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("queue fixture released");
+    }
     answer(server, &two, "beta").await;
+    if interactive {
+        let mut next = two.as_array().expect("history").clone();
+        for (previous, message, response) in [
+            ("beta", "third\nline", "gamma"),
+            ("gamma", "fourth", "delta"),
+        ] {
+            next.push(serde_json::json!({"role":"assistant","content":previous}));
+            next.push(serde_json::json!({"role":"user","content":message}));
+            let expected = serde_json::Value::Array(next.clone());
+            answer(server, &expected, response).await;
+        }
+    }
 }
 
 async fn turns(port: u16) {
+    let provider = Provider::default();
     let client = reqwest::Client::new();
-    let mut history = Vec::new();
+    let mut history = Conversation::default();
     for (prompt, expected) in [("first", "alpha"), ("second", "beta")] {
         let user = serde_json::json!({"role":"user","content":prompt});
-        history.push(user);
+        history.history.push(user);
         let (sender, mut receiver) = mpsc::channel(8);
         let local = Some(port);
-        chat::send(&client, local, &mut history, &sender)
+        chat::send(&client, local, &provider, &mut history, &sender)
             .await
             .expect("send");
         let reply = receiver.recv().await.expect("delta");
@@ -90,11 +125,15 @@ async fn tool_continuation() {
         let next = serde_json::json!([user,tool,{"type":"function_call_output","call_id":"c1","output":contents}]);
         answer(&server, &next, "done").await;
     };
+    let provider = Provider::default();
     let client = reqwest::Client::new();
-    let mut history = vec![user.clone()];
+    let mut history = Conversation {
+        history: vec![user.clone()],
+        ..Conversation::default()
+    };
     let (sender, mut receiver) = mpsc::channel(8);
     let local = Some(port);
-    let turn = chat::send(&client, local, &mut history, &sender);
+    let turn = chat::send(&client, local, &provider, &mut history, &sender);
     let ((), result) = tokio::join!(mock, turn);
     result.expect("tool");
     assert_eq!(receiver.recv().await.expect("notice"), "\n[read]\n");
@@ -114,7 +153,16 @@ async fn terminal_chat() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
     let value = port.to_string();
-    let mut child = process::Command::new(env!("CARGO_BIN_EXE_pank"));
+    let binary =
+        std::env::var_os("PANK_TEST_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_pank").into());
+    let mut child = process::Command::new(binary);
+    if let Some(home) = std::env::var_os("PANK_TEST_HOME") {
+        let extensions = std::path::PathBuf::from(&home).join("extensions");
+        child
+            .env("HOME", home)
+            .arg("--extensions-dir")
+            .arg(extensions);
+    }
     child.args(["--local-port", &value]).kill_on_drop(true);
     let status =
         if std::io::stdin().is_terminal() && std::env::args().any(|arg| arg == "--nocapture") {
@@ -125,4 +173,131 @@ async fn terminal_chat() {
             child.stdin(closed).status().await
         };
     assert!(status.expect("exit").success());
+}
+
+#[tokio::test]
+async fn select_turn_changes_the_next_request_without_losing_tools() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let archived = serde_json::json!([
+        {"role":"user","content":"first"},
+        {"type":"function_call","call_id":"a","name":"shell","arguments":"{}"},
+        {"type":"function_call_output","call_id":"a","output":"verbatim\nresult"},
+        {"role":"assistant","content":"answer"}
+    ]);
+    let current = serde_json::json!({"role":"user","content":"second"});
+    let mut history = archived.as_array().expect("items").clone();
+    history.push(current.clone());
+    let mut conversation = Conversation {
+        history: history.clone(),
+        ..Conversation::default()
+    };
+    let mock = async {
+        let mut active = vec![current.clone()];
+        for (id, include, notice) in [
+            ("hide", false, "Omitted turn 1"),
+            ("restore", true, "Restored turn 1"),
+        ] {
+            let expected = if include {
+                serde_json::json!(active)
+            } else {
+                serde_json::json!(history)
+            };
+            let mut socket = request(&server, &expected).await;
+            let arguments = serde_json::json!({"turn":1_u32,"include":include}).to_string();
+            let call = serde_json::json!({"type":"function_call","name":"select_turn","call_id":id,"arguments":arguments});
+            let completed =
+                serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+            let data = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
+            );
+            socket.write_all(data.as_bytes()).await.expect("write");
+            active.push(call);
+            active.push(
+                serde_json::json!({"type":"function_call_output","call_id":id,"output":notice}),
+            );
+        }
+        history.extend(active.into_iter().skip(1));
+        let restored = serde_json::json!(history);
+        answer(&server, &restored, "done").await;
+    };
+    let provider = Provider::default();
+    let client = reqwest::Client::new();
+    let (sender, mut receiver) = mpsc::channel(8);
+    let turn = chat::send(&client, Some(port), &provider, &mut conversation, &sender);
+    let ((), result) = tokio::join!(mock, turn);
+    result.expect("completed");
+    assert!(conversation.omitted.is_empty());
+    assert_eq!(receiver.recv().await.expect("omit"), "\n[Omitted turn 1]\n");
+    assert_eq!(
+        receiver.recv().await.expect("restore"),
+        "\n[Restored turn 1]\n"
+    );
+    conversation.select_tool(r#"{"turn":2,"include":false}"#);
+    assert!(conversation.omitted.is_empty());
+}
+
+#[tokio::test]
+async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let provider = Provider::parse(
+        r#"(define provider "codex") (define model "test-model") (define effort "low")"#,
+    )
+    .expect("scheme");
+    let mut conversation = Conversation {
+        cache_key: Some("fixture-session".to_owned()),
+        ..Conversation::default()
+    };
+    let client = reqwest::Client::new();
+    let (sender, _receiver) = mpsc::channel(8);
+    let mut prefix = None;
+    for (details, expected) in [
+        (
+            serde_json::json!({"cache_write_tokens":2048_u32}),
+            "cached --, written 2048",
+        ),
+        (
+            serde_json::json!({"cached_tokens":0_u32}),
+            "cached 0, written --",
+        ),
+        (
+            serde_json::json!({"cached_tokens":2048_u32}),
+            "cached 2048, written --",
+        ),
+    ] {
+        let user = serde_json::json!({"role":"user","content":expected});
+        conversation.history.push(user);
+        let mock = async {
+            let (mut socket, data, headers) = capture(&server).await;
+            assert!(headers.contains("session-id: fixture-session"));
+            assert!(headers.contains("thread-id: fixture-session"));
+            assert_eq!(
+                data.get("prompt_cache_key"),
+                Some(&serde_json::json!("fixture-session"))
+            );
+            assert_eq!(data.get("model"), Some(&serde_json::json!("test-model")));
+            assert_eq!(
+                data.pointer("/reasoning/effort"),
+                Some(&serde_json::json!("low"))
+            );
+            let instructions = data.get("instructions").expect("instructions");
+            assert_eq!(
+                prefix.get_or_insert_with(|| instructions.clone()),
+                instructions
+            );
+            let completed = serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":4096_u32,"input_tokens_details":details},"output":[{"role":"assistant","content":"answer"}]}});
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
+            );
+            socket.write_all(response.as_bytes()).await.expect("reply");
+        };
+        let turn = chat::send(&client, Some(port), &provider, &mut conversation, &sender);
+        let ((), result) = tokio::join!(mock, turn);
+        let metrics = result.expect("request");
+        assert_eq!(
+            metrics.cache_report(),
+            format!("Request 1: input 4096, {expected}")
+        );
+    }
 }

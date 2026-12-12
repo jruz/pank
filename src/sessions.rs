@@ -1,3 +1,4 @@
+use crate::context::Conversation;
 use std::{io, path, sync::atomic, time};
 
 use tokio::{fs, io::AsyncWriteExt as _};
@@ -46,34 +47,8 @@ async fn candidates(root: &path::Path) -> Result<Vec<path::PathBuf>, Error> {
     Ok(files)
 }
 
-fn working_history(mut session: serde_json::Value) -> Result<Vec<serde_json::Value>, Error> {
-    let object = session.as_object_mut().ok_or(Error::InvalidSession)?;
-    let Some(serde_json::Value::Array(history)) = object.remove("history") else {
-        return Err(Error::InvalidSession);
-    };
-    let omitted = match object.remove("omitted") {
-        None => Vec::new(),
-        Some(serde_json::Value::Array(turns)) => turns
-            .iter()
-            .map(|turn| turn.as_u64().ok_or(Error::InvalidSession))
-            .collect::<Result<Vec<_>, _>>()?,
-        Some(_) => return Err(Error::InvalidSession),
-    };
-    let mut turn = 0;
-    let visible = history
-        .into_iter()
-        .filter(|item| {
-            if item.get("role").and_then(serde_json::Value::as_str) == Some("user") {
-                turn += 1;
-            }
-            !omitted.contains(&turn)
-        })
-        .collect();
-    Ok(visible)
-}
-
 #[tracing::instrument(skip_all)]
-pub async fn resume(root: &path::Path, project: &str) -> Result<Vec<serde_json::Value>, Error> {
+pub async fn resume(root: &path::Path, project: &str) -> Result<Conversation, Error> {
     let mut latest: Option<(time::SystemTime, path::PathBuf, serde_json::Value)> = None;
     for file in candidates(root).await? {
         let bytes = fs::read(&file).await?;
@@ -94,7 +69,17 @@ pub async fn resume(root: &path::Path, project: &str) -> Result<Vec<serde_json::
         }
     }
     let (_, _, session) = latest.ok_or(Error::NotFound)?;
-    working_history(session)
+    let saved: Conversation =
+        serde_json::from_value(session).map_err(|_error| Error::InvalidSession)?;
+    if saved.omitted.contains(&0)
+        || saved
+            .omitted
+            .last()
+            .is_some_and(|last| *last > saved.turns())
+    {
+        return Err(Error::InvalidSession);
+    }
+    Ok(saved)
 }
 
 async fn write_private(mut output: fs::File, bytes: &[u8]) -> Result<(), Error> {
@@ -108,7 +93,7 @@ pub async fn save(
     root: &path::Path,
     project: &str,
     id: &str,
-    history: &[serde_json::Value],
+    conversation: &Conversation,
 ) -> Result<(), Error> {
     if id.is_empty()
         || !id
@@ -118,7 +103,7 @@ pub async fn save(
         return Err(Error::InvalidId);
     }
     let bytes = serde_json::to_vec(&serde_json::json!({
-        "project": project, "history": history, "omitted": []
+        "project": project, "cache_key": conversation.cache_key, "history": conversation.history, "omitted": conversation.omitted
     }))?;
     let directory = root.join("rust");
     fs::DirBuilder::new()

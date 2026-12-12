@@ -62,7 +62,7 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, screen: &Screen) -> Result<(), 
         frame.render_widget(visible, body);
         frame.render_widget(prompt, editor);
         let status =
-            widgets::Paragraph::new(format!("Pank · {} · {}", chat::MODEL, screen.status)).yellow();
+            widgets::Paragraph::new(format!("Pank · {} · {}", pank::provider::Provider::default().model, screen.status)).yellow();
         frame.render_widget(status, bar);
     })?;
     Ok(())
@@ -97,12 +97,13 @@ async fn reply(
     terminal: &mut ratatui::DefaultTerminal,
     screen: &mut Screen,
     events: &mut event::EventStream,
-    request: &mut Vec<serde_json::Value>,
+    request: &mut pank::context::Conversation,
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<bool, Error> {
     let (sender, mut receiver) = mpsc::channel(32);
-    let mut pending = std::pin::pin!(chat::send(client, port, request, &sender));
+    let provider = pank::provider::Provider::default();
+    let mut pending = std::pin::pin!(chat::send(client, port, &provider, request, &sender));
 
     screen.status = "Streaming | Ctrl-C cancel";
     loop {
@@ -164,7 +165,7 @@ fn transcript(items: &[serde_json::Value]) -> String {
 async fn session(terminal: &mut ratatui::DefaultTerminal, port: Option<u16>) -> Result<(), Error> {
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
-    let mut history = Vec::new();
+    let mut history = pank::context::Conversation::default();
     let root = config::credentials()?.with_file_name("sessions");
     let project = match port {
         None => config::project()?,
@@ -188,7 +189,7 @@ async fn session(terminal: &mut ratatui::DefaultTerminal, port: Option<u16>) -> 
         let draft = std::mem::take(&mut screen.draft);
         match draft.trim() {
             "/new" => {
-                history.clear();
+                history = pank::context::Conversation::default();
                 screen.transcript.clear();
                 id = session_id()?;
                 continue;
@@ -197,7 +198,7 @@ async fn session(terminal: &mut ratatui::DefaultTerminal, port: Option<u16>) -> 
                 match sessions::resume(&root, &project).await {
                     Ok(saved) => {
                         history = saved;
-                        screen.transcript = transcript(&history);
+                        screen.transcript = transcript(&history.history);
                         screen.transcript.push_str("Resumed conversation.\n\n");
                         id = session_id()?;
                     }
@@ -212,9 +213,11 @@ async fn session(terminal: &mut ratatui::DefaultTerminal, port: Option<u16>) -> 
         }
         let heading = format!("You: {draft}\n\nPank: ");
         screen.transcript.push_str(&heading);
-        let start = history.len();
+        let start = history.history.len();
+        let previous = history.omitted.clone();
+        history.cache_key.get_or_insert_with(|| format!("pank-{id}"));
         let user = serde_json::json!({"role":"user","content":draft});
-        history.push(user);
+        history.history.push(user);
         if reply(
             terminal,
             &mut screen,
@@ -230,7 +233,8 @@ async fn session(terminal: &mut ratatui::DefaultTerminal, port: Option<u16>) -> 
                 screen.transcript.push_str(&notice);
             }
         } else {
-            history.truncate(start);
+            history.history.truncate(start);
+            history.omitted = previous;
         }
         screen.transcript.push_str("\n\n");
     }
