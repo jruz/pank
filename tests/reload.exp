@@ -378,9 +378,11 @@ try {
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
     screen "Tools · compact"
     screen "hook: job_complete Job 1 \[exit status: 0\]"
+    screen "Batch 3 complete: Job 3 \[exit status: 1\]"
     exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
     screen "Tools · full"
     puts [screen "hook: job_complete Job 1 \[exit status: 0\]"]
+    screen "Batch 3 complete: Job 3 \[exit status: 1\]"
     exec tmux send-keys -t $pane Escape
     set chat [screen "│ draft "]
     if {[string first "job_complete" $chat] >= 0} {error "Completion leaked into chat"}

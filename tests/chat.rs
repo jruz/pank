@@ -135,8 +135,11 @@ async fn background_request(server: &net::TcpListener) {
     let call = serde_json::json!({"type":"function_call","name":"background","call_id":"job","arguments":args});
     let sleeper = serde_json::json!({"action":"start","command":"sleep 60"}).to_string();
     let long = serde_json::json!({"type":"function_call","name":"background","call_id":"sleep","arguments":sleeper});
+    let batch =
+        serde_json::json!({"action":"start_batch","commands":["sleep 0.3; exit 1"]}).to_string();
+    let failure = serde_json::json!({"type":"function_call","name":"background","call_id":"batch","arguments":batch});
     let completed =
-        serde_json::json!({"type":"response.completed","response":{"output":[call,long]}});
+        serde_json::json!({"type":"response.completed","response":{"output":[call,long,failure]}});
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
     );
@@ -145,7 +148,7 @@ async fn background_request(server: &net::TcpListener) {
 }
 
 async fn stalled_tool(server: &net::TcpListener) {
-    let input = serde_json::json!([{"role":"user","content":"hang"},{"role":"developer","content":"Background jobs finished:\nJob 1 [exit status: 0]"}]);
+    let input = serde_json::json!([{"role":"user","content":"hang"},{"role":"developer","content":"Background jobs finished:\nJob 1 [exit status: 0]\nBatch 3 complete: Job 3 [exit status: 1]"}]);
     let mut socket = request(server, &input).await;
     let args = serde_json::json!({"command":"printf ready > tool-started; sleep 30"}).to_string();
     let call = serde_json::json!({"type":"function_call","name":"shell","call_id":"hang","arguments":args});
