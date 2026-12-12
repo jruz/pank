@@ -279,6 +279,25 @@ pub fn renderer(directory: &path::Path, extension: Extension) -> io::Result<Rend
     })
 }
 
+pub fn markdown(
+    renderer: &mut Renderer,
+    source: &str,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> std::io::Result<Vec<ratatui::text::Line<'static>>> {
+    let content = source.to_owned();
+    let value = content.into();
+    let args = vec![SteelVal::StringV(value)];
+    let result = renderer
+        .active
+        .call_function_by_name_with_args("render-markdown", args)
+        .map_err(|error| {
+            let reason = error.to_string();
+            io::Error::other(reason)
+        })?;
+    crate::capabilities::render::draw(&result, colors, width).map_err(io::Error::other)
+}
+
 pub fn tool_card(
     renderer: &mut Renderer,
     event: &serde_json::Value,

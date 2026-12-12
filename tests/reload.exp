@@ -114,6 +114,7 @@ try {
     exec tmux send-keys -t $pane -H 1b 5b 3c 36 34 3b 35 3b 35 4d
     screen "shell  pwd"
     exec tmux resize-window -t $pane -x 120 -y 24
+    after 150
     exec tmux send-keys -t $pane "/tools 0" Enter
     screen "checkpoint marker"
     exec tmux resize-window -t $pane -x 32 -y 24

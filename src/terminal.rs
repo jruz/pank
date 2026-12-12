@@ -330,7 +330,7 @@ fn draw(
             let notice = widgets::Paragraph::new(" Loading conversation\u{2026}").cyan();
             frame.render_widget(notice, body);
         } else {
-            theme::render(
+            crate::capabilities::layout::render(
                 frame,
                 body,
                 &mut screen.transcript,

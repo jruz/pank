@@ -5,12 +5,6 @@ footer.rs styled color "success" => Color::Green,
 footer.rs styled color "text" => Color::Reset,
 footer.rs styled color "warning" => Color::Yellow,
 footer.rs styled color let mut color = Color::Reset;
-highlight.rs prose ui-text let bullet = Span::raw("\u{2022} ").fg(colors.accent);
-highlight.rs prose ui-text line.push_span("\u{2502} ");
-highlight.rs reply layout fill(&mut lines, header, width);
-highlight.rs reply layout fill(&mut lines, line, width);
-highlight.rs table ui-text let divider = Span::raw(" \u{2502} ").fg(colors.muted);
-highlight.rs table ui-text let label = Span::raw(format!("{header}: ")).bold().fg(colors.accent);
 runtime.rs event command if route == "ignore" {
 terminal.rs activity ui-text return ratatui::text::Line::from(format!(" {text}")).fg(color);
 terminal.rs command_alias ui-text transcript::text(&mut screen.transcript, "\n");
@@ -65,15 +59,4 @@ terminal.rs steer_worker ui-text transcript::text(&mut screen.transcript, &forma
 terminal.rs worker_action command-arm "spawn" => {
 terminal.rs worker_action ui-text "spawn" if args.is_empty() => "Usage: /spawn task".to_owned(),
 terminal.rs worker_action ui-text transcript::text(&mut screen.transcript, "\n");
-theme.rs render layout let area = area.inner(ratatui::layout::Margin {
-theme.rs render widget frame.render_widget(visible, rect);
-theme.rs render widget frame.render_widget(warning, rect);
-theme.rs render widget let warning = Paragraph::new(notice);
-theme.rs response widget Paragraph::new(lines)
-theme.rs response widget Paragraph::new(spec.body)
-theme.rs response widget return Paragraph::new(notice);
-theme.rs surface layout let padding = Padding::symmetric(x, y);
-theme.rs surface widget Block::default().padding(padding)
-theme.rs widget widget Paragraph::new(content)
-theme.rs widget widget Paragraph::new(text)
 workers.rs module ui-text #[error("Usage: /worker ID or /worker-steer ID message")]

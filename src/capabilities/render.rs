@@ -52,34 +52,99 @@ pub fn data(value: &Value) -> SteelVal {
 }
 
 fn markdown(source: &str) -> SteelVal {
-    let mut fenced = false;
-    let nodes = source.lines().map(|row| {
+    let mut language = None;
+    let mut nodes = Vec::new();
+    let mut rows = source.lines().peekable();
+    while let Some(row) = rows.next() {
         let trimmed = row.trim_start();
-        let (kind, body) = if let Some(tag) = trimmed.strip_prefix("```") {
-            fenced = !fenced;
-            (if fenced { "open" } else { "close" }, tag)
-        } else if fenced {
-            ("code", row)
+        let mut fields = Vec::new();
+        if language.is_none()
+            && row.contains('|')
+            && rows.peek().is_some_and(|next| highlight::separator(next))
+        {
+            rows.next();
+            let cells = |line: &str| {
+                let parts = highlight::cells(line).map(string);
+                list(parts)
+            };
+            let mut grid = vec![cells(row)];
+            while let Some(next) =
+                rows.next_if(|next| next.contains('|') && !next.trim().starts_with("```"))
+            {
+                let record = cells(next);
+                grid.push(record);
+            }
+            let items = grid.into_iter();
+            fields.extend([string("table"), list(items)]);
+        } else if let Some(tag) = trimmed.strip_prefix("```")
+            && language.is_none()
+        {
+            let name = tag.trim().to_ascii_lowercase();
+            fields.extend([string("open"), string(tag)]);
+            language = Some(name);
+        } else if trimmed.trim_end() == "```" {
+            language = None;
+            fields.extend([string("close"), string("")]);
+        } else if let Some(name) = &language {
+            fields.extend([string("code"), string(row), string(name)]);
         } else if let Some(title) = trimmed.trim_start_matches('#').strip_prefix(' ') {
-            ("heading", title)
+            fields.extend([string("heading"), string(title)]);
         } else if let Some(quote) = trimmed.strip_prefix("> ") {
-            ("quote", quote)
+            fields.extend([string("quote"), string(quote)]);
         } else if let Some(item) = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
         {
-            ("item", item)
-        } else if trimmed.contains('|') {
-            ("table-row", row)
+            let (indent, _) = row.split_at(row.len() - trimmed.len());
+            fields.extend([string("item"), string(item), string(indent)]);
         } else {
-            ("text", row)
-        };
-        let pair = [string(kind), string(body)].into_iter();
-        list(pair)
-    });
-    list(nodes)
+            fields.extend([string("text"), string(row)]);
+        }
+        let children = fields.into_iter();
+        let node = list(children);
+        nodes.push(node);
+    }
+    let items = nodes.into_iter();
+    list(items)
 }
 
+fn inline(mut rest: &str) -> SteelVal {
+    let mut nodes = Vec::new();
+    while let Some(index) = rest.find(['`', '*', '~', '[']) {
+        let (before, suffix) = rest.split_at(index);
+        if !before.is_empty() {
+            nodes.push(vec!["text", before]);
+        }
+        if let Some(link) = suffix.strip_prefix('[')
+            && let Some((label, target)) = link.split_once("](")
+            && !label.contains(['[', ']'])
+            && let Some((url, tail)) = target.split_once(')')
+        {
+            nodes.push(vec!["link", label, url]);
+            rest = tail;
+            continue;
+        }
+        if let Some(marker) = ["**", "~~", "`", "*"]
+            .into_iter()
+            .find(|token| suffix.starts_with(token))
+            && let Some(body) = suffix.strip_prefix(marker)
+            && let Some((value, tail)) = body.split_once(marker)
+        {
+            nodes.push(vec![marker, value]);
+            rest = tail;
+            continue;
+        }
+        let (literal, tail) = suffix.split_at(1);
+        nodes.push(vec!["text", literal]);
+        rest = tail;
+    }
+    nodes.push(vec!["text", rest]);
+    let values = nodes.into_iter().map(|node| {
+        let fields = node.into_iter().map(string);
+        list(fields)
+    });
+    list(values)
+}
 pub fn overlay(
     frame: &mut ratatui::Frame<'_>,
     lines: Vec<Line<'_>>,
@@ -111,6 +176,8 @@ pub fn overlay(
     let last = count.saturating_sub(height);
     if let Ok(limit) = u16::try_from(last) {
         *offset = (*offset).min(limit);
+    } else {
+        tracing::debug!(last, "scroll range exceeds u16");
     }
     let visible = pane.scroll((*offset, 0));
     frame.render_widget(Clear, canvas);
@@ -118,6 +185,7 @@ pub fn overlay(
 }
 
 pub fn register(engine: &mut Engine) {
+    engine.register_fn("ui-inline", |source: String| inline(&source));
     engine.register_fn("ui-split", |source: String, delimiter: String| {
         let pieces = source.split(&delimiter).map(string);
         list(pieces)
@@ -147,6 +215,8 @@ fn style(role: &str, colors: &Palette) -> Result<Style, Error> {
         "muted" => base.fg(colors.muted),
         "bold" => base.bold(),
         "italic" => base.italic(),
+        "underline" => base.underlined(),
+        "strike" => base.crossed_out(),
         "code" => base.bg(colors.code),
         "panel" => base.bg(colors.panel),
         "text" => base.fg(colors.text),
@@ -247,10 +317,26 @@ pub fn draw(value: &SteelVal, colors: &Palette, width: usize) -> Result<Vec<Line
                 highlight::fill(&mut lines, line, width);
             }
         }
+        ("grid", [bar, rule, cross, end, SteelVal::ListV(rows)]) => {
+            let mut grid = Vec::new();
+            for row in rows.iter() {
+                let SteelVal::ListV(cells) = row else {
+                    return Err(Error::Shape);
+                };
+                let mut columns = Vec::new();
+                for cell in cells.iter() {
+                    let pieces = draw(cell, colors, width)?;
+                    columns.extend(pieces);
+                }
+                grid.push(columns);
+            }
+            let markers = [text(bar)?, text(rule)?, text(cross)?, text(end)?];
+            lines = highlight::table(grid, colors, width, markers);
+        }
         ("highlight", [name, source]) => {
             let language = text(name)?;
             let code = text(source)?;
-            for row in code.lines() {
+            for row in code.split('\n') {
                 let highlighted = highlight::syntax(row, language, colors);
                 let line = owned(highlighted);
                 lines.push(line);

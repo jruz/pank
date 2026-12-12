@@ -1,2 +1,30 @@
 (define (render-response message width)
   (string-append "panel 2 1 highlight\n" message))
+
+(define (inline node)
+  (define kind (car node))
+  (define value (cadr node))
+  (cond
+    ((equal? kind "**") (ui-style "bold" value))
+    ((equal? kind "*") (ui-style "italic" value))
+    ((equal? kind "~~") (ui-style "strike" value))
+    ((equal? kind "`") (ui-style "code" (ui-style "accent" value)))
+    ((equal? kind "link") (ui-row (ui-style "bold" value) " " (ui-style "accent" (ui-style "underline" (caddr node)))))
+    (else value)))
+
+(define (prose value) (apply ui-row (map inline (ui-inline value))))
+(define (block node)
+  (define kind (car node))
+  (define value (cadr node))
+  (cond
+    ((equal? kind "heading") (ui-style "bold" (ui-style "accent" (prose value))))
+    ((equal? kind "item") (ui-row (caddr node) (ui-style "accent" "• ") (prose value)))
+    ((equal? kind "quote") (ui-style "italic" (ui-style "muted" (ui-row "│ " (prose value)))))
+    ((equal? kind "open") (if (equal? value "") (ui-column) (ui-fill (ui-style "code" (ui-style "accent" value)))))
+    ((equal? kind "code") (ui-fill (ui-style "code" (ui-highlight (caddr node) value))))
+    ((equal? kind "close") (ui-column))
+    ((equal? kind "table") (list "grid" " │ " "─" "─┼─" ": " (map (lambda (row) (map prose row)) value)))
+    (else (prose value))))
+
+(define (render-markdown message)
+  (apply ui-column (map block (ui-markdown-nodes message))))
