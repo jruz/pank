@@ -7,6 +7,12 @@ host-binary := 'target/dist/' + package-name + '-' + host-os + '-' + arch()
 architecture-check:
     nu scripts/architecture-check.nu src
 
+boundary-check:
+    nu scripts/boundary-check.nu src scripts/rust-policy.baseline
+
+boundary-prune:
+    nu scripts/boundary-check.nu src scripts/rust-policy.baseline --prune
+
 build TARGET PROFILE:
     nu scripts/build.nu {{ TARGET }} {{ PROFILE }}
 
@@ -22,6 +28,7 @@ check:
     just rust::clippy-check
     just rust::machete
     just rust::architecture-check
+    just rust::boundary-check
 
 clippy-check *ARGS='':
     sandbox cargo clippy --all-targets {{ ARGS }}
