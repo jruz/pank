@@ -65,11 +65,27 @@ try {
     set savedDir $home/.config/pank/sessions/rust
     file mkdir $savedDir
     set checkpoint [open $savedDir/continue.json w]
-    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"}],"omitted":[1]}} $home]
+    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"role":"assistant","content":"Use `main`\n```rust\nfn main() { let n = 42; }\n```"}],"omitted":[1]}} $home]
     close $checkpoint
     exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank' -c); echo continued-exited" Enter
     screen "Resumed conversation."
-    screen "user: checkpoint marker"
+    screen "You: checkpoint marker"
+    screen "You: checkpoint marker\n\n Use main\n rust\n fn main() { let n = 42; }\n\nResumed conversation."
+    puts [screen "fn main()"]
+    exec tmux resize-window -t $pane -x 32 -y 24
+    screen "let n = 42;"
+    exec tmux resize-window -t $pane -x 240 -y 24
+    set themePath $home/.config/pank/theme.scm
+    file mkdir [file dirname $themePath]
+    set theme [open $themePath w]
+    puts $theme {(define (theme) "blue black white black cyan red green yellow gray")}
+    close $theme
+    for {set i 0} {$i < 40} {incr i} {
+        set colors [exec tmux capture-pane -ept $pane]
+        if {[regexp {(31|38;5;1)[^m]*mfn} $colors]} {break}
+        after 100
+    }
+    if {$i == 40} {error "Missing live keyword color: $colors"}
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 1 turns active. Omitted: \[1\]"
     exec tmux send-keys -t $pane C-c
@@ -158,6 +174,13 @@ try {
     screen "live: first"
     exec tmux send-keys -t $pane Enter
     screen alpha
+    extension responses {(define (render-response message width) (string-append "transparent 0 0 plain\ncustom: " message))}
+    screen "custom: alpha"
+    extension responses {(define (render-response message width) "invalid")}
+    screen "Responses error"
+    screen "custom: alpha"
+    file delete $home/extensions/responses.scm
+    screen "\n alpha"
     statuses {idle working done}
     file delete $home/extensions/prompt.scm
     screen "> ▏"
@@ -181,7 +204,7 @@ try {
     rule $home/fixture/.pank/AGENTS.md fixture-resumed
     exec tmux send-keys -t $pane /resume Enter
     screen "Resumed conversation"
-    screen "assistant: alpha"
+    screen " alpha"
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 1 turns active. Omitted: \[1\]"
     exec tmux send-keys -t $pane "/restore 1" Enter
@@ -220,7 +243,7 @@ try {
     puts [screen "dra▏ft"]
     statuses {idle working done idle working idle working}
     close [open $home/release w]
-    screen "Pank: delta"
+    screen " delta"
     statuses {idle working done idle working idle working done}
     screen "dra▏ft"
     exec tmux send-keys -t $pane End C-j
@@ -237,7 +260,7 @@ try {
     exec tmux send-keys -t $pane M-o
     screen "read: tools.scm"
     exec tmux send-keys -t $pane /review Enter
-    screen "Staged review: review feedback"
+    screen " review feedback"
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 5 of 5 turns active"
     exec tmux send-keys -t $pane /continue Enter
@@ -257,7 +280,7 @@ try {
     exec tmux send-keys -t $pane "/job 1" Enter
     screen "\njob-output"
     exec tmux send-keys -t $pane "/resume $firstSession" Enter
-    screen "assistant: alpha"
+    screen " alpha"
     exec tmux send-keys -t $pane /context Enter
     screen "0 of 1 turns active"
     file delete $home/extensions/tools.scm

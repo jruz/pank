@@ -3,6 +3,7 @@ use crate::{
     extensions::{Extension, Renderer, Settings},
     footer,
     herdr::{Reporter, State},
+    theme,
     transcript::{self, Transcript},
 };
 use crossterm::event;
@@ -29,6 +30,8 @@ pub enum Error {
     #[error(transparent)]
     Size(#[from] std::num::TryFromIntError),
     #[error(transparent)]
+    Theme(#[from] theme::Error),
+    #[error(transparent)]
     Time(#[from] std::time::SystemTimeError),
 }
 
@@ -43,10 +46,12 @@ struct Screen {
     prompt: Renderer,
     queued: VecDeque<String>,
     reporter: Reporter,
+    responses: Renderer,
     settings: Settings,
     spinner: usize,
     state: State,
     status: Renderer,
+    theme: Renderer,
     transcript: Transcript,
 }
 
@@ -66,8 +71,10 @@ impl Screen {
             footer: footer::Footer::new(&std::env::current_dir()?),
             settings: Settings::new(extensions),
             reporter: Reporter::default(),
+            responses: Renderer::new(extensions, Extension::Responses),
             state: State::Idle,
             status: Renderer::new(extensions, Extension::Status),
+            theme: Renderer::new(extensions, Extension::Theme),
         })
     }
 
@@ -205,13 +212,18 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, screen: &mut Screen) -> Result<
     let queue_height = u16::try_from(screen.queued.len())?.min(remaining.min(4));
     let activity = activity(screen, usize::from(queue_height));
     let activity_height = queue_height + u16::from(busy);
-    let transcript = screen.transcript.visible.as_str();
-    let chat = widgets::Paragraph::new(transcript).wrap(widgets::Wrap { trim: false });
-    let count = chat.line_count(area.width);
-    let rows = u16::try_from(count)?;
+    let palette = screen.theme.text(&[]);
+    let colors = theme::parse(&palette)?;
+    let prompt = prompt.fg(colors.border);
     let args = screen.footer.args(screen.phase(), screen.settings.active());
     let values = args.iter().map(String::as_str).collect::<Vec<_>>();
     let mut line = screen.status.text(&values);
+    if screen.responses.failed() {
+        line.insert_str(0, "Responses error | ");
+    }
+    if screen.theme.failed() {
+        line.insert_str(0, "Theme error | ");
+    }
     if screen.status.failed() {
         line.insert_str(0, "Status error \u{b7} ");
     }
@@ -235,9 +247,13 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, screen: &mut Screen) -> Result<
         ];
         let rect = frame.area();
         let [body, above, editor, bar] = layout::Layout::vertical(constraints).areas(rect);
-        let offset = rows.saturating_sub(body.height);
-        let visible = chat.scroll((offset, 0));
-        frame.render_widget(visible, body);
+        theme::render(
+            frame,
+            body,
+            &screen.transcript,
+            &colors,
+            &mut screen.responses,
+        );
         frame.render_widget(widgets::Paragraph::new(activity), above);
         frame.render_widget(prompt, editor);
         let status = widgets::Paragraph::new(footer);
@@ -258,6 +274,8 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
             }
             return Ok(Action::Refresh);
         },
+        () = screen.responses.changed(&["sample", "80"]) => return Ok(Action::Refresh),
+        () = screen.theme.changed(&[]) => return Ok(Action::Refresh),
         () = screen.status.changed(&status_args) => return Ok(Action::Refresh),
         () = screen.prompt.changed(&prompt_args) => return Ok(Action::Refresh),
         event = events.next() => event,
@@ -315,7 +333,6 @@ async fn local_action(
         "/review" => {
             transcript::text(&mut screen.transcript, "Staged review: ");
             reply(terminal, screen, events, None, client, port).await?;
-            transcript::text(&mut screen.transcript, "\n\n");
         }
         "/toggle-tools" => transcript::toggle(&mut screen.transcript),
         _ => return Ok(false),
@@ -645,8 +662,7 @@ async fn session(
         conversation
             .cache_key
             .get_or_insert_with(|| format!("pank-{id}"));
-        let heading = format!("You: {draft}\n\nPank: ");
-        transcript::text(&mut screen.transcript, &heading);
+        transcript::user(&mut screen.transcript, &draft);
         let start = conversation.history.len();
         let user = serde_json::json!({"role":"user","content":draft});
         conversation.history.push(user);
@@ -668,7 +684,6 @@ async fn session(
             conversation.history.truncate(start);
             conversation.omitted = previous;
         }
-        transcript::text(&mut screen.transcript, "\n\n");
     }
     Ok(())
 }

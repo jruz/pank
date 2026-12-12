@@ -11,7 +11,9 @@ pub enum Extension {
     Preview,
     Prompt,
     Provider,
+    Responses,
     Status,
+    Theme,
     Tools,
 }
 
@@ -47,7 +49,9 @@ impl Extension {
             Self::Preview => "preview.scm",
             Self::Prompt => "prompt.scm",
             Self::Provider => "provider.scm",
+            Self::Responses => "responses.scm",
             Self::Status => "status.scm",
+            Self::Theme => "theme.scm",
             Self::Tools => "tools.scm",
         }
     }
@@ -63,6 +67,8 @@ impl Extension {
                 return None;
             }
             Self::Prompt => ("render-prompt", args),
+            Self::Responses => ("render-response", args),
+            Self::Theme => ("theme", args),
             Self::Status if engine.extract_value("render-dashboard").is_ok() => {
                 ("render-dashboard", args)
             }
@@ -77,6 +83,16 @@ impl Extension {
             .collect();
         let result = engine.call_function_by_name_with_args(function, values);
         match result {
+            Ok(SteelVal::StringV(text)) if matches!(self, Self::Responses) => {
+                crate::theme::layout(text.as_str())
+                    .is_ok()
+                    .then(|| text.to_string())
+            }
+            Ok(SteelVal::StringV(text)) if matches!(self, Self::Theme) => {
+                crate::theme::parse(text.as_str())
+                    .is_ok()
+                    .then(|| text.to_string())
+            }
             Ok(SteelVal::StringV(text)) if !text.is_empty() => Some(text.to_string()),
             _ => None,
         }
@@ -90,7 +106,9 @@ impl Extension {
             Self::Preview => pank::hooks::PREVIEW,
             Self::Prompt => include_str!("../extensions/prompt.scm"),
             Self::Provider => provider::BUNDLED,
+            Self::Responses => include_str!("../extensions/responses.scm"),
             Self::Status => include_str!("../extensions/status.scm"),
+            Self::Theme => include_str!("../extensions/theme.scm"),
             Self::Tools => pank::hooks::TOOLS,
         }
     }
