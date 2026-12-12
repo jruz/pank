@@ -319,6 +319,13 @@ async fn stream(
             tracing::warn!(%error);
         }
     }
+    let capture = std::env::var_os("PANK_CAPTURE_RESPONSE").map(|name| {
+        (
+            std::path::PathBuf::from(name),
+            crate::fixture::quota(headers),
+        )
+    });
+    let mut windows = None;
     let mut events = reply.bytes_stream().eventsource();
     loop {
         let event = events.next().await.ok_or(Error::Interrupted)??;
@@ -328,6 +335,12 @@ async fn stream(
                 output.send(text).await?;
             }
             Event::Completed { response } => {
+                if let Some((path, quota)) = capture {
+                    let counts = response.usage.as_ref();
+                    if let Err(error) = crate::fixture::save(&path, quota, windows, counts).await {
+                        tracing::warn!(%error,"Cannot save response fixture");
+                    }
+                }
                 match response.usage.map(Usage::deserialize).transpose() {
                     Ok(usage) => complete(metrics, usage),
                     Err(error) => {
@@ -338,6 +351,10 @@ async fn stream(
                 break Ok(response.output);
             }
             Event::Limits { rate_limits } => {
+                if capture.is_some() {
+                    let sanitized = crate::fixture::limits(&rate_limits);
+                    windows = Some(sanitized);
+                }
                 for name in ["primary", "secondary"] {
                     if let Some(value) = rate_limits.get(name)
                         && let Ok(window) = Window::deserialize(value)

@@ -1,0 +1,7 @@
+{
+  "headers": {},
+  "usage": {
+    "input_tokens": 181333,
+    "input_tokens_details": {"cached_tokens": 177152, "cache_write_tokens": 0}
+  }
+}

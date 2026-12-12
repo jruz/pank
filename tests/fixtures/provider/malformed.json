@@ -1,0 +1,9 @@
+{
+  "headers": {
+    "x-codex-primary-window-minutes": "300",
+    "x-codex-primary-used-percent": "25",
+    "x-codex-primary-reset-at": "unknown"
+  },
+  "rate_limits": {"secondary":{"window_minutes":10080,"used_percent":12.5}},
+  "usage": {"input_tokens":"unknown"}
+}

@@ -539,3 +539,122 @@ async fn stop_reminder_only_reaches_next_request_above_target() {
         assert_eq!(conversation.history, archive);
     }
 }
+
+async fn replay_fixture(fixture: &serde_json::Value) -> chat::Metrics {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let mock = async {
+        let (mut socket, _, _) = capture(&server).await;
+        let mut response = String::from(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n",
+        );
+        let headers = fixture
+            .get("headers")
+            .and_then(serde_json::Value::as_object)
+            .expect("headers");
+        for (name, value) in headers {
+            let text = value.as_str().expect("header string");
+            let line = format!("{name}: {text}\r\n");
+            response.push_str(&line);
+        }
+        response.push_str("\r\n");
+        if let Some(limits) = fixture.get("rate_limits") {
+            let event = serde_json::json!({"type":"codex.rate_limits","rate_limits":limits});
+            let frame = format!("data: {event}\n\n");
+            response.push_str(&frame);
+        }
+        let message = serde_json::json!({"role":"assistant","content":"sentinel-body"});
+        let delta =
+            serde_json::json!({"type":"response.output_text.delta","delta":"sentinel-body"});
+        let usage = fixture.get("usage");
+        let completed = serde_json::json!({"type":"response.completed","response":{"id":"sentinel-id","output":[message],"usage":usage}});
+        let frames = format!("data: {delta}\n\ndata: {completed}\n\n");
+        response.push_str(&frames);
+        let bytes = response.as_bytes();
+        socket.write_all(bytes).await.expect("fixture");
+    };
+    let client = reqwest::Client::new();
+    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let mut conversation = Conversation::default();
+    let (sender, mut receiver) = mpsc::channel(8);
+    let local = Some(port);
+    let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
+    let ((), result) = tokio::join!(mock, turn);
+    let metrics = result.expect("valid reply survives optional metadata");
+    assert!(matches!(receiver.try_recv(),Ok(chat::Update::Text(text)) if text=="sentinel-body"));
+    assert_eq!(conversation.history.len(), 1);
+    metrics
+}
+
+#[tokio::test]
+async fn replay_provider_corpus() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/provider");
+    let mut count = 0_usize;
+    for entry in std::fs::read_dir(root).expect("corpus") {
+        let path = entry.expect("fixture").path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).expect("fixture bytes");
+        let value = serde_json::from_slice(&bytes).expect("fixture json");
+        let metrics = replay_fixture(&value).await;
+        match path.file_stem().and_then(std::ffi::OsStr::to_str) {
+            Some("codex-empty-reset") => {
+                let weekly = metrics.weekly.expect("weekly quota");
+                assert_eq!(weekly.reset_at, Some(1_797_667_535));
+                assert_eq!(weekly.used_percent.to_string(), "6");
+                assert!(metrics.five_hour.is_none());
+                assert_eq!(metrics.usage.expect("usage").input_tokens, 2438);
+            }
+            Some("observed-usage") => {
+                let usage = metrics.usage.expect("usage");
+                assert_eq!(usage.input_tokens, 181_333);
+                assert_eq!(
+                    usage.input_tokens_details.expect("details").cached_tokens,
+                    Some(177_152)
+                );
+            }
+            Some("malformed") => {
+                assert!(metrics.usage.is_none());
+                assert_eq!(metrics.five_hour.expect("quota").reset_at, None);
+                assert_eq!(metrics.weekly.expect("weekly").minutes, 10_080);
+            }
+            _ => assert_eq!(metrics.cache.len(), 1),
+        }
+        count += 1;
+    }
+    assert!(count >= 3);
+}
+
+#[tokio::test]
+async fn capture_only_allowed_metadata() {
+    let path = std::env::temp_dir().join(format!("pank-response-{}.json", std::process::id()));
+    if std::env::var_os("PANK_CAPTURE_TEST").is_some() {
+        let fixture = serde_json::json!({"headers":{"x-private":"sentinel-header","x-codex-primary-reset-at":"sentinel-reset"},"usage":{"input_tokens":42_u32,"secret":"sentinel-usage","input_tokens_details":{"cached_tokens":"sentinel-text"}},"rate_limits":{"primary":{"window_minutes":300_u32,"extra":"sentinel-limit"}}});
+        let metrics = replay_fixture(&fixture).await;
+        assert!(metrics.usage.is_none());
+        return;
+    }
+    let binary = std::env::current_exe().expect("binary");
+    let result = process::Command::new(binary)
+        .args(["--exact", "capture_only_allowed_metadata"])
+        .env("PANK_CAPTURE_TEST", "1")
+        .env("PANK_CAPTURE_RESPONSE", &path)
+        .status()
+        .await
+        .expect("recorder");
+    assert!(result.success());
+    let content = std::fs::read_to_string(&path).expect("capture");
+    std::fs::remove_file(path).expect("clean capture");
+    assert!(!content.contains("sentinel"));
+    let fixture: serde_json::Value = serde_json::from_str(&content).expect("json");
+    assert_eq!(
+        fixture
+            .get("usage")
+            .and_then(|usage| usage.get("input_tokens"))
+            .and_then(serde_json::Value::as_u64),
+        Some(42)
+    );
+    let metrics = replay_fixture(&fixture).await;
+    assert!(metrics.usage.is_none());
+}

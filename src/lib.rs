@@ -3,6 +3,7 @@ pub mod chat;
 pub mod config;
 pub mod context;
 pub mod edit;
+mod fixture;
 pub mod hooks;
 pub mod instructions;
 pub mod jobs;
