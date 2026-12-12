@@ -205,7 +205,7 @@ pub fn render(frame: &mut Frame<'_>, history: &mut History) {
     let area = frame.area().inner(margin);
     let border = Block::bordered()
         .title(title)
-        .title_bottom(" \u{2191}\u{2193} scroll \u{b7} Esc close ");
+        .title_bottom(" \u{2191}\u{2193} scroll \u{b7} Alt+O toggle \u{b7} Esc close ");
     let pane = Paragraph::new(lines)
         .block(border)
         .wrap(Wrap { trim: false });

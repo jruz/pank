@@ -12,6 +12,6 @@
        "Jobs: /jobs  /job N  /stop-job N\n"
        "Review: /review (send staged diff only to an isolated reviewer)\n"
        "Scroll: mouse wheel or PgUp/PgDn  Ctrl+Home oldest  Ctrl+End latest\n"
-       "Tools: Ctrl+0 chat  Ctrl+1 compact  Ctrl+2 full  /tools 0|1|2  Esc close\n"
-       "Enter sends or steers. Shift+Enter or Ctrl+J adds a line. Ctrl+C cancels. Press twice while idle to exit."))
+       "Tools: Alt+O toggle  Ctrl+0 chat  Ctrl+1 compact  Ctrl+2 full  /tools 0|1|2  Esc close\n"
+       "Enter sends or steers. Shift+Enter or Ctrl+J adds a line. Esc cancels. Esc twice stops background jobs. Press twice while idle to exit."))
     (else #f)))
