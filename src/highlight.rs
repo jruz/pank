@@ -265,6 +265,36 @@ fn table<'source>(rows: &[&'source str], colors: &Palette, width: usize) -> Vec<
     lines
 }
 
+fn fill<'source>(lines: &mut Vec<Line<'source>>, mut line: Line<'source>, width: usize) {
+    use unicode_width::UnicodeWidthStr as _;
+    let mut used = line.width();
+    if used > width && width > 0 {
+        let style = line.style;
+        let mut current = Line::default().style(style);
+        used = 0;
+        for glyph in line.styled_graphemes(style) {
+            let size = glyph.symbol.width();
+            if used + size > width && used > 0 {
+                let gap = width.saturating_sub(used);
+                let padding = " ".repeat(gap);
+                current.push_span(padding);
+                lines.push(current);
+                current = Line::default().style(style);
+                used = 0;
+            }
+            let symbol = glyph.symbol.to_owned();
+            let span = Span::styled(symbol, glyph.style);
+            current.push_span(span);
+            used += size;
+        }
+        line = current;
+    }
+    let remaining = width.saturating_sub(used);
+    let padding = " ".repeat(remaining);
+    line.push_span(padding);
+    lines.push(line);
+}
+
 pub fn reply<'source>(value: &'source str, colors: &Palette, width: usize) -> Vec<Line<'source>> {
     let mut lines = Vec::new();
     let mut fence = None;
@@ -292,7 +322,7 @@ pub fn reply<'source>(value: &'source str, colors: &Palette, width: usize) -> Ve
             fence = Some(lang);
             if !label.is_empty() {
                 let header = Line::from(label).fg(colors.accent).bg(colors.code);
-                lines.push(header);
+                fill(&mut lines, header, width);
             }
             continue;
         }
@@ -303,9 +333,13 @@ pub fn reply<'source>(value: &'source str, colors: &Palette, width: usize) -> Ve
         let line = match &fence {
             Some(Some(lang)) => code(row, lang, colors),
             Some(None) => Line::from(row).bg(colors.code),
-            None => prose(row, colors),
+            None => {
+                let text = prose(row, colors);
+                lines.push(text);
+                continue;
+            }
         };
-        lines.push(line);
+        fill(&mut lines, line, width);
     }
     lines
 }
