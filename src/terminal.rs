@@ -1026,7 +1026,6 @@ pub async fn run(
         crossterm::execute!(
             io::stdout(),
             event::EnableBracketedPaste,
-            event::EnableMouseCapture,
             event::PushKeyboardEnhancementFlags(
                 event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
             )
@@ -1042,7 +1041,6 @@ pub async fn run(
     let cleanup = crossterm::execute!(
         io::stdout(),
         event::PopKeyboardEnhancementFlags,
-        event::DisableMouseCapture,
         event::DisableBracketedPaste
     );
     ratatui::try_restore()?;

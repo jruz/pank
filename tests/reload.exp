@@ -305,7 +305,10 @@ try {
     puts [screen " first"]
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
-    exec tmux send-keys -t $pane -H 1b 5b 3c 36 34 3b 35 3b 35 4d
+    foreach flag {mouse_any_flag mouse_button_flag mouse_standard_flag} {
+        if {[exec tmux display-message -pt $pane "#{$flag}"] eq "1"} {error "Mouse captured"}
+    }
+    exec tmux send-keys -t $pane PageUp
     screen " gamma"
     exec tmux send-keys -t $pane PageDown
     screen " delta"
