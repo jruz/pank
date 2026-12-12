@@ -1,15 +1,14 @@
+use crate::{
+    editor::{Action, Editor},
+    extensions::{Extension, Renderer, Settings},
+    footer,
+};
 use crossterm::event;
 use futures_util::StreamExt as _;
-use pank::{chat, config, sessions};
+use pank::{chat, config, context::Conversation, sessions};
 use ratatui::{layout, style::Stylize as _, widgets};
-use std::io;
+use std::{collections::VecDeque, io, time::Duration};
 use tokio::sync::mpsc;
-
-enum Action {
-    Cancel,
-    Refresh,
-    Submit,
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -29,89 +28,239 @@ pub enum Error {
     Time(#[from] std::time::SystemTimeError),
 }
 
+#[derive(Eq, PartialEq)]
+enum State {
+    Done,
+    Error,
+    Idle,
+    Working,
+}
+
 struct Screen {
-    draft: String,
-    status: &'static str,
+    editor: Editor,
+    footer: footer::Footer,
+    prompt: Renderer,
+    queued: VecDeque<String>,
+    settings: Settings,
+    spinner: usize,
+    state: State,
+    status: Renderer,
     transcript: String,
 }
 
-fn draw(terminal: &mut ratatui::DefaultTerminal, screen: &Screen) -> Result<(), Error> {
+impl Screen {
+    fn new(extensions: &std::path::Path) -> io::Result<Self> {
+        Ok(Self {
+            prompt: Renderer::new(extensions, Extension::Prompt),
+            transcript: String::new(),
+            editor: Editor::default(),
+            queued: VecDeque::new(),
+            spinner: 0,
+            footer: footer::Footer::new(&std::env::current_dir()?),
+            settings: Settings::new(extensions),
+            state: State::Idle,
+            status: Renderer::new(extensions, Extension::Status),
+        })
+    }
+
+    fn phase(&self) -> &'static str {
+        if self.state == State::Working {
+            "streaming"
+        } else {
+            "idle"
+        }
+    }
+
+    async fn reload_provider(&mut self) {
+        if self.settings.refresh().await {
+            self.footer.metrics = chat::Metrics::default();
+        }
+    }
+}
+
+fn activity(screen: &Screen, visible: usize) -> Vec<ratatui::text::Line<'static>> {
+    let mut lines = Vec::new();
+    if screen.state == State::Working {
+        let frames =
+            "\u{280b}\u{2819}\u{2839}\u{2838}\u{283c}\u{2834}\u{2826}\u{2827}\u{2807}\u{280f}";
+        let glyph = frames
+            .chars()
+            .nth(screen.spinner.rem_euclid(10))
+            .unwrap_or('*');
+        let text = format!(" {glyph} Working...  Ctrl-C cancel");
+        lines.push(ratatui::text::Line::from(text).cyan());
+    }
+    let total = screen.queued.len();
+    for (index, message) in screen
+        .queued
+        .iter()
+        .enumerate()
+        .skip(total.saturating_sub(visible))
+    {
+        let preview = message.replace(['\n', '\r'], " ");
+        let text = format!(" Queued {}/{total}: {preview}", index + 1);
+        lines.push(ratatui::text::Line::from(text).yellow());
+    }
+    lines
+}
+
+fn context_command(
+    conversation: &mut Conversation,
+    command: &str,
+    metrics: &chat::Metrics,
+) -> Option<String> {
+    let mut words = command.split_whitespace();
+    let include = match words.next()? {
+        "/cache" => return Some(metrics.cache_report()),
+        "/context" => return Some(conversation.report()),
+        "/omit" => false,
+        "/restore" => true,
+        _ => return None,
+    };
+    let number = words.next().and_then(|value| value.parse::<usize>().ok());
+    if let Some(turn) = number
+        && words.next().is_none()
+    {
+        return Some(conversation.select(turn, include, conversation.turns()));
+    }
+    Some("Choose a completed turn: /omit N or /restore N.".to_owned())
+}
+
+fn draw(terminal: &mut ratatui::DefaultTerminal, screen: &mut Screen) -> Result<(), Error> {
     let area = terminal.size()?;
-    let prompt = widgets::Paragraph::new(format!("› {}▏", screen.draft))
-        .wrap(widgets::Wrap { trim: false })
+    let rendered = screen.prompt.text(&[screen.editor.draft()]);
+    let boxed = area.height >= 4 && area.width >= 4;
+    let border = if boxed { 2 } else { 0 };
+    let width = usize::from(area.width.saturating_sub(border));
+    let (content, caret) = screen.editor.layout(rendered, width);
+    let total = u16::try_from(content.lines().count())?;
+    let limit = area.height.midpoint(0).max(border + 1);
+    let height = total.saturating_add(border).min(limit);
+    let editor_offset = u16::try_from(caret + 1)?.saturating_sub(height - border);
+    let mut prompt = widgets::Paragraph::new(content)
+        .scroll((editor_offset, 0))
         .cyan();
-    let lines = prompt.line_count(area.width);
-    let total = u16::try_from(lines)?;
-    let limit = area.height.midpoint(0);
-    let height = total.min(limit);
-    let prompt = prompt.scroll((total - height, 0));
+    if boxed {
+        prompt = prompt.block(widgets::Block::bordered().border_type(widgets::BorderType::Rounded));
+    }
+    let busy = screen.state == State::Working;
+    let remaining = area.height.saturating_sub(height + 1 + u16::from(busy));
+    let queue_height = u16::try_from(screen.queued.len())?.min(remaining.min(4));
+    let activity = activity(screen, usize::from(queue_height));
+    let activity_height = queue_height + u16::from(busy);
     let transcript = screen.transcript.as_str();
     let chat = widgets::Paragraph::new(transcript).wrap(widgets::Wrap { trim: false });
     let count = chat.line_count(area.width);
     let rows = u16::try_from(count)?;
+    let args = screen.footer.args(screen.phase(), screen.settings.active());
+    let values = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut line = screen.status.text(&values);
+    if screen.status.failed() {
+        line.insert_str(0, "Status error \u{b7} ");
+    }
+    if screen.prompt.failed() {
+        line.insert_str(0, "Prompt error \u{b7} ");
+    }
+    if let Some(reason) = screen.settings.error() {
+        line.insert_str(0, &format!("Provider error: {reason} | "));
+    }
+    let footer = footer::styled(&line);
+    let footer_height = u16::try_from(footer.height())?.min(remaining.saturating_sub(queue_height));
     terminal.draw(|frame| {
         let constraints = [
             layout::Constraint::Fill(1),
+            layout::Constraint::Length(activity_height),
             layout::Constraint::Length(height),
-            layout::Constraint::Length(1),
+            layout::Constraint::Length(footer_height),
         ];
         let rect = frame.area();
-        let [body, editor, bar] = layout::Layout::vertical(constraints).areas(rect);
+        let [body, above, editor, bar] = layout::Layout::vertical(constraints).areas(rect);
         let offset = rows.saturating_sub(body.height);
         let visible = chat.scroll((offset, 0));
         frame.render_widget(visible, body);
+        frame.render_widget(widgets::Paragraph::new(activity), above);
         frame.render_widget(prompt, editor);
-        let status =
-            widgets::Paragraph::new(format!("Pank · {} · {}", pank::provider::Provider::default().model, screen.status)).yellow();
+        let status = widgets::Paragraph::new(footer);
         frame.render_widget(status, bar);
     })?;
     Ok(())
 }
 
-async fn input(events: &mut event::EventStream, draft: &mut String) -> Result<Action, Error> {
-    let Some(event) = events.next().await else {
-        return Err(Error::Disconnected);
+async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<Action, Error> {
+    let prompt_args = [screen.editor.draft()];
+    let args = screen.footer.args(screen.phase(), screen.settings.active());
+    let status_args = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let next = tokio::select! {
+        _tick = screen.footer.refresh.tick() => {
+            screen.footer.update().await;
+            if screen.state != State::Working {
+                screen.reload_provider().await;
+            }
+            return Ok(Action::Refresh);
+        },
+        () = screen.status.changed(&status_args) => return Ok(Action::Refresh),
+        () = screen.prompt.changed(&prompt_args) => return Ok(Action::Refresh),
+        event = events.next() => event,
     };
-    if let event::Event::Key(key) = event?
-        && key.kind != event::KeyEventKind::Release
-    {
-        if key.code == event::KeyCode::Char('c')
-            && key.modifiers.contains(event::KeyModifiers::CONTROL)
+    let event = next.ok_or(Error::Disconnected)??;
+    Ok(screen.editor.handle(event))
+}
+
+async fn next_message(
+    terminal: &mut ratatui::DefaultTerminal,
+    events: &mut event::EventStream,
+    screen: &mut Screen,
+) -> Result<Option<String>, Error> {
+    screen.reload_provider().await;
+    loop {
+        if screen.settings.error().is_none()
+            && let Some(message) = screen.queued.pop_front()
         {
-            return Ok(Action::Cancel);
+            return Ok(Some(message));
         }
-        if key.code == event::KeyCode::Enter && !draft.trim().is_empty() {
-            return Ok(Action::Submit);
-        }
-        if let event::KeyCode::Char(ch) = key.code {
-            draft.push(ch);
-        }
-        if key.code == event::KeyCode::Backspace {
-            draft.pop();
+        draw(terminal, screen)?;
+        match input(events, screen).await? {
+            Action::Cancel => return Ok(None),
+            Action::Refresh => {}
+            Action::Submit(message) => {
+                screen.reload_provider().await;
+                if screen.settings.error().is_some() {
+                    screen.editor.restore(message);
+                    continue;
+                }
+                return Ok(Some(message));
+            }
         }
     }
-    Ok(Action::Refresh)
 }
 
 async fn reply(
     terminal: &mut ratatui::DefaultTerminal,
     screen: &mut Screen,
     events: &mut event::EventStream,
-    request: &mut pank::context::Conversation,
+    request: &mut Conversation,
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<bool, Error> {
     let (sender, mut receiver) = mpsc::channel(32);
-    let provider = pank::provider::Provider::default();
+    let provider = screen.settings.active().clone();
     let mut pending = std::pin::pin!(chat::send(client, port, &provider, request, &sender));
 
-    screen.status = "Streaming | Ctrl-C cancel";
+    let mut animation = tokio::time::interval(Duration::from_millis(100));
+    animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    screen.state = State::Working;
     loop {
         draw(terminal, screen)?;
         tokio::select! {
-            action=input(events,&mut screen.draft) => if matches!(action?,Action::Cancel) {
-                screen.transcript.push_str(" [cancelled]");
-                return Ok(false);
+            _tick = animation.tick() => screen.spinner = screen.spinner.wrapping_add(1),
+            action = input(events, screen) => match action? {
+                Action::Cancel => {
+                    screen.state = State::Idle;
+                    screen.transcript.push_str(" [cancelled]");
+                    return Ok(false);
+                }
+                Action::Submit(message) => screen.queued.push_back(message),
+                Action::Refresh => {}
             },
             Some(delta)=receiver.recv()=>screen.transcript.push_str(&delta),
             result=&mut pending=>{
@@ -119,10 +268,16 @@ async fn reply(
                 while let Some(delta)=receiver.recv().await {
                     screen.transcript.push_str(&delta);
                 }
-                if let Err(error)=result {
-                    let notice=format!(" [error: {error}]"); screen.transcript.push_str(&notice);
-                    return Ok(false);
+                match result {
+                    Ok(metrics) => screen.footer.metrics = metrics,
+                    Err(error) => {
+                        screen.state = State::Error;
+                        let notice = format!(" [error: {error}]");
+                        screen.transcript.push_str(&notice);
+                        return Ok(false);
+                    }
                 }
+                screen.state = State::Done;
                 return Ok(true);
             }
         }
@@ -162,34 +317,47 @@ fn transcript(items: &[serde_json::Value]) -> String {
     text
 }
 
-async fn session(terminal: &mut ratatui::DefaultTerminal, port: Option<u16>) -> Result<(), Error> {
+async fn session(
+    terminal: &mut ratatui::DefaultTerminal,
+    port: Option<u16>,
+    extensions_dir: Option<std::path::PathBuf>,
+) -> Result<(), Error> {
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
-    let mut history = pank::context::Conversation::default();
-    let root = config::credentials()?.with_file_name("sessions");
+    let mut conversation = Conversation::default();
+    let directory = config::directory()?;
+    let root = directory.join("sessions");
+    let extensions = extensions_dir.unwrap_or(directory);
     let project = match port {
         None => config::project()?,
         Some(value) => format!("fixture-{value}"),
     };
     let mut id = session_id()?;
     let mut events = event::EventStream::new();
-    let mut screen = Screen {
-        transcript: String::new(),
-        draft: String::new(),
-        status: "Enter send | Ctrl-C exit",
-    };
+    let mut screen = Screen::new(&extensions)?;
     loop {
-        screen.status = "Enter send | /resume | /new | Ctrl-C exit";
-        draw(terminal, &screen)?;
-        match input(&mut events, &mut screen.draft).await? {
-            Action::Cancel => break,
-            Action::Refresh => continue,
-            Action::Submit => {}
+        let Some(draft) = next_message(terminal, &mut events, &mut screen).await? else {
+            break;
+        };
+        let previous = conversation.omitted.clone();
+        if let Some(notice) =
+            context_command(&mut conversation, draft.trim(), &screen.footer.metrics)
+        {
+            screen.transcript.push_str(&notice);
+            screen.transcript.push('\n');
+            if previous != conversation.omitted
+                && let Err(error) = sessions::save(&root, &project, &id, &conversation).await
+            {
+                let warning = format!("Cannot save selection: {error}\n");
+                screen.transcript.push_str(&warning);
+            }
+            continue;
         }
-        let draft = std::mem::take(&mut screen.draft);
         match draft.trim() {
             "/new" => {
-                history = pank::context::Conversation::default();
+                screen.state = State::Idle;
+                conversation = Conversation::default();
+                screen.footer.metrics = chat::Metrics::default();
                 screen.transcript.clear();
                 id = session_id()?;
                 continue;
@@ -197,8 +365,10 @@ async fn session(terminal: &mut ratatui::DefaultTerminal, port: Option<u16>) -> 
             "/resume" => {
                 match sessions::resume(&root, &project).await {
                     Ok(saved) => {
-                        history = saved;
-                        screen.transcript = transcript(&history.history);
+                        screen.state = State::Idle;
+                        conversation = saved;
+                        screen.footer.metrics = chat::Metrics::default();
+                        screen.transcript = transcript(&conversation.history);
                         screen.transcript.push_str("Resumed conversation.\n\n");
                         id = session_id()?;
                     }
@@ -211,30 +381,31 @@ async fn session(terminal: &mut ratatui::DefaultTerminal, port: Option<u16>) -> 
             }
             _ => {}
         }
+        conversation
+            .cache_key
+            .get_or_insert_with(|| format!("pank-{id}"));
         let heading = format!("You: {draft}\n\nPank: ");
         screen.transcript.push_str(&heading);
-        let start = history.history.len();
-        let previous = history.omitted.clone();
-        history.cache_key.get_or_insert_with(|| format!("pank-{id}"));
+        let start = conversation.history.len();
         let user = serde_json::json!({"role":"user","content":draft});
-        history.history.push(user);
+        conversation.history.push(user);
         if reply(
             terminal,
             &mut screen,
             &mut events,
-            &mut history,
+            &mut conversation,
             &client,
             port,
         )
         .await?
         {
-            if let Err(error) = sessions::save(&root, &project, &id, &history).await {
+            if let Err(error) = sessions::save(&root, &project, &id, &conversation).await {
                 let notice = format!("\nCannot save conversation: {error}");
                 screen.transcript.push_str(&notice);
             }
         } else {
-            history.history.truncate(start);
-            history.omitted = previous;
+            conversation.history.truncate(start);
+            conversation.omitted = previous;
         }
         screen.transcript.push_str("\n\n");
     }
@@ -242,9 +413,28 @@ async fn session(terminal: &mut ratatui::DefaultTerminal, port: Option<u16>) -> 
 }
 
 #[tracing::instrument]
-pub async fn run(port: Option<u16>) -> Result<(), Error> {
+pub async fn run(
+    port: Option<u16>,
+    extensions_dir: Option<std::path::PathBuf>,
+) -> Result<(), Error> {
     let mut terminal = ratatui::try_init()?;
-    let result = session(&mut terminal, port).await;
+    let result = async {
+        crossterm::execute!(
+            io::stdout(),
+            event::EnableBracketedPaste,
+            event::PushKeyboardEnhancementFlags(
+                event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+            )
+        )?;
+        session(&mut terminal, port, extensions_dir).await
+    }
+    .await;
+    let cleanup = crossterm::execute!(
+        io::stdout(),
+        event::PopKeyboardEnhancementFlags,
+        event::DisableBracketedPaste
+    );
     ratatui::try_restore()?;
+    cleanup?;
     result
 }
