@@ -85,6 +85,12 @@ if {$argv eq "rust"} {
         statuses {idle}
         exec tmux send-keys -t $pane /help Enter
         screen "Sessions: /new"
+        exec tmux send-keys -t $pane "/preview running" Enter
+        screen "Sample pipeline"
+        screen "step 2/4"
+        extension preview {(define (render-preview state) (string-append "custom card: " state))}
+        exec tmux send-keys -t $pane "/preview pending" Enter
+        screen "custom card: pending"
         extension commands {(define (handle-command cmd) (if (equal? cmd "/hello") "custom response" #f))}
         exec tmux send-keys -t $pane /hello Enter
         screen "custom response"

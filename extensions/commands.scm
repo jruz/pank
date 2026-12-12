@@ -10,6 +10,6 @@
        "Plan: /handoff (update PLAN.md)  /continue (fresh session from PLAN.md)\n"
        "Jobs: /jobs  /job N  /stop-job N\n"
        "Review: /review (send staged diff only to an isolated reviewer)\n"
-       "Display: /toggle-tools (Alt+O)\n"
+       "Display: /toggle-tools (Alt+O)  /preview running\n"
        "Enter sends or queues. Shift+Enter or Ctrl+J adds a line. Ctrl+C cancels or exits."))
     (else #f)))

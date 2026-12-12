@@ -2,6 +2,7 @@ use std::{io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 use tokio::{sync::oneshot, task, time};
 
+pub const PREVIEW: &str = include_str!("../extensions/preview.scm");
 pub const TOOLS: &str = include_str!("../extensions/tools.scm");
 
 // The caller owns the sender. Dropping the request (Ctrl+C) also interrupts

@@ -256,6 +256,13 @@ async fn local_action(
     port: Option<u16>,
 ) -> Result<bool, Error> {
     match command {
+        value if value.split_whitespace().next() == Some("/preview") => {
+            let state = value.trim_start_matches("/preview").trim();
+            let directory = screen.handlers.parent();
+            let card = chat::preview(directory, state).await;
+            let row = chat::Update::Tool(card);
+            transcript::append(&mut screen.transcript, row);
+        }
         "/jobs" => {
             let list = jobs::list(&screen.jobs).await;
             transcript::text(&mut screen.transcript, &list);

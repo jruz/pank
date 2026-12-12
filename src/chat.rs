@@ -289,6 +289,19 @@ pub fn usage_report(input: &Conversation, metrics: &Metrics) -> String {
     )
 }
 
+pub async fn preview(directory: Option<&std::path::Path>, state: &str) -> String {
+    let Some(directory) = directory else {
+        return "Preview requires an interactive session".to_owned();
+    };
+    let path = directory.join("preview.scm");
+    let args = [state];
+    match hooks::invoke(&path, hooks::PREVIEW, "render-preview", &args).await {
+        Ok(Some(card)) => card,
+        Ok(None) => "Choose pending, running, failure or monitoring-error".to_owned(),
+        Err(reason) => format!("preview.scm: {reason}"),
+    }
+}
+
 async fn run(
     call: Invocation,
     handlers: Option<&std::path::Path>,
@@ -311,6 +324,17 @@ async fn run(
             .send(Update::Tool(format!("{}: tools.scm", call.name)))
             .await?;
         text
+    } else if call.name == "chat_preview" {
+        let arguments: serde_json::Value = serde_json::from_str(&call.arguments)?;
+        let state = arguments
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let directory = handlers.and_then(std::path::Path::parent);
+        let card = preview(directory, state).await;
+        let label = Update::Tool(card.clone());
+        output.send(label).await?;
+        card
     } else if call.name == "background" {
         let result = jobs::execute(registry, &call.arguments).await;
         let label = Update::Tool("background".to_owned());
