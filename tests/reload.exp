@@ -1,0 +1,35 @@
+set timeout 20
+if {$argv eq "rust"} {
+    set pane pank-check-[pid]
+    proc screen {pattern} {
+        global pane
+        for {set i 0} {$i < 200} {incr i} {
+            set view [exec tmux capture-pane -pt $pane]
+            if {[string first $pattern $view] >= 0} {return $view}
+            after 100
+        }
+        error "Expected $pattern: $view"
+    }
+    exec tmux new-session -d -s $pane -x 80 -y 20
+    try {
+        exec tmux send-keys -t $pane {REVISION=uncommitted sandbox cargo test --test chat terminal_chat -- --nocapture} Enter
+        screen "Enter send"
+        exec tmux send-keys -t $pane first Enter
+        screen alpha
+        screen "Enter send"
+        exec tmux send-keys -t $pane /new Enter
+        exec tmux send-keys -t $pane /resume Enter
+        screen "Resumed conversation"
+        exec tmux send-keys -t $pane stall Enter
+        screen waiting
+        exec tmux send-keys -t $pane C-c
+        screen cancelled
+        exec tmux send-keys -t $pane second Enter
+        puts [screen beta]
+        exec tmux send-keys -t $pane C-c
+        screen "1 passed"
+    } finally {
+        exec tmux kill-session -t $pane
+    }
+    exit 0
+}

@@ -1,0 +1,199 @@
+use base64::Engine as _;
+use std::{os::unix::fs::PermissionsExt as _, path, time};
+use tokio::io::AsyncWriteExt as _;
+
+const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+const TOKEN_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Cannot determine authentication expiry")]
+    Clock(#[from] time::SystemTimeError),
+    #[error("Invalid authentication credentials in ~/.config/pank/auth.json")]
+    Credentials,
+    #[error("Cannot decode authentication credentials")]
+    Decode(#[from] base64::DecodeError),
+    #[error("Invalid authentication header")]
+    Header(#[from] reqwest::header::InvalidHeaderValue),
+    #[error("Cannot locate authentication credentials")]
+    Home(#[from] std::env::VarError),
+    #[error("Authentication request failed")]
+    Http,
+    #[error("Cannot access authentication credentials")]
+    Io(#[from] std::io::Error),
+    #[error("Invalid authentication data")]
+    Json(serde_json::error::Category),
+    #[error("Authentication refresh returned HTTP {0}")]
+    Refresh(reqwest::StatusCode),
+}
+
+#[derive(serde::Deserialize)]
+struct Claims {
+    #[serde(rename = "https://api.openai.com/auth")]
+    auth: Account,
+    exp: u64,
+}
+
+#[derive(serde::Deserialize)]
+struct Account {
+    chatgpt_account_id: String,
+}
+
+fn decode_json<T>(data: &[u8]) -> Result<T, Error>
+where
+    T: serde::de::DeserializeOwned,
+{
+    match serde_json::from_slice(data) {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let kind = error.classify();
+            let issue = Error::Json(kind);
+            Err(issue)
+        }
+    }
+}
+
+fn required<'tokens>(
+    tokens: &'tokens serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> Result<&'tokens str, Error> {
+    let value = tokens
+        .get(field)
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or(Error::Credentials)?;
+    Ok(value)
+}
+
+fn claims(tokens: &serde_json::Map<String, serde_json::Value>) -> Result<Claims, Error> {
+    let token = required(tokens, "access_token")?;
+    let payload = token.split('.').nth(1).ok_or(Error::Credentials)?;
+    let bytes = base64::prelude::BASE64_URL_SAFE_NO_PAD.decode(payload)?;
+    let claims: Claims = decode_json(&bytes)?;
+    if claims.auth.chatgpt_account_id.is_empty() {
+        return Err(Error::Credentials);
+    }
+    Ok(claims)
+}
+
+fn headers(
+    tokens: &serde_json::Map<String, serde_json::Value>,
+) -> Result<reqwest::header::HeaderMap, Error> {
+    let account = claims(tokens)?.auth.chatgpt_account_id;
+    let access = required(tokens, "access_token")?;
+    let mut bearer = reqwest::header::HeaderValue::from_str(&format!("Bearer {access}"))?;
+    bearer.set_sensitive(true);
+    let mut account = reqwest::header::HeaderValue::from_str(&account)?;
+    account.set_sensitive(true);
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::AUTHORIZATION, bearer);
+    headers.insert("ChatGPT-Account-Id", account);
+    let beta = reqwest::header::HeaderValue::from_static("responses=experimental");
+    headers.insert("OpenAI-Beta", beta);
+    Ok(headers)
+}
+
+async fn persist(
+    file: &path::Path,
+    tokens: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), Error> {
+    let parent = file.parent().ok_or(Error::Credentials)?;
+    let permissions = std::fs::Permissions::from_mode(0o700);
+    tokio::fs::set_permissions(parent, permissions).await?;
+    let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
+    let data = match serde_json::to_vec(tokens) {
+        Ok(data) => data,
+        Err(error) => {
+            let kind = error.classify();
+            let issue = Error::Json(kind);
+            return Err(issue);
+        }
+    };
+    let mut output = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .await?;
+    let result = async {
+        output.write_all(&data).await?;
+        output.sync_all().await?;
+        tokio::fs::rename(&temporary, file).await?;
+        Ok::<(), Error>(())
+    }
+    .await;
+    if let Err(error) = result {
+        tokio::fs::remove_file(&temporary).await?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+async fn authorize(
+    client: &reqwest::Client,
+    file: &path::Path,
+    force: bool,
+    endpoint: &str,
+) -> Result<reqwest::RequestBuilder, Error> {
+    let data = tokio::fs::read(file).await?;
+    let stored: serde_json::Map<String, serde_json::Value> = decode_json(&data)?;
+    let expiry = claims(&stored)?.exp;
+    let now = time::SystemTime::now()
+        .duration_since(time::UNIX_EPOCH)?
+        .as_secs();
+    let tokens = if force || expiry < now + 60 {
+        refresh(client, file, stored, endpoint).await?
+    } else {
+        stored
+    };
+    let values = headers(&tokens)?;
+    let request = client
+        .post("https://chatgpt.com/backend-api/codex/responses")
+        .headers(values);
+    Ok(request)
+}
+
+async fn refresh(
+    client: &reqwest::Client,
+    file: &path::Path,
+    stored: serde_json::Map<String, serde_json::Value>,
+    endpoint: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
+    let token = required(&stored, "refresh_token")?;
+    let Ok(response) = client
+        .post(endpoint)
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", CLIENT_ID),
+            ("refresh_token", token),
+        ])
+        .send()
+        .await
+    else {
+        return Err(Error::Http);
+    };
+    if response.status() != reqwest::StatusCode::OK {
+        let status = response.status();
+        let error = Error::Refresh(status);
+        return Err(error);
+    }
+    let Ok(bytes) = response.bytes().await else {
+        return Err(Error::Http);
+    };
+    let fresh: serde_json::Map<String, serde_json::Value> = decode_json(&bytes)?;
+    required(&fresh, "access_token")?;
+    let tokens = stored.into_iter().chain(fresh).collect();
+    headers(&tokens)?;
+    required(&tokens, "refresh_token")?;
+    persist(file, &tokens).await?;
+    Ok(tokens)
+}
+
+#[tracing::instrument(skip_all)]
+pub async fn codex(
+    client: &reqwest::Client,
+    force: bool,
+) -> Result<reqwest::RequestBuilder, Error> {
+    let file = crate::config::credentials()?;
+    authorize(client, &file, force, TOKEN_ENDPOINT).await
+}
