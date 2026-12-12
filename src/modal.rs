@@ -35,6 +35,18 @@ enum Mode {
     Full,
 }
 
+#[derive(serde::Serialize)]
+struct ToolEvent<'entry> {
+    arguments: Value,
+    elapsed: Option<f32>,
+    jobs: Option<&'entry std::collections::BTreeMap<String, String>>,
+    label: &'entry str,
+    live: bool,
+    mode: &'static str,
+    result: Option<&'entry str>,
+    width: usize,
+}
+
 pub fn start(history: &mut History, label: String, arguments: String) {
     let now = std::time::Instant::now();
     let entry = Entry {
@@ -392,6 +404,34 @@ fn card(
     }
 }
 
+fn custom_card(
+    entry: &Entry,
+    history: &History,
+    renderer: &mut crate::extensions::Renderer,
+    colors: &Palette,
+    width: usize,
+) -> std::io::Result<Vec<Line<'static>>> {
+    let args = serde_json::from_str::<Value>(&entry.arguments)?;
+    let view = mode(history);
+    let elapsed = entry
+        .elapsed
+        .or_else(|| entry.started.map(|time| time.elapsed()))
+        .map(|duration| duration.as_secs_f32());
+    let jobs = entry.live.then_some(&history.jobs);
+    let tool = ToolEvent {
+        arguments: args,
+        elapsed,
+        jobs,
+        label: &entry.label,
+        live: entry.live,
+        mode: view,
+        result: entry.output.as_deref(),
+        width,
+    };
+    let event = serde_json::to_value(tool)?;
+    crate::extensions::tool_card(renderer, &event, colors, width)
+}
+
 pub fn render(
     frame: &mut Frame<'_>,
     history: &mut History,
@@ -406,8 +446,21 @@ pub fn render(
     let name = mode(history);
     let layout = crate::extensions::text(renderer, &[name]);
     let mut lines = Vec::new();
+    let width = usize::from(frame.area().width).saturating_sub(6);
     for entry in history.entries.iter().rev() {
-        card(&mut lines, entry, history, colors, &layout);
+        if layout == "tool-card" && !entry.arguments.is_empty() {
+            let result = custom_card(entry, history, renderer, colors, width);
+            match result {
+                Ok(rows) => lines.extend(rows),
+                Err(error) => {
+                    let message = error.to_string();
+                    let line = Line::from(message);
+                    lines.push(line);
+                }
+            }
+        } else {
+            card(&mut lines, entry, history, colors, &layout);
+        }
     }
     if lines.is_empty() {
         let empty = Line::from("No tool calls yet");

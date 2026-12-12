@@ -440,6 +440,20 @@ try {
         puts [screen "sleep 60"]
         if {$mode eq "compact"} {exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75}
     }
+    extension tool-view {(define (tool-card event)
+      (let ((args (ui-field event "arguments"))
+            (jobs (ui-field event "jobs"))
+            (nodes (ui-markdown-nodes "# Live layout")))
+        (ui-column
+          (ui-fill (ui-style "panel" (ui-row (ui-style "bold" (cadr (car nodes))) " / " (ui-field event "label"))))
+          (ui-divider "─")
+          (ui-row (ui-field args "action") " / " (ui-field jobs "Job 2"))
+          (ui-highlight "scheme" "(define live 1)"))))}
+    screen "Live layout / background"
+    screen "start_batch / running"
+    puts [screen "(define live 1)"]
+    file delete $home/extensions/tool-view.scm
+    screen "Job 2  running"
     exec tmux send-keys -t $pane Escape
     set chat [screen "│ draft "]
     if {[string first "job_complete" $chat] >= 0} {error "Completion leaked into chat"}

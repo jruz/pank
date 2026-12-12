@@ -1,3 +1,4 @@
+mod capabilities;
 mod commands;
 mod editor;
 mod extensions;

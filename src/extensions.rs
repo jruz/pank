@@ -56,7 +56,9 @@ pub fn error(settings: &Settings) -> Option<&'static str> {
 
 fn compile(source: &str) -> io::Result<Engine> {
     let mut engine = Engine::new();
-    let code = source.to_owned();
+    crate::capabilities::render::register(&mut engine);
+    let api = include_str!("capabilities/ui.scm");
+    let code = format!("{api}\n{source}");
     let Ok(_values) = engine.run(code) else {
         let failure = io::Error::other("Invalid Scheme renderer");
         return Err(failure);
@@ -121,6 +123,12 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         Extension::Layout => ("layout", args),
         Extension::Prompt => ("render-prompt", args),
         Extension::Responses => ("render-response", args),
+        Extension::ToolView
+            if matches!(engine.extract_value("tool-card"), Ok(SteelVal::Closure(_))) =>
+        {
+            let action = "tool-card".to_owned();
+            return Some(action);
+        }
         Extension::ToolView => ("tool-view", args),
         Extension::Theme => ("theme", args),
         Extension::Status
@@ -275,6 +283,23 @@ pub fn renderer(directory: &path::Path, extension: Extension) -> io::Result<Rend
         path: directory.join(name),
         poll,
     })
+}
+
+pub fn tool_card(
+    renderer: &mut Renderer,
+    event: &serde_json::Value,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> Result<Vec<ratatui::text::Line<'static>>, io::Error> {
+    let value = crate::capabilities::render::data(event);
+    let result = renderer
+        .active
+        .call_function_by_name_with_args("tool-card", vec![value])
+        .map_err(|error| {
+            let reason = error.to_string();
+            io::Error::other(reason)
+        })?;
+    crate::capabilities::render::draw(&result, colors, width).map_err(io::Error::other)
 }
 
 pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {

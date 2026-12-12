@@ -90,6 +90,13 @@ fn code<'source>(mut rest: &'source str, lang: &Language, colors: &Palette) -> L
     line
 }
 
+pub fn syntax<'source>(row: &'source str, name: &str, colors: &Palette) -> Line<'source> {
+    match language(name) {
+        Some(lang) => code(row, &lang, colors),
+        None => Line::from(row).bg(colors.code),
+    }
+}
+
 pub fn scheme<'source>(value: &'source str, colors: &Palette) -> Line<'source> {
     let lang = Language {
         comment: ";",
@@ -265,7 +272,7 @@ fn table<'source>(rows: &[&'source str], colors: &Palette, width: usize) -> Vec<
     lines
 }
 
-fn fill<'source>(lines: &mut Vec<Line<'source>>, mut line: Line<'source>, width: usize) {
+pub fn fill<'source>(lines: &mut Vec<Line<'source>>, mut line: Line<'source>, width: usize) {
     use unicode_width::UnicodeWidthStr as _;
     let mut used = line.width();
     if used > width && width > 0 {
