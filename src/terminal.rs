@@ -1,4 +1,5 @@
 use crate::modal;
+use crate::workers;
 use crate::{
     editor::{self, Action, Binding, Editor},
     extensions::{self, Extension, Renderer, Settings},
@@ -67,6 +68,7 @@ struct Screen {
     stop_until: Option<tokio::time::Instant>,
     theme: Renderer,
     transcript: Transcript,
+    workers: workers::Pool,
 }
 
 fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<Screen> {
@@ -77,6 +79,7 @@ fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<
     };
     Ok(Screen {
         agents: 0,
+        workers: workers::Pool::default(),
         processes: 0,
         activity: extensions::renderer(extensions, Extension::Activity)?,
         bindings: extensions::renderer(extensions, Extension::Keybindings)?,
@@ -126,7 +129,7 @@ fn activity(screen: &mut Screen) -> Vec<ratatui::text::Line<'static>> {
         String::new()
     };
     let count = screen.processes.to_string();
-    let agents = screen.agents.to_string();
+    let agents = (screen.agents + workers::running(&screen.workers)).to_string();
     let args = [phase(screen), &frame, &count, &agents];
     let rows = extensions::text(&mut screen.activity, &args);
     rows.lines()
@@ -355,6 +358,11 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
     let status_args = args.iter().map(String::as_str).collect::<Vec<_>>();
     let deadline = screen.stop_until;
     let next = tokio::select! {
+        result = workers::advance(&mut screen.workers), if workers::running(&screen.workers) > 0 => {
+            result.map_err(io::Error::other)?;
+            workers::deliver(&mut screen.workers,&mut screen.transcript);
+            return Ok(Action::Refresh);
+        },
         () = async { if let Some(time) = deadline {tokio::time::sleep_until(time).await;} }, if deadline.is_some() => {
             screen.stop_until = None;
             return Ok(Action::Refresh);
@@ -482,6 +490,10 @@ async fn apply_key(screen: &mut Screen, key: event::KeyEvent) -> Result<Action, 
     if matches!(action, Binding::Cancel) {
         return Ok(Action::Cancel);
     }
+    if matches!(action, Binding::WorkerSteer) {
+        steer_worker(screen);
+        return Ok(Action::Refresh);
+    }
     if matches!(action, Binding::Steer) {
         let message = editor::take(&mut screen.editor);
         let steer = Action::Steer(message);
@@ -498,6 +510,48 @@ async fn apply_key(screen: &mut Screen, key: event::KeyEvent) -> Result<Action, 
     }
     let result = editor::handle(&mut screen.editor, action, &name);
     Ok(result)
+}
+
+fn steer_worker(screen: &mut Screen) {
+    let message = editor::take(&mut screen.editor);
+    if let Some((_, text)) = message.trim().split_once(char::is_whitespace) {
+        let args = text.trim();
+        let notice = match workers::command(&screen.workers, "worker-steer", args) {
+            Ok(value) => value,
+            Err(error) => error.to_string(),
+        };
+        transcript::text(&mut screen.transcript, &format!("\n{notice}\n"));
+    }
+}
+
+async fn worker_action(
+    screen: &mut Screen,
+    route: &str,
+    args: &str,
+    client: &reqwest::Client,
+    port: Option<u16>,
+) -> Result<(), Error> {
+    let notice = match route {
+        "spawn" if args.is_empty() => "Usage: /spawn task".to_owned(),
+        "spawn" => {
+            let launch = workers::Launch {
+                client: client.clone(),
+                handlers: screen.handlers.clone(),
+                instructions: load_instructions(screen).await?,
+                limit: extensions::request_limit(&screen.config)?,
+                port,
+                provider: extensions::active(&screen.settings).clone(),
+            };
+            workers::start(&mut screen.workers, launch, args)
+        }
+        _ => match workers::command(&screen.workers, route, args) {
+            Ok(value) => value,
+            Err(error) => error.to_string(),
+        },
+    };
+    transcript::text(&mut screen.transcript, &notice);
+    transcript::text(&mut screen.transcript, "\n");
+    Ok(())
 }
 
 async fn local_action(
@@ -919,6 +973,20 @@ async fn startup(
     Ok(conversation)
 }
 
+fn route_message<'draft>(screen: &mut Screen, draft: &'draft str) -> (String, &'draft str) {
+    let raw = draft.trim();
+    let (name, args) = match raw.split_once(char::is_whitespace) {
+        Some((name, args)) => (name, args.trim()),
+        None => (raw, ""),
+    };
+    let route = if name.starts_with('/') {
+        extensions::text(&mut screen.builtins, &[name, args])
+    } else {
+        "send".to_owned()
+    };
+    (route, args)
+}
+
 async fn session(
     jobs: jobs::Registry,
     terminal: &mut ratatui::DefaultTerminal,
@@ -947,24 +1015,30 @@ async fn session(
     let mut conversation =
         startup(terminal, &mut screen, &root, &project, continue_session).await?;
     loop {
+        let owner = conversation
+            .cache_key
+            .get_or_insert_with(|| format!("pank-{id}"));
+        workers::select(&mut screen.workers, owner);
+        workers::deliver(&mut screen.workers, &mut screen.transcript);
         let Some(draft) = next_message(terminal, &mut events, &mut screen).await? else {
             break;
         };
         let Some(draft) = command_alias(&mut screen, draft).await else {
             continue;
         };
-        let raw = draft.trim();
-        let (name, args) = match raw.split_once(char::is_whitespace) {
-            Some((name, args)) => (name, args.trim()),
-            None => (raw, ""),
-        };
-        let route = if name.starts_with('/') {
-            extensions::text(&mut screen.builtins, &[name, args])
-        } else {
-            "send".to_owned()
-        };
+        let (route, args) = route_message(&mut screen, &draft);
         let routed = format!("{route} {args}");
         let command = routed.trim();
+        if matches!(
+            route.as_str(),
+            "spawn" | "workers" | "worker" | "worker-steer"
+        ) {
+            if route == "spawn" {
+                sessions::save(&root, &project, &id, &conversation).await?;
+            }
+            worker_action(&mut screen, &route, args, &client, port).await?;
+            continue;
+        }
         if instruction_command(&mut screen, &mut conversation, command).await {
             continue;
         }

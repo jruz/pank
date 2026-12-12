@@ -1,5 +1,9 @@
 (define (route-command name args)
   (cond
+    ((equal? name "/spawn") "spawn")
+    ((equal? name "/workers") "workers")
+    ((equal? name "/worker") "worker")
+    ((equal? name "/worker-steer") "worker-steer")
     ((equal? name "/preview") "preview")
     ((equal? name "/job") "job")
     ((equal? name "/stop-job") "stop-job")

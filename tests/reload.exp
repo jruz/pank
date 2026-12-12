@@ -370,6 +370,26 @@ try {
     extension handoff {(define (handoff action) "continue fixture")}
     exec tmux send-keys -t $pane /continue Enter
     screen "fresh reply"
+    exec tmux send-keys -t $pane "/spawn task-a" Enter "/spawn task-b" Enter
+    screen "2 subagents"
+    exec tmux send-keys -t $pane Escape Escape
+    exec tmux send-keys -t $pane "/worker-steer 1 change-a" Enter
+    screen "Steering worker 1"
+    exec tmux send-keys -t $pane /new Enter /workers Enter
+    set other [screen "Session workers:"]
+    if {[string first "Worker 1" $other] >= 0} {error "Worker leaked across sessions"}
+    close [open $home/worker-release w]
+    for {set i 0} {$i < 100} {incr i} {
+        set other [exec tmux capture-pane -pt $pane]
+        if {[string first subagent $other] < 0} {break}
+        after 100
+    }
+    if {[string first result- $other] >= 0} {error "Completion leaked across sessions"}
+    exec tmux send-keys -t $pane /resume Enter
+    screen "Worker 2 done: result-b"
+    puts [screen "Worker 1 done: result-a"]
+    exec tmux send-keys -t $pane "/worker 1" Enter
+    screen "User: change-a"
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 1 of 1 turns active"
     extension config {(define spinner #f) (define round-limit 0)}
@@ -442,7 +462,7 @@ try {
     screen "Press Ctrl-C again to exit"
     exec tmux send-keys -t $pane C-c
     screen "1 passed"
-    statuses {idle working done idle working idle working done working done working done working done working done idle working idle clear}
+    statuses {idle working done idle working idle working done working done working done working done idle working done idle working idle clear}
 } finally {
     file delete -force $home
     exec tmux kill-session -t $pane

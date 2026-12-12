@@ -38,6 +38,7 @@ pub enum Binding {
     Submit,
     Top,
     Up,
+    WorkerSteer,
 }
 
 #[derive(Default)]
@@ -112,6 +113,7 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::PageDown
         | Binding::PageUp
         | Binding::Steer
+        | Binding::WorkerSteer
         | Binding::Submit
         | Binding::Top
         | Binding::Up => {}

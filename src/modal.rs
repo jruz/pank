@@ -140,6 +140,7 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         | Binding::Newline
         | Binding::Right
         | Binding::Steer
+        | Binding::WorkerSteer
         | Binding::Submit => return false,
     }
     true

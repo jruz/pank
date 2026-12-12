@@ -57,7 +57,11 @@ async fn capture(server: &net::TcpListener) -> (net::TcpStream, serde_json::Valu
 }
 
 async fn answer(server: &net::TcpListener, expected: &serde_json::Value, text: &str) {
-    let mut socket = request(server, expected).await;
+    let socket = request(server, expected).await;
+    respond(socket, text).await;
+}
+
+async fn respond(mut socket: net::TcpStream, text: &str) {
     let completed = serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":200_000_u32,"input_tokens_details":{"cached_tokens":50_000_u32},"output_tokens":12_345_u32},"output":[{"role":"assistant","content":text}]}});
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -124,6 +128,31 @@ async fn review_request(server: &net::TcpListener) {
     assert!(diff.contains("+fixture-stage"));
     assert!(!diff.contains("not-staged"));
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"review feedback\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("review feedback");
+}
+
+async fn workers(server: &net::TcpListener) {
+    let (left, first, _) = capture(server).await;
+    let (right, second, _) = capture(server).await;
+    let task_a = serde_json::json!([{"role":"user","content":"task-a"}]);
+    let task_b = serde_json::json!([{"role":"user","content":"task-b"}]);
+    let (alpha, beta) = if first.get("input") == Some(&task_a) {
+        assert_eq!(second.get("input"), Some(&task_b));
+        (left, right)
+    } else {
+        assert_eq!(first.get("input"), Some(&task_b));
+        assert_eq!(second.get("input"), Some(&task_a));
+        (right, left)
+    };
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let release = std::path::PathBuf::from(home).join("worker-release");
+    while !release.exists() {
+        let interval = std::time::Duration::from_millis(25);
+        tokio::time::sleep(interval).await;
+    }
+    respond(beta, "result-b").await;
+    respond(alpha, "partial-a").await;
+    let expected = serde_json::json!([{"role":"user","content":"task-a"},{"role":"assistant","content":"partial-a"},{"role":"user","content":"change-a"}]);
+    answer(server, &expected, "result-a").await;
 }
 
 async fn background_request(server: &net::TcpListener) {
@@ -197,6 +226,7 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         review_request(server).await;
         let fresh = serde_json::json!([{"role":"user","content":"continue fixture"}]);
         answer(server, &fresh, "fresh reply").await;
+        workers(server).await;
         background_request(server).await;
         stalled_tool(server).await;
     }

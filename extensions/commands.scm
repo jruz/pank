@@ -6,6 +6,7 @@
     ((equal? command "/help")
      (string-append
        "Sessions: /new  /clear  /clw  /sessions  /resume [id]\n"
+       "Workers: /spawn task  /workers  /worker ID  /worker-steer ID message\n"
        "Instructions: /instructions  /reload\n"
        "Context: /context  /omit N  /restore N  /usage  /cache\n"
        "Plan: /handoff (update PLAN.md)  /continue (fresh session from PLAN.md)\n"

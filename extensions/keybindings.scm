@@ -6,6 +6,7 @@
     ((or (equal? draft "/tools") (equal? draft "/tools 1")) "consume:compact")
     ((equal? draft "/tools 2") "consume:full")
     ((equal? draft "/toggle-tools") (string-append "consume:" (toggle mode)))
+    ((and (not (equal? state "idle")) (> (string-length draft) 14) (equal? (substring draft 0 14) "/worker-steer ")) "worker-steer")
     ((or (equal? state "streaming") (equal? state "review")) "steer")
     (else "submit")))
 

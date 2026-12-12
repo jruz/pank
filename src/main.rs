@@ -10,6 +10,7 @@ mod terminal;
 mod theme;
 mod transcript;
 mod utils;
+mod workers;
 use std::io::IsTerminal as _;
 
 use std::process::ExitCode;
