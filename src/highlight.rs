@@ -90,6 +90,18 @@ fn code<'source>(mut rest: &'source str, lang: &Language, colors: &Palette) -> L
     line
 }
 
+pub fn command<'a>(value: &'a str, colors: &Palette) -> Line<'a> {
+    let shell = Language {
+        comment: "#",
+        keywords: "case cd do done echo else export fi for if in just local then while",
+    };
+    let mut line = code(value, &shell, colors);
+    if let Some(first) = line.spans.first_mut() {
+        first.style = first.style.fg(colors.keyword);
+    }
+    line
+}
+
 fn prose<'source>(mut rest: &'source str, colors: &Palette) -> Line<'source> {
     let mut line = Line::default();
     while let Some((before, after)) = rest.split_once('`')

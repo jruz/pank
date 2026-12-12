@@ -92,6 +92,13 @@ try {
     exec tmux send-keys -t $pane BSpace
     exec tmux send-keys -t $pane "/tools 2" Enter
     screen "saved-command-output"
+    foreach mode {full compact} {
+        screen "Tools · $mode"
+        screen "shell  pwd"
+        set commands [exec tmux capture-pane -ept $pane]
+        if {![regexp {38;2;198;160;246mpwd} $commands]} {error "Missing command color: $commands"}
+        exec tmux send-keys -t $pane "/tools 1" Enter
+    }
     exec tmux send-keys -t $pane "/tools 0" Enter
     screen "checkpoint marker"
     exec tmux resize-window -t $pane -x 32 -y 24

@@ -163,7 +163,33 @@ fn summary(entry: &Entry) -> String {
     args.chars().take(100).collect()
 }
 
-pub fn render(frame: &mut Frame<'_>, history: &mut History) {
+fn heading(entry: &Entry, mode: Mode, colors: &crate::theme::Palette) -> Line<'static> {
+    let name = &entry.label;
+    if let Ok(args) = serde_json::from_str::<Value>(&entry.arguments)
+        && let Some(command) = args.get("command").and_then(Value::as_str)
+    {
+        let mut line = Line::from(format!("{name}  ")).cyan();
+        let preview = if mode == Mode::Compact {
+            summary(entry)
+        } else {
+            command.to_owned()
+        };
+        let highlighted = crate::highlight::command(&preview, colors);
+        for span in highlighted.spans {
+            let owned = ratatui::text::Span::styled(span.content.into_owned(), span.style);
+            line.push_span(owned);
+        }
+        return line;
+    }
+    let detail = if mode == Mode::Full {
+        entry.arguments.clone()
+    } else {
+        summary(entry)
+    };
+    Line::from(format!("{name}  {detail}")).cyan()
+}
+
+pub fn render(frame: &mut Frame<'_>, history: &mut History, colors: &crate::theme::Palette) {
     let title = match history.mode {
         Mode::Chat => return,
         Mode::Compact => " Tools \u{b7} compact ",
@@ -177,12 +203,7 @@ pub fn render(frame: &mut Frame<'_>, history: &mut History) {
             lines.push(notice);
             continue;
         }
-        let detail = if history.mode == Mode::Full {
-            entry.arguments.clone()
-        } else {
-            summary(entry)
-        };
-        let heading = Line::from(format!("{name}  {detail}")).cyan();
+        let heading = heading(entry, history.mode, colors);
         lines.push(heading);
         if history.mode == Mode::Full {
             if let Some(value) = &entry.output {

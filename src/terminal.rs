@@ -341,7 +341,7 @@ fn draw(
         let status = widgets::Paragraph::new(footer);
         frame.render_widget(status, bar);
         if !loading {
-            modal::render(frame, &mut screen.transcript.tools);
+            modal::render(frame, &mut screen.transcript.tools, &colors);
         }
     })?;
     Ok(())
