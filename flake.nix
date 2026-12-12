@@ -87,6 +87,7 @@
 
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
+            expect
             fd
             gh
             git
@@ -96,6 +97,7 @@
             podman
             ripgrep
             sandbox
+            tmux
           ];
 
           shellHook = ''

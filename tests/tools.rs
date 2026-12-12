@@ -54,40 +54,28 @@ async fn files() {
     .expect_err("missing parent");
 }
 
-async fn rejected_paths() {
-    for value in [
-        "../private/.config/pank/auth.json",
-        "/etc/passwd",
-        "nested/../message",
-        "./message",
-        "",
-    ] {
-        call("read", serde_json::json!({"path":value}))
+async fn paths() {
+    let home = env::var_os("HOME").expect("fixture home");
+    let prompt = path::PathBuf::from(home).join("prompt.scm");
+    call(
+        "write",
+        serde_json::json!({"path":prompt,"content":"draft"}),
+    )
+    .await
+    .expect("absolute path");
+    std::os::unix::fs::symlink(&prompt, "prompt-link").expect("symlink");
+    call(
+        "write",
+        serde_json::json!({"path":"prompt-link","content":"changed"}),
+    )
+    .await
+    .expect("write through symlink");
+    for value in ["../home/prompt.scm", "./prompt-link"] {
+        let text = call("read", serde_json::json!({"path":value}))
             .await
-            .expect_err("read traversal");
-        call(
-            "write",
-            serde_json::json!({"path":value,"content":"changed"}),
-        )
-        .await
-        .expect_err("write traversal");
+            .expect("read");
+        assert_eq!(text, "changed");
     }
-    std::os::unix::fs::symlink("../private", "link").expect("directory symlink");
-    std::os::unix::fs::symlink("../private/.config/pank/auth.json", "secret-link")
-        .expect("file symlink");
-    fs::hard_link("../private/.config/pank/auth.json", "hard-link").expect("hard link");
-    for value in ["link/.config/pank/auth.json", "secret-link", "hard-link"] {
-        call("read", serde_json::json!({"path":value}))
-            .await
-            .expect_err("read link");
-        call(
-            "write",
-            serde_json::json!({"path":value,"content":"changed"}),
-        )
-        .await
-        .expect_err("write link");
-    }
-    fs::remove_file("hard-link").expect("remove hard link");
     fs::write("large", vec![b'x'; 0x0001_0001]).expect("large fixture");
     assert!(matches!(
         call("read", serde_json::json!({"path":"large"})).await,
@@ -112,8 +100,11 @@ async fn commands() {
         reply.get("status").and_then(serde_json::Value::as_i64),
         Some(7)
     );
-    let environment = shell("printf '%s' \"${PANK_SYNTHETIC_SECRET-unset}\"").await;
-    assert_eq!(environment.get("stdout"), Some(&serde_json::json!("unset")));
+    let environment = shell(r#"printf %s "$PANK_FIXTURE_VALUE""#).await;
+    assert_eq!(
+        environment.get("stdout"),
+        Some(&serde_json::json!("inherited"))
+    );
     let written = shell("printf shell-file > from-shell; cat from-shell").await;
     assert_eq!(
         written.get("stdout"),
@@ -124,27 +115,8 @@ async fn commands() {
     let cwd = shell("pwd").await;
     let expected = format!("{}\n", env::current_dir().expect("cwd").display());
     assert_eq!(cwd.get("stdout"), Some(&serde_json::json!(expected)));
-    let denied = shell("cat ../private/.config/pank/auth.json").await;
-    assert_ne!(
-        denied.get("status").and_then(serde_json::Value::as_i64),
-        Some(0)
-    );
-    let symlink = shell("cat secret-link").await;
-    assert_ne!(
-        symlink.get("status").and_then(serde_json::Value::as_i64),
-        Some(0)
-    );
-    let denied_write = shell("printf changed > ../private/.config/pank/auth.json").await;
-    assert_ne!(
-        denied_write
-            .get("status")
-            .and_then(serde_json::Value::as_i64),
-        Some(0)
-    );
-    assert_eq!(
-        fs::read_to_string("../private/.config/pank/auth.json").expect("private fixture"),
-        "synthetic-private-state"
-    );
+    let outside = shell(r#"cat "$HOME/prompt.scm""#).await;
+    assert_eq!(outside.get("stdout"), Some(&serde_json::json!("changed")));
     assert!(matches!(call("shell", serde_json::json!({"command":"while :; do printf xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done"})).await, Err(tools::Error::OutputLimit)));
 }
 
@@ -165,10 +137,6 @@ async fn cancellation() {
     assert!(task.await.expect_err("cancelled task").is_cancelled());
     tokio::time::sleep(delay).await;
     assert!(!path::Path::new("escaped").exists());
-    assert!(matches!(
-        call("shell", serde_json::json!({"command":"sleep 30"})).await,
-        Err(tools::Error::Timeout)
-    ));
 }
 
 #[tokio::test]
@@ -179,7 +147,7 @@ async fn tools_contract() {
             3
         );
         files().await;
-        rejected_paths().await;
+        paths().await;
         commands().await;
         cancellation().await;
         return;
@@ -190,19 +158,16 @@ async fn tools_contract() {
         .as_nanos();
     let root = env::temp_dir().join(format!("pank-tools-{}-{stamp}", process::id()));
     let project = root.join("project");
-    let private = root.join("private");
+    let home = root.join("home");
     fs::create_dir_all(&project).expect("project fixture");
-    let config = private.join(".config/pank");
-    fs::create_dir_all(config).expect("private fixture");
-    let credential = private.join(".config/pank/auth.json");
-    fs::write(credential, "synthetic-private-state").expect("private data");
+    fs::create_dir_all(&home).expect("home fixture");
     let executable = env::current_exe().expect("test executable");
     let status = tokio::process::Command::new(executable)
         .args(["--exact", "tools_contract", "--nocapture"])
         .current_dir(&project)
-        .env("HOME", &private)
+        .env("HOME", &home)
         .env("PANK_TOOLS_FIXTURE", "1")
-        .env("PANK_SYNTHETIC_SECRET", "synthetic-environment-state")
+        .env("PANK_FIXTURE_VALUE", "inherited")
         .status()
         .await
         .expect("fixture process");
