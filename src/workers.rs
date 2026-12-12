@@ -1,6 +1,6 @@
 use crate::transcript::{self, Row};
 use pank::{chat, context::Conversation, instructions, jobs, provider::Provider};
-use std::{collections::BTreeMap, num::NonZeroUsize, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf};
 use tokio::sync::mpsc;
 
 #[derive(Debug, thiserror::Error)]
@@ -19,7 +19,6 @@ pub struct Launch {
     pub client: reqwest::Client,
     pub handlers: PathBuf,
     pub instructions: instructions::Snapshot,
-    pub limit: NonZeroUsize,
     pub port: Option<u16>,
     pub provider: Provider,
 }
@@ -54,7 +53,6 @@ async fn execute(
     let path = launch.handlers.as_path();
     let turn = chat::Turn {
         handlers: Some(path),
-        limit: launch.limit,
         progress: None,
         registry: &registry,
         steering,
@@ -89,7 +87,6 @@ async fn execute(
     let (outcome, output) = tokio::join!(run, drain);
     jobs::shutdown(&registry).await;
     let result = match outcome {
-        Ok(metrics) if metrics.paused => format!("request limit reached: {output}"),
         Ok(_) => format!("done: {output}"),
         Err(error) => format!("failed: {error}"),
     };

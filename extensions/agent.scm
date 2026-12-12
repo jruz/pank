@@ -4,9 +4,6 @@
 (define (after-round calls messages)
   (if (and (equal? calls "0") (equal? messages "0")) "finish" "continue"))
 
-(define (round-action action round limit)
-  (if (and (equal? action "continue") (equal? round limit)) "pause" action))
-
 (define (agent-instructions omitted prompt)
   (string-append "You are Pank, a coding assistant. Work in the current project. Never display credentials. User turns are numbered from 1 in original order, skipping omitted numbers. Use select_turn to omit completed turns that are no longer relevant, or restore them for exact details. Never omit the current turn. Omitted turn numbers: " omitted "." prompt))
 

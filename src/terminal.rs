@@ -714,7 +714,6 @@ async fn worker_action(
                 client: client.clone(),
                 handlers: screen.handlers.clone(),
                 instructions: load_instructions(screen).await?,
-                limit: extensions::request_limit(&screen.config)?,
                 port,
                 provider: extensions::active(&screen.settings).clone(),
             };
@@ -891,7 +890,6 @@ async fn reply(
         }
         Ok(false) if screen.state == State::Error => "error",
         Ok(false) => "cancelled",
-        Ok(true) if !reviewing && screen.footer.metrics.paused => "paused",
         Ok(true) => "done",
     };
     lifecycle(screen, end, outcome).await;
@@ -909,7 +907,6 @@ async fn run_turn(
     let (sender, mut receiver) = mpsc::channel(32);
     let (steer_tx, steering) = mpsc::unbounded_channel();
     let reviewing = request.is_none();
-    let limit = crate::extensions::request_limit(&screen.config)?;
     let initial = chat::Metrics::default();
     let (progress, mut updates) = tokio::sync::watch::channel(initial);
     let provider = extensions::active(&screen.settings).clone();
@@ -920,7 +917,6 @@ async fn run_turn(
             let handlers = Some(path.as_path());
             let turn = chat::Turn {
                 handlers,
-                limit,
                 progress: Some(progress),
                 registry: &registry,
                 steering,
@@ -977,10 +973,6 @@ async fn run_turn(
                 }
                 match result {
                     Ok(Some(metrics)) => {
-                        if metrics.paused {
-                            let notice = feedback(&screen.handlers,"paused",&limit).await;
-                            transcript::text(&mut screen.transcript,&notice);
-                        }
                         screen.footer.metrics = metrics;
                     }
                     Ok(None) => {},

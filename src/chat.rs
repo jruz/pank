@@ -49,7 +49,6 @@ pub enum Update {
 
 pub struct Turn<'session> {
     pub handlers: Option<&'session std::path::Path>,
-    pub limit: std::num::NonZeroUsize,
     pub progress: Option<tokio::sync::watch::Sender<Metrics>>,
     pub registry: &'session jobs::Registry,
     pub steering: mpsc::UnboundedReceiver<String>,
@@ -59,7 +58,6 @@ pub struct Turn<'session> {
 pub struct Metrics {
     pub cache: Vec<String>,
     pub five_hour: Option<Window>,
-    pub paused: bool,
     pub usage: Option<Usage>,
     pub weekly: Option<Window>,
 }
@@ -519,7 +517,6 @@ pub async fn send(
     let (_, steering) = mpsc::unbounded_channel();
     let turn = Turn {
         handlers: None,
-        limit: runtime::bundled_limit()?,
         progress: None,
         registry: &registry,
         steering,
@@ -540,7 +537,6 @@ pub async fn send_with_handlers(
 ) -> Result<Metrics, Error> {
     let Turn {
         handlers,
-        limit,
         progress,
         registry,
         mut steering,
@@ -549,8 +545,7 @@ pub async fn send_with_handlers(
     let directory = handlers.and_then(std::path::Path::parent);
     let mut runtime = runtime::runtime(directory).await?;
     let note = reminder(input, handlers).await?;
-    let limit = limit.get();
-    for round in 1..=limit {
+    loop {
         let notices = jobs::pending(registry).await;
         let completion = if let Some((_, report)) = &notices {
             let content = runtime::job_notice(&mut runtime, report)?;
@@ -622,13 +617,9 @@ pub async fn send_with_handlers(
             output_index += 1;
             pending = None;
         }
-        match runtime::round_action(&mut runtime, count, messages, round, limit)? {
+        match runtime::round_action(&mut runtime, count, messages)? {
             runtime::Round::Continue => {}
             runtime::Round::Finish => break,
-            runtime::Round::Pause => {
-                metrics.paused = true;
-                break;
-            }
         }
     }
     input.last_input_tokens = metrics.usage.as_ref().map(|usage| usage.input_tokens);

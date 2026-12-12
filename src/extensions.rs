@@ -96,9 +96,6 @@ pub fn file(extension: Extension) -> &'static str {
 fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<String> {
     let (function, args) = match extension {
         Extension::Config => {
-            if !matches!(engine.extract_value("round-limit"),Ok(SteelVal::IntV(value)) if value>0) {
-                return None;
-            }
             return match engine.extract_value("spinner") {
                 Ok(SteelVal::BoolV(enabled)) => {
                     let state = enabled.to_string();
@@ -381,33 +378,4 @@ pub async fn refresh(settings: &mut Settings) -> bool {
             false
         }
     }
-}
-
-pub async fn configured_limit(directory: &path::Path) -> io::Result<std::num::NonZeroUsize> {
-    let mut config = renderer(directory, Extension::Config)?;
-    match tokio::fs::read_to_string(&config.path).await {
-        Ok(code) => config.active = compile(&code)?,
-        Err(error) => {
-            if error.kind() != io::ErrorKind::NotFound {
-                return Err(error);
-            }
-        }
-    }
-    request_limit(&config)
-}
-
-pub fn request_limit(renderer: &Renderer) -> Result<std::num::NonZeroUsize, io::Error> {
-    let value = renderer
-        .active
-        .extract_value("round-limit")
-        .map_err(|error| {
-            let reason = error.to_string();
-            io::Error::other(reason)
-        })?;
-    let SteelVal::IntV(limit) = value else {
-        let error = io::Error::other("Expected integer round-limit");
-        return Err(error);
-    };
-    let count = usize::try_from(limit).map_err(io::Error::other)?;
-    std::num::NonZeroUsize::try_from(count).map_err(io::Error::other)
 }

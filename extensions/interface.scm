@@ -27,7 +27,6 @@
     ((equal? event "startup") (string-append "" detail ". Starting fresh.\n"))
     ((equal? event "selection") (string-append "Cannot save selection: " detail "\n"))
     ((equal? event "save") (string-append "\nCannot save conversation: " detail ""))
-    ((equal? event "paused") (string-append "\nPaused at the request limit (" detail "). Tool results retained. Send a message to continue.\n"))
     ((equal? event "handoff") "Missing or invalid handoff prompt. Session unchanged.\n")
     ((equal? event "turn") "Choose a completed turn: /omit N or /restore N.")
     (else detail)))

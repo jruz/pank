@@ -174,11 +174,22 @@ async fn background_request(server: &net::TcpListener) {
     );
     let bytes = response.as_bytes();
     socket.write_all(bytes).await.expect("job request");
+    let (next, continuation, _) = capture(server).await;
+    respond(next, "jobs started").await;
+    let (mut stalled_socket, stalled, _) = capture(server).await;
+    let reports = format!("{continuation} {stalled}");
+    assert!(reports.contains("Job 1 [exit status: 0]"));
+    assert!(reports.contains("Batch 3 complete: Job 3 [exit status: 1]"));
+    assert_eq!(
+        stalled
+            .pointer("/input/0/content")
+            .and_then(serde_json::Value::as_str),
+        Some("hang")
+    );
+    stalled_tool(&mut stalled_socket).await;
 }
 
-async fn stalled_tool(server: &net::TcpListener) {
-    let input = serde_json::json!([{"role":"user","content":"hang"},{"role":"developer","content":"Background jobs finished:\nJob 1 [exit status: 0]\nBatch 3 complete: Job 3 [exit status: 1]"}]);
-    let mut socket = request(server, &input).await;
+async fn stalled_tool(socket: &mut net::TcpStream) {
     let args = serde_json::json!({"command":"printf ready > tool-started; sleep 30"}).to_string();
     let call = serde_json::json!({"type":"function_call","name":"shell","call_id":"hang","arguments":args});
     let completed = serde_json::json!({"type":"response.completed","response":{"output":[call],"usage":{"input_tokens":123_456_u32}}});
@@ -228,7 +239,6 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         answer(server, &fresh, "fresh reply").await;
         workers(server).await;
         background_request(server).await;
-        stalled_tool(server).await;
     }
 }
 
@@ -250,16 +260,52 @@ async fn turns(port: u16) {
 }
 
 #[tokio::test]
-async fn round_limit_only_pauses_unfinished_work() {
-    let mut runtime = pank::runtime::runtime(None).await.expect("runtime");
-    let limit = pank::runtime::bundled_limit().expect("limit").get();
-    let mut action = |calls, messages, round| {
-        pank::runtime::round_action(&mut runtime, calls, messages, round, limit).expect("round")
+async fn automatic_tool_continuation_beyond_128_requests() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let client = reqwest::Client::new();
+    let mut history = Conversation::default();
+    history
+        .history
+        .push(serde_json::json!({"role":"user","content":"long turn"}));
+    let (sender, _receiver) = mpsc::channel(512);
+    let local = Some(port);
+    let send = chat::send(&client, local, &provider, &mut history, &sender);
+    let serve = async {
+        for index in 0_usize..128 {
+            let (mut socket, body, _) = capture(&server).await;
+            let input = body
+                .get("input")
+                .and_then(serde_json::Value::as_array)
+                .expect("input");
+            assert_eq!(input.len(), 1 + 2 * index);
+            let call = serde_json::json!({"type":"function_call","name":"select_turn","call_id":index.to_string(),"arguments":"{}"});
+            let event =
+                serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+            );
+            let bytes = response.as_bytes();
+            socket.write_all(bytes).await.expect("tool round");
+        }
+        let (last, _, _) = capture(&server).await;
+        respond(last, "finished").await;
     };
-    assert!(matches!(action(1, 0, 1), pank::runtime::Round::Continue));
-    assert!(matches!(action(1, 0, limit), pank::runtime::Round::Pause));
-    assert!(matches!(action(0, 1, limit), pank::runtime::Round::Pause));
-    assert!(matches!(action(0, 0, limit), pank::runtime::Round::Finish));
+    let deadline = std::time::Duration::from_secs(30);
+    let run = async { tokio::join!(send, serve) };
+    let (result, ()) = tokio::time::timeout(deadline, run)
+        .await
+        .expect("turn stalled");
+    result.expect("long turn");
+    assert_eq!(
+        history
+            .history
+            .last()
+            .and_then(|item| item.get("content"))
+            .and_then(serde_json::Value::as_str),
+        Some("finished")
+    );
 }
 
 #[tokio::test]
@@ -299,7 +345,6 @@ async fn live_policy() {
         steering,
         handlers: Some(&handlers),
         progress: None,
-        limit: std::num::NonZeroUsize::MIN,
     };
     let (updates, _receiver) = mpsc::channel(20);
     let mut input = Conversation::default();
@@ -324,13 +369,14 @@ async fn live_policy() {
         );
         let bytes = reply.as_bytes();
         socket.write_all(bytes).await.expect("reply");
+        let (mut next, _, _) = capture(&server).await;
+        next.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"kind\":\"response.completed\",\"response\":{\"body\":{\"output\":[]}}}\n\n").await.expect("finish");
     };
     let fixture = async {
         serve.await;
         Ok::<(), chat::Error>(())
     };
-    let (metrics, ()) = tokio::try_join!(send, fixture).expect("live");
-    assert!(metrics.paused);
+    tokio::try_join!(send, fixture).expect("live");
     assert_eq!(
         input.history.get(5),
         Some(&serde_json::json!({"role":"user","content":"first"}))
@@ -891,7 +937,7 @@ async fn headless_chat() {
         assert!(second.status.success());
         let result: serde_json::Value = serde_json::from_slice(&second.stdout).expect("JSON");
         assert_eq!(result.get("text"), Some(&serde_json::json!("beta")));
-        assert_eq!(result.get("paused"), Some(&serde_json::json!(false)));
+        assert!(result.get("paused").is_none());
     };
     let deadline = std::time::Duration::from_secs(20);
     tokio::time::timeout(deadline, async { tokio::join!(mock, run) })

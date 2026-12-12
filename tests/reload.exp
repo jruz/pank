@@ -291,14 +291,14 @@ try {
     exec tmux send-keys -t $pane second Enter
     set working [screen "\n Working\n╭"]
     if {[string first "Ctrl-C cancel" $working] >= 0} {error "Unexpected cancellation hint"}
-    extension config {(define spinner #t) (define round-limit 128)}
+    extension config {(define spinner #t)}
     for {set i 0} {$i < 40} {incr i} {
         set spinning [exec tmux capture-pane -pt $pane]
         if {[regexp {[⠀-⣿] Working} $spinning]} {break}
         after 100
     }
     if {$i == 40} {error "Spinner did not appear"}
-    extension config {(define spinner #f) (define round-limit 128)}
+    extension config {(define spinner #f)}
     screen "\n Working\n"
     exec tmux send-keys -t $pane third
     # Kitty keyboard protocol: Shift+Enter.
@@ -431,18 +431,18 @@ try {
     screen "User: change-a"
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 1 of 1 turns active"
-    extension config {(define spinner #f) (define round-limit 0)}
+    extension config {(define spinner 0)}
     screen "Config error"
-    extension config {(define spinner #t) (define round-limit 1)}
+    extension config {(define spinner #t)}
     for {set i 0} {$i < 40} {incr i} {
         if {[string first "Config error" [exec tmux capture-pane -pt $pane]] < 0} {break}
         after 100
     }
     extension lifecycle {(define (on-event event detail) (string-append "hook: " event " " detail))}
     exec tmux send-keys -t $pane "job probe" Enter draft
-    puts [screen "Paused at the request limit (1). Tool results retained."]
+    puts [screen "jobs started"]
     screen "hook: agent_start"
-    screen "hook: agent_end paused"
+    screen "hook: agent_end done"
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
     foreach mode {compact full} {
         screen "Tools · $mode"

@@ -46,7 +46,6 @@ enum ResponseAction {
 pub enum Round {
     Continue,
     Finish,
-    Pause,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -327,23 +326,6 @@ pub fn slot(runtime: &mut Runtime, minutes: u32) -> Result<Slot, Error> {
     })
 }
 
-pub fn bundled_limit() -> Result<std::num::NonZeroUsize, Error> {
-    let mut engine = Engine::new_sandboxed();
-    let source = include_str!("../extensions/config.scm");
-    let Ok(_values) = engine.run(source) else {
-        let failure = Error::Compile("config.scm");
-        return Err(failure);
-    };
-    let setting = engine.extract_value("round-limit");
-    let Ok(SteelVal::IntV(limit)) = setting else {
-        let failure = Error::Action("round-limit");
-        return Err(failure);
-    };
-    let count = usize::try_from(limit).map_err(std::io::Error::other)?;
-    let value = std::num::NonZeroUsize::try_from(count).map_err(std::io::Error::other)?;
-    Ok(value)
-}
-
 pub fn instructions(runtime: &mut Runtime, omitted: String, prompt: &str) -> Result<String, Error> {
     let args = vec![omitted, prompt.to_owned()];
     call(&mut runtime.agent, "agent-instructions", args)
@@ -372,20 +354,12 @@ pub fn schedule(runtime: &mut Runtime, calls: usize, messages: usize) -> Result<
     })
 }
 
-pub fn round_action(
-    runtime: &mut Runtime,
-    calls: usize,
-    messages: usize,
-    round: usize,
-    limit: usize,
-) -> Result<Round, Error> {
+pub fn round_action(runtime: &mut Runtime, calls: usize, messages: usize) -> Result<Round, Error> {
     let args = vec![calls.to_string(), messages.to_string()];
-    let decision = call(&mut runtime.agent, "after-round", args)?;
-    let state = vec![decision, round.to_string(), limit.to_string()];
-    let action = call(&mut runtime.agent, "round-action", state)?;
+    let action = call(&mut runtime.agent, "after-round", args)?;
     clap::ValueEnum::from_str(&action, false).map_err(|reason| {
         tracing::error!(%reason);
-        Error::Action("round-action")
+        Error::Action("after-round")
     })
 }
 

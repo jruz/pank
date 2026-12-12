@@ -73,7 +73,6 @@ async fn answer(
         return Err(failure);
     }
     let provider = extensions::active(&settings);
-    let limit = extensions::configured_limit(dir).await?;
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
     let registry = jobs::Registry::default();
@@ -83,7 +82,6 @@ async fn answer(
     let handlers = path.as_path();
     let turn = chat::Turn {
         handlers: Some(handlers),
-        limit,
         progress: None,
         registry: &registry,
         steering,
@@ -144,14 +142,10 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     let mut output = io::stdout().lock();
     if args.json {
         let tokens = metrics.usage.as_ref().map(|usage| usage.input_tokens);
-        let result = serde_json::json!({"text":text,"session_id":id,"paused":metrics.paused,"input_tokens":tokens});
+        let result = serde_json::json!({"text":text,"session_id":id,"input_tokens":tokens});
         writeln!(output, "{result}")?;
     } else {
         writeln!(output, "{text}")?;
-    }
-    if metrics.paused {
-        writeln!(io::stderr(), "Request limit reached. Resume with -c.")?;
-        return Ok(ExitCode::FAILURE);
     }
     Ok(ExitCode::SUCCESS)
 }
