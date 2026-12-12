@@ -4,6 +4,7 @@ mod extensions;
 mod footer;
 mod herdr;
 mod highlight;
+mod modal;
 mod terminal;
 mod theme;
 mod transcript;

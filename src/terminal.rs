@@ -258,6 +258,7 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, screen: &mut Screen) -> Result<
         frame.render_widget(prompt, editor);
         let status = widgets::Paragraph::new(footer);
         frame.render_widget(status, bar);
+        if crate::modal::open(&screen.transcript.tools) {crate::modal::render(frame,&mut screen.transcript.tools);}
     })?;
     Ok(())
 }
@@ -289,7 +290,9 @@ async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<A
         transcript::toggle(&mut screen.transcript);
         return Ok(Action::Refresh);
     }
+    if crate::modal::handle(&mut screen.transcript.tools,&event) {return Ok(Action::Refresh);}
     match screen.editor.handle(event) {
+        Action::Submit(message) if message.starts_with("/tools ") && crate::modal::command(&mut screen.transcript.tools,&message)=>Ok(Action::Refresh),
         Action::Submit(message) if message.trim() == "/toggle-tools" => {
             transcript::toggle(&mut screen.transcript);
             Ok(Action::Refresh)
@@ -572,6 +575,7 @@ async fn reset(
 
 fn replay_session(screen: &mut Screen, conversation: &Conversation) {
     screen.transcript = transcript::replay(&conversation.history);
+    crate::modal::replay(&mut screen.transcript.tools,&conversation.history);
     transcript::text(&mut screen.transcript, "Resumed conversation.\n\n");
 }
 

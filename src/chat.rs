@@ -39,6 +39,8 @@ pub enum Error {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Update {
+    Finished(String),
+    Started { arguments: String, name: String },
     Text(String),
     Tool(String),
 }
@@ -413,6 +415,11 @@ async fn run(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<serde_json::Value, Error> {
+    let started = Update::Started {
+        arguments: call.arguments.clone(),
+        name: call.name.clone(),
+    };
+    output.send(started).await?;
     let replacement = if let Some(path) = handlers {
         let args = [call.name.as_str(), call.arguments.as_str()];
         match hooks::invoke(path, hooks::TOOLS, "handle-tool", &args).await {
@@ -462,6 +469,9 @@ async fn run(
             Err(error) => format!("Tool failed: {error}"),
         }
     };
+    let copy = result.clone();
+    let finished = Update::Finished(copy);
+    output.send(finished).await?;
     let item =
         serde_json::json!({"type":"function_call_output","call_id":call.call_id,"output":result});
     Ok(item)

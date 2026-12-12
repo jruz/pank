@@ -242,10 +242,18 @@ async fn tool_continuation() {
     let turn = chat::send(&client, local, &provider, &mut history, &sender);
     let ((), result) = tokio::join!(mock, turn);
     result.expect("tool");
+    assert!(matches!(
+        receiver.recv().await,
+        Some(chat::Update::Started { .. })
+    ));
     assert_eq!(
         receiver.recv().await.expect("notice"),
         chat::Update::Tool("read".to_owned())
     );
+    assert!(matches!(
+        receiver.recv().await,
+        Some(chat::Update::Finished(_))
+    ));
     assert_eq!(
         receiver.recv().await.expect("answer"),
         chat::Update::Text("done".to_owned())
@@ -350,10 +358,22 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
     let ((), result) = tokio::join!(mock, turn);
     result.expect("completed");
     assert!(conversation.omitted.is_empty());
+    assert!(matches!(
+        receiver.recv().await,
+        Some(chat::Update::Started { .. })
+    ));
     assert_eq!(
         receiver.recv().await.expect("omit"),
         chat::Update::Tool("Omitted turn 1".to_owned())
     );
+    assert!(matches!(
+        receiver.recv().await,
+        Some(chat::Update::Finished(_))
+    ));
+    assert!(matches!(
+        receiver.recv().await,
+        Some(chat::Update::Started { .. })
+    ));
     assert_eq!(
         receiver.recv().await.expect("restore"),
         chat::Update::Tool("Restored turn 1".to_owned())

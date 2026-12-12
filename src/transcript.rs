@@ -5,6 +5,7 @@ use serde_json::Value;
 pub struct Transcript {
     pub hidden: bool,
     pub rows: Vec<Row>,
+    pub tools: crate::modal::History,
 }
 
 #[derive(Clone)]
@@ -26,9 +27,14 @@ pub fn append(view: &mut Transcript, row: Update) {
             }
         }
         Update::Tool(value) => {
-            let tool = Row::Tool(value);
+            let tool = Row::Tool(value.clone());
             view.rows.push(tool);
+            crate::modal::label(&mut view.tools, value);
         }
+        Update::Started { arguments, name } => {
+            crate::modal::start(&mut view.tools, name, arguments);
+        }
+        Update::Finished(value) => crate::modal::finish(&mut view.tools, value),
     }
 }
 
