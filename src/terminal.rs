@@ -32,6 +32,7 @@ pub enum Error {
 struct Screen {
     editor: Editor,
     footer: footer::Footer,
+    handlers: std::path::PathBuf,
     prompt: Renderer,
     queued: VecDeque<String>,
     reporter: Reporter,
@@ -45,6 +46,7 @@ struct Screen {
 impl Screen {
     fn new(extensions: &std::path::Path) -> io::Result<Self> {
         Ok(Self {
+            handlers: extensions.join(Extension::Tools.file()),
             prompt: Renderer::new(extensions, Extension::Prompt),
             transcript: String::new(),
             editor: Editor::default(),
@@ -248,7 +250,15 @@ async fn reply(
 ) -> Result<bool, Error> {
     let (sender, mut receiver) = mpsc::channel(32);
     let provider = screen.settings.active().clone();
-    let mut pending = std::pin::pin!(chat::send(client, port, &provider, request, &sender));
+    let path = screen.handlers.clone();
+    let mut pending = std::pin::pin!(chat::send_with_handlers(
+        client,
+        port,
+        &provider,
+        request,
+        &sender,
+        Some(&path)
+    ));
 
     let mut animation = tokio::time::interval(Duration::from_millis(100));
     animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

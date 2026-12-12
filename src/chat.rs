@@ -1,6 +1,7 @@
 use crate::{
     auth,
     context::Conversation,
+    hooks,
     provider::{Backend, Provider},
     tools,
 };
@@ -271,11 +272,26 @@ pub fn usage_report(input: &Conversation, metrics: &Metrics) -> String {
 
 async fn run(
     call: Invocation,
+    handlers: Option<&std::path::Path>,
     metrics: &Metrics,
     input: &mut Conversation,
     output: &mpsc::Sender<String>,
 ) -> Result<serde_json::Value, Error> {
-    let result = if call.name == "usage_status" {
+    let replacement = if let Some(path) = handlers {
+        let args = [call.name.as_str(), call.arguments.as_str()];
+        match hooks::invoke(path, hooks::TOOLS, "handle-tool", &args).await {
+            Ok(value) => value,
+            Err(error) => Some(format!("Tool failed: tools.scm: {error}")),
+        }
+    } else {
+        None
+    };
+    let result = if let Some(text) = replacement {
+        output
+            .send(format!("\n[{}: tools.scm]\n", call.name))
+            .await?;
+        text
+    } else if call.name == "usage_status" {
         output.send("\n[usage_status]\n".to_owned()).await?;
         usage_report(input, metrics)
     } else if call.name == "select_turn" {
@@ -303,6 +319,18 @@ pub async fn send(
     input: &mut Conversation,
     output: &mpsc::Sender<String>,
 ) -> Result<Metrics, Error> {
+    send_with_handlers(client, local_port, provider, input, output, None).await
+}
+
+#[tracing::instrument(skip_all)]
+pub async fn send_with_handlers(
+    client: &reqwest::Client,
+    local_port: Option<u16>,
+    provider: &Provider,
+    input: &mut Conversation,
+    output: &mpsc::Sender<String>,
+    handlers: Option<&std::path::Path>,
+) -> Result<Metrics, Error> {
     let mut metrics = Metrics::default();
     let limit: usize = 64;
     for round in 0..=limit {
@@ -323,7 +351,7 @@ pub async fn send(
             break;
         }
         for call in calls {
-            let result = run(call, &metrics, input, output).await?;
+            let result = run(call, handlers, &metrics, input, output).await?;
             input.history.push(result);
         }
     }

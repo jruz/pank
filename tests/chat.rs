@@ -49,6 +49,29 @@ async fn answer(server: &net::TcpListener, expected: &serde_json::Value, text: &
     socket.write_all(bytes).await.expect("write");
 }
 
+async fn overridden(server: &net::TcpListener, original: &[serde_json::Value]) {
+    let mut next = original.to_vec();
+    next.push(serde_json::json!({"role":"assistant","content":"delta"}));
+    next.push(serde_json::json!({"role":"user","content":"probe"}));
+    let request_body = serde_json::json!(next);
+    let mut socket = request(server, &request_body).await;
+    let call = serde_json::json!({"type":"function_call","name":"read","call_id":"probe","arguments":"{\"path\":\"missing-fixture\"}"});
+    let completed = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
+    );
+    socket
+        .write_all(response.as_bytes())
+        .await
+        .expect("tool call");
+    next.push(call);
+    next.push(
+        serde_json::json!({"type":"function_call_output","call_id":"probe","output":"custom read"}),
+    );
+    let expected = serde_json::json!(next);
+    answer(server, &expected, "overridden").await;
+}
+
 async fn fixture(server: &net::TcpListener, interactive: bool) {
     let first = serde_json::json!({"role":"user","content":"first"});
     let reply = serde_json::json!({"role":"assistant","content":"alpha"});
@@ -85,6 +108,7 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
             let expected = serde_json::Value::Array(next.clone());
             answer(server, &expected, response).await;
         }
+        overridden(server, &next).await;
     }
 }
 

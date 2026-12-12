@@ -8,6 +8,7 @@ pub enum Extension {
     Prompt,
     Provider,
     Status,
+    Tools,
 }
 
 pub struct Renderer {
@@ -39,12 +40,13 @@ impl Extension {
             Self::Prompt => "prompt.scm",
             Self::Provider => "provider.scm",
             Self::Status => "status.scm",
+            Self::Tools => "tools.scm",
         }
     }
 
     fn render(self, engine: &mut Engine, args: &[&str]) -> Option<String> {
         let (function, args) = match self {
-            Self::Provider => return None,
+            Self::Provider | Self::Tools => return None,
             Self::Prompt => ("render-prompt", args),
             Self::Status if engine.extract_value("render-dashboard").is_ok() => {
                 ("render-dashboard", args)
@@ -70,6 +72,7 @@ impl Extension {
             Self::Prompt => include_str!("../extensions/prompt.scm"),
             Self::Provider => provider::BUNDLED,
             Self::Status => include_str!("../extensions/status.scm"),
+            Self::Tools => pank::hooks::TOOLS,
         }
     }
 }

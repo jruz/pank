@@ -50,6 +50,8 @@ if {$argv eq "rust"} {
         exec cmp extensions/prompt.scm $userPrompt
         exec env HOME=$home target/docker/debug/pank eject provider
         exec cmp extensions/provider.scm $home/.config/pank/provider.scm
+        exec env HOME=$home target/docker/debug/pank eject tools
+        exec cmp extensions/tools.scm $home/.config/pank/tools.scm
         exec env HOME=$home target/docker/debug/pank eject status
         exec cmp extensions/status.scm $home/.config/pank/status.scm
         set file [open $userPrompt w]
@@ -154,9 +156,13 @@ if {$argv eq "rust"} {
         screen "draft"
         exec tmux send-keys -t $pane -H 1b 5b 32 30 30 7e 78 0d 79 1b 5b 32 30 31 7e
         screen "y▏"
+        extension tools {(define (handle-tool name args) (if (equal? name "read") "custom read" #f))}
+        exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace probe Enter
+        screen "overridden"
+        screen "read: tools.scm"
         exec tmux send-keys -t $pane C-c
         screen "1 passed"
-        statuses {idle working done idle working idle working done clear}
+        statuses {idle working done idle working idle working done working done clear}
     } finally {
         file delete -force $home
         exec tmux kill-session -t $pane
