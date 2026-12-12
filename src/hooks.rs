@@ -3,6 +3,7 @@ use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 use tokio::{sync::oneshot, task, time};
 
 pub const PREVIEW: &str = include_str!("../extensions/preview.scm");
+pub const STOP: &str = include_str!("../extensions/stop.scm");
 pub const TOOLS: &str = include_str!("../extensions/tools.scm");
 
 // The caller owns the sender. Dropping the request (Ctrl+C) also interrupts
@@ -56,6 +57,19 @@ pub async fn invoke(
         Err(error) if error.kind() == io::ErrorKind::NotFound => bundled.to_owned(),
         Err(_) => return Err("cannot read extension"),
     };
+    invoke_source(source, function, args).await
+}
+
+pub async fn bundled_stop(args: &[&str]) -> Result<Option<String>, &'static str> {
+    let source = STOP.to_owned();
+    invoke_source(source, "on-stop", args).await
+}
+
+async fn invoke_source(
+    source: String,
+    function: &'static str,
+    args: &[&str],
+) -> Result<Option<String>, &'static str> {
     let values = args
         .iter()
         .map(|arg| SteelVal::StringV((*arg).to_owned().into()))

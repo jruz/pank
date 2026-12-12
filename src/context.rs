@@ -7,6 +7,7 @@ pub struct Conversation {
     pub history: Vec<Value>,
     #[serde(skip)]
     pub instructions: crate::instructions::Snapshot,
+    pub last_input_tokens: Option<u32>,
     #[serde(default)]
     pub omitted: BTreeSet<usize>,
 }

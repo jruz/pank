@@ -449,3 +449,48 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
     assert_eq!(result.expect("metrics").cache.len(), 2);
     assert!(conversation.omitted.is_empty());
 }
+
+#[tokio::test]
+async fn stop_reminder_only_reaches_next_request_above_target() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let client = reqwest::Client::new();
+    let provider = Provider::default();
+    let (sender, _receiver) = mpsc::channel(8);
+    let mut conversation = Conversation::default();
+    for (count, remind) in [(220_000_u32, false), (200_000, true), (150_000, false)] {
+        let user = serde_json::json!({"role":"user","content":"next"});
+        conversation.history.push(user);
+        let archive = conversation.history.clone();
+        let mock = async {
+            let (mut socket, data, _) = capture(&server).await;
+            let input = data
+                .get("input")
+                .and_then(serde_json::Value::as_array)
+                .expect("input");
+            let note = input.iter().find(|item| {
+                item.get("role").and_then(serde_json::Value::as_str) == Some("developer")
+            });
+            assert_eq!(note.is_some(), remind);
+            if let Some(value) = note {
+                let content = value
+                    .get("content")
+                    .and_then(serde_json::Value::as_str)
+                    .expect("content");
+                assert!(content.contains("220000"));
+                assert!(content.contains("select_turn"));
+            }
+            let result = serde_json::json!({"type":"response.completed","response":{"output":[],"usage":{"input_tokens":count}}});
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {result}\n\n"
+            );
+            let bytes = response.as_bytes();
+            socket.write_all(bytes).await.expect("reply");
+        };
+        let local = Some(port);
+        let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
+        let ((), result) = tokio::join!(mock, turn);
+        result.expect("request");
+        assert_eq!(conversation.history, archive);
+    }
+}

@@ -28,6 +28,8 @@ pub enum Error {
     Limit,
     #[error(transparent)]
     Receiver(#[from] mpsc::error::SendError<Update>),
+    #[error("stop.scm: {0}")]
+    Reminder(&'static str),
 
     #[error(transparent)]
     ReviewDiff(#[from] tools::Error),
@@ -167,11 +169,32 @@ async fn post(
     Ok(reply)
 }
 
+async fn reminder(
+    input: &Conversation,
+    handlers: Option<&std::path::Path>,
+) -> Result<Option<serde_json::Value>, Error> {
+    let Some(count) = input.last_input_tokens else {
+        return Ok(None);
+    };
+    let amount = count.to_string();
+    let args = [amount.as_str()];
+    let message = if let Some(path) = handlers {
+        let source = path.with_file_name("stop.scm");
+        hooks::invoke(&source, hooks::STOP, "on-stop", &args)
+            .await
+            .map_err(Error::Reminder)?
+    } else {
+        hooks::bundled_stop(&args).await.map_err(Error::Reminder)?
+    };
+    Ok(message.map(|content| serde_json::json!({"role":"developer","content":content})))
+}
+
 async fn request(
     client: &reqwest::Client,
     local_port: Option<u16>,
     provider: &Provider,
     input: &Conversation,
+    reminder: Option<&serde_json::Value>,
 ) -> Result<reqwest::Response, Error> {
     // Keep the prefix identical as ordinary turns and tool results are appended.
     let omitted = &input.omitted;
@@ -179,9 +202,17 @@ async fn request(
         "You are Pank, a coding assistant. Work in the current project. Never display credentials. User turns are numbered from 1 in original order, skipping omitted numbers. Use select_turn to omit completed turns that are no longer relevant, or restore them for exact details. Never omit the current turn. Omitted turn numbers: {omitted:?}."
     );
     instructions.push_str(&input.instructions.prompt);
+    let mut working = input.working();
+    if let Some(note) = reminder
+        && let Some(index) = working
+            .iter()
+            .rposition(|item| item.get("role").and_then(serde_json::Value::as_str) == Some("user"))
+    {
+        working.insert(index, note);
+    }
     let mut body = serde_json::json!({
         "model": provider.model, "instructions": instructions,
-        "input":input.working(),"tools":tools::definitions(),"store":false,"stream":true,"reasoning":{"effort":provider.effort}
+        "input":working,"tools":tools::definitions(),"store":false,"stream":true,"reasoning":{"effort":provider.effort}
     });
     let key = input.cache_key.as_deref().filter(|value| {
         !value.is_empty()
@@ -387,12 +418,13 @@ pub async fn send_with_handlers(
     registry: &jobs::Registry,
 ) -> Result<Metrics, Error> {
     let mut metrics = Metrics::default();
+    let note = reminder(input, handlers).await?;
     let limit: usize = 64;
     for round in 0..=limit {
         if round == limit {
             return Err(Error::Limit);
         }
-        let reply = request(client, local_port, provider, input).await?;
+        let reply = request(client, local_port, provider, input, note.as_ref()).await?;
         let items = stream(reply, &mut metrics, output).await?;
         let calls = items
             .iter()
@@ -402,12 +434,14 @@ pub async fn send_with_handlers(
             .map(Invocation::deserialize)
             .collect::<Result<Vec<_>, _>>()?;
         input.history.extend(items);
-        if calls.is_empty() {
-            break;
-        }
+        let complete = calls.is_empty();
         for call in calls {
             let result = run(call, handlers, registry, &metrics, input, output).await?;
             input.history.push(result);
+        }
+        if complete {
+            input.last_input_tokens = metrics.usage.as_ref().map(|usage| usage.input_tokens);
+            break;
         }
     }
     Ok(metrics)

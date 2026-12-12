@@ -162,7 +162,7 @@ pub async fn save(
         return Err(Error::InvalidId);
     }
     let bytes = serde_json::to_vec(&serde_json::json!({
-        "project": project, "cache_key": conversation.cache_key, "history": conversation.history, "omitted": conversation.omitted
+        "project": project, "last_input_tokens": conversation.last_input_tokens, "cache_key": conversation.cache_key, "history": conversation.history, "omitted": conversation.omitted
     }))?;
     let directory = root.join("rust");
     fs::DirBuilder::new()

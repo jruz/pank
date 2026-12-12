@@ -13,6 +13,7 @@ pub enum Extension {
     Provider,
     Responses,
     Status,
+    Stop,
     Theme,
     Tools,
 }
@@ -51,6 +52,7 @@ impl Extension {
             Self::Provider => "provider.scm",
             Self::Responses => "responses.scm",
             Self::Status => "status.scm",
+            Self::Stop => "stop.scm",
             Self::Theme => "theme.scm",
             Self::Tools => "tools.scm",
         }
@@ -63,6 +65,7 @@ impl Extension {
             | Self::Instructions
             | Self::Preview
             | Self::Provider
+            | Self::Stop
             | Self::Tools => {
                 return None;
             }
@@ -108,6 +111,7 @@ impl Extension {
             Self::Provider => provider::BUNDLED,
             Self::Responses => include_str!("../extensions/responses.scm"),
             Self::Status => include_str!("../extensions/status.scm"),
+            Self::Stop => pank::hooks::STOP,
             Self::Theme => include_str!("../extensions/theme.scm"),
             Self::Tools => pank::hooks::TOOLS,
         }
