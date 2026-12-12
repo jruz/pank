@@ -214,10 +214,10 @@ async fn dispatch(
         let builder = client.post(format!("http://127.0.0.1:{port}/codex/responses"));
         post(session_headers(builder), body).await?
     } else if provider.backend == Backend::OpenAi {
-        let token = std::env::var("OPENAI_API_KEY")
-            .ok()
-            .filter(|token| !token.trim().is_empty())
-            .ok_or(Error::Key)?;
+        let token = match crate::config::api_key() {
+            Ok(value) if !value.trim().is_empty() => value,
+            Ok(_) | Err(_) => return Err(Error::Key),
+        };
         let builder = client
             .post("https://api.openai.com/v1/responses")
             .bearer_auth(token);

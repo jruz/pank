@@ -1,7 +1,25 @@
 use std::{env, path};
 
-pub fn project() -> Result<String, env::VarError> {
-    env::var("PANK_PROJECT")
+pub fn project() -> std::io::Result<String> {
+    match env::var("PANK_PROJECT") {
+        Ok(value) if !value.is_empty() => Ok(value),
+        Ok(_) | Err(env::VarError::NotPresent) => {
+            let directory = env::current_dir()?;
+            directory.into_os_string().into_string().map_err(|path| {
+                std::io::Error::other(format!("Non-UTF8 project path: {}", path.display()))
+            })
+        }
+        Err(error) => Err(std::io::Error::other(error)),
+    }
+}
+
+#[must_use]
+pub fn herdr() -> bool {
+    env::var_os("HC_TERMINAL_ID").is_some()
+}
+
+pub fn api_key() -> Result<String, env::VarError> {
+    env::var("OPENAI_API_KEY")
 }
 
 pub fn credentials() -> Result<path::PathBuf, env::VarError> {

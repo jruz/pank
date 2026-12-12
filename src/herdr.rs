@@ -26,7 +26,7 @@ impl Reporter {
 
 impl State {
     pub fn write(self) -> io::Result<()> {
-        if std::env::var_os("HC_TERMINAL_ID").is_none() {
+        if !pank::config::herdr() {
             return Ok(());
         }
         let name = match self {
