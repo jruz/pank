@@ -15,6 +15,8 @@ pub enum Error {
     #[error("Could not read the staged diff with git")]
     Diff,
     #[error(transparent)]
+    Edit(#[from] crate::edit::Error),
+    #[error(transparent)]
     Integer(#[from] std::num::TryFromIntError),
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -56,6 +58,7 @@ struct Write {
 #[must_use]
 pub fn definitions() -> serde_json::Value {
     serde_json::json!([
+        {"type":"function","name":"edit","description":"Atomically replace 1-64 exact text spans in one UTF-8 file up to 1 MiB. Each nonempty old must occur exactly once in the original. Spans cannot overlap. Use empty new to delete.","strict":true,"parameters":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}},
         {"type":"function","name":"chat_preview","description":"Render an explicitly synthetic pipeline card for layout tests. Never queries CI.","strict":true,"parameters":{"type":"object","properties":{"state":{"type":"string","enum":["pending","running","failure","monitoring-error"]}},"required":["state"],"additionalProperties":false}},
         {"type":"function","name":"background","description":"Manage up to eight background shell jobs in this Pank process. start requires command; status and stop require id; list takes no additional fields. Status includes the last 4096 bytes. No automatic follow-up; check status later. Jobs stop on exit.","strict":false,"parameters":{"type":"object","properties":{"action":{"type":"string","enum":["start","list","status","stop"]},"id":{"type":"integer","minimum":1},"command":{"type":"string"}},"required":["action"],"additionalProperties":false}},
         {"type":"function","name":"usage_status","description":"Read the current context selection, estimated space remaining and per-request token counts for this turn, including this request. Cached tokens are a subset of input. -- means unavailable. Does not change the selection.","strict":true,"parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
@@ -186,6 +189,11 @@ async fn shell(arguments: &Shell) -> Result<String, Error> {
 #[tracing::instrument(skip_all)]
 pub async fn execute(name: &str, arguments: &str) -> Result<String, Error> {
     match name {
+        "edit" => {
+            let edit = serde_json::from_str(arguments)?;
+            let result = tokio::task::spawn_blocking(move || crate::edit::apply(&edit)).await??;
+            Ok(result)
+        }
         "shell" => {
             let arguments = serde_json::from_str(arguments)?;
             shell(&arguments).await

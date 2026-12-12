@@ -2,6 +2,7 @@ pub mod auth;
 pub mod chat;
 pub mod config;
 pub mod context;
+pub mod edit;
 pub mod hooks;
 pub mod instructions;
 pub mod jobs;

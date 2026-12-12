@@ -144,9 +144,10 @@ async fn tools_contract() {
     if env::var_os("PANK_TOOLS_FIXTURE").is_some() {
         assert_eq!(
             tools::definitions().as_array().expect("definitions").len(),
-            7
+            8
         );
         files().await;
+        edits().await;
         paths().await;
         commands().await;
         cancellation().await;
@@ -173,4 +174,37 @@ async fn tools_contract() {
         .expect("fixture process");
     fs::remove_dir_all(&root).expect("remove fixtures");
     assert!(status.success());
+}
+
+async fn edits() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let original = "aaa\r\nhello \u{3bb}\r\nend";
+    fs::write("source", original).expect("source");
+    let mode = fs::Permissions::from_mode(0o750);
+    fs::set_permissions("source", mode).expect("mode");
+    for (edits, reason) in [
+        (serde_json::json!([{"old":"aa","new":"b"}]), "multiple"),
+        (
+            serde_json::json!([{"old":"end","new":"ok"},{"old":"missing","new":"no"}]),
+            "did not match",
+        ),
+        (
+            serde_json::json!([{"old":"hello","new":"hi"},{"old":"ello","new":""}]),
+            "overlap",
+        ),
+        (serde_json::json!([{"old":"","new":"hi"}]), "nonempty"),
+    ] {
+        let input = serde_json::json!({"path":"source","edits":edits});
+        let error = call("edit", input).await.expect_err("must reject");
+        assert!(error.to_string().contains(reason));
+        assert_eq!(fs::read_to_string("source").expect("unchanged"), original);
+    }
+    let input = serde_json::json!({"path":"source","edits":[{"old":"end","new":""},{"old":"hello","new":"end"}]});
+    call("edit", input).await.expect("apply");
+    assert_eq!(
+        fs::read_to_string("source").expect("result"),
+        "aaa\r\nend \u{3bb}\r\n"
+    );
+    let permissions = fs::metadata("source").expect("metadata").permissions();
+    assert_eq!(permissions.mode() & 0o777, 0o750);
 }
