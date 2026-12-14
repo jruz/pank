@@ -101,13 +101,17 @@ pub fn render(
     let width = area.width.to_string();
     let page = usize::from(area.height);
     scroll.page = page;
-    let reading = scroll.position.is_some() || scroll.up > 0;
-    let limit = if reading { view.rows.len() } else { page };
+    let end = view.rows.len();
+    let (anchor, limit) = match scroll.position {
+        Some(offset) => (scroll.anchor, page + offset + 1),
+        None => (end, 0),
+    };
+    let window_start = anchor.saturating_sub(page + scroll.up);
     let rows = view
         .rows
         .iter()
-        .rev()
-        .take(limit)
+        .skip(window_start)
+        .take(anchor - window_start + limit)
         .map(|row| match row {
             Row::Assistant(message) => {
                 let args = [message.as_str(), width.as_str()];
@@ -121,7 +125,11 @@ pub fn render(
     let mut blocks = Vec::new();
     let mut total = 0_usize;
     let mut previous = false;
-    for item in rows.iter().rev() {
+    let mut origin = 0;
+    for (index, item) in rows.iter().enumerate() {
+        if window_start + index == anchor {
+            origin = total;
+        }
         let row = item.as_ref();
         let panel = !matches!(row, Row::Notice(_));
         if panel && previous {
@@ -135,12 +143,23 @@ pub fn render(
     }
     let bottom = total.saturating_sub(page);
     let position = match scroll.position {
-        Some(top) => top.min(bottom),
+        Some(offset) => (origin + offset).min(bottom),
         None => bottom,
     };
     let top = position.saturating_sub(scroll.up);
     scroll.up = 0;
-    scroll.position = (top < bottom).then_some(top);
+    scroll.position = None;
+    if top < bottom {
+        let mut before = 0;
+        for (index, (line, count, _)) in blocks.iter().enumerate() {
+            if line + count > top {
+                scroll.anchor = window_start + index;
+                scroll.position = Some(top - before);
+                break;
+            }
+            before = line + count;
+        }
+    }
     for (start, count, block) in blocks {
         if start >= top + page {
             break;

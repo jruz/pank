@@ -5,6 +5,7 @@ use serde_json::Value;
 
 #[derive(Clone, Copy, Default)]
 pub struct Scroll {
+    pub anchor: usize,
     pub page: usize,
     pub position: Option<usize>,
     pub up: usize,
@@ -119,6 +120,7 @@ pub fn scroll(view: &mut Transcript, binding: Binding, mouse: Option<MouseEventK
             return true;
         }
         (Binding::Top, _) => {
+            state.anchor = 0;
             state.position = Some(0);
             return true;
         }

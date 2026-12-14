@@ -252,10 +252,10 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         return None;
     };
     let input = text.as_str();
-    validate(extension, input)
+    validate(extension, args, input)
 }
 
-fn validate(extension: Extension, input: &str) -> Option<String> {
+fn validate(extension: Extension, args: &[&str], input: &str) -> Option<String> {
     match extension {
         Extension::Layout => {
             let Ok(_spacing) = crate::theme::spacing(input) else {
@@ -278,6 +278,7 @@ fn validate(extension: Extension, input: &str) -> Option<String> {
             };
         }
         Extension::Activity => {}
+        Extension::Interface if args == ["loading"] => {}
         _ if input.is_empty() => return None,
         Extension::Adapter
         | Extension::Agent

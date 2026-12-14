@@ -6,7 +6,7 @@
     ((equal? event "internal-role") "developer")
     ((equal? event "worker-tool-limit") "10")
     ((equal? event "border") "Rounded")
-    ((equal? event "loading") " Loading conversation…")
+    ((equal? event "loading") "")
     ((equal? event "interrupt-workers") "Press Esc again to stop all subagents (%count%) | ")
     ((equal? event "interrupt") "Press Esc again to stop background jobs | ")
     ((equal? event "selection") "Native selection | Alt+M to scroll | ")

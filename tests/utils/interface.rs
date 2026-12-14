@@ -203,8 +203,8 @@ fn worker(id: u8, role: &str, assignment: &str, output: &str, state: &str) -> to
     }
 }
 
-pub fn workers() {
-    let mut view = super::view();
+pub async fn workers() {
+    let mut view = super::view().await;
     let draft = super::paste("draft");
     super::input(&mut view, draft);
     let running = vec![
@@ -275,7 +275,7 @@ pub fn workers() {
 pub async fn jobs() {
     let root = std::env::temp_dir().join(format!("pank-job-views-{}", std::process::id()));
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root).expect("screen");
+    let screen = terminal::new_screen(&root).await.expect("screen");
     let display = super::display(160, 36);
     let mut view = super::View { display, screen };
     let lifecycle = root.join("lifecycle.scm");

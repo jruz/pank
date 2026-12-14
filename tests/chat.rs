@@ -578,6 +578,12 @@ async fn stalled_tool(socket: &mut net::TcpStream) {
 }
 
 async fn fixture(server: &net::TcpListener, scenario: &str) {
+    if scenario == "performance" {
+        let (mut socket, _, _) = capture(server).await;
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"waiting\"}\n\n").await.expect("stream");
+        socket.read_exact(&mut [0]).await.expect_err("disconnect");
+        return;
+    }
     if scenario == "interrupt" {
         let (mut socket, body, _) = capture(server).await;
         assert_eq!(
@@ -1066,7 +1072,10 @@ async fn terminal_chat() {
             .expect("scenario")
             .into_string()
             .expect("name");
-        if matches!(mode.as_str(), "input" | "delegation" | "notice") {
+        if matches!(
+            mode.as_str(),
+            "input" | "delegation" | "notice" | "performance"
+        ) {
             let home = std::env::var_os("PANK_TEST_HOME").expect("fixture");
             let root = std::path::PathBuf::from(home).join(".config/pank/sessions");
             let project = format!("fixture-{port}");
@@ -1077,6 +1086,17 @@ async fn terminal_chat() {
                 ],
                 ..Conversation::default()
             };
+            if mode == "performance" {
+                let turns: usize = 500;
+                for index in 0..turns {
+                    saved.history.push(
+                        serde_json::json!({"role":"user","content":format!("question-{index}")}),
+                    );
+                    saved.history.push(
+                        serde_json::json!({"role":"assistant","content":format!("answer-{index}")}),
+                    );
+                }
+            }
             if mode == "notice" {
                 let notice = "Subagent 2 (reviewer): result-b".to_owned();
                 saved.pending_notices.push(notice);

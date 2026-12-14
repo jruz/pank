@@ -56,9 +56,9 @@ fn paste(text: &str) -> event::Event {
     event::Event::Paste(content)
 }
 
-fn view() -> View {
+async fn view() -> View {
     let extensions = path::Path::new("extensions");
-    let screen = terminal::new_screen(extensions).expect("screen");
+    let screen = terminal::new_screen(extensions).await.expect("screen");
     let display = display(160, 36);
     View { display, screen }
 }
@@ -102,7 +102,7 @@ fn update(view: &mut View, delta: chat::Update) {
 
 #[tokio::test]
 async fn streaming_navigation() {
-    let mut view = view();
+    let mut view = view().await;
     let submission = submit(&mut view, "submit");
     assert!(
         matches!(submission,ui::Effect::Dispatch(editor::Action::Submit(text)) if text=="submit")
@@ -129,17 +129,18 @@ async fn session_commands() {
 
 #[tokio::test]
 async fn worker_views() {
-    interface::workers();
+    interface::workers().await;
 }
 
 #[tokio::test]
 async fn job_views() {
-    interface::jobs().await;
+    let jobs = interface::jobs();
+    Box::pin(jobs).await;
 }
 
 #[tokio::test]
 async fn replay() {
-    let mut view = view();
+    let mut view = view().await;
     let items: Vec<serde_json::Value> =
         serde_json::from_str(include_str!("fixtures/checkpoint.json")).expect("checkpoint");
     let message = ui::Message::Replay(&items, "developer");

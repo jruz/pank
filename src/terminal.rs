@@ -16,7 +16,7 @@ use crate::{
     theme,
 };
 use crossterm::event;
-use futures_util::StreamExt as _;
+use futures_util::{FutureExt as _, StreamExt as _};
 use ratatui::style::Stylize as _;
 use std::{io, time::Duration};
 
@@ -148,32 +148,65 @@ fn restore(screen: &mut Screen, draft: String) {
     ui::update(&mut screen.model, restore);
 }
 
-pub fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
+pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
     let cwd = std::env::current_dir()?;
     let path = |extension| {
         let name = extensions::file(extension);
         extensions.join(name)
     };
     let interval = Duration::from_secs(2);
+    let load = |extension| {
+        let root = extensions.to_owned();
+        async move {
+            tokio::task::spawn_blocking(move || extensions::renderer(&root, extension))
+                .await
+                .map_err(io::Error::other)?
+        }
+    };
+    let (
+        activity,
+        bindings,
+        interface,
+        builtins,
+        config,
+        layout,
+        prompt,
+        tool_view,
+        responses,
+        status,
+        theme,
+    ) = tokio::try_join!(
+        load(Extension::Activity),
+        load(Extension::Keybindings),
+        load(Extension::Interface),
+        load(Extension::Builtins),
+        load(Extension::Config),
+        load(Extension::Layout),
+        load(Extension::Prompt),
+        load(Extension::ToolView),
+        load(Extension::Responses),
+        load(Extension::Status),
+        load(Extension::Theme),
+    )?;
     let views = Views {
         refresh: tokio::time::interval(interval),
-        activity: extensions::renderer(extensions, Extension::Activity)?,
-        bindings: extensions::renderer(extensions, Extension::Keybindings)?,
+        activity,
+        bindings,
         instructions: path(Extension::Instructions),
-        interface: extensions::renderer(extensions, Extension::Interface)?,
+        interface,
         handlers: path(Extension::Tools),
         handoff: path(Extension::Handoff),
-        builtins: extensions::renderer(extensions, Extension::Builtins)?,
+        builtins,
         commands: path(Extension::Commands),
-        config: extensions::renderer(extensions, Extension::Config)?,
-        layout: extensions::renderer(extensions, Extension::Layout)?,
-        prompt: extensions::renderer(extensions, Extension::Prompt)?,
-        tool_view: extensions::renderer(extensions, Extension::ToolView)?,
+        config,
+        layout,
+        prompt,
+        tool_view,
         settings: extensions::settings(extensions)?,
         reporter: Reporter::default(),
-        responses: extensions::renderer(extensions, Extension::Responses)?,
-        status: extensions::renderer(extensions, Extension::Status)?,
-        theme: extensions::renderer(extensions, Extension::Theme)?,
+        responses,
+        status,
+        theme,
     };
     let model = ui::init(&cwd);
     Ok(Screen { model, views })
@@ -659,6 +692,17 @@ pub async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
     let path = screen.views.handlers.with_file_name(file);
     let source = extensions::source(extension);
     let args = [event, detail];
+    let result = crate::hooks::invoke(&path, source, "on-event", &args).await;
+    report_hook(screen, event, detail, result);
+}
+
+fn report_hook(
+    screen: &mut Screen,
+    event: &str,
+    detail: &str,
+    result: Result<Option<String>, &'static str>,
+) {
+    let file = extensions::file(Extension::Lifecycle);
     let destination = extensions::text(&mut screen.views.interface, &[event]);
     let target: Destination = match clap::ValueEnum::from_str(&destination, false) {
         Ok(target) => target,
@@ -667,7 +711,7 @@ pub async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
             return;
         }
     };
-    let line = match crate::hooks::invoke(&path, source, "on-event", &args).await {
+    let line = match result {
         Ok(None) => return,
         Ok(Some(text)) if matches!(target, Destination::Tools) => {
             let tool = ui::Message::ToolNotice(text);
@@ -689,12 +733,7 @@ async fn reply(
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<bool, Error> {
-    let (start, end) = if reviewing {
-        ("review_start", "review_end")
-    } else {
-        ("agent_start", "agent_end")
-    };
-    lifecycle(screen, start, "").await;
+    let end = if reviewing { "review_end" } else { "agent_end" };
     let request = (!reviewing).then_some(&mut state.conversation);
     let result = run_turn(
         terminal,
@@ -759,7 +798,7 @@ async fn run_turn(
     let begin = ui::Message::Begin(reviewing);
     let mut turn = session::start(&parent, &provider, request, execution);
     ui::update(&mut screen.model, begin);
-    let result = present(terminal, screen, events, &mut turn, execution).await;
+    let result = begin_turn(terminal, screen, events, &mut turn, execution).await;
     session::close(turn, |delta| {
         let update = session::Event::Update(delta);
         let event = ui::Message::Agent(update);
@@ -767,6 +806,41 @@ async fn run_turn(
     })
     .await;
     result
+}
+
+async fn begin_turn(
+    terminal: &mut Render<'_>,
+    screen: &mut Screen,
+    events: &mut Input<'_>,
+    turn: &mut session::Turn<'_>,
+    execution: &mut session::Execution,
+) -> Result<bool, Error> {
+    let event = if screen.model.reviewing {
+        "review_start"
+    } else {
+        "agent_start"
+    };
+    let file = extensions::file(Extension::Lifecycle);
+    let path = screen.views.handlers.with_file_name(file);
+    let source = extensions::source(Extension::Lifecycle);
+    let args = [event, ""];
+    let hook = crate::hooks::invoke(&path, source, "on-event", &args);
+    tokio::pin!(hook);
+    loop {
+        paint(terminal, screen, execution)?;
+        let message = tokio::select! {
+            result = &mut hook => {
+                report_hook(screen, event, "", result);
+                break;
+            }
+            input = events.next() => translate(screen, input.ok_or(Error::Disconnected)??)?,
+        };
+        let active = Some(&mut *turn);
+        if let Outcome::End(completed) = effect(screen, execution, active, message).await? {
+            return Ok(completed);
+        }
+    }
+    present(terminal, screen, events, turn, execution).await
 }
 
 async fn session_action(
@@ -1139,15 +1213,17 @@ pub fn translate(screen: &mut Screen, event: event::Event) -> Result<ui::Message
     Ok(message)
 }
 
-async fn paint(
+fn paint(
     terminal: &mut Render<'_>,
     screen: &mut Screen,
     execution: &mut session::Execution,
 ) -> Result<(), Error> {
     let mode = modal::mode(&screen.model.transcript.tools);
-    let snapshot = session::activity(execution, mode == "compact", mode == "full").await;
-    let message = ui::Message::Activity(snapshot);
-    ui::update(&mut screen.model, message);
+    let activity = session::activity(execution, mode == "compact", mode == "full");
+    if let Some(snapshot) = activity.now_or_never() {
+        let message = ui::Message::Activity(snapshot);
+        ui::update(&mut screen.model, message);
+    }
     let state = screen.model.state;
     herdr::publish(&mut screen.views.reporter, state)?;
     terminal(screen, false)
@@ -1230,7 +1306,7 @@ pub async fn present(
     let mut animation = tokio::time::interval(period);
     animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        paint(terminal, screen, execution).await?;
+        paint(terminal, screen, execution)?;
         let message = tokio::select! {
             _tick = animation.tick(), if screen.model.spinner_enabled => ui::Message::Animate,
             result = input(events, screen, execution, Some(turn)) => result?,
@@ -1263,7 +1339,7 @@ async fn next_message(
             return Ok(notice);
         }
         let execution = &mut state.execution;
-        paint(terminal, screen, execution).await?;
+        paint(terminal, screen, execution)?;
         let message = if let Some(deadline) = screen.model.exit_until {
             tokio::select! {
                 biased;
@@ -1294,7 +1370,7 @@ pub async fn drive(
 ) -> Result<(), Error> {
     let (root, extensions, project) = locations(extensions_dir, port)?;
 
-    let mut screen = new_screen(&extensions)?;
+    let mut screen = new_screen(&extensions).await?;
     draw_initial(continue_session, terminal, &mut screen)?;
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
