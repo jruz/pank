@@ -211,6 +211,11 @@ async fn interrupt_notice(server: &net::TcpListener) {
     reply.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"discard partial\"}\n\n").await.expect("partial response");
 }
 
+fn queued_message(label: &str) -> String {
+    let content = "\u{754c}".repeat(12_000);
+    format!("{label}{content}end-{label}")
+}
+
 async fn shutdown_during_policy(server: &net::TcpListener, root: &std::path::Path) {
     spawn_worker(server).await;
     let (initial, worker, _) = after_spawn(server).await;
@@ -226,7 +231,18 @@ async fn shutdown_during_policy(server: &net::TcpListener, root: &std::path::Pat
     tokio::fs::remove_file(policy)
         .await
         .expect("remove barrier");
-    steer(initial, "shutdown", "queued at shutdown").await;
+    let custom = r#"(define (worker-shutdown id messages)
+        (define text (json-text (json-at messages "/0")))
+        (if (equal? (substring text 0 1) "a") (string-append "custom rejection: " text) 42))"#;
+    let shutdown = root.join("agent.scm");
+    tokio::fs::write(shutdown, custom)
+        .await
+        .expect("shutdown policy");
+    let first = queued_message("a");
+    steer(initial, "first", &first).await;
+    let (next, _) = capture(server).await;
+    let second = queued_message("b");
+    steer(next, "second", &second).await;
     let (mut parent, queued) = capture(server).await;
     assert!(
         last_input(&queued)
@@ -254,12 +270,26 @@ async fn retry_notice(server: &net::TcpListener, scenario: &Scenario) {
     let input = request.get("input").expect("resumed input").to_string();
     assert_eq!(input.matches("pending report").count(), 1, "{input}");
     if matches!(scenario, Scenario::Shutdown) {
+        let first = queued_message("a");
+        let second = queued_message("b");
+        let notices = request
+            .get("input")
+            .and_then(serde_json::Value::as_array)
+            .expect("messages")
+            .iter()
+            .filter_map(|item| item.get("content"))
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let expected = format!("custom rejection: {first}");
+        assert!(notices.contains(&expected));
+        assert_eq!(notices.matches(&first).count(), 1);
+        assert_eq!(notices.matches(&second).count(), 1);
         assert_eq!(
             input
-                .matches("Rejected steering: queued at shutdown")
+                .matches("Subagent 1: agent.scm: worker-shutdown")
                 .count(),
-            1,
-            "{input}"
+            1
         );
     } else {
         assert_eq!(input.matches("delegate").count(), 1, "{input}");
@@ -744,10 +774,12 @@ async fn run(scenario: Scenario) {
                 Scenario::Invalid => {
                     delegate(&server, None).await;
                     let (socket, body) = capture(&server).await;
-                    let input = last_input(&body).to_string();
-                    assert!(
-                        input.contains("Subagent 1: agent.scm: worker-notice"),
-                        "{input}"
+                    let input = body.get("input").expect("parent input").to_string();
+                    assert_eq!(
+                        input
+                            .matches("Subagent 1: agent.scm: worker-notice")
+                            .count(),
+                        1
                     );
                     answer(socket, "final answer").await;
                 }

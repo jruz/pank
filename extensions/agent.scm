@@ -19,6 +19,15 @@
 (define (worker-shutdown id messages)
   (string-append "Subagent " id ":" (worker-rejections messages 0 "")))
 
+(define (worker-failure event)
+  (define kind (json-text (json-at event "/failure/kind")))
+  (define reason (json-text (json-at event "/failure/reason")))
+  (string-append "Subagent " (json-at event "/id") ": "
+    (cond ((equal? kind "notice") "agent.scm: worker-notice: ")
+          ((equal? kind "shutdown") "agent.scm: worker-shutdown: ")
+          ((equal? kind "task") "Notification task failed: "))
+    reason))
+
 (define (worker-notice event)
   (define settlement (json-at event "/settlement"))
   (define (field path) (json-at settlement path))

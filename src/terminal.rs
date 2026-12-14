@@ -497,10 +497,6 @@ pub async fn input(
     let refresh = ui::Message::Refresh;
     let next = tokio::select! {
         result = session::poll(turn, execution) => {
-            if let Err(session::Error::Worker(error @ crate::workers::pool::Error::Policy(_))) = &result {
-                show_text(screen, &format!("\n{error}\n"));
-                return Ok(ui::Message::Refresh);
-            }
             let event = ui::Message::Agent(result?);
             return Ok(event);
         },

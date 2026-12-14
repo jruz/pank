@@ -30,14 +30,12 @@ pub enum Error {
     Multiple(Box<Self>, Box<Self>),
     #[error("Worker request not started")]
     NotStarted,
-    #[error("agent.scm: worker-notice: {0}")]
-    Policy(&'static str),
+    #[error("agent.scm: worker-failure: {0}")]
+    Notification(&'static str),
     #[error("Unknown subagent role: {0}")]
     Role(String),
     #[error(transparent)]
     Save(#[from] sessions::Error),
-    #[error("agent.scm: worker-shutdown: {0}")]
-    ShutdownPolicy(&'static str),
 }
 
 #[derive(serde::Deserialize)]
@@ -115,6 +113,7 @@ pub struct Worker {
     pub name: String,
     pub output: String,
     pub pending: collections::VecDeque<String>,
+    pub policy: path::PathBuf,
     pub registry: jobs::Registry,
     pub state: State,
     pub tokens: Option<u32>,
@@ -185,6 +184,7 @@ fn spawn(
         history: vec![user(&message)],
         ..context::Conversation::default()
     };
+    let policy = launch.handlers.with_file_name("agent.scm");
     let session = Box::new(Session {
         id,
         history,
@@ -201,6 +201,7 @@ fn spawn(
         name,
         model,
         pending,
+        policy,
         registry,
         state,
         tools: sync::Arc::default(),
@@ -325,8 +326,8 @@ pub async fn shutdown(pool: &mut Pool) -> Result<(), Error> {
             drain(worker);
         }
         if !worker.pending.is_empty() {
-            let pending = mem::take(&mut worker.pending);
-            let rejected = settlement::reject(*id, pending, &mut pool.notices).await;
+            let rejected = settlement::reject(*id, worker, &mut pool.notices).await;
+            pool.notices.append(&mut worker.pending);
             result = orchestration::finish(result, rejected, Error::Multiple);
         }
     }
@@ -426,8 +427,7 @@ pub async fn advance(pool: &mut Pool) -> Result<(), Error> {
     let completed = tokio::select! {
         () = progress(&mut pool.entries) => return Ok(()),
         Some(delivery) = pool.policies.next() => {
-            settlement::deliver(pool, delivery);
-            return Ok(());
+            return settlement::deliver(pool, delivery);
         },
         result = pool.tasks.join_next(), if !pool.tasks.is_empty() => result.transpose()?,
     };

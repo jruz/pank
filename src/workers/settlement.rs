@@ -3,20 +3,54 @@ use crate::hooks;
 use crate::orchestration;
 use std::{collections, path, sync};
 
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", content = "reason", rename_all = "snake_case")]
+enum Failure {
+    Notice(&'static str),
+    Shutdown(&'static str),
+    Task(String),
+}
+
+async fn failure(id: usize, failure: Failure) -> Result<Option<String>, pool::Error> {
+    let event = serde_json::json!({"id":id,"failure":failure});
+    let raw = serde_json::to_string(&event)?;
+    hooks::policy(None, crate::runtime::AGENT, "worker-failure", &[&raw])
+        .await
+        .map_err(pool::Error::Notification)
+}
+
 pub async fn reject(
     id: usize,
-    messages: collections::VecDeque<String>,
+    worker: &mut pool::Worker,
     notices: &mut collections::VecDeque<String>,
 ) -> Result<(), pool::Error> {
-    let raw = serde_json::to_string(&messages)?;
-    let id = id.to_string();
-    let args = [id.as_str(), raw.as_str()];
-    match hooks::policy(None, crate::runtime::AGENT, "worker-shutdown", &args).await {
-        Ok(notice) => notices.extend(notice),
-        Err(reason) => {
-            let error = pool::Error::ShutdownPolicy(reason);
-            return Err(error);
+    let label = id.to_string();
+    let policy = worker.policy.as_path();
+    let file = Some(policy);
+    while !worker.pending.is_empty() {
+        let mut bytes = 0;
+        let count = worker
+            .pending
+            .iter()
+            .take_while(|message| {
+                bytes += message.len() + 2;
+                bytes <= 64_000
+            })
+            .count()
+            .max(1);
+        let messages = worker.pending.range(..count).collect::<Vec<_>>();
+        let raw = serde_json::to_string(&messages)?;
+        let args = [label.as_str(), raw.as_str()];
+        match hooks::policy(file, crate::runtime::AGENT, "worker-shutdown", &args).await {
+            Ok(notice) => notices.extend(notice),
+            Err(reason) => {
+                let error = Failure::Shutdown(reason);
+                let diagnostic = failure(id, error).await;
+                notices.extend(diagnostic?);
+                notices.push_back(raw);
+            }
         }
+        worker.pending.drain(..count);
     }
     Ok(())
 }
@@ -33,7 +67,7 @@ pub fn complete(pool: &mut pool::Pool, done: pool::Completion) -> Result<(), poo
             worker.output.clear();
         }
         let settlement = sync::Arc::new(event);
-        let file = done.session.launch.handlers.with_file_name("agent.scm");
+        let file = worker.policy.clone();
         let policy_event = sync::Arc::clone(&settlement);
         let output = worker.output.clone();
         let notification = notify(file, policy_event, output);
@@ -42,8 +76,9 @@ pub fn complete(pool: &mut pool::Pool, done: pool::Completion) -> Result<(), poo
             let notice = match policy.await {
                 Ok(result) => result,
                 Err(error) => {
-                    let failure = pool::Error::Join(error);
-                    Err(failure)
+                    let reason = error.to_string();
+                    let task = Failure::Task(reason);
+                    failure(id, task).await
                 }
             };
             pool::Delivery { id, notice }
@@ -88,14 +123,17 @@ async fn notify(
     {
         Ok(notice) => notice,
         Err(reason) => {
-            let error = pool::Error::Policy(reason);
-            return Err(error);
+            let error = Failure::Notice(reason);
+            return failure(settlement.id, error).await;
         }
     };
     Ok(notice)
 }
 
-pub fn deliver(pool: &mut pool::Pool, pool::Delivery { id, notice }: pool::Delivery) {
+pub fn deliver(
+    pool: &mut pool::Pool,
+    pool::Delivery { id, notice }: pool::Delivery,
+) -> Result<(), pool::Error> {
     if let Some(mut worker) = pool.entries.remove(&id) {
         if let pool::State::Settling(finished) = worker.state {
             let retry = !worker.pending.is_empty()
@@ -108,13 +146,8 @@ pub fn deliver(pool: &mut pool::Pool, pool::Delivery { id, notice }: pool::Deliv
         }
         pool.entries.insert(id, worker);
     }
-    match notice {
-        Ok(message) => pool.notices.extend(message),
-        Err(error) => {
-            let diagnostic = format!("Subagent {id}: {error}");
-            pool.notices.push_back(diagnostic);
-        }
-    }
+    pool.notices.extend(notice?);
+    Ok(())
 }
 
 fn settle(worker: &mut pool::Worker, done: &pool::Completion) -> pool::Settlement {
