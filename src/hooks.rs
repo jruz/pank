@@ -1,4 +1,4 @@
-use std::{io, path, time::Duration};
+use std::{path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 use tokio::{sync::oneshot, task, time};
 
@@ -62,16 +62,15 @@ pub async fn invoke(
     function: &'static str,
     args: &[&str],
 ) -> Result<Option<String>, &'static str> {
-    let source = match tokio::fs::read_to_string(path).await {
-        Ok(text) => text,
+    let source = match crate::config::source(path).await {
+        Ok(scripts) if scripts.is_empty() => vec![bundled.to_owned()],
+        Ok(scripts) => scripts,
         Err(error) => {
-            if error.kind() != io::ErrorKind::NotFound {
-                return Err("cannot read extension");
-            }
-            bundled.to_owned()
+            tracing::error!(%error);
+            return Err("cannot read extension");
         }
     };
-    invoke_source(vec![source], function, args).await
+    invoke_source(source, function, args).await
 }
 
 pub async fn policy(
@@ -82,15 +81,14 @@ pub async fn policy(
 ) -> Result<Option<String>, &'static str> {
     let mut source = vec![bundled.to_owned()];
     if let Some(file) = path {
-        match tokio::fs::read_to_string(file).await {
-            Ok(text) if text != bundled => {
-                source.push(text);
+        match crate::config::source(file).await {
+            Ok(scripts) => {
+                let overrides = crate::config::overrides(scripts, bundled);
+                source.extend(overrides);
             }
-            Ok(_) => {}
             Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    return Err("cannot read extension");
-                }
+                tracing::error!(%error);
+                return Err("cannot read extension");
             }
         }
     }

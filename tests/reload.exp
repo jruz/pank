@@ -1,3 +1,4 @@
+unset -nocomplain env(PANK_CONFIG_DIR) env(PANK_EXTENSIONS_DIR)
 if {$argv ne "" && $argv ne "rust"} {error "Usage: expect tests/reload.exp \[rust\]"}
 set pane pank-check-[pid]
 # Build both executables in Docker and run them on the host like `just run`.
@@ -18,6 +19,7 @@ close $unstaged
 proc extension {name code} {
     global home
     set path $home/extensions/$name.scm
+    if {$name eq "config"} {set path $home/settings.scm}
     set file [open $path.tmp w]
     puts $file $code
     close $file
@@ -54,7 +56,7 @@ try {
     exec tmux pipe-pane -t $pane -o "cat > '$home/terminal.log'"
     # Smoke-test the embedded UI outside the checkout with no configured project.
     file copy target/docker/debug/pank $home/pank
-    exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank' --continue); echo standalone-exited" Enter
+    exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank' --continue); echo standalone-exited" Enter
     screen "No saved conversation in this project. Starting fresh."
     screen "Account: Codex"
     exec tmux send-keys -t $pane /context Enter
@@ -73,7 +75,7 @@ try {
     set checkpoint [open $savedDir/continue.json w]
     puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"role":"developer","content":"Subagent 1 (reviewer): private-worker-result"},{"type":"function_call","name":"codemode","arguments":"{\"paths\":[\"src/chat.rs\",\"src/jobs.rs\"],\"source\":\"(define (run chat jobs)\\n  (string-append chat jobs))\"}","call_id":"code"},{"type":"function_call_output","call_id":"code","output":"scheme-output"},{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}","call_id":"fixture"},{"type":"function_call_output","call_id":"fixture","output":"saved-command-output"},{"role":"assistant","content":"## **Use** `main`\n```rust\nfn main() { let n = 42; }\n```\n| Tool | State |\n| --- | --- |\n| **build** | ok |\n  - [docs](https://example.org)"}],"omitted":[1]}} $home]
     close $checkpoint
-    exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank' -c); echo continued-exited" Enter
+    exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank' -c); echo continued-exited" Enter
     screen "checkpoint marker"
     set resumed [screen "\n  checkpoint marker\n\n\n\n  Use main\n  rust\n  fn main() { let n = 42; }"]
     if {[string first "private-worker-result" $resumed] >= 0} {error "Worker response leaked into chat"}

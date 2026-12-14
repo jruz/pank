@@ -900,11 +900,19 @@ async fn terminal_chat() {
     };
     let absolute = std::path::absolute(binary).expect("absolute path");
     let mut child = process::Command::new(absolute);
+    child
+        .env_remove("PANK_CONFIG_DIR")
+        .env_remove("PANK_EXTENSIONS_DIR");
     if let Some(home) = std::env::var_os("PANK_TEST_HOME") {
         let extensions = std::path::PathBuf::from(&home).join("extensions");
         let project = std::path::PathBuf::from(&home).join("fixture");
+        let settings = std::path::PathBuf::from(&home).join("settings.scm");
+        std::fs::copy("extensions/config.scm", &settings).expect("initial settings");
         child
             .current_dir(project)
+            .env("PANK_EXTENSIONS_DIR", "missing-extensions")
+            .arg("--config")
+            .arg(settings)
             .env_remove("CODEX_HOME")
             .env("HOME", home)
             .arg("--extensions-dir")
@@ -1315,6 +1323,138 @@ async fn capture_only_allowed_metadata() {
     assert!(metrics.usage.is_none());
 }
 
+fn write_sources(home: &std::path::Path) {
+    for (name, prompt) in [
+        ("settings/config.scm", "environment"),
+        ("custom.scm", "explicit"),
+    ] {
+        let source = format!(
+            "(define spinner #f) (define system-prompt \"{prompt}\") (define load-agents-md #f)"
+        );
+        let file = home.join(name);
+        std::fs::write(file, source).expect("config");
+    }
+    for (name, model) in [
+        ("settings/provider.scm", "settings-model"),
+        ("extensions/provider.scm", "discovered"),
+    ] {
+        let source = format!(
+            "(define provider \"codex\") (define model \"{model}\") (define effort \"low\")"
+        );
+        let file = home.join(name);
+        std::fs::write(file, source).expect("provider");
+    }
+    let directory = home.join("theme.scm");
+    std::fs::create_dir_all(directory).expect("directory");
+    let agent = home.join("custom-agent.scm");
+    std::fs::write(
+        agent,
+        "(define (agent-instructions omitted prompt) \"overridden\")",
+    )
+    .expect("agent");
+    let original = home.join("original-agent.scm");
+    std::fs::write(original, pank::runtime::AGENT).expect("original");
+    let partial = home.join("partial-provider.scm");
+    std::fs::write(
+        partial,
+        "(define model (string-append provider \"-override\"))",
+    )
+    .expect("partial override");
+    let model_override = home.join("custom-provider.scm");
+    std::fs::write(
+        model_override,
+        "(define model (string-append prefix \"-selected\"))",
+    )
+    .expect("override");
+    let prefix = home.join("base-provider.scm");
+    std::fs::write(
+        prefix,
+        "(define prefix \"settings-model\") (define provider \"codex\") (define effort \"low\")",
+    )
+    .expect("base");
+}
+
+#[tokio::test]
+async fn cli_sources() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port().to_string();
+    let home = std::env::temp_dir().join(format!("pank-sources-{port}"));
+    let settings = home.join("settings");
+    let extensions = home.join("extensions");
+    std::fs::create_dir_all(&settings).expect("settings");
+    std::fs::create_dir_all(&extensions).expect("extensions");
+    write_sources(&home);
+    let command = || {
+        let mut child = process::Command::new(env!("CARGO_BIN_EXE_pank"));
+        child
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("PANK_CONFIG_DIR", &settings)
+            .env("PANK_EXTENSIONS_DIR", &extensions)
+            .args(["--local-port", &port, "-p", "probe"])
+            .kill_on_drop(true);
+        child
+    };
+    let run = async {
+        for name in ["missing-theme.scm", "theme.scm"] {
+            let missing = command()
+                .args(["-e", name])
+                .output()
+                .await
+                .expect("invalid path");
+            assert!(!missing.status.success());
+            assert!(String::from_utf8_lossy(&missing.stderr).contains(name));
+        }
+        for flags in [
+            vec![],
+            vec!["--config", "custom.scm", "--extensions-dir", "settings"],
+            vec![
+                "-e",
+                "partial-provider.scm",
+                "-e",
+                "custom-agent.scm",
+                "-e",
+                "original-agent.scm",
+            ],
+            vec!["--no-extensions"],
+            vec![
+                "--no-extensions",
+                "-e",
+                "base-provider.scm",
+                "--extension",
+                "custom-provider.scm",
+            ],
+        ] {
+            let output = command().args(flags).output().await.expect("run");
+            assert!(output.status.success(), "{:?}", output.stderr);
+        }
+    };
+    let mock = async {
+        let default_provider = provider::parse(provider::BUNDLED).expect("bundled");
+        for (prompt, model) in [
+            ("environment", "discovered"),
+            ("explicit", "settings-model"),
+            ("environment", "codex-override"),
+            ("environment", default_provider.model.as_str()),
+            ("environment", "settings-model-selected"),
+        ] {
+            let (socket, body, _) = capture(&server).await;
+            assert_eq!(body.get("model").expect("model"), model);
+            let text = body
+                .get("instructions")
+                .and_then(serde_json::Value::as_str)
+                .expect("instructions");
+            assert!(text.ends_with(prompt));
+            respond(socket, "ok").await;
+        }
+    };
+    let deadline = std::time::Duration::from_secs(30);
+    tokio::time::timeout(deadline, async { tokio::join!(run, mock) })
+        .await
+        .expect("sources");
+    std::fs::remove_dir_all(home).expect("cleanup");
+}
+
 #[tokio::test]
 async fn headless_chat() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -1326,6 +1466,8 @@ async fn headless_chat() {
         let mut cmd = process::Command::new(&binary);
         cmd.current_dir(&home)
             .env("HOME", &home)
+            .env_remove("PANK_CONFIG_DIR")
+            .env_remove("PANK_EXTENSIONS_DIR")
             .env_remove("CODEX_HOME")
             .args(["--local-port", &port])
             .kill_on_drop(true);

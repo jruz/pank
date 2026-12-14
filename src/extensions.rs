@@ -33,7 +33,7 @@ pub struct Renderer {
     extension: Extension,
     failed: bool,
     fallback: Option<Engine>,
-    observed: Result<String, io::ErrorKind>,
+    observed: Result<Vec<String>, io::ErrorKind>,
     path: path::PathBuf,
     poll: time::Interval,
 }
@@ -41,7 +41,7 @@ pub struct Renderer {
 pub struct Settings {
     active: Provider,
     error: Option<&'static str>,
-    observed: String,
+    observed: Vec<String>,
     path: path::PathBuf,
 }
 
@@ -87,21 +87,16 @@ pub fn profile(config: &Renderer) -> io::Result<pank::instructions::Profile> {
 }
 
 pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
-    match tokio::fs::read_to_string(&config.path).await {
-        Ok(code) => {
-            let mut active = compile(&code)?;
-            read_profile(&active)?;
-            if render(Extension::Config, &mut active, &[]).is_none() {
-                let error = io::Error::other("config.scm: expected boolean spinner");
-                return Err(error);
-            }
-            config.active = active;
-            config.observed = Ok(code);
+    let code = pank::config::source(&config.path).await?;
+    if !code.is_empty() {
+        let mut active = compile(&code)?;
+        read_profile(&active)?;
+        if render(Extension::Config, &mut active, &[]).is_none() {
+            let error = io::Error::other("config.scm: expected boolean spinner");
+            return Err(error);
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            tracing::debug!(%error);
-        }
-        Err(error) => return Err(error),
+        config.active = active;
+        config.observed = Ok(code);
     }
     Ok(())
 }
@@ -116,19 +111,50 @@ pub fn error(settings: &Settings) -> Option<&'static str> {
     settings.error
 }
 
-fn compile(source: &str) -> io::Result<Engine> {
+fn compile(sources: &[String]) -> io::Result<Engine> {
     let mut engine = Engine::new();
     crate::capabilities::render::register(&mut engine);
     let api = include_str!("capabilities/ui.scm");
     let entries = Vec::<SteelVal>::new().into_iter().collect();
     let empty = SteelVal::ListV(entries);
     engine.register_value("subagents", empty);
-    let code = format!("{api}\n{source}");
-    let Ok(_values) = engine.run(code) else {
-        let failure = io::Error::other("Invalid Scheme renderer");
-        return Err(failure);
-    };
+    let extensions = sources.iter().map(String::as_str);
+    let scripts = std::iter::once(api).chain(extensions);
+    for script in scripts {
+        let code = script.to_owned();
+        let Ok(_values) = engine.run(code) else {
+            let failure = io::Error::other("Invalid Scheme renderer");
+            return Err(failure);
+        };
+    }
     Ok(engine)
+}
+
+pub fn explicit(path: &path::Path) -> io::Result<&'static str> {
+    use clap::ValueEnum as _;
+    let invalid = || {
+        let message = format!(
+            "Expected a named Scheme extension such as theme.scm: {}",
+            path.display()
+        );
+        io::Error::other(message)
+    };
+    let name = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(invalid)?;
+    Extension::value_variants()
+        .iter()
+        .filter(|item| !matches!(item, Extension::Config))
+        .map(|item| file(*item))
+        .filter(|candidate| {
+            name == *candidate
+                || name
+                    .strip_suffix(candidate)
+                    .is_some_and(|prefix| prefix.ends_with('-'))
+        })
+        .max_by_key(|candidate| candidate.len())
+        .ok_or_else(invalid)
 }
 
 pub fn file(extension: Extension) -> &'static str {
@@ -301,16 +327,17 @@ pub fn source(extension: Extension) -> &'static str {
 pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
     loop {
         renderer.poll.tick().await;
-        let observed = match tokio::fs::read_to_string(&renderer.path).await {
-            Ok(text) => Ok(text),
+        let observed = match pank::config::source(&renderer.path).await {
+            Ok(mut scripts) => {
+                if scripts.is_empty() {
+                    let embedded = source(renderer.extension).to_owned();
+                    scripts.push(embedded);
+                }
+                Ok(scripts)
+            }
             Err(error) => {
                 let kind = error.kind();
-                if kind == io::ErrorKind::NotFound {
-                    let embedded = source(renderer.extension).to_owned();
-                    Ok(embedded)
-                } else {
-                    Err(kind)
-                }
+                Err(kind)
             }
         };
         if observed == renderer.observed {
@@ -335,16 +362,21 @@ pub fn renderer(directory: &path::Path, extension: Extension) -> io::Result<Rend
     let mut poll = time::interval(delay);
     poll.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let code = source(extension);
-    let active = compile(code)?;
-    let text = code.to_owned();
+    let text = vec![code.to_owned()];
+    let active = compile(&text)?;
     let name = file(extension);
+    let root = if matches!(extension, Extension::Config) {
+        pank::config::directory().map_err(io::Error::other)?
+    } else {
+        directory.to_owned()
+    };
     Ok(Renderer {
         active,
         extension,
         failed: false,
         fallback: None,
         observed: Ok(text),
-        path: directory.join(name),
+        path: root.join(name),
         poll,
     })
 }
@@ -445,7 +477,8 @@ pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
         return value;
     }
     let code = source(renderer.extension);
-    let Ok(mut embedded) = compile(code) else {
+    let bundled = [code.to_owned()];
+    let Ok(mut embedded) = compile(&bundled) else {
         return "Invalid embedded renderer".to_owned();
     };
     let Some(value) = render(renderer.extension, &mut embedded, args) else {
@@ -461,28 +494,27 @@ pub fn settings(directory: &path::Path) -> io::Result<Settings> {
     Ok(Settings {
         active,
         error: None,
-        observed: provider::BUNDLED.to_owned(),
+        observed: vec![provider::BUNDLED.to_owned()],
         path: directory.join(name),
     })
 }
 
 pub async fn refresh(settings: &mut Settings) -> bool {
-    let candidate = match tokio::fs::read_to_string(&settings.path).await {
-        Ok(text) => text,
+    let candidate = match pank::config::source(&settings.path).await {
+        Ok(scripts) if scripts.is_empty() => vec![provider::BUNDLED.to_owned()],
+        Ok(scripts) => scripts,
         Err(error) => {
-            if error.kind() != io::ErrorKind::NotFound {
-                settings.error = Some("cannot read provider.scm");
-                settings.observed.clear();
-                return false;
-            }
-            provider::BUNDLED.to_owned()
+            tracing::error!(%error);
+            settings.error = Some("cannot read provider.scm");
+            settings.observed.clear();
+            return false;
         }
     };
     if candidate == settings.observed {
         return false;
     }
     settings.observed = candidate;
-    match provider::parse(&settings.observed) {
+    match provider::parse_sources(&settings.observed) {
         Ok(active) => {
             settings.error = None;
             let different = settings.active != active;

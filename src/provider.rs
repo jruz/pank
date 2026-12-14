@@ -24,11 +24,20 @@ pub fn label(provider: &Provider) -> &'static str {
 }
 
 pub fn parse(source: &str) -> Result<Provider, &'static str> {
+    parse_sources(&[source])
+}
+
+pub fn parse_sources<S>(sources: &[S]) -> Result<Provider, &'static str>
+where
+    S: AsRef<str>,
+{
     let mut engine = Engine::new();
-    let code = source.to_owned();
-    let Ok(_values) = engine.run(code) else {
-        return Err("cannot evaluate provider.scm");
-    };
+    for source in sources {
+        let code = source.as_ref().to_owned();
+        let Ok(_values) = engine.run(code) else {
+            return Err("cannot evaluate provider.scm");
+        };
+    }
     let field = |name: &str| match engine.extract_value(name) {
         Ok(SteelVal::StringV(value))
             if !value.trim().is_empty() && !value.contains(char::is_control) =>

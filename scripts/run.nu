@@ -3,5 +3,6 @@ def --wrapped main [...args: string]: nothing -> nothing {
     $env.REVISION = ($revision | str trim)
     $env.PANK_PROJECT = $env.PWD
     ^sandbox cargo build --locked
-    exec ./target/docker/debug/pank --extensions-dir extensions ...$args
+    if ('PANK_EXTENSIONS_DIR' not-in $env) { $env.PANK_EXTENSIONS_DIR = ($env.PWD | path join extensions) }
+    exec ./target/docker/debug/pank ...$args
 }

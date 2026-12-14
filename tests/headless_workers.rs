@@ -761,7 +761,7 @@ async fn run(scenario: Scenario) {
             let failed = initial.expect("parent failed");
             assert!(!failed.status.success());
             if matches!(scenario, Scenario::Restart) {
-                let root = root.join(".config/pank/sessions");
+                let root = root.join("sessions");
                 let project = format!("fixture-{port}");
                 let mut history = pank::sessions::resume(&root, &project)
                     .await

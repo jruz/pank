@@ -157,33 +157,21 @@ async fn load(
     name: &'static str,
     bundled: &'static str,
 ) -> Result<Engine, Error> {
-    let source = if let Some(root) = directory {
+    let mut scripts = vec![bundled.to_owned()];
+    if let Some(root) = directory {
         let path = root.join(name);
-        match tokio::fs::read_to_string(path).await {
-            Ok(text) => text,
-            Err(error) => {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    let failure = Error::Io(error);
-                    return Err(failure);
-                }
-                bundled.to_owned()
-            }
-        }
-    } else {
-        bundled.to_owned()
-    };
+        let sources = crate::config::source(&path).await?;
+        let overrides = crate::config::overrides(sources, bundled);
+        scripts.extend(overrides);
+    }
     let mut engine = Engine::new_sandboxed();
     register_json(&mut engine);
-    if source != bundled {
-        let Ok(_values) = engine.run(bundled) else {
+    for script in scripts {
+        let Ok(_values) = engine.run(script) else {
             let failure = Error::Compile(name);
             return Err(failure);
         };
     }
-    let Ok(_values) = engine.run(source) else {
-        let failure = Error::Compile(name);
-        return Err(failure);
-    };
     Ok(engine)
 }
 
