@@ -149,7 +149,7 @@ async fn replay() {
     terminal::update(&mut view.screen, history);
     let text = draw(&mut view);
     for expected in [
-        "  checkpoint marker\n\n\n\n  Use main\n  rust\n  fn main() { let n = 42; }",
+        "  \u{2022} test\n  \u{2502} testing\n\n  something checkpoint marker\n\n\n\n  Use main\n  rust\n  fn main() { let n = 42; }",
         "build \u{2502} ok",
         "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{253c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
         "  \u{2022} docs https://example.org",

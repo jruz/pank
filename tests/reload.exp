@@ -147,7 +147,9 @@ try {
     close $checkpoint
     set start [file size $home/terminal.log]
     exec tmux send-keys -t $pane "($launch -c; $finish; echo continued-exited:\$result)" Enter
-    screen "checkpoint marker"
+    screen "• test"
+    screen "│ testing"
+    screen "something checkpoint marker"
     puts [screen "fresh state"]
     file delete $directory/prompt.scm
     set log [open $home/terminal.log rb]

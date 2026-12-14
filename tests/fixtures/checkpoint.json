@@ -1,7 +1,7 @@
 [
   {
     "role": "user",
-    "content": "checkpoint marker"
+    "content": "- test\n> testing\n\n`something` checkpoint marker"
   },
   {
     "role": "developer",

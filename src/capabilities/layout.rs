@@ -19,6 +19,25 @@ fn surface(area: Rect, horizontal: u16, vertical: u16) -> Block<'static> {
     Block::default().padding(padding)
 }
 
+fn markdown(
+    renderer: &mut Renderer,
+    source: &str,
+    colors: &Palette,
+    width: u16,
+    padding: u16,
+) -> Paragraph<'static> {
+    let margin = padding.saturating_mul(2);
+    let inner = width.saturating_sub(margin);
+    let available = usize::from(inner);
+    match extensions::markdown(renderer, source, colors, available) {
+        Ok(lines) => Paragraph::new(lines),
+        Err(error) => {
+            let notice = error.to_string();
+            Paragraph::new(notice)
+        }
+    }
+}
+
 fn response<'source>(
     value: &'source str,
     colors: &Palette,
@@ -33,17 +52,7 @@ fn response<'source>(
         }
     };
     let body = if spec.highlight {
-        let margin = spec.horizontal.saturating_mul(2);
-        let width = area.width.saturating_sub(margin);
-        let available = usize::from(width);
-        let lines = match extensions::markdown(renderer, spec.body, colors, available) {
-            Ok(lines) => lines,
-            Err(error) => {
-                let notice = error.to_string();
-                return Paragraph::new(notice);
-            }
-        };
-        Paragraph::new(lines)
+        markdown(renderer, spec.body, colors, area.width, spec.horizontal)
     } else {
         Paragraph::new(spec.body)
     };
@@ -68,9 +77,9 @@ fn widget<'source>(
             Paragraph::new(text)
         }
         Row::User(value) => {
-            let panel = surface(area, 2, 1).bg(colors.code);
-            let content = value.as_str();
-            Paragraph::new(content)
+            let padding = 2;
+            let panel = surface(area, padding, 1).bg(colors.code);
+            markdown(renderer, value, colors, area.width, padding)
                 .fg(colors.text)
                 .bg(colors.code)
                 .block(panel)
