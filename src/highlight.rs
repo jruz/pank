@@ -53,7 +53,7 @@ fn quoted(rest: &str, quote: char) -> usize {
 }
 
 fn code<'source>(mut rest: &'source str, lang: &Language, colors: &Palette) -> Line<'source> {
-    let mut line = Line::default().bg(colors.code);
+    let mut line = Line::default();
     while let Some(first) = rest.chars().next() {
         if !lang.comment.is_empty() && rest.starts_with(lang.comment) {
             let comment = Span::raw(rest).fg(colors.muted);
@@ -101,7 +101,7 @@ pub fn syntax<'source>(row: &'source str, name: &str, colors: &Palette) -> Line<
             }
             line
         }
-        None => Line::from(row).bg(colors.code),
+        None => Line::from(row),
     }
 }
 

@@ -96,8 +96,8 @@
           ((or command source) "")
           (else (ui-field event "raw"))))
   (ui-column
-    (ui-style "panel" (ui-row (icon state) (ui-style "accent" (ui-style "bold" label)) "  " detail
-      (if time (ui-style "muted" (string-append "  " (elapsed-seconds time))) "")))
+    (ui-row (icon state) (ui-style "accent" (ui-style "bold" label)) "  " detail
+      (if time (ui-style "muted" (string-append "  " (elapsed-seconds time))) ""))
     (cond
       (launch (launch-lines (if command (list command) (ui-field args "commands"))
                  (if result (ui-split result "\n") '()) (ui-field event "jobs")))

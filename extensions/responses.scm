@@ -8,7 +8,7 @@
     ((equal? kind "**") (ui-style "bold" value))
     ((equal? kind "*") (ui-style "italic" value))
     ((equal? kind "~~") (ui-style "strike" value))
-    ((equal? kind "`") (ui-style "code" (ui-style "accent" value)))
+    ((equal? kind "`") (ui-style "accent" value))
     ((equal? kind "link") (ui-row (ui-style "bold" value) " " (ui-style "accent" (ui-style "underline" (caddr node)))))
     (else value)))
 
