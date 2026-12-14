@@ -35,7 +35,7 @@
 (define (meter label pct role details)
   (string-append (muted label) (bar pct role) " " (pad details 15)))
 (define (detail pct n)
-  (if pct (string-append (share pct) (if (= n 0) "" (string-append " (" (tokens n) ")"))) "--"))
+  (if pct (string-append (share pct) (if (= n 0) "" (string-append " (" (tokens n) ")"))) ""))
 (define (duration minutes)
   (define (unit n suffix) (string-append (number->string n) suffix))
   (define (extra n suffix) (if (= n 0) "" (string-append " " (unit n suffix))))

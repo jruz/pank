@@ -104,6 +104,8 @@ try {
     set finish "result=\$?; stty -g > '$home/after'"
     exec tmux send-keys -t $pane "($launch --continue; $finish; echo standalone-exited:\$result)" Enter
     screen "No saved conversation in this project. Starting fresh."
+    screen "Context: ──────────                Model:"
+    screen "Cache:   ──────────                Thinking:"
     screen "Account: Codex"
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 0 turns active"

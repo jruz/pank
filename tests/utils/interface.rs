@@ -65,7 +65,7 @@ async fn command_loop(resume: bool) {
             ("/sessions", "(1 turn)"),
             (
                 "/clw",
-                "Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} --",
+                "Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}                Model:",
             ),
             ("/resume", " alpha"),
             ("/context", "Context: 0 of 1 turns active. Omitted: [1]"),
@@ -119,7 +119,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
                 );
             }
             if *command == "/restore 1" {
-                assert!(text.contains("Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} --"));
+                assert!(text.contains("Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}                Model:"));
             }
             if *command == "/preview running" {
                 assert!(text.contains("Sample pipeline"));
