@@ -1,0 +1,10 @@
+(define (tool-view mode) " Custom tools \n Close \nEmpty\n2 1")
+    (define (tool-card event)
+      (let ((args (ui-field event "arguments"))
+            (jobs (ui-field event "jobs"))
+            (nodes (ui-markdown-nodes "# Live layout")))
+        (ui-column
+          (ui-fill (ui-style "panel" (ui-row (ui-style "bold" (cadr (car nodes))) " / " (ui-field event "label"))))
+          (ui-divider "─")
+          (ui-row (ui-field args "action") " / " (ui-field jobs "Job 2"))
+          (ui-highlight "scheme" "(define live 1)"))))

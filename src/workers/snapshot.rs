@@ -1,6 +1,6 @@
 use super::pool;
+use crate::jobs;
 use crate::tool_log;
-use pank::jobs;
 use std::sync;
 pub async fn refresh_jobs(pool: &mut pool::Pool) {
     for worker in pool.entries.values_mut() {

@@ -1,0 +1,402 @@
+use crossterm::event;
+use pank::{chat, session, terminal, tool_log, ui};
+use std::{sync, time};
+use tokio::{fs, process};
+
+const COMMAND_TIMEOUT: time::Duration = time::Duration::from_secs(8);
+
+pub async fn commands(name: &str, resume: bool) {
+    if std::env::var_os("PANK_UI_HOME").is_some() {
+        let task = command_loop(resume);
+        let pinned = Box::pin(task);
+        tokio::time::timeout(COMMAND_TIMEOUT, pinned)
+            .await
+            .expect("local commands timed out");
+        return;
+    }
+    let home = std::env::temp_dir().join(format!("pank-ui-{name}-{}", std::process::id()));
+    fs::create_dir(&home).await.expect("home");
+    let workspace = home.join("fixture");
+    fs::create_dir(&workspace).await.expect("workspace");
+    let binary = std::env::current_exe().expect("binary");
+    let output = process::Command::new(binary)
+        .args(["--exact", name, "--nocapture"])
+        .env("HOME", &home)
+        .env("PANK_UI_HOME", &home)
+        .env_remove("PANK_CONFIG_DIR")
+        .env_remove("PANK_EXTENSIONS_DIR")
+        .env_remove("CODEX_HOME")
+        .current_dir(workspace)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .expect("run");
+    fs::remove_dir_all(home).await.expect("cleanup");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+async fn command_loop(resume: bool) {
+    fs::create_dir_all("../.local/share/steel")
+        .await
+        .expect("steel");
+    fs::create_dir(".codex").await.expect("rules");
+    fs::write(".codex/AGENTS.md", "fixture-project-codex")
+        .await
+        .expect("project");
+    fs::create_dir("extensions").await.expect("extensions");
+    if resume {
+        let root = std::path::Path::new("../.config/pank/sessions");
+        let saved = pank::context::Conversation {
+            history: vec![
+                serde_json::json!({"role":"user","content":"first"}),
+                serde_json::json!({"role":"assistant","content":"alpha"}),
+            ],
+            ..pank::context::Conversation::default()
+        };
+        pank::sessions::save(root, "fixture-0", "1", &saved)
+            .await
+            .expect("checkpoint");
+        let commands = [
+            ("/omit 1", "Omitted turn 1"),
+            ("/sessions", "(1 turn)"),
+            (
+                "/clw",
+                "Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} --",
+            ),
+            ("/resume", " alpha"),
+            ("/context", "Context: 0 of 1 turns active. Omitted: [1]"),
+            ("/restore 1", "Restored turn 1"),
+        ];
+        run_commands(&commands, true).await;
+        return;
+    }
+    fs::write(
+        "extensions/handoff.scm",
+        r#"(define (session-workflow route pending plan empty) "bad-session")"#,
+    )
+    .await
+    .expect("invalid handoff");
+    fs::write(
+        "extensions/agent.scm",
+        r#"(define (job-command route args) (job-message "live jobs"))"#,
+    )
+    .await
+    .expect("job command");
+    let commands = [
+        ("/instructions", "fixture/.codex/AGENTS.md"),
+        ("/help", "Sessions: /new"),
+        ("/preview running", "step 2/4"),
+        ("/new", "invalid action bad-session"),
+        ("/jobs", "live jobs"),
+        ("/context", "0 of 0 turns active"),
+    ];
+    run_commands(&commands, false).await;
+}
+
+async fn run_commands(commands: &[(&str, &str)], resume: bool) {
+    let (keys, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut stream = futures_util::stream::poll_fn(|cx| receiver.poll_recv(cx));
+    let mut submitted = false;
+    let mut display = super::display(160, 36);
+    let mut verified: usize = 0;
+    let mut advance = |text: &str| {
+        if verified == commands.len() {
+            return;
+        }
+        if submitted && let Some((command, expected)) = commands.get(verified) {
+            if !text.contains(expected) || text.contains(command) && *command == "/clw" {
+                return;
+            }
+            if *command == "/sessions" {
+                assert!(
+                    text.split("/resume ")
+                        .skip(1)
+                        .any(|line| line.starts_with(|digit: char| digit.is_ascii_digit()))
+                );
+            }
+            if *command == "/restore 1" {
+                assert!(text.contains("Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} --"));
+            }
+            if *command == "/preview running" {
+                assert!(text.contains("Sample pipeline"));
+            }
+            verified += 1;
+        }
+        let send = |key| {
+            let input = Ok(key);
+            keys.send(input).expect("command input");
+        };
+        if let Some((command, _)) = commands.get(verified) {
+            let paste = super::paste(command);
+            let enter = super::press(event::KeyCode::Enter);
+            send(paste);
+            send(enter);
+            submitted = true;
+        } else {
+            for _ in 0_u8..2 {
+                let exit = super::ctrl('c');
+                send(exit);
+            }
+        }
+    };
+    let mut render = |screen: &mut terminal::Screen, loading| {
+        terminal::draw(&mut display, screen, loading)?;
+        if !loading {
+            let text = super::frame(&display);
+            advance(&text);
+        }
+        Ok(())
+    };
+    let directory = std::env::current_dir().expect("cwd").join("extensions");
+    let source = Some(directory);
+    let local = Some(0);
+    let task = terminal::drive(&mut stream, &mut render, local, source, resume);
+    Box::pin(task).await.expect("UI");
+    assert_eq!(verified, commands.len());
+}
+
+fn activity(
+    view: &mut super::View,
+    agents: usize,
+    processes: usize,
+    workers: Vec<tool_log::Snapshot>,
+) {
+    let jobs = std::collections::BTreeMap::from([
+        ("Job 1".to_owned(), "exit status: 0".to_owned()),
+        ("Job 2".to_owned(), "running".to_owned()),
+        ("Job 3".to_owned(), "exit status: 1".to_owned()),
+    ]);
+    let snapshot = session::Activity {
+        agents,
+        jobs,
+        processes,
+        workers,
+    };
+    let message = ui::Message::Activity(snapshot);
+    terminal::update(&mut view.screen, message);
+}
+
+fn worker(id: u8, role: &str, assignment: &str, output: &str, state: &str) -> tool_log::Snapshot {
+    let mut history = tool_log::History::default();
+    let mut tokens: Option<u32> = None;
+    if state == "context_stop" {
+        tokens = Some(300_000);
+        let range: std::ops::RangeInclusive<u8> = 1..=11;
+        for index in range {
+            let path = format!("review-probe-{index:02}");
+            let arguments = serde_json::json!({"path":path}).to_string();
+            let label = "read: tools.scm".to_owned();
+            tool_log::start(&mut history, label, arguments);
+            let result = "custom read".to_owned();
+            tool_log::finish(&mut history, result);
+        }
+    }
+    tool_log::Snapshot {
+        arguments: serde_json::json!({"id":id,"role":role,"model":format!("{role}-model"),"message":assignment,"state":state,"tokens":tokens}),
+        output: output.to_owned(),
+        settlement: serde_json::Value::Null,
+        tools: sync::Arc::new(history),
+    }
+}
+
+pub fn workers() {
+    let mut view = super::view();
+    let draft = super::paste("draft");
+    super::input(&mut view, draft);
+    let running = vec![
+        worker(1, "builder", "task-a", "interrupted-first", "running"),
+        worker(2, "review", "task-b", "interrupted-second", "running"),
+    ];
+    activity(&mut view, 2, 0, running);
+    assert!(super::draw(&mut view).contains("2 subagents"));
+    let roster = super::shortcut(&mut view, '2');
+    assert!(
+        roster.contains("builder-model")
+            && roster.contains("review-model")
+            && !roster.contains("task-b")
+    );
+    let expanded = super::shortcut(&mut view, 'o');
+    for text in ["task-b", "interrupted-first", "interrupted-second"] {
+        assert!(expanded.contains(text));
+    }
+    assert!(!super::shortcut(&mut view, '1').contains("task-b"));
+    assert!(super::shortcut(&mut view, '2').contains("task-b"));
+    assert!(super::escape(&mut view).1.contains("\u{2502} draft "));
+    let settled = vec![
+        worker(1, "builder", "task-a", "result-a", "ready"),
+        worker(2, "review", "task-b", "result-b", "context_stop"),
+    ];
+    activity(&mut view, 0, 0, settled);
+    let full = super::shortcut(&mut view, '2');
+    for text in [
+        "ready for review",
+        "context stop",
+        "result-b",
+        "Context: 25% remaining",
+    ] {
+        assert!(full.contains(text), "{full}");
+    }
+    let recent = super::shortcut(&mut view, 'o');
+    let calls = recent
+        .split_whitespace()
+        .filter(|word| word.starts_with("review-probe-"))
+        .collect::<Vec<_>>();
+    let ids: std::ops::RangeInclusive<u8> = 2..=11;
+    let expected = ids
+        .rev()
+        .map(|id| format!("review-probe-{id:02}"))
+        .collect::<Vec<_>>();
+    assert_eq!(calls, expected);
+    assert!(
+        recent.find("review-model").expect("worker")
+            < recent.find("review-probe-11").expect("latest")
+    );
+    super::escape(&mut view);
+    let empty = Vec::new();
+    activity(&mut view, 2, 0, empty);
+    assert!(
+        super::escape(&mut view)
+            .1
+            .contains("Press Esc again to stop all subagents (2)")
+    );
+    assert!(matches!(
+        super::escape(&mut view).0,
+        ui::Effect::StopWorkers
+    ));
+    let stopped = Vec::new();
+    activity(&mut view, 0, 0, stopped);
+    assert!(!super::draw(&mut view).contains("2 subagents"));
+}
+
+pub async fn jobs() {
+    let root = std::env::temp_dir().join(format!("pank-job-views-{}", std::process::id()));
+    fs::create_dir(&root).await.expect("extension directory");
+    let screen = terminal::new_screen(&root).expect("screen");
+    let display = super::display(160, 36);
+    let mut view = super::View { display, screen };
+    let lifecycle = root.join("lifecycle.scm");
+    fs::write(
+        &lifecycle,
+        r#"(define (on-event event detail) (string-append "hook: " event " " detail))"#,
+    )
+    .await
+    .expect("hook");
+    terminal::lifecycle(&mut view.screen, "agent_start", "").await;
+    let empty = Vec::new();
+    activity(&mut view, 1, 1, empty);
+    let draft = super::paste("draft");
+    super::input(&mut view, draft);
+    for (id, command) in [
+        (1_u8, "printf job-output"),
+        (2, "sleep 60"),
+        (3, "sleep 0.3; exit 1"),
+    ] {
+        let args = if id == 3 {
+            serde_json::json!({"action":"start_batch","commands":[command]})
+        } else {
+            serde_json::json!({"action":"start","command":command})
+        };
+        let started = chat::Update::Started {
+            name: "background".to_owned(),
+            arguments: args.to_string(),
+        };
+        super::update(&mut view, started);
+        let finished = chat::Update::Finished(format!("Job {id} [running]: {command}"));
+        super::update(&mut view, finished);
+    }
+    terminal::lifecycle(&mut view.screen, "agent_end", "done").await;
+    for detail in [
+        "Job 1 [exit status: 0]",
+        "Batch 3 complete: Job 3 [exit status: 1]",
+    ] {
+        terminal::lifecycle(&mut view.screen, "job_complete", detail).await;
+    }
+    let log = super::draw(&mut view);
+    assert!(log.contains("hook: agent_start") && log.contains("hook: agent_end done"));
+    job_cards(&mut view, &root).await;
+    fs::write(&lifecycle, "(define (on-event event detail) 42)")
+        .await
+        .expect("bad hook");
+    terminal::lifecycle(&mut view.screen, "agent_start", "").await;
+    assert!(super::draw(&mut view).contains("lifecycle.scm: expected"));
+    fs::remove_dir_all(root).await.expect("cleanup");
+}
+
+async fn job_cards(view: &mut super::View, root: &std::path::Path) {
+    for key in ['1', 'o'] {
+        let tools = super::shortcut(view, key);
+        for text in [
+            "Tools \u{b7} Main",
+            "hook: job_complete Job 1 [exit status: 0]",
+            "Batch 3 complete: Job 3 [exit status: 1]",
+            "sleep 0.3; exit 1",
+            "Job 3  exit status: 1",
+            "Job 2  running",
+            "sleep 60",
+        ] {
+            assert!(tools.contains(text), "{tools}");
+        }
+    }
+    let layout = root.join("tool-view.scm");
+    fs::write(&layout, include_str!("../fixtures/tool-view.scm"))
+        .await
+        .expect("tool layout");
+    let custom = reload(view, "Live layout / background").await;
+    assert!(custom.contains("start_batch / running") && custom.contains("(define live 1)"));
+    fs::remove_file(layout).await.expect("remove layout");
+    reload(view, "Job 2  running").await;
+    let chat = super::escape(view).1;
+    assert!(
+        !chat.contains("job_complete")
+            && chat.contains("\u{2502} draft ")
+            && chat.contains(" 1 process")
+    );
+    let hint = "Press Esc again to stop background jobs";
+    assert!(super::escape(view).1.contains(hint));
+    terminal::update(&mut view.screen, ui::Message::StopExpired);
+    let expired = super::draw(view);
+    assert!(!expired.contains(hint));
+    assert!(super::escape(view).1.contains(hint));
+    let (effect, next_hint) = super::escape(view);
+    assert!(matches!(effect, ui::Effect::StopJobs));
+    assert!(next_hint.contains("Press Esc again to stop all subagents (1)"));
+    assert!(matches!(super::escape(view).0, ui::Effect::StopWorkers));
+    let empty = Vec::new();
+    activity(view, 0, 0, empty);
+    assert!(!super::draw(view).contains(" 1 process"));
+    let reset = ui::Message::Reset;
+    terminal::update(&mut view.screen, reset);
+    let items = [
+        serde_json::json!({"type":"function_call","name":"background","arguments":"{\"action\":\"start\",\"command\":\"printf job-output\"}","call_id":"job"}),
+        serde_json::json!({"type":"function_call_output","call_id":"job","output":"Job 1 [running]: printf job-output"}),
+    ];
+    let history = ui::Message::ToolHistory(&items);
+    terminal::update(&mut view.screen, history);
+    super::shortcut(view, '1');
+    assert!(super::shortcut(view, 'o').contains("Job 1 [running]: printf job-output"));
+    super::escape(view);
+}
+
+async fn reload(view: &mut super::View, expected: &str) -> String {
+    let next = async {
+        let mut keys = futures_util::stream::pending();
+        let mut execution = session::Execution::default();
+        loop {
+            let message = terminal::input(&mut keys, &mut view.screen, &mut execution, None)
+                .await
+                .expect("UI input");
+            terminal::update(&mut view.screen, message);
+            let text = super::draw(view);
+            if text.contains(expected) && !text.contains("Press Esc again") {
+                return text;
+            }
+        }
+    };
+    tokio::time::timeout(COMMAND_TIMEOUT, next)
+        .await
+        .expect(expected)
+}

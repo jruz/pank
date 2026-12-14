@@ -1,5 +1,5 @@
+use crate::{config, runtime};
 use crate::{roles, workers::pool as workers};
-use pank::{config, runtime};
 use std::{env, path};
 use tokio::sync::mpsc;
 
@@ -65,7 +65,7 @@ pub fn parent(
     Ok(parent)
 }
 
-pub fn append_notices(conversation: &mut pank::context::Conversation) {
+pub fn append_notices(conversation: &mut crate::context::Conversation) {
     if !conversation.pending_notices.is_empty() {
         let index = conversation.history.len();
         conversation.notice_starts.insert(index);
@@ -76,6 +76,7 @@ pub fn append_notices(conversation: &mut pank::context::Conversation) {
     }
 }
 
+#[must_use]
 pub fn turn(parent: &Parent) -> Turn {
     let (sender, actions) = mpsc::channel(1);
     let delegation = (!parent.roles.is_empty()).then(|| runtime::Delegation {

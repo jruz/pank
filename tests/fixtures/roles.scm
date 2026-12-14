@@ -1,0 +1,1 @@
+(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #t) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read" "edit"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))

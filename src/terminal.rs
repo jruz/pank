@@ -4,6 +4,11 @@ use crate::orchestration;
 use crate::session;
 use crate::ui;
 use crate::{
+    chat, config,
+    context::{self, Conversation},
+    instructions, sessions,
+};
+use crate::{
     editor::{self, Action, Binding},
     extensions::{self, Extension, Renderer, Settings},
     footer,
@@ -12,11 +17,6 @@ use crate::{
 };
 use crossterm::event;
 use futures_util::StreamExt as _;
-use pank::{
-    chat, config,
-    context::{self, Conversation},
-    instructions, sessions,
-};
 use ratatui::style::Stylize as _;
 use std::{io, time::Duration};
 
@@ -97,14 +97,18 @@ enum Outcome {
     Submit(String),
 }
 
-struct DraftContext<'session> {
+pub type Render<'driver> = dyn FnMut(&mut Screen, bool) -> Result<(), Error> + Send + 'driver;
+pub type Input<'driver> =
+    dyn futures_util::Stream<Item = io::Result<event::Event>> + Unpin + Send + 'driver;
+
+struct DraftContext<'session, 'io> {
     client: &'session reqwest::Client,
-    events: &'session mut event::EventStream,
+    events: &'session mut Input<'io>,
     port: Option<u16>,
-    terminal: &'session mut ratatui::DefaultTerminal,
+    terminal: &'session mut Render<'io>,
 }
 
-struct Screen {
+pub struct Screen {
     model: ui::Model,
     views: Views,
 }
@@ -130,6 +134,10 @@ struct Views {
     tool_view: Renderer,
 }
 
+pub fn update(screen: &mut Screen, message: ui::Message<'_>) -> ui::Effect {
+    ui::update(&mut screen.model, message)
+}
+
 fn show_text(screen: &mut Screen, text: &str) {
     let notice = ui::Message::Notice(text);
     ui::update(&mut screen.model, notice);
@@ -140,7 +148,7 @@ fn restore(screen: &mut Screen, draft: String) {
     ui::update(&mut screen.model, restore);
 }
 
-fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
+pub fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
     let cwd = std::env::current_dir()?;
     let path = |extension| {
         let name = extensions::file(extension);
@@ -218,7 +226,7 @@ async fn feedback(
     let source = extensions::source(Extension::Interface);
     let detail = detail.to_string();
     let args = [event, &detail];
-    match pank::hooks::policy(path, source, "feedback", &args).await {
+    match crate::hooks::policy(path, source, "feedback", &args).await {
         Ok(Some(value)) => value,
         other => format!("interface.scm: {other:?}"),
     }
@@ -268,7 +276,8 @@ async fn command_alias(screen: &mut Screen, draft: String) -> Option<String> {
     }
     let source = extensions::source(Extension::Commands);
     let args = [command];
-    let result = pank::hooks::invoke(&screen.views.commands, source, "handle-command", &args).await;
+    let result =
+        crate::hooks::invoke(&screen.views.commands, source, "handle-command", &args).await;
     let notice = match result {
         Ok(None) => return Some(draft),
         Ok(Some(value)) if value.starts_with('/') => return Some(value),
@@ -380,12 +389,12 @@ fn status_line(views: &mut Views, model: &ui::Model) -> String {
 }
 
 fn view(
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut ratatui::Terminal<impl ratatui::backend::Backend<Error: Send + Sync + 'static>>,
     views: &mut Views,
     model: &ui::Model,
     loading: bool,
 ) -> Result<ui::Message<'static>, Error> {
-    let area = terminal.size()?;
+    let area = terminal.size().map_err(io::Error::other)?;
     let rendered = extensions::text(&mut views.prompt, &[editor::draft(&model.editor)]);
     let settings = extensions::text(&mut views.layout, &[]);
     let spacing = theme::spacing(&settings)?;
@@ -429,50 +438,52 @@ fn view(
         layout::regions(rect, &order, [gap, activity_height, height, footer_height])?;
     let mut scroll = model.transcript.scroll;
     let mut offset = model.transcript.tools.offset;
-    terminal.draw(|frame| {
-        if loading {
-            let notice = extensions::text(&mut views.interface, &["loading"]);
-            let loading_line = ratatui::text::Line::from(notice).fg(colors.accent);
-            layout::paragraph(frame, body, loading_line);
-        } else {
-            crate::capabilities::layout::render(
-                frame,
-                body,
-                &model.transcript,
-                &mut scroll,
-                &colors,
-                &mut views.responses,
-                &spacing,
-            );
-        }
-        layout::paragraph(frame, above, activity);
-        layout::paint(frame, editor, prompt);
-        if cursor_x < editor.width
-            && cursor_y < editor.height
-            && !modal::open(&model.transcript.tools)
-        {
-            let position = (editor.x + cursor_x, editor.y + cursor_y);
-            frame.set_cursor_position(position);
-        }
-        layout::paragraph(frame, bar, footer);
-        if !loading {
-            modal::render(
-                frame,
-                &model.transcript.tools,
-                &mut offset,
-                &colors,
-                &mut views.tool_view,
-                &mut views.interface,
-                &mut views.status,
-            );
-        }
-    })?;
+    terminal
+        .draw(|frame| {
+            if loading {
+                let notice = extensions::text(&mut views.interface, &["loading"]);
+                let loading_line = ratatui::text::Line::from(notice).fg(colors.accent);
+                layout::paragraph(frame, body, loading_line);
+            } else {
+                crate::capabilities::layout::render(
+                    frame,
+                    body,
+                    &model.transcript,
+                    &mut scroll,
+                    &colors,
+                    &mut views.responses,
+                    &spacing,
+                );
+            }
+            layout::paragraph(frame, above, activity);
+            layout::paint(frame, editor, prompt);
+            if cursor_x < editor.width
+                && cursor_y < editor.height
+                && !modal::open(&model.transcript.tools)
+            {
+                let position = (editor.x + cursor_x, editor.y + cursor_y);
+                frame.set_cursor_position(position);
+            }
+            layout::paragraph(frame, bar, footer);
+            if !loading {
+                modal::render(
+                    frame,
+                    &model.transcript.tools,
+                    &mut offset,
+                    &colors,
+                    &mut views.tool_view,
+                    &mut views.interface,
+                    &mut views.status,
+                );
+            }
+        })
+        .map_err(io::Error::other)?;
     let layout = ui::Message::Layout(scroll, offset);
     Ok(layout)
 }
 
-async fn input(
-    events: &mut event::EventStream,
+pub async fn input(
+    events: &mut Input<'_>,
     screen: &mut Screen,
     execution: &mut session::Execution,
     turn: Option<&mut session::Turn<'_>>,
@@ -599,9 +610,9 @@ fn invalid_action(screen: &mut Screen, file: &str, action: &str) {
 async fn local_action(
     request: (Command, &str, &str),
     state: &mut session::Session,
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut Render<'_>,
     screen: &mut Screen,
-    events: &mut event::EventStream,
+    events: &mut Input<'_>,
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<bool, Error> {
@@ -646,7 +657,7 @@ async fn provider_ready(screen: &mut Screen) -> bool {
     extensions::error(&screen.views.settings).is_none()
 }
 
-async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
+pub async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
     let extension = Extension::Lifecycle;
     let file = extensions::file(extension);
     let path = screen.views.handlers.with_file_name(file);
@@ -660,7 +671,7 @@ async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
             return;
         }
     };
-    let line = match pank::hooks::invoke(&path, source, "on-event", &args).await {
+    let line = match crate::hooks::invoke(&path, source, "on-event", &args).await {
         Ok(None) => return,
         Ok(Some(text)) if matches!(target, Destination::Tools) => {
             let tool = ui::Message::ToolNotice(text);
@@ -674,9 +685,9 @@ async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
 }
 
 async fn reply(
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut Render<'_>,
     screen: &mut Screen,
-    events: &mut event::EventStream,
+    events: &mut Input<'_>,
     state: &mut session::Session,
     reviewing: bool,
     client: &reqwest::Client,
@@ -745,9 +756,9 @@ fn setup_workers(
     Ok(settings)
 }
 async fn run_turn(
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut Render<'_>,
     screen: &mut Screen,
-    events: &mut event::EventStream,
+    events: &mut Input<'_>,
     work: (Option<&mut Conversation>, &mut session::Execution),
     client: &reqwest::Client,
     port: Option<u16>,
@@ -773,7 +784,7 @@ async fn run_turn(
 }
 
 async fn session_action(
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut Render<'_>,
     message: (String, Command, String, String),
     screen: &mut Screen,
     state: &mut session::Session,
@@ -793,7 +804,7 @@ async fn session_action(
     let file = screen.views.handoff.as_path();
     let path = Some(file);
     let source = extensions::source(Extension::Handoff);
-    let result = pank::hooks::policy(path, source, "session-workflow", &args).await;
+    let result = crate::hooks::policy(path, source, "session-workflow", &args).await;
     let action = match result {
         Ok(Some(value)) => value,
         other => {
@@ -825,7 +836,7 @@ async fn session_action(
             ui::update(&mut screen.model, ui::Message::Newline);
         }
         SessionStep::Resume => {
-            draw(terminal, screen, true)?;
+            terminal(screen, true)?;
             match sessions::load(&state.root, &state.project, &arguments).await {
                 Ok(saved) => {
                     if !reset(screen, state, saved).await? {
@@ -848,7 +859,7 @@ async fn session_action(
             let handoff = screen.views.handoff.as_path();
             let prompt_path = Some(handoff);
             let prompt =
-                pank::hooks::policy(prompt_path, source, "handoff", &[original.as_str()]).await;
+                crate::hooks::policy(prompt_path, source, "handoff", &[original.as_str()]).await;
             let prompt = match prompt {
                 Ok(Some(value)) if !value.trim().is_empty() => value,
                 _ => {
@@ -908,7 +919,7 @@ async fn reset(
 }
 
 fn replay_session(
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut Render<'_>,
     screen: &mut Screen,
     conversation: &Conversation,
 ) -> Result<(), Error> {
@@ -923,11 +934,11 @@ fn replay_session(
     let internal = extensions::text(&mut screen.views.interface, &["internal-role"]);
     let latest = ui::Message::Replay(recent, &internal);
     ui::update(&mut screen.model, latest);
-    draw(terminal, screen, false)?;
+    terminal(screen, false)?;
     if !older.is_empty() {
         let previous = ui::Message::Replay(older, &internal);
         ui::update(&mut screen.model, previous);
-        draw(terminal, screen, false)?;
+        terminal(screen, false)?;
     }
     let tools = ui::Message::ToolHistory(history);
     ui::update(&mut screen.model, tools);
@@ -935,7 +946,7 @@ fn replay_session(
 }
 
 async fn startup(
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut Render<'_>,
     screen: &mut Screen,
     root: &std::path::Path,
     project: &str,
@@ -996,13 +1007,9 @@ fn locations(
     };
     Ok((root, extensions, project))
 }
-fn draw_initial(
-    resume: bool,
-    terminal: &mut ratatui::DefaultTerminal,
-    screen: &mut Screen,
-) -> Result<(), Error> {
+fn draw_initial(resume: bool, terminal: &mut Render<'_>, screen: &mut Screen) -> Result<(), Error> {
     if resume {
-        draw(terminal, screen, true)?;
+        terminal(screen, true)?;
     }
     Ok(())
 }
@@ -1040,7 +1047,7 @@ async fn handle_draft(
     screen: &mut Screen,
     state: &mut session::Session,
     draft: String,
-    context: DraftContext<'_>,
+    context: DraftContext<'_, '_>,
 ) -> Result<Option<String>, Error> {
     let Some(draft) = command_alias(screen, draft).await else {
         return Ok(None);
@@ -1092,7 +1099,15 @@ pub async fn run(
                 event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
             )
         )?;
-        let task = session(&mut terminal, port, extensions_dir, continue_session);
+        let mut events = event::EventStream::new();
+        let mut render = |screen: &mut Screen, loading| draw(&mut terminal, screen, loading);
+        let task = drive(
+            &mut events,
+            &mut render,
+            port,
+            extensions_dir,
+            continue_session,
+        );
         Box::pin(task).await
     }
     .await;
@@ -1109,17 +1124,21 @@ pub async fn run(
     orchestration::finish(commands, restore, Error::Multiple)
 }
 
-fn draw(
-    terminal: &mut ratatui::DefaultTerminal,
+pub fn draw<B>(
+    terminal: &mut ratatui::Terminal<B>,
     screen: &mut Screen,
     loading: bool,
-) -> Result<(), Error> {
+) -> Result<(), Error>
+where
+    B: ratatui::backend::Backend,
+    B::Error: Send + Sync + 'static,
+{
     let layout = view(terminal, &mut screen.views, &screen.model, loading)?;
     ui::update(&mut screen.model, layout);
     Ok(())
 }
 
-fn translate(screen: &mut Screen, event: event::Event) -> Result<ui::Message<'static>, Error> {
+pub fn translate(screen: &mut Screen, event: event::Event) -> Result<ui::Message<'static>, Error> {
     let message = match event {
         event::Event::Key(key) if key.kind != event::KeyEventKind::Release => {
             return key_message(screen, key);
@@ -1135,7 +1154,7 @@ fn translate(screen: &mut Screen, event: event::Event) -> Result<ui::Message<'st
 }
 
 async fn paint(
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut Render<'_>,
     screen: &mut Screen,
     execution: &mut session::Execution,
 ) -> Result<(), Error> {
@@ -1145,7 +1164,7 @@ async fn paint(
     ui::update(&mut screen.model, message);
     let state = screen.model.state;
     herdr::publish(&mut screen.views.reporter, state)?;
-    draw(terminal, screen, false)
+    terminal(screen, false)
 }
 
 async fn effect(
@@ -1217,10 +1236,10 @@ async fn dispatch(
     Outcome::Refresh
 }
 
-async fn present(
-    terminal: &mut ratatui::DefaultTerminal,
+pub async fn present(
+    terminal: &mut Render<'_>,
     screen: &mut Screen,
-    events: &mut event::EventStream,
+    events: &mut Input<'_>,
     turn: &mut session::Turn<'_>,
     execution: &mut session::Execution,
 ) -> Result<bool, Error> {
@@ -1233,16 +1252,24 @@ async fn present(
             _tick = animation.tick(), if screen.model.spinner_enabled => ui::Message::Animate,
             result = input(events, screen, execution, Some(turn)) => result?,
         };
+        let updated = matches!(message, ui::Message::Agent(session::Event::Update(_)));
         let active = Some(&mut *turn);
         if let Outcome::End(completed) = effect(screen, execution, active, message).await? {
             return Ok(completed);
+        }
+        if updated {
+            session::drain_ready(turn, |delta| {
+                let update = session::Event::Update(delta);
+                let delta_message = ui::Message::Agent(update);
+                ui::update(&mut screen.model, delta_message);
+            });
         }
     }
 }
 
 async fn next_message(
-    terminal: &mut ratatui::DefaultTerminal,
-    events: &mut event::EventStream,
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
 ) -> Result<Option<Submission>, Error> {
@@ -1275,14 +1302,15 @@ async fn next_message(
     }
 }
 
-async fn session(
-    terminal: &mut ratatui::DefaultTerminal,
+pub async fn drive(
+    events: &mut Input<'_>,
+    terminal: &mut Render<'_>,
     port: Option<u16>,
     extensions_dir: Option<std::path::PathBuf>,
     continue_session: bool,
 ) -> Result<(), Error> {
     let (root, extensions, project) = locations(extensions_dir, port)?;
-    let mut events = event::EventStream::new();
+
     let mut screen = new_screen(&extensions)?;
     draw_initial(continue_session, terminal, &mut screen)?;
     let policy = reqwest::redirect::Policy::none();
@@ -1292,8 +1320,7 @@ async fn session(
     let result = async {
         loop {
             session::activate(&mut state).await?;
-            let Some(submission) =
-                next_message(terminal, &mut events, &mut screen, &mut state).await?
+            let Some(submission) = next_message(terminal, events, &mut screen, &mut state).await?
             else {
                 break;
             };
@@ -1302,7 +1329,7 @@ async fn session(
                 Submission::Draft(draft) => {
                     let context = DraftContext {
                         terminal,
-                        events: &mut events,
+                        events,
                         client: &client,
                         port,
                     };
@@ -1320,16 +1347,7 @@ async fn session(
                 &mut state,
                 draft,
                 async |session| {
-                    reply(
-                        terminal,
-                        &mut screen,
-                        &mut events,
-                        session,
-                        false,
-                        &client,
-                        port,
-                    )
-                    .await
+                    reply(terminal, &mut screen, events, session, false, &client, port).await
                 },
                 |completed| *completed,
             )

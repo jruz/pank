@@ -1,9 +1,9 @@
-use crate::{
-    Arguments,
+use crate::Arguments;
+use pank::{chat, config, context::Conversation, instructions, sessions};
+use pank::{
     extensions::{self, Extension},
     orchestration, roles, session,
 };
-use pank::{chat, config, context::Conversation, instructions, sessions};
 use std::{
     io::{self, IsTerminal as _, Read as _, Write as _},
     path::Path,

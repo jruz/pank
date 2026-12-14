@@ -1,4 +1,4 @@
-use pank::provider::{self, Provider};
+use crate::provider::{self, Provider};
 use std::{io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 use tokio::time;
@@ -64,7 +64,7 @@ pub fn roles(renderer: &Renderer) -> Result<crate::roles::Roles, crate::roles::E
     crate::roles::parse(&value)
 }
 
-fn read_profile(engine: &Engine) -> io::Result<pank::instructions::Profile> {
+fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
     let Ok(SteelVal::BoolV(load_agents_md)) = engine.extract_value("load-agents-md") else {
         let error = io::Error::other("config.scm: expected boolean load-agents-md");
         return Err(error);
@@ -76,18 +76,18 @@ fn read_profile(engine: &Engine) -> io::Result<pank::instructions::Profile> {
             return Err(error);
         }
     };
-    Ok(pank::instructions::Profile {
+    Ok(crate::instructions::Profile {
         load_agents_md,
         prompt,
     })
 }
 
-pub fn profile(config: &Renderer) -> io::Result<pank::instructions::Profile> {
+pub fn profile(config: &Renderer) -> io::Result<crate::instructions::Profile> {
     read_profile(&config.active)
 }
 
 pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
-    let code = pank::config::source(&config.path).await?;
+    let code = crate::config::source(&config.path).await?;
     if !code.is_empty() {
         let mut active = compile(&code)?;
         read_profile(&active)?;
@@ -101,12 +101,15 @@ pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
     Ok(())
 }
 
+#[must_use]
 pub fn failed(renderer: &Renderer) -> bool {
     renderer.failed
 }
+#[must_use]
 pub fn active(settings: &Settings) -> &Provider {
     &settings.active
 }
+#[must_use]
 pub fn error(settings: &Settings) -> Option<&'static str> {
     settings.error
 }
@@ -157,6 +160,7 @@ pub fn explicit(path: &path::Path) -> io::Result<&'static str> {
         .ok_or_else(invalid)
 }
 
+#[must_use]
 pub fn file(extension: Extension) -> &'static str {
     match extension {
         Extension::Activity => "activity.scm",
@@ -298,36 +302,37 @@ fn validate(extension: Extension, input: &str) -> Option<String> {
     Some(output)
 }
 
+#[must_use]
 pub fn source(extension: Extension) -> &'static str {
     match extension {
         Extension::Activity => include_str!("../extensions/activity.scm"),
         Extension::Keybindings => include_str!("../extensions/keybindings.scm"),
         Extension::Builtins => include_str!("../extensions/builtins.scm"),
-        Extension::Adapter => pank::runtime::ADAPTER,
-        Extension::Agent => pank::runtime::AGENT,
+        Extension::Adapter => crate::runtime::ADAPTER,
+        Extension::Agent => crate::runtime::AGENT,
         Extension::Commands => include_str!("../extensions/commands.scm"),
         Extension::Config => include_str!("../extensions/config.scm"),
         Extension::Handoff => include_str!("../extensions/handoff.scm"),
-        Extension::Instructions => pank::instructions::BUNDLED,
+        Extension::Instructions => crate::instructions::BUNDLED,
         Extension::Interface => include_str!("../extensions/interface.scm"),
         Extension::Layout => include_str!("../extensions/layout.scm"),
         Extension::Lifecycle => include_str!("../extensions/lifecycle.scm"),
-        Extension::Preview => pank::hooks::PREVIEW,
+        Extension::Preview => crate::hooks::PREVIEW,
         Extension::Prompt => include_str!("../extensions/prompt.scm"),
         Extension::Provider => provider::BUNDLED,
         Extension::Responses => include_str!("../extensions/responses.scm"),
         Extension::Status => include_str!("../extensions/status.scm"),
-        Extension::Stop => pank::hooks::STOP,
+        Extension::Stop => crate::hooks::STOP,
         Extension::Theme => include_str!("../extensions/theme.scm"),
         Extension::ToolView => include_str!("../extensions/tool-view.scm"),
-        Extension::Tools => pank::hooks::TOOLS,
+        Extension::Tools => crate::hooks::TOOLS,
     }
 }
 
 pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
     loop {
         renderer.poll.tick().await;
-        let observed = match pank::config::source(&renderer.path).await {
+        let observed = match crate::config::source(&renderer.path).await {
             Ok(mut scripts) => {
                 if scripts.is_empty() {
                     let embedded = source(renderer.extension).to_owned();
@@ -366,7 +371,7 @@ pub fn renderer(directory: &path::Path, extension: Extension) -> io::Result<Rend
     let active = compile(&text)?;
     let name = file(extension);
     let root = if matches!(extension, Extension::Config) {
-        pank::config::directory().map_err(io::Error::other)?
+        crate::config::directory().map_err(io::Error::other)?
     } else {
         directory.to_owned()
     };
@@ -500,7 +505,7 @@ pub fn settings(directory: &path::Path) -> io::Result<Settings> {
 }
 
 pub async fn refresh(settings: &mut Settings) -> bool {
-    let candidate = match pank::config::source(&settings.path).await {
+    let candidate = match crate::config::source(&settings.path).await {
         Ok(scripts) if scripts.is_empty() => vec![provider::BUNDLED.to_owned()],
         Ok(scripts) => scripts,
         Err(error) => {

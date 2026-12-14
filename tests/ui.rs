@@ -1,0 +1,174 @@
+#[path = "utils/interface.rs"]
+mod interface;
+#[path = "utils/traffic.rs"]
+mod traffic;
+
+use crossterm::event;
+use pank::{chat, editor, session, terminal, ui};
+use ratatui::backend;
+use std::path;
+
+type Display = ratatui::Terminal<backend::TestBackend>;
+
+struct View {
+    display: Display,
+    screen: terminal::Screen,
+}
+
+fn display(width: u16, height: u16) -> Display {
+    let backend = backend::TestBackend::new(width, height);
+    ratatui::Terminal::new(backend).expect("terminal")
+}
+
+fn frame(display: &Display) -> String {
+    let buffer = display.backend().buffer();
+    let width = usize::from(buffer.area.width);
+    buffer
+        .content()
+        .chunks(width)
+        .map(|row| {
+            let line = row
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>();
+            line.trim_end().to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn key(code: event::KeyCode, modifiers: event::KeyModifiers) -> event::Event {
+    let key = event::KeyEvent::new(code, modifiers);
+    event::Event::Key(key)
+}
+
+fn ctrl(letter: char) -> event::Event {
+    let code = event::KeyCode::Char(letter);
+    key(code, event::KeyModifiers::CONTROL)
+}
+
+fn press(code: event::KeyCode) -> event::Event {
+    key(code, event::KeyModifiers::NONE)
+}
+
+fn paste(text: &str) -> event::Event {
+    let content = text.to_owned();
+    event::Event::Paste(content)
+}
+
+fn view() -> View {
+    let extensions = path::Path::new("extensions");
+    let screen = terminal::new_screen(extensions).expect("screen");
+    let display = display(160, 36);
+    View { display, screen }
+}
+
+fn draw(view: &mut View) -> String {
+    let previous = view.display.get_frame().count();
+    terminal::draw(&mut view.display, &mut view.screen, false).expect("draw");
+    assert!(view.display.get_frame().count() > previous);
+    frame(&view.display)
+}
+
+fn input(view: &mut View, event: event::Event) -> (ui::Effect, String) {
+    let message = terminal::translate(&mut view.screen, event).expect("binding");
+    let command = terminal::update(&mut view.screen, message);
+    let text = draw(view);
+    (command, text)
+}
+
+fn shortcut(view: &mut View, letter: char) -> String {
+    let event = ctrl(letter);
+    input(view, event).1
+}
+
+fn escape(view: &mut View) -> (ui::Effect, String) {
+    let event = press(event::KeyCode::Esc);
+    input(view, event)
+}
+
+fn submit(view: &mut View, text: &str) -> ui::Effect {
+    let content = paste(text);
+    input(view, content);
+    let enter = press(event::KeyCode::Enter);
+    input(view, enter).0
+}
+
+fn update(view: &mut View, delta: chat::Update) {
+    let event = session::Event::Update(delta);
+    let message = ui::Message::Agent(event);
+    terminal::update(&mut view.screen, message);
+}
+
+#[tokio::test]
+async fn streaming_navigation() {
+    let mut view = view();
+    let submission = submit(&mut view, "submit");
+    assert!(
+        matches!(submission,ui::Effect::Dispatch(editor::Action::Submit(text)) if text=="submit")
+    );
+    let begin = ui::Message::Begin(false);
+    terminal::update(&mut view.screen, begin);
+    let steering = submit(&mut view, "steer");
+    assert!(matches!(steering,ui::Effect::Dispatch(editor::Action::Steer(text)) if text=="steer"));
+    let draft = paste("draft");
+    input(&mut view, draft);
+    let navigation = traffic::run(view);
+    Box::pin(navigation).await;
+}
+
+#[tokio::test]
+async fn local_commands() {
+    interface::commands("local_commands", false).await;
+}
+
+#[tokio::test]
+async fn session_commands() {
+    interface::commands("session_commands", true).await;
+}
+
+#[tokio::test]
+async fn worker_views() {
+    interface::workers();
+}
+
+#[tokio::test]
+async fn job_views() {
+    interface::jobs().await;
+}
+
+#[tokio::test]
+async fn replay() {
+    let mut view = view();
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("fixtures/checkpoint.json")).expect("checkpoint");
+    let message = ui::Message::Replay(&items, "developer");
+    terminal::update(&mut view.screen, message);
+    let history = ui::Message::ToolHistory(&items);
+    terminal::update(&mut view.screen, history);
+    let text = draw(&mut view);
+    for expected in [
+        "  checkpoint marker\n\n\n\n  Use main\n  rust\n  fn main() { let n = 42; }",
+        "build \u{2502} ok",
+        "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{253c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
+        "  \u{2022} docs https://example.org",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    for hidden in ["private-worker-result", "You:", "Resumed conversation"] {
+        assert!(!text.contains(hidden));
+    }
+    for letter in ['1', 'o'] {
+        let tools = shortcut(&mut view, letter);
+        for expected in [
+            "shell  pwd",
+            "src/chat.rs",
+            "src/jobs.rs",
+            "(define (run chat jobs)",
+            "(string-append chat jobs))",
+        ] {
+            assert!(tools.contains(expected));
+        }
+        assert_eq!(tools.contains("saved-command-output"), letter == 'o');
+    }
+}

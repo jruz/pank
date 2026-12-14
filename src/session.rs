@@ -1,9 +1,9 @@
+use crate::{chat, context, jobs, provider, runtime, sessions};
 use crate::{
     orchestration, tool_log,
     workers::{pool as workers, snapshot},
 };
 use futures_util::future;
-use pank::{chat, context, jobs, provider, runtime, sessions};
 use std::{collections, path, time};
 use tokio::sync::{mpsc, watch};
 
@@ -59,6 +59,13 @@ pub enum Event {
 }
 
 type Request<'turn> = future::BoxFuture<'turn, Result<Option<chat::Metrics>, chat::Error>>;
+
+pub struct Channels {
+    pub delegation: Option<runtime::Delegation>,
+    pub progress: watch::Sender<chat::Metrics>,
+    pub steering: mpsc::UnboundedReceiver<String>,
+    pub updates: mpsc::Sender<chat::Update>,
+}
 
 pub struct Turn<'turn> {
     actions: mpsc::Receiver<runtime::Action>,
@@ -223,16 +230,14 @@ pub fn start<'turn>(
     execution: &Execution,
 ) -> Turn<'turn> {
     let registry = std::sync::Arc::clone(&execution.jobs);
-    let orchestration::Turn {
-        delegation,
-        actions,
-    } = orchestration::turn(parent);
-    let (sender, updates) = mpsc::channel(32);
-    let (steering, messages) = mpsc::unbounded_channel();
-    let metrics = chat::Metrics::default();
-    let (report, progress) = watch::channel(metrics);
     let launch = &parent.launch;
-    let request = Box::pin(async move {
+    stream(parent, move |channels| async move {
+        let Channels {
+            delegation,
+            progress: report,
+            steering: messages,
+            updates: sender,
+        } = channels;
         let client = &launch.client;
         let port = launch.port;
         let Some(history) = conversation else {
@@ -251,7 +256,30 @@ pub fn start<'turn>(
         chat::send_with_handlers(client, port, provider, history, &sender, turn)
             .await
             .map(Some)
-    });
+    })
+}
+
+pub fn stream<'turn, F, Task>(parent: &'turn orchestration::Parent, run: F) -> Turn<'turn>
+where
+    F: FnOnce(Channels) -> Task,
+    Task: std::future::Future<Output = Result<Option<chat::Metrics>, chat::Error>> + Send + 'turn,
+{
+    let orchestration::Turn {
+        delegation,
+        actions,
+    } = orchestration::turn(parent);
+    let (sender, updates) = mpsc::channel(32);
+    let (steering, messages) = mpsc::unbounded_channel();
+    let metrics = chat::Metrics::default();
+    let (report, progress) = watch::channel(metrics);
+    let channels = Channels {
+        delegation,
+        progress: report,
+        steering: messages,
+        updates: sender,
+    };
+    let task = run(channels);
+    let request = Box::pin(task);
     Turn {
         parent,
         request,
@@ -269,9 +297,22 @@ pub fn steer(turn: &mut Turn<'_>, message: String) -> Result<(), mpsc::error::Se
     turn.steering.send(queued)
 }
 
-fn acknowledge(turn: &mut Turn<'_>, update: &chat::Update) {
+fn acknowledge(submitted: &mut collections::VecDeque<String>, update: &chat::Update) {
     if matches!(update, chat::Update::Steered(_)) {
-        turn.submitted.pop_front();
+        submitted.pop_front();
+    }
+}
+
+pub fn drain_ready<F>(turn: &mut Turn<'_>, mut emit: F)
+where
+    F: FnMut(chat::Update),
+{
+    for _ in 0..turn.updates.len() {
+        let Ok(update) = turn.updates.try_recv() else {
+            break;
+        };
+        acknowledge(&mut turn.submitted, &update);
+        emit(update);
     }
 }
 
@@ -279,9 +320,10 @@ pub async fn close<F>(mut turn: Turn<'_>, mut emit: F) -> collections::VecDeque<
 where
     F: FnMut(chat::Update),
 {
+    drop(turn.request);
     turn.updates.close();
     while let Some(update) = turn.updates.recv().await {
-        acknowledge(&mut turn, &update);
+        acknowledge(&mut turn.submitted, &update);
         emit(update);
     }
     turn.submitted
@@ -318,7 +360,7 @@ async fn next(turn: &mut Turn<'_>, pool: &mut workers::Pool) -> Result<Event, Er
             Event::WorkersChanged
         }
         Some(update) = turn.updates.recv() => {
-            acknowledge(turn, &update);
+            acknowledge(&mut turn.submitted, &update);
             Event::Update(update)
         }
         Ok(()) = turn.progress.changed() => Event::Progress(turn.progress.borrow_and_update().clone()),

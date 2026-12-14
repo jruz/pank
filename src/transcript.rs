@@ -1,6 +1,6 @@
+use crate::chat::Update;
 use crate::editor::Binding;
 use crossterm::event::MouseEventKind;
-use pank::chat::Update;
 use serde_json::Value;
 
 #[derive(Clone, Copy, Default)]

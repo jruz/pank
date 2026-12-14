@@ -62,6 +62,7 @@ pub enum Effect {
     StopWorkers,
 }
 
+#[must_use]
 pub fn init(cwd: &path::Path) -> Model {
     Model {
         agents: 0,
@@ -80,6 +81,7 @@ pub fn init(cwd: &path::Path) -> Model {
     }
 }
 
+#[must_use]
 pub fn phase(model: &Model) -> &'static str {
     if model.state == herdr::State::Working {
         "streaming"
@@ -212,7 +214,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             editor::insert(&mut model.editor, &value);
         }
         Message::Plan(progress) => model.footer.plan = progress,
-        Message::ProviderChanged => model.footer.metrics = pank::chat::Metrics::default(),
+        Message::ProviderChanged => model.footer.metrics = crate::chat::Metrics::default(),
         Message::Refresh => {}
         Message::Replay(history, internal) => {
             let mut rows = transcript::replay(history, internal);
@@ -221,7 +223,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         }
         Message::Reset => {
             model.state = herdr::State::Idle;
-            model.footer.metrics = pank::chat::Metrics::default();
+            model.footer.metrics = crate::chat::Metrics::default();
             model.transcript = transcript::Transcript::default();
         }
         Message::Restore(draft) => editor::restore(&mut model.editor, draft),

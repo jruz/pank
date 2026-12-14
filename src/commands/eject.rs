@@ -1,7 +1,5 @@
-use crate::{
-    extensions::{self, Extension},
-    utils::output::Output,
-};
+use crate::utils::output::Output;
+use pank::extensions::{self, Extension};
 use std::{fs, io, io::Write as _, path};
 
 fn save(extension: Extension) -> io::Result<path::PathBuf> {

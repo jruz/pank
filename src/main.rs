@@ -1,28 +1,13 @@
-mod capabilities;
 mod commands;
-mod editor;
-mod extensions;
-mod footer;
 mod headless;
-mod herdr;
-mod highlight;
-mod modal;
-mod orchestration;
-mod roles;
-mod session;
-mod terminal;
-mod theme;
-mod tool_log;
-mod transcript;
-mod ui;
 mod utils;
-mod workers;
 use std::io::IsTerminal as _;
 
 use std::process::ExitCode;
 
 use clap::Parser as _;
 use commands::version;
+use pank::{extensions, terminal};
 use utils::output::Output;
 
 #[derive(Debug, clap::Parser)]

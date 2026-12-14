@@ -1,0 +1,1 @@
+(define spinner #t) (define system-prompt "Main fixture") (define load-agents-md #t) (define subagents '(((name "builder") (model "codex/builder-model:low") (system-prompt "Esc fixture") (load-agents-md #f) (tools ("read")))))

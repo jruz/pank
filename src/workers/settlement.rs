@@ -1,6 +1,6 @@
 use super::pool;
+use crate::hooks;
 use crate::orchestration;
-use pank::hooks;
 use std::{collections, path, sync};
 
 pub async fn reject(
@@ -11,7 +11,7 @@ pub async fn reject(
     let raw = serde_json::to_string(&messages)?;
     let id = id.to_string();
     let args = [id.as_str(), raw.as_str()];
-    match hooks::policy(None, pank::runtime::AGENT, "worker-shutdown", &args).await {
+    match hooks::policy(None, crate::runtime::AGENT, "worker-shutdown", &args).await {
         Ok(notice) => notices.extend(notice),
         Err(reason) => {
             let error = pool::Error::ShutdownPolicy(reason);
@@ -84,7 +84,8 @@ async fn notify(
     let event = serde_json::json!({"settlement":settlement.as_ref(),"output":output});
     let raw = serde_json::to_string(&event)?;
     let source: Option<&path::Path> = Some(&file);
-    let notice = match hooks::policy(source, pank::runtime::AGENT, "worker-notice", &[&raw]).await {
+    let notice = match hooks::policy(source, crate::runtime::AGENT, "worker-notice", &[&raw]).await
+    {
         Ok(notice) => notice,
         Err(reason) => {
             let error = pool::Error::Policy(reason);

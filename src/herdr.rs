@@ -23,7 +23,7 @@ pub fn publish(reporter: &mut Reporter, state: State) -> io::Result<()> {
 }
 
 pub fn write(state: State) -> io::Result<()> {
-    if pank::config::herdr() {
+    if crate::config::herdr() {
         let name = match state {
             State::Clear => "clear",
             State::Done => "done",

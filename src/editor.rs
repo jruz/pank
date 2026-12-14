@@ -49,6 +49,7 @@ pub struct Editor {
     text: String,
 }
 
+#[must_use]
 pub fn draft(editor: &Editor) -> &str {
     &editor.text
 }
@@ -130,6 +131,7 @@ pub fn insert(editor: &mut Editor, value: &str) {
     editor.cursor += value.len();
 }
 
+#[must_use]
 pub fn layout(editor: &Editor, rendered: &str, width: usize) -> (String, usize, usize) {
     let content = match rendered.strip_suffix(CARET) {
         Some(prefix) => prefix,

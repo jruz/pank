@@ -1,3 +1,6 @@
+#[path = "utils/recovery.rs"]
+mod recovery;
+
 use pank::{
     chat,
     context::{self, Conversation},
@@ -124,7 +127,7 @@ async fn review_request(server: &net::TcpListener) {
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"review feedback\\n| Task | State |\\n\"}\n\ndata: {\"type\":\"fixture.text\",\"fragment\":\"| :- | -: |\\n| live | ok |\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("review feedback");
 }
 
-async fn delegation(server: &net::TcpListener) {
+async fn delegation(server: &net::TcpListener, smoke: bool) {
     let (mut socket, parent, _) = capture(server).await;
     let prompt = parent
         .get("instructions")
@@ -167,7 +170,12 @@ async fn delegation(server: &net::TcpListener) {
         "invalid",
         serde_json::json!({"action":"spawn","role":"missing","message":"unknown role"}),
     );
-    let completed = serde_json::json!({"type":"response.completed","response":{"output":[builder,reviewer,steer,invalid]}});
+    let calls = if smoke {
+        vec![builder]
+    } else {
+        vec![builder, reviewer, steer, invalid]
+    };
+    let completed = serde_json::json!({"type":"response.completed","response":{"output":calls}});
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
     );
@@ -243,8 +251,30 @@ async fn wait_for_terminal(marker: &str) {
     .expect(marker);
 }
 
+async fn smoke_test(server: &net::TcpListener) {
+    delegation(server, true).await;
+    let (first, body, _) = capture(server).await;
+    let (second, next, _) = capture(server).await;
+    let (worker, parent) = if body.get("model").expect("model") == "builder-model" {
+        verify_role(&body);
+        (first, second)
+    } else {
+        verify_role(&next);
+        (second, first)
+    };
+    respond(parent, "delegated").await;
+    wait_for_terminal("worker-release").await;
+    respond(worker, "smoke result").await;
+    let (reply, request, _) = capture(server).await;
+    let input = request.get("input").expect("input").to_string();
+    assert_eq!(input.matches("smoke result").count(), 1);
+    assert_eq!(input.matches("draft-recovery").count(), 1);
+    wait_for_terminal("draft-submitted").await;
+    respond(reply, "delegation complete").await;
+}
+
 async fn workers(server: &net::TcpListener) {
-    delegation(server).await;
+    delegation(server, false).await;
     let mut children = Vec::new();
     for _ in 0_u8..3 {
         let (connection, body, _) = capture(server).await;
@@ -403,12 +433,7 @@ async fn cancellation_probe(server: &net::TcpListener) {
     let start = data.as_bytes();
     socket.write_all(start).await.expect("first pair");
     let (mut parent, _, _first_streams) = stream_workers(server).await;
-    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
-    let marker = std::path::PathBuf::from(home).join("allow-close");
-    while !marker.exists() {
-        let delay = std::time::Duration::from_millis(25);
-        tokio::time::sleep(delay).await;
-    }
+    wait_for_terminal("allow-close").await;
     let calls = [
         close("all"),
         close("empty"),
@@ -552,11 +577,54 @@ async fn stalled_tool(socket: &mut net::TcpStream) {
     socket.write_all(bytes).await.expect("stalled tool");
 }
 
-async fn fixture(server: &net::TcpListener, interactive: bool) {
+async fn fixture(server: &net::TcpListener, scenario: &str) {
+    if scenario == "interrupt" {
+        let (mut socket, body, _) = capture(server).await;
+        assert_eq!(
+            body.pointer("/input/0/content"),
+            Some(&serde_json::json!("hang"))
+        );
+        stalled_tool(&mut socket).await;
+        interrupted_history(server).await;
+        return;
+    }
+    if scenario == "notice" {
+        rollback_notice(server).await;
+        let (socket, body, _) = capture(server).await;
+        let history = body.get("input").expect("retry").to_string();
+        for marker in ["notice steering", "result-b"] {
+            assert_eq!(history.matches(marker).count(), 1);
+        }
+        assert!(!history.contains("discard this reply"));
+        respond(socket, "reviewed both").await;
+        return;
+    }
+    if scenario == "delegation" {
+        let fresh = serde_json::json!([{"role":"user","content":"Read PLAN.md and continue the plan. Follow AGENTS.md."}]);
+        let fresh_socket = request(server, &fresh).await;
+        respond_cached(fresh_socket, "fresh reply", 0).await;
+        smoke_test(server).await;
+        return;
+    }
+    conversation_fixture(server, scenario).await;
+}
+
+async fn conversation_fixture(server: &net::TcpListener, scenario: &str) {
+    let interactive = scenario == "input";
     let first = serde_json::json!({"role":"user","content":"first"});
     let reply = serde_json::json!({"role":"assistant","content":"alpha"});
     let one = serde_json::json!([first]);
-    answer(server, &one, "alpha").await;
+    if !interactive {
+        answer(server, &one, "alpha").await;
+    }
+    if scenario == "reload" {
+        let (mut socket, _, _) = capture(server).await;
+        stalled_tool(&mut socket).await;
+        let (next, body, _) = capture(server).await;
+        assert!(body.to_string().contains("Command timed out after 1s"));
+        respond(next, "deadline verified").await;
+        return;
+    }
     if interactive {
         let stalled = serde_json::json!([first,reply,{"role":"user","content":"stall"}]);
         let mut socket = request(server, &stalled).await;
@@ -582,31 +650,37 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         answer(server, &expected, "delta").await;
         overridden(server, &next).await;
         review_request(server).await;
-        let fresh = serde_json::json!([{"role":"user","content":"Read PLAN.md and continue the plan. Follow AGENTS.md."}]);
-        let fresh_socket = request(server, &fresh).await;
-        respond_cached(fresh_socket, "fresh reply", 0).await;
-        workers(server).await;
-        cancellation_probe(server).await;
-        background_request(server).await;
-        interrupted_history(server).await;
     }
 }
 
 async fn turns(port: u16) {
     let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
     let client = reqwest::Client::new();
+    let project = "session-history";
+    let root = std::env::temp_dir().join(format!("pank-history-{port}"));
+    let extensions = root.join("extensions");
+    let handlers = extensions.join("tools.scm");
+    let instructions = extensions.join("instructions.scm");
+    let roles = pank::roles::Roles::new();
+    let local = Some(port);
+    let parent = pank::orchestration::parent(roles, &client, local, &handlers, &instructions)
+        .expect("parent");
     let mut history = Conversation::default();
     for (prompt, expected) in [("first", "alpha"), ("second", "beta")] {
-        let user = serde_json::json!({"role":"user","content":prompt});
-        history.history.push(user);
-        let (sender, mut receiver) = mpsc::channel(8);
-        let local = Some(port);
-        chat::send(&client, local, &provider, &mut history, &sender)
+        let directory = root.clone();
+        let name = project.to_owned();
+        let draft = prompt.to_owned();
+        let mut state = pank::session::new(directory, name, history).expect("session");
+        let (reply, _) = pank::session::answer(&mut state, &provider, &parent, draft)
             .await
-            .expect("send");
-        let reply = receiver.recv().await.expect("delta");
-        assert_eq!(reply, chat::Update::Text(expected.to_owned()));
+            .expect("turn");
+        assert_eq!(reply, expected);
+        history = pank::sessions::resume(&root, project)
+            .await
+            .expect("resume");
+        assert_eq!(history.history, state.conversation.history);
     }
+    tokio::fs::remove_dir_all(root).await.expect("cleanup");
 }
 
 #[tokio::test]
@@ -809,7 +883,7 @@ async fn tool_continuation() {
 async fn chat_history() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
-    tokio::join!(fixture(&server, false), turns(port));
+    tokio::join!(fixture(&server, "history"), turns(port));
 }
 
 #[tokio::test]
@@ -863,8 +937,68 @@ async fn delegation_channel_errors_are_distinct() {
     }
 }
 
-async fn restart_terminal(child: &mut process::Command, port: u16) {
-    assert!(child.status().await.expect("exit").success());
+#[tokio::test]
+async fn worker_recovery() {
+    run_recovery(recovery::Case::Workers, "worker_recovery").await;
+}
+
+#[tokio::test]
+async fn job_recovery() {
+    run_recovery(recovery::Case::Jobs, "job_recovery").await;
+}
+
+async fn run_recovery(case: recovery::Case, name: &str) {
+    if std::env::var_os("PANK_TEST_HOME").is_some() {
+        let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = server.local_addr().expect("address").port();
+        let provider = async {
+            match case {
+                recovery::Case::Workers => {
+                    workers(&server).await;
+                    cancellation_probe(&server).await;
+                }
+                recovery::Case::Jobs => {
+                    background_request(&server).await;
+                    interrupted_history(&server).await;
+                }
+            }
+        };
+        let scenario = async {
+            tokio::join!(provider, Box::pin(recovery::run(port, case)));
+        };
+        let limit = recovery::WORKFLOW_TIMEOUT;
+        tokio::time::timeout(limit, scenario)
+            .await
+            .expect("workflow");
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("pank-{name}-{}", std::process::id()));
+    tokio::fs::create_dir(&root).await.expect("fixture");
+    let project = root.join("workspace");
+    tokio::fs::create_dir(&project).await.expect("workspace");
+    let steel = root.join(".local/share/steel");
+    tokio::fs::create_dir_all(steel).await.expect("steel");
+    let binary = std::env::current_exe().expect("binary");
+    let status = process::Command::new(binary)
+        .args(["--exact", name, "--nocapture"])
+        .current_dir(&project)
+        .env("HOME", &root)
+        .env("PANK_TEST_HOME", &root)
+        .env_remove("PANK_CONFIG_DIR")
+        .env_remove("PANK_EXTENSIONS_DIR")
+        .env_remove("CODEX_HOME")
+        .env("HC_TERMINAL_ID", "fixture")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .expect("child");
+    tokio::fs::remove_dir_all(root).await.expect("cleanup");
+    let stderr = String::from_utf8_lossy(&status.stderr);
+    let stdout = String::from_utf8_lossy(&status.stdout);
+    assert!(status.status.success(), "{stdout}\n{stderr}");
+}
+
+async fn verify_pending(port: u16) {
     let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
     let home = std::path::PathBuf::from(home);
     let root = home.join(".config/pank/sessions");
@@ -880,12 +1014,19 @@ async fn restart_terminal(child: &mut process::Command, port: u16) {
         .try_into()
         .expect("one pending notice");
     assert!(notice.contains("result-b"));
-    let invalid = home.join("extensions/provider.scm");
-    tokio::fs::remove_file(invalid)
-        .await
-        .expect("restore provider before restarting");
-    let exit = child.arg("--continue").status().await.expect("restart");
-    assert!(exit.success());
+}
+
+async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
+    assert!(child.status().await.expect("exit").success());
+    if mode == "notice" {
+        verify_pending(port).await;
+        let home = std::env::var_os("PANK_TEST_HOME").expect("fixture");
+        let invalid = std::path::PathBuf::from(home).join("extensions/provider.scm");
+        tokio::fs::remove_file(invalid)
+            .await
+            .expect("restore provider");
+        assert!(child.status().await.expect("restart").success());
+    }
 }
 
 #[tokio::test]
@@ -920,8 +1061,39 @@ async fn terminal_chat() {
     }
     child.args(["--local-port", &value]).kill_on_drop(true);
     if std::io::stdin().is_terminal() && std::env::args().any(|arg| arg == "--nocapture") {
+        let mode = std::env::var_os("PANK_SCENARIO")
+            .expect("scenario")
+            .into_string()
+            .expect("name");
+        if matches!(mode.as_str(), "input" | "delegation" | "notice") {
+            let home = std::env::var_os("PANK_TEST_HOME").expect("fixture");
+            let root = std::path::PathBuf::from(home).join(".config/pank/sessions");
+            let project = format!("fixture-{port}");
+            let mut saved = Conversation {
+                history: vec![
+                    serde_json::json!({"role":"user","content":"first"}),
+                    serde_json::json!({"role":"assistant","content":"alpha"}),
+                ],
+                ..Conversation::default()
+            };
+            if mode == "notice" {
+                let notice = "Subagent 2 (reviewer): result-b".to_owned();
+                saved.pending_notices.push(notice);
+            }
+            pank::sessions::save(&root, &project, "1", &saved)
+                .await
+                .expect("checkpoint");
+            child.arg("--continue");
+        }
         let scenario = async {
-            tokio::join!(fixture(&server, true), restart_terminal(&mut child, port));
+            if mode == "provider" {
+                interactive(&mut child, &mode, port).await;
+            } else {
+                tokio::join!(
+                    fixture(&server, &mode),
+                    interactive(&mut child, &mode, port)
+                );
+            }
         };
         let deadline = std::time::Duration::from_secs(180);
         tokio::time::timeout(deadline, scenario)

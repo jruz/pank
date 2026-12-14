@@ -1,4 +1,4 @@
-use pank::{instructions, provider};
+use crate::{instructions, provider};
 use std::collections;
 use steel::rvals;
 

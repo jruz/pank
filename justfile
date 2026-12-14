@@ -23,8 +23,26 @@ install:
     just rust::install
 
 test:
+    nu --commands '\
+        [test-rust test-nushell test-e2e] | par-each {|suite| \
+            ^just $suite; \
+            if $env.LAST_EXIT_CODE != 0 { error make {msg: $suite} } \
+        }'
+
+test-rust:
     just rust::test
+
+test-nushell:
     just nushell::test
+
+test-core:
+    sandbox cargo nextest run --filter-expr 'not binary(ui)'
+
+test-ui:
+    just rust::test --test ui
+
+test-e2e:
+    expect tests/reload.exp
 
 [positional-arguments]
 run *ARGS:

@@ -1,0 +1,36 @@
+[
+  {
+    "role": "user",
+    "content": "checkpoint marker"
+  },
+  {
+    "role": "developer",
+    "content": "Subagent 1 (reviewer): private-worker-result"
+  },
+  {
+    "type": "function_call",
+    "name": "codemode",
+    "arguments": "{\"paths\":[\"src/chat.rs\",\"src/jobs.rs\"],\"source\":\"(define (run chat jobs)\\n  (string-append chat jobs))\"}",
+    "call_id": "code"
+  },
+  {
+    "type": "function_call_output",
+    "call_id": "code",
+    "output": "scheme-output"
+  },
+  {
+    "type": "function_call",
+    "name": "shell",
+    "arguments": "{\"command\":\"pwd\"}",
+    "call_id": "fixture"
+  },
+  {
+    "type": "function_call_output",
+    "call_id": "fixture",
+    "output": "saved-command-output"
+  },
+  {
+    "role": "assistant",
+    "content": "## **Use** `main`\n```rust\nfn main() { let n = 42; }\n```\n| Tool | State |\n| --- | --- |\n| **build** | ok |\n  - [docs](https://example.org)"
+  }
+]
