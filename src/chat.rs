@@ -40,8 +40,6 @@ pub enum Error {
     Reserve(#[from] mpsc::error::SendError<()>),
 
     #[error(transparent)]
-    ReviewDiff(#[from] tools::Error),
-    #[error(transparent)]
     Runtime(#[from] runtime::Error),
     #[error(transparent)]
     Shutdown(#[from] jobs::ShutdownError),
@@ -280,7 +278,7 @@ async fn request(
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     });
     let serialized = serde_json::to_string(&working)?;
-    let body = runtime::body(runtime, provider, &instructions, serialized, true, key)?;
+    let body = runtime::body(runtime, provider, &instructions, serialized, key)?;
     dispatch(runtime, client, local_port, provider, key, &body).await
 }
 
@@ -333,9 +331,9 @@ async fn stream(
     reply: reqwest::Response,
     metrics: &mut Metrics,
     output: &mpsc::Sender<Update>,
-    mut history: Option<&mut Vec<serde_json::Value>>,
+    history: &mut Vec<serde_json::Value>,
 ) -> Result<Vec<serde_json::Value>, Error> {
-    let start = history.as_ref().map(|items| items.len());
+    let index = history.len();
     let headers = reply.headers();
     let groups: Vec<[String; 3]> = runtime::adapter(runtime, "quota-headers", vec![])?;
     for group in groups {
@@ -355,14 +353,12 @@ async fn stream(
         let event = events.next().await.ok_or(Error::Interrupted)??;
         match runtime::event(runtime, &event.data)? {
             Event::Delta { delta } => {
-                if let (Some(items), Some(index)) = (history.as_deref_mut(), start)
-                    && !delta.is_empty()
-                {
-                    if items.len() == index {
-                        items.push(serde_json::json!({"role":"assistant","content":""}));
+                if !delta.is_empty() {
+                    if history.len() == index {
+                        history.push(serde_json::json!({"role":"assistant","content":""}));
                     }
                     let Some(serde_json::Value::String(text)) =
-                        items.last_mut().and_then(|item| item.get_mut("content"))
+                        history.last_mut().and_then(|item| item.get_mut("content"))
                     else {
                         return Err(Error::Interrupted);
                     };
@@ -833,7 +829,7 @@ pub async fn run_turn(
         )
         .await?;
         let start = input.history.len();
-        let history = Some(&mut input.history);
+        let history = &mut input.history;
         let mut items = stream(runtime, reply, &mut metrics, output, history).await?;
         let end = input.history.len();
         let calls = invocations(runtime, &items)?;
@@ -891,35 +887,4 @@ pub async fn run_turn(
     }
     let reply = Reply { metrics, text };
     Ok(reply)
-}
-
-// This reviewer deliberately has no parent Conversation, session key, handler
-// path or tool loop. A proposed tool call can never execute in this context.
-pub async fn review(
-    client: &reqwest::Client,
-    local_port: Option<u16>,
-    provider: &Provider,
-    output: &mpsc::Sender<Update>,
-    directory: Option<&std::path::Path>,
-) -> Result<(), Error> {
-    let diff = tools::staged_diff().await?;
-    if diff.trim().is_empty() {
-        let message = "Nothing staged for review.".to_owned();
-        let notice = Update::Text(message);
-        output.send(notice).await?;
-    } else {
-        let mut runtime = runtime::runtime(directory).await?;
-        let prompt = runtime::review(&mut runtime)?;
-        let input = serde_json::json!([{"role":"user","content":diff}]).to_string();
-        let body = runtime::body(&mut runtime, provider, &prompt, input, false, None)?;
-        let reply = dispatch(&mut runtime, client, local_port, provider, None, &body).await?;
-        let mut metrics = Metrics::default();
-        let items = stream(&mut runtime, reply, &mut metrics, output, None).await?;
-        if !invocations(&mut runtime, &items)?.is_empty() {
-            let reason = "Reviewer cannot run tools".to_owned();
-            let error = Error::Failed(reason);
-            return Err(error);
-        }
-    }
-    Ok(())
 }

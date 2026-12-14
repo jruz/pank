@@ -52,7 +52,6 @@ Elsewhere, it starts at the nearest Git root, or just the working directory if t
 
 Only use trusted workspaces: selected files become model instructions, with deeper rules taking precedence.
 The combined prompt addition is limited to 64 KiB and stays stable between reloads.
-The isolated `/review` request does not include these instructions.
 
 Use `pank eject instructions` to customize lookup order in `instructions.scm`.
 The two lines returned by `instruction-order` can reorder or omit the bundled sources.
@@ -151,7 +150,6 @@ For a compact footer, replace the whole file with:
 | `/usage`, `/cache`                  | Inspect the last successful turn and per-request cache reads and writes                    |
 | `/handoff`                          | Ask the current model to update and verify `PLAN.md`                                       |
 | `/continue`                         | Checkpoint, start fresh and ask the model to read the plan                                 |
-| `/review`                           | Send only the staged diff to a tool-free reviewer on the active provider                   |
 | `/jobs`, `/job N`, `/stop-job N`    | List, inspect or cancel process-owned jobs                                                 |
 | Alt+O, `/toggle-tools`              | Hide or restore tool rows without modifying history                                        |
 | `/preview running`                  | Render synthetic data; also accepts `pending`, `failure` and `monitoring-error`            |
@@ -163,10 +161,6 @@ Remaining space uses a 400,000-token display budget, not a provider guarantee.
 At 80% the bundled footer suggests `/handoff` without sending another request.
 Review `PLAN.md` before `/continue`; it must be readable, nonempty and at most 65,536 bytes.
 Drafts and queue entries are memory-only and are not restored by `/resume`.
-
-`/review` uses `git diff --cached` without external diff drivers or text conversion.
-Check staged files for sensitive content first; diffs over 65,536 bytes are rejected, not truncated.
-Review feedback stays in the terminal and never becomes parent history.
 
 The `background` tool supports `start` with `command`, `list`, and `status` or `stop` with `id`.
 Pank keeps eight running jobs, 32 recent completions and a 4 KiB combined tail per job.

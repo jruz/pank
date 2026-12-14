@@ -1,7 +1,7 @@
 (define (interface event)
   (cond
     ((equal? event "job_complete") "tools")
-    ((member event (list "agent_start" "agent_end" "review_start" "review_end")) "chat")
+    ((member event (list "agent_start" "agent_end")) "chat")
     ((equal? event "rows") "conversation gap activity prompt footer")
     ((equal? event "internal-role") "developer")
     ((equal? event "worker-tool-limit") "10")
@@ -14,9 +14,7 @@
     ((equal? event "selection") "Native selection | Alt+M to scroll")
     ((equal? event "exit") "Press Ctrl-C again to exit")
     ((equal? event "job") "Usage: /job N or /stop-job N")
-    ((equal? event "review") "Staged review: ")
     ((equal? event "cancelled") " [cancelled]")
-    ((equal? event "isolated") "Isolated reviews cannot be steered.\n")
     (else #f)))
 
 (define (feedback event detail)

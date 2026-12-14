@@ -12,7 +12,6 @@ pub struct Model {
     pub native_mouse: bool,
     pub path: String,
     pub processes: usize,
-    pub reviewing: bool,
     pub spinner: usize,
     pub spinner_enabled: bool,
     pub state: herdr::State,
@@ -34,9 +33,8 @@ pub enum Message<'data> {
     Activity(session::Activity),
     Agent(session::Event),
     Animate,
-    Begin(bool),
+    Begin,
     Cancelled(String),
-    EndReview,
     ExitExpired,
     Facts(serde_json::Value),
     Key(Key),
@@ -79,7 +77,6 @@ pub fn init(cwd: &path::Path) -> Model {
         processes: 0,
         worker_jobs: 0,
         worker_tools: 0,
-        reviewing: false,
         spinner: 0,
         spinner_enabled: false,
         state: herdr::State::Idle,
@@ -191,8 +188,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         }
         Message::Agent(event) => return agent(model, event),
         Message::Animate => model.spinner = model.spinner.wrapping_add(1),
-        Message::Begin(reviewing) => {
-            model.reviewing = reviewing;
+        Message::Begin => {
             model.state = herdr::State::Working;
         }
         Message::Cancelled(notice) => {
@@ -201,7 +197,6 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             tool_log::finish(&mut model.transcript.tools.log, label);
             transcript::text(&mut model.transcript, &notice);
         }
-        Message::EndReview => model.reviewing = false,
         Message::ExitExpired => model.exit_until = None,
         Message::Key(pressed) => return key(model, &pressed),
         Message::Layout(scroll, offset) => {

@@ -298,17 +298,12 @@ pub fn body(
     provider: &crate::provider::Provider,
     instructions: &str,
     input: String,
-    advertise: bool,
     key: Option<&str>,
 ) -> Result<Value, Error> {
     let model = serde_json::to_string(&provider.model)?;
     let effort = serde_json::to_string(&provider.effort)?;
     let prompt = serde_json::to_string(instructions)?;
-    let definitions = if advertise {
-        runtime.tools.definitions.to_string()
-    } else {
-        String::from("[]")
-    };
+    let definitions = runtime.tools.definitions.to_string();
     let cache = serde_json::to_string(&key)?;
     let args = vec![model, effort, prompt, input, definitions, cache];
     let result = call(&mut runtime.adapter, "request-body", args)?;
@@ -419,9 +414,4 @@ pub fn round_action(runtime: &mut Runtime, calls: usize, messages: usize) -> Res
         tracing::error!(%reason);
         Error::Action("after-round")
     })
-}
-
-pub fn review(runtime: &mut Runtime) -> Result<String, Error> {
-    let args = Vec::new();
-    call(&mut runtime.agent, "review-instructions", args)
 }

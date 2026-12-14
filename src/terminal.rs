@@ -39,7 +39,6 @@ enum Command {
     Reload,
     Restore,
     Resume,
-    Review,
     Send,
     Sessions,
     StopJob,
@@ -99,13 +98,6 @@ enum Outcome {
 pub type Render<'driver> = dyn FnMut(&mut Screen, bool) -> Result<(), Error> + Send + 'driver;
 pub type Input<'driver> =
     dyn futures_util::Stream<Item = io::Result<event::Event>> + Unpin + Send + 'driver;
-
-struct DraftContext<'session, 'io> {
-    client: &'session reqwest::Client,
-    events: &'session mut Input<'io>,
-    port: Option<u16>,
-    terminal: &'session mut Render<'io>,
-}
 
 pub struct Screen {
     model: ui::Model,
@@ -233,7 +225,7 @@ fn activity(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<'st
         String::new()
     };
     let count = model.processes.to_string();
-    let agents = (usize::from(model.reviewing) + model.agents).to_string();
+    let agents = model.agents.to_string();
     let args = [ui::phase(model), &frame, &count, &agents];
     let rows = extensions::text(&mut views.activity, &args);
     rows.lines()
@@ -298,7 +290,6 @@ async fn instruction_command(
         | Command::Preview
         | Command::Restore
         | Command::Resume
-        | Command::Review
         | Command::Send
         | Command::Sessions
         | Command::StopJob
@@ -362,7 +353,6 @@ async fn context_command(
         | Command::Preview
         | Command::Reload
         | Command::Resume
-        | Command::Review
         | Command::Send
         | Command::Sessions
         | Command::StopJob => return None,
@@ -645,11 +635,7 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<
         flag(event::KeyModifiers::ALT),
         flag(event::KeyModifiers::SHIFT),
         mode,
-        if screen.model.reviewing {
-            "review"
-        } else {
-            ui::phase(&screen.model)
-        },
+        ui::phase(&screen.model),
         draft,
         &character,
         armed,
@@ -684,12 +670,8 @@ fn invalid_action(screen: &mut Screen, file: &str, action: &str) {
 
 async fn local_action(
     request: (Command, &str, &str),
-    state: &mut session::Session,
-    terminal: &mut Render<'_>,
+    state: &session::Session,
     screen: &mut Screen,
-    events: &mut Input<'_>,
-    client: &reqwest::Client,
-    port: Option<u16>,
 ) -> Result<bool, Error> {
     let (command, route, arguments) = request;
     match command {
@@ -704,11 +686,6 @@ async fn local_action(
             let message = session::job_command(&state.execution, &path, route, arguments).await;
             show_text(screen, &message);
             ui::update(&mut screen.model, ui::Message::Newline);
-        }
-        Command::Review => {
-            let heading = extensions::text(&mut screen.views.interface, &["review"]);
-            show_text(screen, &heading);
-            reply(terminal, screen, events, state, true, client, port).await?;
         }
         Command::Cache
         | Command::Workflow
@@ -774,22 +751,18 @@ async fn reply(
     screen: &mut Screen,
     events: &mut Input<'_>,
     state: &mut session::Session,
-    reviewing: bool,
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<bool, Error> {
-    let end = if reviewing { "review_end" } else { "agent_end" };
-    let request = (!reviewing).then_some(&mut state.conversation);
     let result = run_turn(
         terminal,
         screen,
         events,
-        (request, &mut state.execution),
+        (&mut state.conversation, &mut state.execution),
         client,
         port,
     )
     .await;
-    ui::update(&mut screen.model, ui::Message::EndReview);
     let outcome = match &result {
         Err(error) => {
             tracing::error!(%error);
@@ -799,7 +772,7 @@ async fn reply(
         Ok(false) => "cancelled",
         Ok(true) => "done",
     };
-    lifecycle(screen, end, outcome).await;
+    lifecycle(screen, "agent_end", outcome).await;
     result
 }
 
@@ -830,7 +803,7 @@ async fn run_turn(
     terminal: &mut Render<'_>,
     screen: &mut Screen,
     events: &mut Input<'_>,
-    work: (Option<&mut Conversation>, &mut session::Execution),
+    work: (&mut Conversation, &mut session::Execution),
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<bool, Error> {
@@ -839,10 +812,8 @@ async fn run_turn(
     let Some(parent) = setup_workers(screen, client, port)? else {
         return Ok(false);
     };
-    let reviewing = request.is_none();
-    let begin = ui::Message::Begin(reviewing);
     let mut turn = session::start(&parent, &provider, request, execution);
-    ui::update(&mut screen.model, begin);
+    ui::update(&mut screen.model, ui::Message::Begin);
     let result = begin_turn(terminal, screen, events, &mut turn, execution).await;
     session::close(turn, |delta| {
         let update = session::Event::Update(delta);
@@ -860,11 +831,7 @@ async fn begin_turn(
     turn: &mut session::Turn<'_>,
     execution: &mut session::Execution,
 ) -> Result<bool, Error> {
-    let event = if screen.model.reviewing {
-        "review_start"
-    } else {
-        "agent_start"
-    };
+    let event = "agent_start";
     let file = extensions::file(Extension::Lifecycle);
     let path = screen.views.handlers.with_file_name(file);
     let source = extensions::source(Extension::Lifecycle);
@@ -1158,35 +1125,20 @@ async fn handle_draft(
     screen: &mut Screen,
     state: &mut session::Session,
     draft: String,
-    context: DraftContext<'_, '_>,
+    terminal: &mut Render<'_>,
 ) -> Result<Option<String>, Error> {
     let Some(draft) = command_alias(screen, draft).await else {
         return Ok(None);
     };
     let (route, args) = route_message(screen, &draft);
     let command: Command = clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
-    if matches!(command, Command::Review | Command::Send) && !provider_ready(screen).await {
+    if command == Command::Send && !provider_ready(screen).await {
         restore(screen, draft);
         return Ok(None);
     }
-    let DraftContext {
-        terminal,
-        events,
-        client,
-        port,
-    } = context;
     if instruction_command(screen, &mut state.conversation, command).await
         || handle_context(screen, state, command, args).await
-        || local_action(
-            (command, &route, args),
-            state,
-            terminal,
-            screen,
-            events,
-            client,
-            port,
-        )
-        .await?
+        || local_action((command, &route, args), state, screen).await?
     {
         return Ok(None);
     }
@@ -1332,16 +1284,10 @@ async fn dispatch(
         Action::Submit(message) if turn.is_none() => return Outcome::Submit(message),
         Action::Submit(message) => restore(screen, message),
         Action::Steer(message) => {
-            if let Some(active) = turn
-                && !screen.model.reviewing
-            {
+            if let Some(active) = turn {
                 session::steer(active, message);
             } else {
                 restore(screen, message);
-                if screen.model.reviewing {
-                    let notice = extensions::text(&mut screen.views.interface, &["isolated"]);
-                    show_text(screen, &notice);
-                }
             }
         }
         Action::Job(notice) => lifecycle(screen, "job_complete", &notice).await,
@@ -1441,14 +1387,8 @@ pub async fn drive(
             let draft = match submission {
                 Submission::WorkerNotice => None,
                 Submission::Draft(draft) => {
-                    let context = DraftContext {
-                        terminal,
-                        events,
-                        client: &client,
-                        port,
-                    };
                     let Some(message) =
-                        handle_draft(&mut screen, &mut state, draft, context).await?
+                        handle_draft(&mut screen, &mut state, draft, terminal).await?
                     else {
                         continue;
                     };
@@ -1460,9 +1400,7 @@ pub async fn drive(
             let (result, saved) = session::exchange(
                 &mut state,
                 draft,
-                async |session| {
-                    reply(terminal, &mut screen, events, session, false, &client, port).await
-                },
+                async |session| reply(terminal, &mut screen, events, session, &client, port).await,
                 |completed| *completed,
             )
             .await;

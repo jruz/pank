@@ -30,13 +30,9 @@ set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/pank-test-XXXXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
 exec git -C $home/fixture init -q
-set staged [open $home/fixture/example.txt w]
-puts $staged "fixture-stage"
-close $staged
-exec git -C $home/fixture add example.txt
-set unstaged [open $home/fixture/example.txt a]
-puts $unstaged "not-staged"
-close $unstaged
+set example [open $home/fixture/example.txt w]
+puts $example "fixture-stage"
+close $example
 proc extension {name code} {
     global home
     set path $home/extensions/$name.scm
@@ -556,24 +552,23 @@ try {
     puts [screen "custom read"]
     exec tmux send-keys -t $pane C-o Escape
     screen "overridden"
-    extension agent {(define (review-instructions) "Review fixture")}
     extension adapter {(define (request-body model effort instructions input tools cache)
       (string-append "{\"instructions\":" instructions ",\"input\":" input ",\"tools\":" tools "}"))
       (define (response-event type)
         (if (equal? type "fixture.text") "text /fragment" "complete /response"))}
-    exec tmux send-keys -t $pane /review Enter
-    screen " review feedback"
+    exec tmux send-keys -t $pane table Enter
+    screen " chat feedback"
     screen "─────┼──────"
     puts [screen "live │ ok"]
-    file delete $home/extensions/agent.scm $home/extensions/adapter.scm
+    file delete $home/extensions/adapter.scm
     exec tmux send-keys -t $pane /context Enter
-    set reviewed [screen "Context: 7 of 7 turns active"]
+    set contextView [screen "Context: 8 of 8 turns active"]
     for {set i 0} {$i < 500} {incr i} {
-        if {[string last "Context: 7 of 7 turns active" $reviewed] > [string last "live │ ok" $reviewed]} {break}
+        if {[string last "Context: 8 of 8 turns active" $contextView] > [string last "live │ ok" $contextView]} {break}
         after 10
-        set reviewed [exec tmux capture-pane -pt $pane]
+        set contextView [exec tmux capture-pane -pt $pane]
     }
-    if {$i == 500} {error "Missing fresh context after review"}
+    if {$i == 500} {error "Missing fresh context after table"}
     set states {idle working idle working done working done working done clear}
     } else {
     screen " alpha"
@@ -581,6 +576,8 @@ try {
     screen "changed: idle"
     exec tmux send-keys -t $pane /help Enter
     set help [screen "Sessions: /new"]
+    if {[string first "/review" $help] >= 0} {error "Unexpected review command"}
+    puts $help
     if {[string first "PLAN.md" $help] >= 0} {error "Unexpected plan integration"}
     extension handoff {(define (session-workflow route pending facts empty) "notice workflow override")}
     exec tmux send-keys -t $pane /new Enter

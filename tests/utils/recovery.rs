@@ -175,7 +175,7 @@ async fn exchange(core: &mut Core, draft: Option<&str>, expected: Outcome) -> Ve
         &mut core.state,
         submitted,
         async |state| {
-            let history = Some(&mut state.conversation);
+            let history = &mut state.conversation;
             let mut turn = session::start(&core.parent, &core.provider, history, &state.execution);
             if draft == Some("failed submission") {
                 let steering = "failure steering".to_owned();

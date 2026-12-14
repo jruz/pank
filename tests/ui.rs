@@ -107,7 +107,7 @@ async fn streaming_navigation() {
     assert!(
         matches!(submission,ui::Effect::Dispatch(editor::Action::Submit(text)) if text=="submit")
     );
-    let begin = ui::Message::Begin(false);
+    let begin = ui::Message::Begin;
     terminal::update(&mut view.screen, begin);
     let steering = submit(&mut view, "steer");
     assert!(matches!(steering,ui::Effect::Dispatch(editor::Action::Steer(text)) if text=="steer"));

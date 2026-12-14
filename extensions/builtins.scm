@@ -15,6 +15,5 @@
     ((equal? name "/new") "new")
     ((equal? name "/sessions") "sessions")
     ((equal? name "/jobs") "jobs")
-    ((equal? name "/review") "review")
     (else "send")))
 (define (route-command name args) (base-command name args))

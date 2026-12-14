@@ -9,7 +9,6 @@
        "Instructions: /instructions  /reload\n"
        "Context: /context  /omit N  /restore N  /usage  /cache\n"
        "Jobs: /jobs  /job N  /stop-job N\n"
-       "Review: /review (send staged diff only to an isolated reviewer)\n"
        "Scroll: mouse wheel or PgUp/PgDn  Ctrl+Home oldest  Ctrl+End latest\n"
        "Mouse: Wheel scrolls. Shift+drag selects. Alt+M toggles native selection.\n"
        "Tools: Alt+O toggle  Ctrl+1 main  Ctrl+2 subagents  Ctrl+O output  /tools 0|1|2  Esc close\n"

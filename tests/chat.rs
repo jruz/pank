@@ -111,25 +111,23 @@ async fn overridden(server: &net::TcpListener, original: &[serde_json::Value]) {
     answer(server, &expected, "overridden").await;
 }
 
-async fn review_request(server: &net::TcpListener) {
-    let (mut socket, data, headers) = capture(server).await;
-    assert!(!headers.contains("session-id:"));
-    assert!(data.get("prompt_cache_key").is_none());
-    assert_eq!(data.get("tools"), Some(&serde_json::json!([])));
-    let prompt = data.get("instructions").and_then(serde_json::Value::as_str);
-    assert_eq!(prompt, Some("Review fixture"));
-    let items = data
-        .get("input")
-        .and_then(serde_json::Value::as_array)
-        .expect("review input");
-    assert_eq!(items.len(), 1);
-    let diff = data
-        .pointer("/input/0/content")
-        .and_then(serde_json::Value::as_str)
-        .expect("diff");
-    assert!(diff.contains("+fixture-stage"));
-    assert!(!diff.contains("not-staged"));
-    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"review feedback\\n| Task | State |\\n\"}\n\ndata: {\"type\":\"fixture.text\",\"fragment\":\"| :- | -: |\\n| live | ok |\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("review feedback");
+async fn chat_table(server: &net::TcpListener) {
+    let (mut socket, data, _) = capture(server).await;
+    assert!(
+        data.get("input")
+            .expect("history")
+            .to_string()
+            .contains("overridden")
+    );
+    assert!(
+        data.get("tools")
+            .expect("tools")
+            .as_array()
+            .expect("schemas")
+            .len()
+            > 1
+    );
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"chat feedback\\n| Task | State |\\n\"}\n\ndata: {\"type\":\"fixture.text\",\"fragment\":\"| :- | -: |\\n| live | ok |\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("chat feedback");
 }
 
 async fn delegation(server: &net::TcpListener, smoke: bool) {
@@ -660,7 +658,7 @@ async fn conversation_fixture(server: &net::TcpListener, scenario: &str) {
         let expected = serde_json::json!(next);
         answer(server, &expected, "delta").await;
         overridden(server, &next).await;
-        review_request(server).await;
+        chat_table(server).await;
     }
 }
 

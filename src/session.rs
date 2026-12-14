@@ -241,7 +241,7 @@ pub async fn shutdown(session: &mut Session) -> Result<(), Error> {
 pub fn start<'turn>(
     parent: &'turn orchestration::Parent,
     provider: &'turn provider::Provider,
-    conversation: Option<&'turn mut context::Conversation>,
+    history: &'turn mut context::Conversation,
     execution: &Execution,
 ) -> Turn<'turn> {
     let registry = std::sync::Arc::clone(&execution.jobs);
@@ -255,11 +255,6 @@ pub fn start<'turn>(
         } = channels;
         let client = &launch.client;
         let port = launch.port;
-        let Some(history) = conversation else {
-            let directory = launch.handlers.parent();
-            chat::review(client, port, provider, &sender, directory).await?;
-            return Ok(None);
-        };
         let turn = chat::Turn {
             delegation,
             worker_tools: None,
@@ -472,8 +467,7 @@ async fn collect(
     let pool = &mut session.execution;
     let conversation = &mut session.conversation;
     let mut text = String::new();
-    let history = Some(&mut *conversation);
-    let mut turn = start(parent, provider, history, pool);
+    let mut turn = start(parent, provider, conversation, pool);
     let metrics = loop {
         match next(&mut turn, &mut pool.workers).await? {
             Event::Update(chat::Update::Text(delta)) => text.push_str(&delta),
