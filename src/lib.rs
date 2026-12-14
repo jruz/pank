@@ -6,6 +6,7 @@ pub mod context;
 pub mod edit;
 pub mod editor;
 pub mod extensions;
+mod facts;
 mod fixture;
 mod footer;
 mod herdr;

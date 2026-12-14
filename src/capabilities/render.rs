@@ -187,6 +187,7 @@ pub fn overlay(
 }
 
 pub fn register(engine: &mut Engine) {
+    engine.register_fn("ui-trim", |text: String| text.trim().to_owned());
     engine.register_fn("ui-inline", |source: String| inline(&source));
     engine.register_fn("ui-split", |source: String, delimiter: String| {
         let pieces = source.split(&delimiter).map(string);

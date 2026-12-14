@@ -76,8 +76,13 @@ async fn respond_cached(mut socket: net::TcpStream, text: &str, cached: u32) {
         .as_secs();
     let reset = now + 90_000;
     let limits = serde_json::json!({"type":"codex.rate_limits","rate_limits":{"primary":{"window_minutes":10_080_u32,"used_percent":10_u32,"reset_at":reset}}});
+    let short = if cached == 0 {
+        ""
+    } else {
+        "x-codex-secondary-window-minutes: 300\r\nx-codex-secondary-used-percent: 25\r\n"
+    };
     let data = format!(
-        "HTTP/1.1 200 OK\r\nx-codex-secondary-window-minutes: 300\r\nx-codex-secondary-used-percent: 25\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {limits}\n\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"{text}\"}}\n\ndata: {completed}\n\n"
+        "HTTP/1.1 200 OK\r\n{short}Content-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {limits}\n\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"{text}\"}}\n\ndata: {completed}\n\n"
     );
     let bytes = data.as_bytes();
     socket.write_all(bytes).await.expect("write");

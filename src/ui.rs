@@ -1,4 +1,4 @@
-use crate::{editor, footer, herdr, modal, session, tool_log, transcript};
+use crate::{chat, editor, herdr, modal, session, tool_log, transcript};
 use crossterm::event;
 use std::{path, time};
 use tokio::time as clock;
@@ -7,8 +7,10 @@ pub struct Model {
     pub agents: usize,
     pub editor: editor::Editor,
     pub exit_until: Option<clock::Instant>,
-    pub footer: footer::Footer,
+    pub facts: serde_json::Value,
+    pub metrics: chat::Metrics,
     pub native_mouse: bool,
+    pub path: String,
     pub processes: usize,
     pub reviewing: bool,
     pub spinner: usize,
@@ -17,7 +19,8 @@ pub struct Model {
     pub stop_until: Option<clock::Instant>,
     pub stop_workers: bool,
     pub transcript: transcript::Transcript,
-    pub worker_processes: usize,
+    pub worker_jobs: usize,
+    pub worker_tools: usize,
 }
 
 pub struct Key {
@@ -35,13 +38,13 @@ pub enum Message<'data> {
     Cancelled(String),
     EndReview,
     ExitExpired,
+    Facts(serde_json::Value),
     Key(Key),
     Layout(transcript::Scroll, u16),
     Mouse(event::MouseEventKind),
     Newline,
     Notice(&'data str),
     Paste(String),
-    Plan((String, String)),
     ProviderChanged,
     Refresh,
     Replay(&'data [serde_json::Value], &'data str),
@@ -69,10 +72,13 @@ pub fn init(cwd: &path::Path) -> Model {
         agents: 0,
         editor: editor::Editor::default(),
         exit_until: None,
-        footer: footer::new(cwd),
+        facts: serde_json::json!({}),
+        metrics: chat::Metrics::default(),
+        path: cwd.display().to_string(),
         native_mouse: false,
         processes: 0,
-        worker_processes: 0,
+        worker_jobs: 0,
+        worker_tools: 0,
         reviewing: false,
         spinner: 0,
         spinner_enabled: false,
@@ -150,7 +156,7 @@ fn key(model: &mut Model, pressed: &Key) -> Effect {
 fn agent(model: &mut Model, event: session::Event) -> Effect {
     match event {
         session::Event::Update(delta) => transcript::append(&mut model.transcript, delta),
-        session::Event::Progress(metrics) => model.footer.metrics = metrics,
+        session::Event::Progress(metrics) => model.metrics = metrics,
         session::Event::WorkersChanged => {}
         session::Event::Job(notice) => {
             let command = editor::Action::Job(notice);
@@ -158,7 +164,7 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
         }
         session::Event::Finished(Ok(metrics)) => {
             if let Some(value) = metrics {
-                model.footer.metrics = value;
+                model.metrics = value;
             }
             model.state = herdr::State::Done;
             return Effect::End(true);
@@ -178,7 +184,8 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Activity(snapshot) => {
             model.agents = snapshot.agents;
             model.processes = snapshot.processes;
-            model.worker_processes = snapshot.worker_processes;
+            model.worker_jobs = snapshot.worker_jobs;
+            model.worker_tools = snapshot.worker_tools;
             model.transcript.tools.workers = snapshot.workers;
             model.transcript.tools.log.jobs = snapshot.jobs;
         }
@@ -216,8 +223,8 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             let value = text.replace("\r\n", "\n").replace('\r', "\n");
             editor::insert(&mut model.editor, &value);
         }
-        Message::Plan(progress) => model.footer.plan = progress,
-        Message::ProviderChanged => model.footer.metrics = crate::chat::Metrics::default(),
+        Message::Facts(facts) => model.facts = facts,
+        Message::ProviderChanged => model.metrics = crate::chat::Metrics::default(),
         Message::Refresh => {}
         Message::Replay(history, internal) => {
             let mut rows = transcript::replay(history, internal);
@@ -226,7 +233,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         }
         Message::Reset => {
             model.state = herdr::State::Idle;
-            model.footer.metrics = crate::chat::Metrics::default();
+            model.metrics = crate::chat::Metrics::default();
             model.transcript = transcript::Transcript::default();
         }
         Message::Restore(draft) => editor::restore(&mut model.editor, draft),

@@ -30,8 +30,6 @@ enum Destination {
 enum Command {
     Cache,
     Context,
-    Continue,
-    Handoff,
     Instructions,
     Job,
     Jobs,
@@ -46,6 +44,7 @@ enum Command {
     Sessions,
     StopJob,
     Usage,
+    Workflow,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -119,6 +118,7 @@ struct Views {
     builtins: Renderer,
     commands: std::path::PathBuf,
     config: Renderer,
+    facts: tokio::sync::watch::Receiver<serde_json::Value>,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
     instructions: std::path::PathBuf,
@@ -129,6 +129,7 @@ struct Views {
     reporter: Reporter,
     responses: Renderer,
     settings: Settings,
+    snapshot: tokio::sync::watch::Sender<steel::rvals::SteelVal>,
     status: Renderer,
     theme: Renderer,
     tool_view: Renderer,
@@ -155,10 +156,13 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         extensions.join(name)
     };
     let interval = Duration::from_secs(2);
+    let empty = steel::rvals::SteelVal::BoolV(false);
+    let (snapshot, _) = tokio::sync::watch::channel(empty);
     let load = |extension| {
+        let reader = snapshot.subscribe();
         let root = extensions.to_owned();
         async move {
-            tokio::task::spawn_blocking(move || extensions::renderer(&root, extension))
+            tokio::task::spawn_blocking(move || extensions::connected(&root, extension, reader))
                 .await
                 .map_err(io::Error::other)?
         }
@@ -188,7 +192,11 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         load(Extension::Status),
         load(Extension::Theme),
     )?;
+    let input = path(Extension::Facts);
+    let facts = crate::facts::subscribe(input);
     let views = Views {
+        facts,
+        snapshot,
         refresh: tokio::time::interval(interval),
         activity,
         bindings,
@@ -281,9 +289,8 @@ async fn instruction_command(
             Err(error) => feedback(&screen.views.handlers, "reload", &error).await,
         },
         Command::Cache
-        | Command::Continue
+        | Command::Workflow
         | Command::Context
-        | Command::Handoff
         | Command::Job
         | Command::Jobs
         | Command::New
@@ -308,9 +315,10 @@ async fn command_alias(screen: &mut Screen, draft: String) -> Option<String> {
         return Some(draft);
     }
     let source = extensions::source(Extension::Commands);
+    let commands = screen.views.commands.as_path();
+    let path = Some(commands);
     let args = [command];
-    let result =
-        crate::hooks::invoke(&screen.views.commands, source, "handle-command", &args).await;
+    let result = crate::hooks::policy(path, source, "handle-command", &args).await;
     let notice = match result {
         Ok(None) => return Some(draft),
         Ok(Some(value)) if value.starts_with('/') => return Some(value),
@@ -346,8 +354,7 @@ async fn context_command(
         }
         Command::Omit => false,
         Command::Restore => true,
-        Command::Continue
-        | Command::Handoff
+        Command::Workflow
         | Command::Instructions
         | Command::Job
         | Command::Jobs
@@ -372,14 +379,9 @@ async fn context_command(
     Some(hint)
 }
 
-fn status_args(model: &ui::Model, settings: &Settings) -> Vec<String> {
-    let state = ui::phase(model);
+fn status_args(model: &ui::Model, settings: &Settings) -> [String; 2] {
     let provider = extensions::active(settings);
-    let mut args = footer::args(&model.footer, state, provider);
-    let total = model.processes + model.worker_processes + model.transcript.tools.log.running;
-    let count = total.to_string();
-    args.push(count);
-    args
+    [provider.model.clone(), ui::phase(model).to_owned()]
 }
 
 fn status_line(views: &mut Views, model: &ui::Model) -> String {
@@ -461,6 +463,10 @@ fn view(
     loading: bool,
 ) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size().map_err(io::Error::other)?;
+    let provider = extensions::active(&views.settings);
+    let facts = crate::facts::snapshot(model, provider);
+    let value = crate::capabilities::render::data(&facts);
+    views.snapshot.send_replace(value);
     let rendered = extensions::text(&mut views.prompt, &[editor::draft(&model.editor)]);
     let settings = extensions::text(&mut views.layout, &[]);
     let spacing = theme::spacing(&settings)?;
@@ -572,13 +578,17 @@ pub async fn input(
         () = async { if let Some(time) = deadline {tokio::time::sleep_until(time).await;} }, if deadline.is_some() => {
             return Ok(ui::Message::StopExpired);
         },
+        result = screen.views.facts.changed() => {
+            result.map_err(io::Error::other)?;
+            let facts = screen.views.facts.borrow_and_update().clone();
+            let update = ui::Message::Facts(facts);
+            return Ok(update);
+        },
         _tick = screen.views.refresh.tick() => {
-            let plan = footer::plan().await;
-            let progress = ui::Message::Plan(plan);
             if screen.model.state != State::Working {
                 reload_provider(screen).await;
             }
-            return Ok(progress);
+            return Ok(refresh);
         },
         () = extensions::changed(&mut screen.views.config,&[]) => {
             let enabled = extensions::text(&mut screen.views.config, &[]) == "true";
@@ -701,9 +711,8 @@ async fn local_action(
             reply(terminal, screen, events, state, true, client, port).await?;
         }
         Command::Cache
-        | Command::Continue
+        | Command::Workflow
         | Command::Context
-        | Command::Handoff
         | Command::Instructions
         | Command::New
         | Command::Omit
@@ -879,24 +888,15 @@ async fn begin_turn(
     present(terminal, screen, events, turn, execution).await
 }
 
-async fn session_action(
-    terminal: &mut Render<'_>,
-    message: (String, Command, String, String),
+async fn workflow(
     screen: &mut Screen,
-    state: &mut session::Session,
-) -> Result<Option<String>, Error> {
-    let (draft, command, arguments, route) = message;
-    if !matches!(
-        command,
-        Command::New | Command::Sessions | Command::Resume | Command::Continue | Command::Handoff
-    ) {
-        let sent = Some(draft);
-        return Ok(sent);
-    }
+    state: &session::Session,
+    action_name: &str,
+) -> Option<SessionStep> {
     let pending = (!editor::draft(&screen.model.editor).is_empty()).to_string();
-    let plan = valid_plan().await.to_string();
+    let facts = screen.model.facts.to_string();
     let empty = state.conversation.history.is_empty().to_string();
-    let args = [route.as_str(), &pending, &plan, &empty];
+    let args = [action_name, &pending, &facts, &empty];
     let file = screen.views.handoff.as_path();
     let path = Some(file);
     let source = extensions::source(Extension::Handoff);
@@ -906,18 +906,44 @@ async fn session_action(
         other => {
             let notice = format!("handoff.scm: {other:?}\n");
             show_text(screen, &notice);
-            return Ok(None);
+            return None;
         }
     };
     if let Some(notice) = action.strip_prefix("notice ") {
         show_text(screen, notice);
         ui::update(&mut screen.model, ui::Message::Newline);
-        return Ok(None);
+        return None;
     }
     let Ok(step) = <SessionStep as clap::ValueEnum>::from_str(&action, false) else {
         invalid_action(screen, "handoff.scm", &action);
+        return None;
+    };
+    Some(step)
+}
+
+async fn session_action(
+    terminal: &mut Render<'_>,
+    message: (String, Command, String, String),
+    screen: &mut Screen,
+    state: &mut session::Session,
+) -> Result<Option<String>, Error> {
+    let (draft, command, arguments, route) = message;
+    if !matches!(
+        command,
+        Command::New | Command::Sessions | Command::Resume | Command::Workflow
+    ) {
+        let sent = Some(draft);
+        return Ok(sent);
+    }
+    let action_name = if command == Command::Workflow {
+        draft.trim()
+    } else {
+        route.as_str()
+    };
+    let Some(step) = workflow(screen, state, action_name).await else {
         return Ok(None);
     };
+    let source = extensions::source(Extension::Handoff);
     match step {
         SessionStep::Reset => {
             let fresh = Conversation::default();
@@ -982,17 +1008,6 @@ async fn session_action(
         }
     }
     Ok(None)
-}
-
-async fn valid_plan() -> bool {
-    let Ok(meta) = tokio::fs::metadata("PLAN.md").await else {
-        return false;
-    };
-    meta.is_file()
-        && meta.len() <= 0x0001_0000
-        && tokio::fs::read_to_string("PLAN.md")
-            .await
-            .is_ok_and(|plan| !plan.trim().is_empty())
 }
 
 async fn reset(
@@ -1122,7 +1137,7 @@ async fn handle_context(
         &mut state.conversation,
         command,
         args,
-        &screen.model.footer.metrics,
+        &screen.model.metrics,
     )
     .await
     {

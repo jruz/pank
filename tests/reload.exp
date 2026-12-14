@@ -104,18 +104,15 @@ try {
     set finish "result=\$?; stty -g > '$home/after'"
     exec tmux send-keys -t $pane "($launch --continue; $finish; echo standalone-exited:\$result)" Enter
     screen "No saved conversation in this project. Starting fresh."
-    screen "Context: ──────────                Model:"
-    screen "Cache:   ──────────                Thinking:"
-    set idle [screen "Process:"]
-    if {![regexp {Process:(\n|$)} $idle]} {error "Expected a blank idle process count: $idle"}
-    screen "Account: Codex"
+    set idle [screen "codex/gpt-6.3-astra:medium  Context: ──────────"]
+    if {[regexp {5h:|7d:|Cache:|Process:} $idle]} {error "Unexpected status fields: $idle"}
     exec tmux send-keys -t $pane /context Enter
     set before [screen "Context: 0 of 0 turns active"]
     exec tmux send-keys -t $pane C-c
     set confirmation [screen "Press Ctrl-C again to exit"]
     puts $confirmation
     if {[string first "\n Press Ctrl-C again to exit\n╭" $confirmation] < 0} {error "Exit hint outside system row"}
-    if {[string first "\n Context: ─" $confirmation] < 0} {error "Missing status padding"}
+    if {[string first "\n codex/" $confirmation] < 0} {error "Missing status padding"}
     if {[string map {" Press Ctrl-C again to exit" ""} $confirmation] ne $before} {error "Exit hint shifted the layout"}
     exec tmux send-keys -t $pane x
     screen "│ x "
@@ -167,7 +164,7 @@ try {
     set end [string last "checkpoint marker" $output]
     set loading [string range $output $start $end]
     if {[string first "Embedded renderer failed" $loading] >= 0} {error "Renderer failed during resume"}
-    if {$end < $start || [string first "Context:" $loading] < 0 || [string first "╭" [encoding convertfrom utf-8 $loading]] < 0} {error "Missing prompt or footer during resume"}
+    if {$end < $start || [string first "codex/" $loading] < 0 || [string first "╭" [encoding convertfrom utf-8 $loading]] < 0} {error "Missing prompt or footer during resume"}
     exec tmux send-keys -t $pane z
     screen "│ z "
     set styled [exec tmux capture-pane -eNpt $pane]
@@ -266,9 +263,7 @@ try {
     }
     if {$argv in {provider reload}} {extension prompt {(define (render-prompt draft) (string-append "repo: " draft))}}
     exec tmux send-keys -t $pane "PANK_SCENARIO=$argv $fixture terminal_chat --nocapture --test-threads=1" Enter
-    screen "Context:"
-    screen "Thinking: medium"
-    screen "Account: Codex"
+    screen "codex/gpt-6.3-astra:medium  Context:"
     if {$argv eq "notice"} {
     screen "notice ready"
     exec tmux send-keys -t $pane "notice steering" Enter saved
@@ -288,7 +283,10 @@ try {
     if {[string first "notice steering" $restarted] < 0 || [string first "result-b" $restarted] >= 0} {error "Incorrect notice replay: $restarted"}
     set states {working idle clear working done clear}
     } elseif {$argv eq "interrupt"} {
-    extension status {(define (render-footer model state effort path tokens cached a b c d e f) (string-append "changed: " state " tokens=" tokens))}
+    extension status {(define (render-dashboard)
+        (define facts (ui-snapshot))
+        (string-append "changed: " (ui-field (ui-field facts "session") "state")
+                       " tokens=" (or (ui-field (ui-field facts "usage") "input") "")))}
     screen "changed: idle tokens="
     extension lifecycle {(define (on-event event detail) 42)}
     exec tmux send-keys -t $pane hang Enter
@@ -333,15 +331,13 @@ try {
     exec tmux send-keys -t $pane first
     screen "repo: first"
     extension provider {(define provider "openai") (define model "test-model") (define effort "low")}
-    screen "Account: OpenAI"
-    screen "Model: test-model"
-    screen "Thinking: low"
+    screen "openai/test-model:low  Context:"
     extension provider {(define provider "invalid")}
     screen "Provider error:"
     exec tmux send-keys -t $pane Enter
     screen "repo: first"
     file delete $home/extensions/provider.scm
-    screen "Account: Codex"
+    screen "codex/gpt-6.3-astra:medium"
     set states {idle clear}
     } elseif {$argv eq "reload"} {
     screen "repo:"
@@ -409,10 +405,7 @@ try {
     screen "│    "
     file delete $home/extensions/status.scm
     screen "Context:"
-    screen "Context: ━━━━━───── 50% (200k)"
-    screen "Cache:   ━━━─────── 25% (50k)"
-    screen "5h: ━━━━━━━━── 75% (--)"
-    puts [screen "7d: ━━━━━━━━━─ 90% (1d 1h)"]
+    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━───── 50%  5h: 25%  7d: 10%"]
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 200000, cached 50000, written --"
     exec tmux send-keys -t $pane /usage Enter
@@ -565,22 +558,53 @@ try {
     screen " alpha"
     extension status {(define (render-status model state) (string-append "changed: " state))}
     screen "changed: idle"
-    extension handoff {(define (session-workflow route pending plan empty) "notice workflow override")}
+    exec tmux send-keys -t $pane /help Enter
+    set help [screen "Sessions: /new"]
+    if {[string first "PLAN.md" $help] >= 0} {error "Unexpected plan integration"}
+    extension handoff {(define (session-workflow route pending facts empty) "notice workflow override")}
     exec tmux send-keys -t $pane /new Enter
     screen "workflow override"
-    file delete $home/extensions/handoff.scm
+    foreach name {facts handoff commands builtins status} {
+        file copy -force examples/plan/$name.scm $home/extensions/$name.scm
+    }
+    screen "PLAN.md: ────────── not-available"
+    exec tmux send-keys -t $pane /help Enter
+    screen "Plan: /handoff"
+    extension prompt {(define (render-prompt draft)
+        (define plan (ui-field (ui-field (ui-snapshot) "extensions") "plan"))
+        (string-append "progress: " (if plan (ui-field plan "state") "off") " " draft))}
+    screen "progress: missing"
     exec tmux send-keys -t $pane /continue Enter
     screen "Session unchanged"
-    set plan [open $home/fixture/PLAN.md w]
-    puts $plan "- \[ \] Example"
-    close $plan
-    extension handoff {(define (session-workflow route pending plan empty) "checkpoint")}
+    rule $home/fixture/PLAN.md " "
+    screen "progress: invalid"
+    rule $home/fixture/PLAN.md "- \[x\] Done\n- \[ \] Example"
+    screen "progress: ready"
+    puts [screen "PLAN.md: ━━━━━───── 50% (1/2)"]
+    file delete $home/extensions/facts.scm
+    screen "progress: off"
+    extension facts {(define (fact-sources) (let loop () (loop)))}
+    for {set i 0} {$i < 25} {incr i} {
+        after 100
+        set start [clock milliseconds]
+        exec tmux send-keys -t $pane z
+        screen "progress: off z"
+        exec tmux send-keys -t $pane BSpace
+        absent "progress: off z"
+        if {[clock milliseconds] - $start > 800} {error "Slow publisher blocked editing"}
+    }
+    file copy -force examples/plan/facts.scm $home/extensions/facts.scm
+    screen "progress: ready"
+    file delete $home/extensions/prompt.scm
     exec tmux send-keys -t $pane /continue Enter
     screen "fresh reply"
-    file delete $home/extensions/status.scm
     puts [screen "Cache:   ────────── MISS"]
     set colors [exec tmux capture-pane -ept $pane]
     if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red"}
+    file delete $home/extensions/status.scm
+    set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━───── 50%  7d: 10%"]
+    if {[string first "5h:" $weekly] >= 0} {error "Unexpected five-hour quota"}
+    puts $weekly
     extension status {(define (render-status model state) (string-append "changed: " state))}
     file delete $home/extensions/handoff.scm
     extension config {(define spinner 0)}

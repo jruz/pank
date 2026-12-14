@@ -65,7 +65,7 @@ async fn command_loop(resume: bool) {
             ("/sessions", "(1 turn)"),
             (
                 "/clw",
-                "Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}                Model:",
+                "Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
             ),
             ("/resume", " alpha"),
             ("/context", "Context: 0 of 1 turns active. Omitted: [1]"),
@@ -76,7 +76,7 @@ async fn command_loop(resume: bool) {
     }
     fs::write(
         "extensions/handoff.scm",
-        r#"(define (session-workflow route pending plan empty) "bad-session")"#,
+        r#"(define (session-workflow route pending facts empty) "bad-session")"#,
     )
     .await
     .expect("invalid handoff");
@@ -119,7 +119,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
                 );
             }
             if *command == "/restore 1" {
-                assert!(text.contains("Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}                Model:"));
+                assert!(text.contains("Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}"));
             }
             if *command == "/preview running" {
                 assert!(text.contains("Sample pipeline"));
@@ -175,7 +175,8 @@ fn activity(
         agents,
         jobs,
         processes,
-        worker_processes,
+        worker_jobs: 0,
+        worker_tools: worker_processes,
         workers,
     };
     let message = ui::Message::Activity(snapshot);
@@ -215,7 +216,6 @@ pub async fn workers() {
     ];
     activity(&mut view, 2, 0, 3, running);
     assert!(super::draw(&mut view).contains("2 subagents"));
-    assert!(super::draw(&mut view).contains("Process: 3"));
     let roster = super::shortcut(&mut view, '2');
     assert!(
         roster.contains("builder-model")
@@ -281,6 +281,11 @@ pub async fn jobs() {
     let screen = terminal::new_screen(&root).await.expect("screen");
     let display = super::display(160, 36);
     let mut view = super::View { display, screen };
+    let status = root.join("status.scm");
+    fs::write(status, include_str!("../../examples/plan/status.scm"))
+        .await
+        .expect("personal status");
+    reload(&mut view, "Process:").await;
     let lifecycle = root.join("lifecycle.scm");
     fs::write(
         &lifecycle,

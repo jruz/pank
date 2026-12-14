@@ -433,12 +433,12 @@ pub async fn usage_report(
     };
     let requests = cache_report(metrics);
     let args = [summary.as_str(), &count, &requests];
-    let file = handlers.map(|path| path.with_file_name("status.scm"));
+    let file = handlers.map(|path| path.with_file_name("usage.scm"));
     let path = file.as_deref();
-    let source = include_str!("../extensions/status.scm");
+    let source = include_str!("../extensions/usage.scm");
     match hooks::policy(path, source, "usage-report", &args).await {
         Ok(Some(report)) => report,
-        other => format!("status.scm: {other:?}"),
+        other => format!("usage.scm: {other:?}"),
     }
 }
 
@@ -639,12 +639,12 @@ async fn context_stop(
     let Some(usage) = &metrics.usage else {
         return Ok(false);
     };
-    let file = directory.map(|root| root.join("status.scm"));
+    let file = directory.map(|root| root.join("usage.scm"));
     let path = file.as_deref();
     let tokens = usage.input_tokens.to_string();
     let action = hooks::policy(
         path,
-        include_str!("../extensions/status.scm"),
+        include_str!("../extensions/usage.scm"),
         "worker-limit",
         &[&tokens],
     )

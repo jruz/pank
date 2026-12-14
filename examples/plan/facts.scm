@@ -1,0 +1,10 @@
+(define (fact-sources) "{\"plan\":\"PLAN.md\"}")
+(define (publish-facts name state text)
+  (define (checked line) (or (ui-prefix line "- [x]") (ui-prefix line "- [X]")))
+  (define (task line) (or (checked line) (ui-prefix line "- [ ]")))
+  (define lines (map ui-trim (ui-split text "\n")))
+  (cond
+    ((not (equal? state "ready")) (string-append "{\"state\":" (json-string state) "}"))
+    ((equal? (ui-trim text) "") "{\"state\":\"invalid\"}")
+    (else (string-append "{\"state\":\"ready\",\"completed\":" (number->string (length (filter checked lines)))
+                         ",\"total\":" (number->string (length (filter task lines))) "}"))))

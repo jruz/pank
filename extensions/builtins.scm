@@ -1,4 +1,4 @@
-(define (route-command name args)
+(define (base-command name args)
   (cond
     ((equal? name "/preview") "preview")
     ((equal? name "/job") "job")
@@ -14,8 +14,7 @@
     ((equal? name "/reload") "reload")
     ((equal? name "/new") "new")
     ((equal? name "/sessions") "sessions")
-    ((equal? name "/continue") "continue")
-    ((equal? name "/handoff") "handoff")
     ((equal? name "/jobs") "jobs")
     ((equal? name "/review") "review")
     (else "send")))
+(define (route-command name args) (base-command name args))

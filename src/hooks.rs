@@ -24,6 +24,9 @@ async fn evaluate(
         Engine::new_sandboxed()
     };
     crate::runtime::register_json(&mut engine);
+    if matches!(function, "fact-sources" | "publish-facts") {
+        crate::capabilities::render::register(&mut engine);
+    }
     let control = engine.get_thread_state_controller();
     let mut worker = task::spawn_blocking(move || {
         for script in source {
@@ -108,7 +111,7 @@ pub async fn bundled_stop(args: &[&str]) -> Result<Option<String>, &'static str>
     invoke_source(vec![source], "on-stop", args).await
 }
 
-async fn invoke_source(
+pub async fn invoke_source(
     source: Vec<Script>,
     function: &'static str,
     args: &[&str],

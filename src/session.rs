@@ -80,7 +80,8 @@ pub struct Activity {
     pub agents: usize,
     pub jobs: collections::BTreeMap<String, String>,
     pub processes: usize,
-    pub worker_processes: usize,
+    pub worker_jobs: usize,
+    pub worker_tools: usize,
     pub workers: Vec<tool_log::Snapshot>,
 }
 
@@ -377,7 +378,7 @@ async fn next(turn: &mut Turn<'_>, pool: &mut workers::Pool) -> Result<Event, Er
 pub async fn activity(execution: &mut Execution, tools: bool, agents: bool) -> Activity {
     let pool = &mut execution.workers;
     workers::refresh(pool);
-    let worker_processes = snapshot::processes(pool).await;
+    let (worker_jobs, worker_tools) = snapshot::processes(pool).await;
     let processes = jobs::running(&execution.jobs).await;
     let jobs = if tools {
         jobs::outcomes(&execution.jobs).await
@@ -394,7 +395,8 @@ pub async fn activity(execution: &mut Execution, tools: bool, agents: bool) -> A
         agents: workers::active(pool),
         jobs,
         processes,
-        worker_processes,
+        worker_jobs,
+        worker_tools,
         workers,
     }
 }

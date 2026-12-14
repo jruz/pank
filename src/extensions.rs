@@ -1,6 +1,7 @@
 use crate::config::{Script, embedded, evaluate};
 use crate::provider::{self, Provider};
 use std::{io, path, time::Duration};
+use steel::steel_vm::register_fn::RegisterFn as _;
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 use tokio::time;
 
@@ -12,6 +13,7 @@ pub enum Extension {
     Builtins,
     Commands,
     Config,
+    Facts,
     Handoff,
     Instructions,
     Interface,
@@ -37,6 +39,7 @@ pub struct Renderer {
     observed: Result<Vec<Script>, io::ErrorKind>,
     path: path::PathBuf,
     poll: time::Interval,
+    snapshot: tokio::sync::watch::Receiver<SteelVal>,
 }
 
 pub struct Settings {
@@ -90,7 +93,7 @@ pub fn profile(config: &Renderer) -> io::Result<crate::instructions::Profile> {
 pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
     let code = crate::config::source(&config.path).await?;
     if !code.is_empty() {
-        let mut active = compile(&code)?;
+        let mut active = compile(&code, &config.snapshot, config.extension)?;
         read_profile(&active)?;
         if render(Extension::Config, &mut active, &[]).is_none() {
             let error = io::Error::other("config.scm: expected boolean spinner");
@@ -115,15 +118,26 @@ pub fn error(settings: &Settings) -> Option<&'static str> {
     settings.error
 }
 
-fn compile(sources: &[Script]) -> io::Result<Engine> {
+fn compile(
+    sources: &[Script],
+    snapshot: &tokio::sync::watch::Receiver<SteelVal>,
+    extension: Extension,
+) -> io::Result<Engine> {
     let mut engine = Engine::new();
     crate::capabilities::render::register(&mut engine);
+    let facts = snapshot.clone();
+    engine.register_fn("ui-snapshot", move || facts.borrow().clone());
     let api = include_str!("capabilities/ui.scm");
     let entries = Vec::<SteelVal>::new().into_iter().collect();
     let empty = SteelVal::ListV(entries);
     engine.register_value("subagents", empty);
     let api = embedded(api);
     evaluate(&mut engine, api)?;
+    if matches!(extension, Extension::Status) {
+        let code = include_str!("../extensions/usage.scm");
+        let script = embedded(code);
+        evaluate(&mut engine, script)?;
+    }
     for script in sources {
         let source = script.clone();
         evaluate(&mut engine, source)?;
@@ -168,6 +182,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Agent => "agent.scm",
         Extension::Commands => "commands.scm",
         Extension::Config => "config.scm",
+        Extension::Facts => "facts.scm",
         Extension::Handoff => "handoff.scm",
         Extension::Instructions => "instructions.scm",
         Extension::Interface => "interface.scm",
@@ -203,6 +218,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         Extension::Adapter
         | Extension::Agent
         | Extension::Commands
+        | Extension::Facts
         | Extension::Handoff
         | Extension::Instructions
         | Extension::Lifecycle
@@ -223,29 +239,13 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         Extension::Theme => ("theme", args),
         Extension::Status
             if matches!(
-                engine.extract_value("render-process-dashboard"),
+                engine.extract_value("render-status"),
                 Ok(SteelVal::Closure(_))
             ) =>
         {
-            ("render-process-dashboard", args)
+            ("render-status", args)
         }
-        Extension::Status
-            if matches!(
-                engine.extract_value("render-dashboard"),
-                Ok(SteelVal::Closure(_))
-            ) =>
-        {
-            ("render-dashboard", args.get(..13)?)
-        }
-        Extension::Status
-            if matches!(
-                engine.extract_value("render-footer"),
-                Ok(SteelVal::Closure(_))
-            ) =>
-        {
-            ("render-footer", args.get(..12)?)
-        }
-        Extension::Status => ("render-status", args.get(..2)?),
+        Extension::Status => ("render-dashboard", &[][..]),
     };
     let values = args
         .iter()
@@ -293,6 +293,7 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> Option<String> 
         | Extension::Builtins
         | Extension::Commands
         | Extension::Config
+        | Extension::Facts
         | Extension::Handoff
         | Extension::Instructions
         | Extension::Interface
@@ -319,6 +320,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Agent => crate::runtime::AGENT,
         Extension::Commands => include_str!("../extensions/commands.scm"),
         Extension::Config => include_str!("../extensions/config.scm"),
+        Extension::Facts => include_str!("../extensions/facts.scm"),
         Extension::Handoff => include_str!("../extensions/handoff.scm"),
         Extension::Instructions => crate::instructions::BUNDLED,
         Extension::Interface => include_str!("../extensions/interface.scm"),
@@ -346,6 +348,13 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
                     let embedded = embedded(bundled);
                     scripts.push(embedded);
                 }
+                if matches!(renderer.extension, Extension::Status | Extension::Builtins)
+                    && matches!(scripts.first(), Some(Script::Local(..)))
+                {
+                    let base = source(renderer.extension);
+                    let bundled = embedded(base);
+                    scripts.insert(0, bundled);
+                }
                 Ok(scripts)
             }
             Err(error) => {
@@ -359,7 +368,7 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
         renderer.observed = observed;
         renderer.failed = true;
         if let Ok(code) = &renderer.observed
-            && let Ok(mut candidate) = compile(code)
+            && let Ok(mut candidate) = compile(code, &renderer.snapshot, renderer.extension)
             && render(renderer.extension, &mut candidate, args).is_some()
         {
             let previous = std::mem::replace(&mut renderer.active, candidate);
@@ -371,12 +380,22 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
 }
 
 pub fn renderer(directory: &path::Path, extension: Extension) -> io::Result<Renderer> {
+    let empty = SteelVal::BoolV(false);
+    let (_, snapshot) = tokio::sync::watch::channel(empty);
+    connected(directory, extension, snapshot)
+}
+
+pub fn connected(
+    directory: &path::Path,
+    extension: Extension,
+    snapshot: tokio::sync::watch::Receiver<SteelVal>,
+) -> io::Result<Renderer> {
     let delay = Duration::from_millis(250);
     let mut poll = time::interval(delay);
     poll.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let code = source(extension);
     let text = vec![embedded(code)];
-    let active = compile(&text)?;
+    let active = compile(&text, &snapshot, extension)?;
     let name = file(extension);
     let root = if matches!(extension, Extension::Config) {
         crate::config::directory().map_err(io::Error::other)?
@@ -391,6 +410,7 @@ pub fn renderer(directory: &path::Path, extension: Extension) -> io::Result<Rend
         observed: Ok(text),
         path: root.join(name),
         poll,
+        snapshot,
     })
 }
 
@@ -491,7 +511,7 @@ pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
     }
     let code = source(renderer.extension);
     let bundled = [embedded(code)];
-    let Ok(mut embedded) = compile(&bundled) else {
+    let Ok(mut embedded) = compile(&bundled, &renderer.snapshot, renderer.extension) else {
         return "Invalid embedded renderer".to_owned();
     };
     let Some(value) = render(renderer.extension, &mut embedded, args) else {
