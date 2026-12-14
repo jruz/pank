@@ -1,5 +1,12 @@
 ;; Pi-style footer. Each bar is ten cells; columns start at 0, 35, and 57.
 (define context-budget 400000)
+(define (context-level pct)
+  (cond ((not pct) "dim") ((>= pct 75) "error") ((>= pct 50) "warning") (else "success")))
+(define (worker-limit count)
+  (if (equal? (context-level (percent (string->number count) context-budget)) "error") "stop" "continue"))
+(define (worker-context count)
+  (define used (percent (string->number count) context-budget))
+  (string-append (context-level used) "\nContext: " (number->string (nearest (max 0 (- 100 used)))) "% remaining"))
 
 (define (usage-report summary count requests)
   (define remaining (if (equal? count "") "--"
@@ -48,7 +55,7 @@
          (cache (and count hits (percent hits count)))
          (tasks (numeric total)) (done (numeric completed))
          (plan (and tasks (if (= tasks 0) 100 (percent done tasks))))
-         (level (cond ((not context) "dim") ((>= context 75) "error") ((>= context 50) "warning") (else "success")))
+         (level (context-level context))
          (name (if (equal? model "gpt-6.3-astra") (string-append "gpt-6.3-" (paint "error" "astra")) model)))
     (string-append
       (meter "Context: " context level (detail context count))

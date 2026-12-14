@@ -45,6 +45,67 @@ pub struct Settings {
     path: path::PathBuf,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ContextError {
+    #[error("status.scm: worker-context failed: {0}")]
+    Execution(String),
+    #[error("status.scm: expected a worker context style and description")]
+    Shape,
+}
+
+pub fn roles(renderer: &Renderer) -> Result<crate::roles::Roles, crate::roles::Error> {
+    let value = renderer
+        .active
+        .extract_value("subagents")
+        .map_err(|error| {
+            let reason = error.to_string();
+            crate::roles::Error::Config(reason)
+        })?;
+    crate::roles::parse(&value)
+}
+
+fn read_profile(engine: &Engine) -> io::Result<pank::instructions::Profile> {
+    let Ok(SteelVal::BoolV(load_agents_md)) = engine.extract_value("load-agents-md") else {
+        let error = io::Error::other("config.scm: expected boolean load-agents-md");
+        return Err(error);
+    };
+    let prompt = match engine.extract_value("system-prompt") {
+        Ok(SteelVal::StringV(value)) if !value.trim().is_empty() => value.to_string(),
+        _ => {
+            let error = io::Error::other("config.scm: expected nonempty system-prompt");
+            return Err(error);
+        }
+    };
+    Ok(pank::instructions::Profile {
+        load_agents_md,
+        prompt,
+    })
+}
+
+pub fn profile(config: &Renderer) -> io::Result<pank::instructions::Profile> {
+    read_profile(&config.active)
+}
+
+pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
+    match tokio::fs::read_to_string(&config.path).await {
+        Ok(code) => {
+            let mut active = compile(&code)?;
+            read_profile(&active)?;
+            if render(Extension::Config, &mut active, &[]).is_none() {
+                let error = io::Error::other("config.scm: expected boolean spinner");
+                return Err(error);
+            }
+            config.active = active;
+            config.observed = Ok(code);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            tracing::debug!(%error);
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
 pub fn failed(renderer: &Renderer) -> bool {
     renderer.failed
 }
@@ -59,6 +120,9 @@ fn compile(source: &str) -> io::Result<Engine> {
     let mut engine = Engine::new();
     crate::capabilities::render::register(&mut engine);
     let api = include_str!("capabilities/ui.scm");
+    let entries = Vec::<SteelVal>::new().into_iter().collect();
+    let empty = SteelVal::ListV(entries);
+    engine.register_value("subagents", empty);
     let code = format!("{api}\n{source}");
     let Ok(_values) = engine.run(code) else {
         let failure = io::Error::other("Invalid Scheme renderer");
@@ -96,6 +160,10 @@ pub fn file(extension: Extension) -> &'static str {
 fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<String> {
     let (function, args) = match extension {
         Extension::Config => {
+            if let Err(error) = read_profile(engine) {
+                tracing::error!(%error);
+                return None;
+            }
             return match engine.extract_value("spinner") {
                 Ok(SteelVal::BoolV(enabled)) => {
                     let state = enabled.to_string();
@@ -315,6 +383,54 @@ pub fn tool_card(
             io::Error::other(reason)
         })?;
     crate::capabilities::render::draw(&result, colors, width).map_err(io::Error::other)
+}
+
+pub fn worker_context(
+    status: &mut Renderer,
+    row: &mut serde_json::Value,
+) -> Result<(), ContextError> {
+    let count = row
+        .pointer("/arguments/tokens")
+        .filter(|item| !item.is_null());
+    if let Some(tokens) = count {
+        let value = tokens.to_string();
+        apply_context(status, row, &value)?;
+    }
+    Ok(())
+}
+
+fn apply_context(
+    status: &mut Renderer,
+    row: &mut serde_json::Value,
+    tokens: &str,
+) -> Result<(), ContextError> {
+    let text = tokens.trim_matches('"');
+    let value = text.into();
+    let argument = SteelVal::StringV(value);
+    let outcome = status
+        .active
+        .call_function_by_name_with_args("worker-context", vec![argument]);
+    let label = match outcome {
+        Ok(SteelVal::StringV(label)) => label,
+        Ok(_) => return Err(ContextError::Shape),
+        Err(error) => {
+            let message = error.to_string();
+            let failure = ContextError::Execution(message);
+            return Err(failure);
+        }
+    };
+    let (level, context) = label
+        .split_once('\n')
+        .filter(|(style, description)| !style.is_empty() && !description.is_empty())
+        .ok_or(ContextError::Shape)?;
+    let fields = row.as_object_mut().ok_or(ContextError::Shape)?;
+    let level_key = String::from("level");
+    let context_key = String::from("context");
+    let style = serde_json::Value::from(level);
+    let description = serde_json::Value::from(context);
+    fields.insert(level_key, style);
+    fields.insert(context_key, description);
+    Ok(())
 }
 
 pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {

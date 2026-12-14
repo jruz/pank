@@ -9,7 +9,11 @@ pub struct Conversation {
     pub instructions: crate::instructions::Snapshot,
     pub last_input_tokens: Option<u32>,
     #[serde(default)]
+    pub notice_starts: BTreeSet<usize>,
+    #[serde(default)]
     pub omitted: BTreeSet<usize>,
+    #[serde(default)]
+    pub pending_notices: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -73,14 +77,21 @@ pub fn turns(conversation: &Conversation) -> usize {
 // output belong to the same user turn and cannot be separated by selection.
 #[must_use]
 pub fn working(conversation: &Conversation) -> Vec<&Value> {
-    let mut turn = 0_usize;
+    let mut turn: usize = 0;
+    let mut included = true;
     conversation
         .history
         .iter()
-        .filter(|item| {
-            let is_user = user(item);
-            turn += usize::from(is_user);
-            !conversation.omitted.contains(&turn)
+        .enumerate()
+        .filter_map(|(index, item)| {
+            if user(item) {
+                turn += 1;
+                included = !conversation.omitted.contains(&turn);
+            }
+            if conversation.notice_starts.contains(&index) {
+                included = true;
+            }
+            included.then_some(item)
         })
         .collect()
 }

@@ -19,7 +19,7 @@ pub struct Jobs {
     completed: VecDeque<Job>,
     delivery: VecDeque<(u64, String)>,
     next: u64,
-    notifications: VecDeque<String>,
+    notifications: VecDeque<Result<String, Error>>,
     ready: Arc<Notify>,
     running: Vec<Job>,
     sequence: u64,
@@ -29,6 +29,7 @@ struct Group {
     file: Option<PathBuf>,
     first: u64,
     mode: String,
+    requires_delivery: bool,
     state: Mutex<String>,
 }
 
@@ -46,9 +47,16 @@ struct Job {
 enum Action {
     Cancel { id: u64 },
     Inspect { id: u64 },
-    Launch { commands: Vec<String>, mode: String },
+    Launch(Launch),
     Notice { text: String },
     Snapshot,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Launch {
+    commands: Vec<String>,
+    mode: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -65,6 +73,12 @@ enum Error {
     Json(#[from] serde_json::Error),
     #[error("agent.scm: {0}")]
     Policy(&'static str),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ShutdownError {
+    #[error("background job shutdown timed out after 2 seconds")]
+    Timeout,
 }
 
 async fn policy(
@@ -148,17 +162,50 @@ pub async fn finish(registry: &Registry, id: u64, outcome: String) {
                 let sequence = jobs.sequence;
                 jobs.delivery.push_back((sequence, message));
             }
-            delivery.ui
+            delivery.ui.map(Ok)
         }
         Err(error) => {
-            let message = error.to_string();
-            Some(message)
+            let failure = Err(error);
+            Some(failure)
         }
     };
     drop(state);
     if let Some(message) = ui {
         jobs.notifications.push_back(message);
-        jobs.ready.notify_one();
+    }
+    jobs.ready.notify_waiters();
+}
+
+fn completion_failure(error: &Error) -> String {
+    format!("job-complete: {error}")
+}
+
+pub async fn take_worker_failures(registry: &Registry) -> Vec<String> {
+    let mut jobs = registry.lock().await;
+    let mut failures = Vec::new();
+    for notice in jobs.notifications.drain(..) {
+        if let Err(error) = notice {
+            let reason = completion_failure(&error);
+            failures.push(reason);
+        }
+    }
+    drop(jobs);
+    failures
+}
+
+pub async fn wait_for_delivery(registry: &Registry) {
+    loop {
+        let ready = {
+            let jobs = registry.lock().await;
+            if jobs.notifications.iter().any(Result::is_err)
+                || !jobs.delivery.is_empty()
+                || !jobs.running.iter().any(|job| job.group.requires_delivery)
+            {
+                return;
+            }
+            Arc::clone(&jobs.ready).notified_owned()
+        };
+        ready.await;
     }
 }
 
@@ -167,11 +214,14 @@ pub async fn next_notice(registry: &Registry) -> String {
         let ready = {
             let mut jobs = registry.lock().await;
             if let Some(notice) = jobs.notifications.pop_front() {
-                return notice;
+                return match notice {
+                    Ok(message) => message,
+                    Err(error) => completion_failure(&error),
+                };
             }
-            Arc::clone(&jobs.ready)
+            Arc::clone(&jobs.ready).notified_owned()
         };
-        ready.notified().await;
+        ready.await;
     }
 }
 
@@ -218,14 +268,27 @@ pub async fn stop_all(registry: &Registry) {
     }
 }
 
-pub async fn shutdown(registry: &Registry) {
+pub async fn shutdown(registry: &Registry) -> Result<(), ShutdownError> {
     stop_all(registry).await;
-    let delay = std::time::Duration::from_millis(10);
-    for _attempt in 0_u16..200 {
-        if registry.lock().await.running.is_empty() {
-            break;
-        }
-        tokio::time::sleep(delay).await;
+    let deadline = std::time::Duration::from_secs(2);
+    let wait = wait_for_idle(registry);
+    if let Err(error) = tokio::time::timeout(deadline, wait).await {
+        tracing::error!(%error);
+        return Err(ShutdownError::Timeout);
+    }
+    Ok(())
+}
+
+async fn wait_for_idle(registry: &Registry) {
+    loop {
+        let ready = {
+            let jobs = registry.lock().await;
+            if jobs.running.is_empty() {
+                return;
+            }
+            Arc::clone(&jobs.ready).notified_owned()
+        };
+        ready.await;
     }
 }
 
@@ -247,57 +310,71 @@ async fn workflow(
     if let Action::Notice { text } = action {
         return Ok(text);
     }
-    let event = apply(registry, file, action).await;
+    let event = apply(registry, file, action).await?;
     let data = event.to_string();
     policy(file, "job-feedback", &[&data]).await
 }
 
-async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Value {
-    let mut jobs = registry.lock().await;
+async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Result<Value, Error> {
     let event = match action {
         Action::Snapshot => {
+            let jobs = registry.lock().await;
             let rows = jobs
                 .running
                 .iter()
                 .chain(&jobs.completed)
                 .map(row)
                 .collect::<Vec<_>>();
+            drop(jobs);
             json!({"rows":rows})
         }
         Action::Inspect { id } => {
+            let jobs = registry.lock().await;
             let Some(job) = jobs
                 .running
                 .iter()
                 .chain(&jobs.completed)
                 .find(|job| job.id == id)
             else {
-                return json!({"missing":id});
+                let missing = json!({"missing":id});
+                return Ok(missing);
             };
             let bytes = job.tail.iter().copied().collect::<Vec<_>>();
-            json!({"rows":[row(job)],"tail":String::from_utf8_lossy(&bytes)})
+            let entry = row(job);
+            drop(jobs);
+            json!({"rows":[entry],"tail":String::from_utf8_lossy(&bytes)})
         }
         Action::Cancel { id } => {
+            let mut jobs = registry.lock().await;
             let Some(job) = jobs.running.iter_mut().find(|job| job.id == id) else {
-                return json!({"inactive":id});
+                let inactive = json!({"inactive":id});
+                return Ok(inactive);
             };
             job.cancel = None;
             "stopping".clone_into(&mut job.outcome);
-            json!({"rows":[row(job)]})
+            let entry = row(job);
+            drop(jobs);
+            json!({"rows":[entry]})
         }
-        Action::Launch { commands, mode } => launch(registry, &mut jobs, file, commands, mode),
+        Action::Launch(request) => {
+            let declared = policy(file, "job-requires-delivery", &[&request.mode]).await?;
+            let delivery = serde_json::from_str(&declared)?;
+            let mut jobs = registry.lock().await;
+            launch(registry, &mut jobs, file, request, delivery)
+        }
         Action::Notice { text } => json!({"notice":text}),
     };
-    drop(jobs);
-    event
+    Ok(event)
 }
 
 fn launch(
     registry: &Registry,
     jobs: &mut Jobs,
     file: Option<&Path>,
-    commands: Vec<String>,
-    mode: String,
+    request: Launch,
+    requires_delivery: bool,
 ) -> Value {
+    let commands = request.commands;
     if commands.is_empty() || commands.len() > LIMIT {
         return json!({"limit":LIMIT});
     }
@@ -314,7 +391,8 @@ fn launch(
     let group = Arc::new(Group {
         file: file.map(Path::to_owned),
         first: jobs.next + 1,
-        mode,
+        mode: request.mode,
+        requires_delivery,
         state: Mutex::default(),
     });
     let mut rows = Vec::new();

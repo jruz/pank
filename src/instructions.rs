@@ -8,6 +8,12 @@ use tokio::{fs, io::AsyncReadExt as _};
 pub const BUNDLED: &str = include_str!("../extensions/instructions.scm");
 const LIMIT: usize = 0x0001_0000;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Profile {
+    pub load_agents_md: bool,
+    pub prompt: String,
+}
+
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct Snapshot {
     pub files: Vec<PathBuf>,
@@ -16,12 +22,28 @@ pub struct Snapshot {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Config(#[from] std::env::VarError),
     #[error("{0}: {1}")]
     File(PathBuf, io::Error),
+    #[error(transparent)]
+    Io(#[from] io::Error),
     #[error("Instructions exceed 65536 bytes: {0}")]
     Limit(PathBuf),
     #[error("instructions.scm: {0}")]
     Policy(&'static str),
+}
+
+pub async fn load(profile: &Profile, policy: &Path) -> Result<Snapshot, Error> {
+    let mut snapshot = if profile.load_agents_md {
+        let (home, codex) = crate::config::instruction_roots()?;
+        let cwd = std::env::current_dir()?;
+        discover(&home, &codex, &cwd, policy).await?
+    } else {
+        Snapshot::default()
+    };
+    snapshot.prompt.insert_str(0, &profile.prompt);
+    Ok(snapshot)
 }
 
 #[must_use]

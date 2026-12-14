@@ -1,0 +1,157 @@
+use pank::{instructions, provider};
+use std::collections;
+use steel::rvals;
+
+pub type Roles = collections::BTreeMap<String, Role>;
+
+#[derive(Clone)]
+pub struct Role {
+    pub profile: instructions::Profile,
+    pub provider: provider::Provider,
+    pub tools: collections::BTreeSet<String>,
+}
+
+struct Definition {
+    model: String,
+    profile: instructions::Profile,
+    tools: collections::BTreeSet<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Config(String),
+    #[error("Duplicate subagent role: {0}")]
+    Duplicate(String),
+    #[error("Missing or invalid subagent field: {0}")]
+    Field(&'static str),
+    #[error("Invalid subagent model: {0}")]
+    Model(&'static str),
+    #[error("Expected subagents to be a list of roles with name, system-prompt and model")]
+    Shape,
+    #[error("Unknown field '{key}' for subagent role '{role}'")]
+    UnknownField { key: String, role: String },
+}
+
+fn tools(value: &rvals::SteelVal) -> Result<collections::BTreeSet<String>, Error> {
+    let rvals::SteelVal::ListV(names) = value else {
+        let error = Error::Field("tools");
+        return Err(error);
+    };
+    let mut keys = collections::BTreeSet::new();
+    for name in names.iter() {
+        let rvals::SteelVal::StringV(text) = name else {
+            let error = Error::Field("tools");
+            return Err(error);
+        };
+        let key = text.to_string();
+        if key.trim().is_empty() || !keys.insert(key) {
+            let error = Error::Field("tools");
+            return Err(error);
+        }
+    }
+    Ok(keys)
+}
+
+fn fields(
+    data: &rvals::SteelVal,
+) -> Result<collections::BTreeMap<String, &rvals::SteelVal>, Error> {
+    let rvals::SteelVal::ListV(entries) = data else {
+        return Err(Error::Shape);
+    };
+    let mut result = collections::BTreeMap::new();
+    for entry in entries.iter() {
+        let rvals::SteelVal::ListV(pair) = entry else {
+            return Err(Error::Shape);
+        };
+        let mut iter = pair.iter();
+        let (Some(rvals::SteelVal::SymbolV(name)), Some(value), None) =
+            (iter.next(), iter.next(), iter.next())
+        else {
+            return Err(Error::Shape);
+        };
+        let key = name.to_string();
+        if result.insert(key, value).is_some() {
+            return Err(Error::Shape);
+        }
+    }
+    Ok(result)
+}
+
+fn decode(entry: &rvals::SteelVal) -> Result<(String, Definition), Error> {
+    let mut values = fields(entry)?;
+    let Some(rvals::SteelVal::BoolV(load)) = values.remove("load-agents-md") else {
+        let error = Error::Field("load-agents-md");
+        return Err(error);
+    };
+    let load_agents_md = *load;
+    let missing = Error::Field("tools");
+    let list = values.remove("tools").ok_or(missing)?;
+    let tools = tools(list)?;
+    let mut take = |key| match values.remove(key) {
+        Some(rvals::SteelVal::StringV(text)) if !text.trim().is_empty() => {
+            let field = text.to_string();
+            Ok(field)
+        }
+        _ => {
+            let error = Error::Field(key);
+            Err(error)
+        }
+    };
+    let name = take("name")?;
+    let prompt = take("system-prompt")?;
+    let model = take("model")?;
+    if let Some((key, _)) = values.pop_first() {
+        let error = Error::UnknownField { role: name, key };
+        return Err(error);
+    }
+    let profile = instructions::Profile {
+        load_agents_md,
+        prompt,
+    };
+    let definition = Definition {
+        model,
+        profile,
+        tools,
+    };
+    Ok((name, definition))
+}
+
+fn build(
+    Definition {
+        model,
+        profile,
+        tools,
+    }: Definition,
+) -> Result<Role, Error> {
+    let provider = match provider::preset(&model) {
+        Ok(settings) => settings,
+        Err(reason) => {
+            let error = Error::Model(reason);
+            return Err(error);
+        }
+    };
+    let role = Role {
+        profile,
+        provider,
+        tools,
+    };
+    Ok(role)
+}
+
+pub fn parse(value: &rvals::SteelVal) -> Result<Roles, Error> {
+    let rvals::SteelVal::ListV(entries) = value else {
+        return Err(Error::Shape);
+    };
+    let mut roles = Roles::new();
+    for entry in entries.iter() {
+        let (name, definition) = decode(entry)?;
+        if roles.contains_key(&name) {
+            let error = Error::Duplicate(name);
+            return Err(error);
+        }
+        let role = build(definition)?;
+        roles.insert(name, role);
+    }
+    Ok(roles)
+}

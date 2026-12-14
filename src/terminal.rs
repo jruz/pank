@@ -1,24 +1,24 @@
 use crate::capabilities::layout;
 use crate::modal;
-use crate::workers;
+use crate::orchestration;
+use crate::session;
+use crate::ui;
 use crate::{
-    editor::{self, Action, Binding, Editor},
+    editor::{self, Action, Binding},
     extensions::{self, Extension, Renderer, Settings},
     footer,
     herdr::{self, Reporter, State},
     theme,
-    transcript::{self, Transcript},
 };
 use crossterm::event;
 use futures_util::StreamExt as _;
 use pank::{
     chat, config,
     context::{self, Conversation},
-    instructions, jobs, sessions,
+    instructions, sessions,
 };
 use ratatui::style::Stylize as _;
 use std::{io, time::Duration};
-use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Destination {
@@ -44,12 +44,8 @@ enum Command {
     Review,
     Send,
     Sessions,
-    Spawn,
     StopJob,
     Usage,
-    Worker,
-    WorkerSteer,
-    Workers,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -64,14 +60,18 @@ pub enum Error {
     Instructions(#[from] instructions::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error("{0}; cleanup also failed: {1}")]
+    Multiple(Box<Self>, Box<Self>),
+    #[error(transparent)]
+    Orchestration(#[from] orchestration::Error),
+    #[error(transparent)]
+    Session(#[from] session::Error),
     #[error(transparent)]
     Sessions(#[from] sessions::Error),
     #[error(transparent)]
     Size(#[from] std::num::TryFromIntError),
     #[error(transparent)]
     Theme(#[from] theme::Error),
-    #[error(transparent)]
-    Time(#[from] std::time::SystemTimeError),
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -84,50 +84,71 @@ enum SessionStep {
     Resume,
 }
 
+#[derive(Debug)]
+enum Submission {
+    Draft(String),
+    WorkerNotice,
+}
+
+enum Outcome {
+    End(bool),
+    Exit,
+    Refresh,
+    Submit(String),
+}
+
+struct DraftContext<'session> {
+    client: &'session reqwest::Client,
+    events: &'session mut event::EventStream,
+    port: Option<u16>,
+    terminal: &'session mut ratatui::DefaultTerminal,
+}
+
 struct Screen {
+    model: ui::Model,
+    views: Views,
+}
+
+struct Views {
     activity: Renderer,
-    agents: usize,
     bindings: Renderer,
     builtins: Renderer,
     commands: std::path::PathBuf,
     config: Renderer,
-    editor: Editor,
-    exit_until: Option<tokio::time::Instant>,
-    footer: footer::Footer,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
     instructions: std::path::PathBuf,
     interface: Renderer,
-    jobs: jobs::Registry,
     layout: Renderer,
-    native_mouse: bool,
-    processes: usize,
     prompt: Renderer,
+    refresh: tokio::time::Interval,
     reporter: Reporter,
     responses: Renderer,
     settings: Settings,
-    spinner: usize,
-    spinner_enabled: bool,
-    state: State,
     status: Renderer,
-    stop_until: Option<tokio::time::Instant>,
     theme: Renderer,
     tool_view: Renderer,
-    transcript: Transcript,
-    workers: workers::Pool,
 }
 
-fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<Screen> {
+fn show_text(screen: &mut Screen, text: &str) {
+    let notice = ui::Message::Notice(text);
+    ui::update(&mut screen.model, notice);
+}
+
+fn restore(screen: &mut Screen, draft: String) {
+    let restore = ui::Message::Restore(draft);
+    ui::update(&mut screen.model, restore);
+}
+
+fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
     let cwd = std::env::current_dir()?;
     let path = |extension| {
         let name = extensions::file(extension);
         extensions.join(name)
     };
-    Ok(Screen {
-        agents: 0,
-        workers: workers::Pool::default(),
-        native_mouse: false,
-        processes: 0,
+    let interval = Duration::from_secs(2);
+    let views = Views {
+        refresh: tokio::time::interval(interval),
         activity: extensions::renderer(extensions, Extension::Activity)?,
         bindings: extensions::renderer(extensions, Extension::Keybindings)?,
         instructions: path(Extension::Instructions),
@@ -137,50 +158,35 @@ fn new_screen(extensions: &std::path::Path, jobs: jobs::Registry) -> io::Result<
         builtins: extensions::renderer(extensions, Extension::Builtins)?,
         commands: path(Extension::Commands),
         config: extensions::renderer(extensions, Extension::Config)?,
-        stop_until: None,
-        exit_until: None,
-        spinner_enabled: false,
-        jobs,
         layout: extensions::renderer(extensions, Extension::Layout)?,
         prompt: extensions::renderer(extensions, Extension::Prompt)?,
         tool_view: extensions::renderer(extensions, Extension::ToolView)?,
-        transcript: Transcript::default(),
-        editor: Editor::default(),
-        spinner: 0,
-        footer: footer::new(&cwd),
         settings: extensions::settings(extensions)?,
         reporter: Reporter::default(),
         responses: extensions::renderer(extensions, Extension::Responses)?,
-        state: State::Idle,
         status: extensions::renderer(extensions, Extension::Status)?,
         theme: extensions::renderer(extensions, Extension::Theme)?,
-    })
-}
-
-fn phase(screen: &Screen) -> &'static str {
-    if screen.state == State::Working {
-        "streaming"
-    } else {
-        "idle"
-    }
+    };
+    let model = ui::init(&cwd);
+    Ok(Screen { model, views })
 }
 
 async fn reload_provider(screen: &mut Screen) {
-    if extensions::refresh(&mut screen.settings).await {
-        screen.footer.metrics = chat::Metrics::default();
+    if extensions::refresh(&mut screen.views.settings).await {
+        ui::update(&mut screen.model, ui::Message::ProviderChanged);
     }
 }
 
-fn activity(screen: &mut Screen) -> Vec<ratatui::text::Line<'static>> {
-    let frame = if screen.spinner_enabled {
-        screen.spinner.to_string()
+fn activity(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<'static>> {
+    let frame = if model.spinner_enabled {
+        model.spinner.to_string()
     } else {
         String::new()
     };
-    let count = screen.processes.to_string();
-    let agents = (screen.agents + workers::running(&screen.workers)).to_string();
-    let args = [phase(screen), &frame, &count, &agents];
-    let rows = extensions::text(&mut screen.activity, &args);
+    let count = model.processes.to_string();
+    let agents = (usize::from(model.reviewing) + model.agents).to_string();
+    let args = [ui::phase(model), &frame, &count, &agents];
+    let rows = extensions::text(&mut views.activity, &args);
     rows.lines()
         .map(|row| {
             if let Some((name, text)) = row.split_once(' ')
@@ -196,9 +202,8 @@ fn activity(screen: &mut Screen) -> Vec<ratatui::text::Line<'static>> {
 }
 
 async fn load_instructions(screen: &Screen) -> Result<instructions::Snapshot, Error> {
-    let (home, codex) = config::instruction_roots()?;
-    let cwd = std::env::current_dir()?;
-    let snapshot = instructions::discover(&home, &codex, &cwd, &screen.instructions).await?;
+    let profile = extensions::profile(&screen.views.config)?;
+    let snapshot = instructions::load(&profile, &screen.views.instructions).await?;
     Ok(snapshot)
 }
 
@@ -230,9 +235,9 @@ async fn instruction_command(
             Ok(snapshot) => {
                 conversation.instructions = snapshot;
                 let report = instructions::report(&conversation.instructions);
-                feedback(&screen.handlers, "reloaded", &report).await
+                feedback(&screen.views.handlers, "reloaded", &report).await
             }
-            Err(error) => feedback(&screen.handlers, "reload", &error).await,
+            Err(error) => feedback(&screen.views.handlers, "reload", &error).await,
         },
         Command::Cache
         | Command::Continue
@@ -248,15 +253,11 @@ async fn instruction_command(
         | Command::Review
         | Command::Send
         | Command::Sessions
-        | Command::Spawn
         | Command::StopJob
-        | Command::Usage
-        | Command::Worker
-        | Command::WorkerSteer
-        | Command::Workers => return false,
+        | Command::Usage => return false,
     };
-    transcript::text(&mut screen.transcript, &notice);
-    transcript::newline(&mut screen.transcript);
+    show_text(screen, &notice);
+    ui::update(&mut screen.model, ui::Message::Newline);
     true
 }
 
@@ -267,15 +268,15 @@ async fn command_alias(screen: &mut Screen, draft: String) -> Option<String> {
     }
     let source = extensions::source(Extension::Commands);
     let args = [command];
-    let result = pank::hooks::invoke(&screen.commands, source, "handle-command", &args).await;
+    let result = pank::hooks::invoke(&screen.views.commands, source, "handle-command", &args).await;
     let notice = match result {
         Ok(None) => return Some(draft),
         Ok(Some(value)) if value.starts_with('/') => return Some(value),
         Ok(Some(value)) => value,
         Err(reason) => format!("commands.scm: {reason}"),
     };
-    transcript::text(&mut screen.transcript, &notice);
-    transcript::newline(&mut screen.transcript);
+    show_text(screen, &notice);
+    ui::update(&mut screen.model, ui::Message::Newline);
     None
 }
 
@@ -315,11 +316,7 @@ async fn context_command(
         | Command::Review
         | Command::Send
         | Command::Sessions
-        | Command::Spawn
-        | Command::StopJob
-        | Command::Worker
-        | Command::WorkerSteer
-        | Command::Workers => return None,
+        | Command::StopJob => return None,
     };
     let number = words.next().map(str::parse::<usize>);
     if let Some(Ok(turn)) = number
@@ -333,54 +330,64 @@ async fn context_command(
     Some(hint)
 }
 
-fn status_line(screen: &mut Screen) -> String {
-    let state = phase(screen);
-    let provider = extensions::active(&screen.settings);
-    let args = footer::args(&screen.footer, state, provider);
+fn status_line(views: &mut Views, model: &ui::Model) -> String {
+    let state = ui::phase(model);
+    let provider = extensions::active(&views.settings);
+    let args = footer::args(&model.footer, state, provider);
     let values = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let mut line = extensions::text(&mut screen.status, &values);
+    let mut line = extensions::text(&mut views.status, &values);
     for (renderer, label) in [
-        (&screen.activity, "Activity error | "),
-        (&screen.builtins, "Builtins error | "),
-        (&screen.bindings, "Keybindings error | "),
-        (&screen.layout, "Layout error | "),
-        (&screen.config, "Config error | "),
-        (&screen.responses, "Responses error | "),
-        (&screen.theme, "Theme error | "),
-        (&screen.tool_view, "Tool view error | "),
-        (&screen.status, "Status error \u{b7} "),
-        (&screen.prompt, "Prompt error \u{b7} "),
+        (&views.activity, "Activity error | "),
+        (&views.builtins, "Builtins error | "),
+        (&views.bindings, "Keybindings error | "),
+        (&views.layout, "Layout error | "),
+        (&views.config, "Config error | "),
+        (&views.responses, "Responses error | "),
+        (&views.theme, "Theme error | "),
+        (&views.tool_view, "Tool view error | "),
+        (&views.status, "Status error \u{b7} "),
+        (&views.prompt, "Prompt error \u{b7} "),
     ] {
         if extensions::failed(renderer) {
             line.insert_str(0, label);
         }
     }
-    if screen.stop_until.is_some() && screen.processes > 0 {
-        let hint = extensions::text(&mut screen.interface, &["interrupt"]);
+    if model.stop_until.is_some() && model.stop_workers {
+        let active = model.agents;
+        if active > 0 {
+            let hint = extensions::text(&mut views.interface, &["interrupt-workers"]);
+            let count = active.to_string();
+            let label = hint.replace("%count%", &count);
+            line.insert_str(0, &label);
+        }
+    }
+    if !model.stop_workers && model.stop_until.is_some() && model.processes > 0 {
+        let hint = extensions::text(&mut views.interface, &["interrupt"]);
         line.insert_str(0, &hint);
     }
-    if screen.native_mouse {
-        let hint = extensions::text(&mut screen.interface, &["selection"]);
+    if model.native_mouse {
+        let hint = extensions::text(&mut views.interface, &["selection"]);
         line.insert_str(0, &hint);
     }
-    if screen.exit_until.is_some() {
-        let hint = extensions::text(&mut screen.interface, &["exit"]);
+    if model.exit_until.is_some() {
+        let hint = extensions::text(&mut views.interface, &["exit"]);
         line.insert_str(0, &hint);
     }
-    if let Some(reason) = extensions::error(&screen.settings) {
+    if let Some(reason) = extensions::error(&views.settings) {
         line.insert_str(0, &format!("Provider error: {reason} | "));
     }
     line
 }
 
-fn draw(
+fn view(
     terminal: &mut ratatui::DefaultTerminal,
-    screen: &mut Screen,
+    views: &mut Views,
+    model: &ui::Model,
     loading: bool,
-) -> Result<(), Error> {
+) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size()?;
-    let rendered = extensions::text(&mut screen.prompt, &[editor::draft(&screen.editor)]);
-    let settings = extensions::text(&mut screen.layout, &[]);
+    let rendered = extensions::text(&mut views.prompt, &[editor::draft(&model.editor)]);
+    let settings = extensions::text(&mut views.layout, &[]);
     let spacing = theme::spacing(&settings)?;
     let boxed = area.height >= 4 && area.width >= 4;
     let border = if boxed { 2 } else { 0 };
@@ -388,7 +395,7 @@ fn draw(
     let maximum = available.saturating_sub(1).midpoint(0);
     let padding = if boxed { spacing.input.min(maximum) } else { 0 };
     let width = usize::from(available - padding * 2);
-    let (content, caret, column) = editor::layout(&screen.editor, &rendered, width);
+    let (content, caret, column) = editor::layout(&model.editor, &rendered, width);
     let rows = content.split('\n').count().max(caret + 1);
     let total = u16::try_from(rows)?;
     let cursor_x = u16::try_from(column)? + u16::from(boxed) + padding;
@@ -396,42 +403,45 @@ fn draw(
     let height = total.saturating_add(border).min(limit);
     let editor_offset = u16::try_from(caret + 1)?.saturating_sub(height - border);
     let cursor_y = u16::try_from(caret)? - editor_offset + u16::from(boxed);
-    let palette = extensions::text(&mut screen.theme, &[]);
+    let palette = extensions::text(&mut views.theme, &[]);
     let colors = theme::parse(&palette)?;
     let frame_border = if boxed {
-        let style = extensions::text(&mut screen.interface, &["border"]);
+        let style = extensions::text(&mut views.interface, &["border"]);
         let kind = style.parse().map_err(io::Error::other)?;
         Some((padding, kind))
     } else {
         None
     };
     let prompt = layout::prompt(content, editor_offset, frame_border, &colors);
-    let activity = activity(screen);
+    let activity = activity(views, model);
     let count = activity.len();
     let activity_height = u16::try_from(count)?;
     let remaining = area.height.saturating_sub(height + 1 + activity_height);
     let gap = remaining.min(spacing.activity);
-    let line = status_line(screen);
+    let line = status_line(views, model);
     let footer = footer::styled(&line);
     let lines = footer.height();
     let available_rows = remaining.saturating_sub(gap);
     let footer_height = u16::try_from(lines)?.min(available_rows);
-    let order = extensions::text(&mut screen.interface, &["rows"]);
+    let order = extensions::text(&mut views.interface, &["rows"]);
     let rect = ratatui::layout::Rect::new(0, 0, area.width, area.height);
     let [body, _gap, above, editor, bar] =
         layout::regions(rect, &order, [gap, activity_height, height, footer_height])?;
+    let mut scroll = model.transcript.scroll;
+    let mut offset = model.transcript.tools.offset;
     terminal.draw(|frame| {
         if loading {
-            let notice = extensions::text(&mut screen.interface, &["loading"]);
+            let notice = extensions::text(&mut views.interface, &["loading"]);
             let loading_line = ratatui::text::Line::from(notice).fg(colors.accent);
             layout::paragraph(frame, body, loading_line);
         } else {
             crate::capabilities::layout::render(
                 frame,
                 body,
-                &mut screen.transcript,
+                &model.transcript,
+                &mut scroll,
                 &colors,
-                &mut screen.responses,
+                &mut views.responses,
                 &spacing,
             );
         }
@@ -439,7 +449,7 @@ fn draw(
         layout::paint(frame, editor, prompt);
         if cursor_x < editor.width
             && cursor_y < editor.height
-            && !modal::open(&screen.transcript.tools)
+            && !modal::open(&model.transcript.tools)
         {
             let position = (editor.x + cursor_x, editor.y + cursor_y);
             frame.set_cursor_position(position);
@@ -448,87 +458,74 @@ fn draw(
         if !loading {
             modal::render(
                 frame,
-                &mut screen.transcript.tools,
+                &model.transcript.tools,
+                &mut offset,
                 &colors,
-                &mut screen.tool_view,
+                &mut views.tool_view,
+                &mut views.interface,
+                &mut views.status,
             );
         }
     })?;
-    Ok(())
+    let layout = ui::Message::Layout(scroll, offset);
+    Ok(layout)
 }
 
-async fn input(events: &mut event::EventStream, screen: &mut Screen) -> Result<Action, Error> {
-    let prompt_args = [editor::draft(&screen.editor)];
-    let state = phase(screen);
-    let provider = extensions::active(&screen.settings);
-    let args = footer::args(&screen.footer, state, provider);
+async fn input(
+    events: &mut event::EventStream,
+    screen: &mut Screen,
+    execution: &mut session::Execution,
+    turn: Option<&mut session::Turn<'_>>,
+) -> Result<ui::Message<'static>, Error> {
+    let prompt_args = [editor::draft(&screen.model.editor)];
+    let state = ui::phase(&screen.model);
+    let provider = extensions::active(&screen.views.settings);
+    let args = footer::args(&screen.model.footer, state, provider);
     let status_args = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let deadline = screen.stop_until;
+    let deadline = screen.model.stop_until;
+    let refresh = ui::Message::Refresh;
     let next = tokio::select! {
-        result = workers::advance(&mut screen.workers), if workers::running(&screen.workers) > 0 => {
-            result.map_err(io::Error::other)?;
-            workers::deliver(&mut screen.workers,&mut screen.transcript);
-            return Ok(Action::Refresh);
+        result = session::poll(turn, execution) => {
+            if let Err(session::Error::Worker(error @ crate::workers::pool::Error::Policy(_))) = &result {
+                show_text(screen, &format!("\n{error}\n"));
+                return Ok(ui::Message::Refresh);
+            }
+            let event = ui::Message::Agent(result?);
+            return Ok(event);
         },
         () = async { if let Some(time) = deadline {tokio::time::sleep_until(time).await;} }, if deadline.is_some() => {
-            screen.stop_until = None;
-            return Ok(Action::Refresh);
+            return Ok(ui::Message::StopExpired);
         },
-        notice = jobs::next_notice(&screen.jobs) => return Ok(Action::Job(notice)),
-        _tick = screen.footer.refresh.tick() => {
-            footer::update(&mut screen.footer).await;
-            if screen.state != State::Working {
+        _tick = screen.views.refresh.tick() => {
+            let plan = footer::plan().await;
+            let progress = ui::Message::Plan(plan);
+            if screen.model.state != State::Working {
                 reload_provider(screen).await;
             }
-            return Ok(Action::Refresh);
+            return Ok(progress);
         },
-        () = extensions::changed(&mut screen.config,&[]) => {
-            screen.spinner_enabled = extensions::text(&mut screen.config,&[]) == "true";
-            return Ok(Action::Refresh);
+        () = extensions::changed(&mut screen.views.config,&[]) => {
+            let enabled = extensions::text(&mut screen.views.config, &[]) == "true";
+            let spinner = ui::Message::Spinner(enabled);
+            return Ok(spinner);
         },
-        () = extensions::changed(&mut screen.activity,&["streaming","0","1","1"]) => return Ok(Action::Refresh),
-        () = extensions::changed(&mut screen.builtins,&["probe", ""]) => return Ok(Action::Refresh),
-        () = extensions::changed(&mut screen.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => return Ok(Action::Refresh),
-        () = extensions::changed(&mut screen.interface,&["loading"]) => return Ok(Action::Refresh),
-        () = extensions::changed(&mut screen.layout,&[]) => return Ok(Action::Refresh),
-        () = extensions::changed(&mut screen.responses,&["sample", "80"]) => return Ok(Action::Refresh),
-        () = extensions::changed(&mut screen.tool_view,&["compact"]) => return Ok(Action::Refresh),
-        () = extensions::changed(&mut screen.theme,&[]) => return Ok(Action::Refresh),
-        () = extensions::changed(&mut screen.status,&status_args) => return Ok(Action::Refresh),
-        () = extensions::changed(&mut screen.prompt,&prompt_args) => return Ok(Action::Refresh),
+        () = extensions::changed(&mut screen.views.activity,&["streaming","0","1","1"]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.builtins,&["probe", ""]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.interface,&["loading"]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.layout,&[]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.responses,&["sample", "80"]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.tool_view,&["compact"]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.theme,&[]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.status,&status_args) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.prompt,&prompt_args) => return Ok(refresh),
         event = events.next() => event,
     };
     let event = next.ok_or(Error::Disconnected)??;
-    apply_input(screen, event).await
+    translate(screen, event)
 }
 
-async fn apply_input(screen: &mut Screen, event: event::Event) -> Result<Action, Error> {
-    let key = match event {
-        event::Event::Key(key) if key.kind != event::KeyEventKind::Release => key,
-        event::Event::Paste(value) => {
-            screen.exit_until = None;
-            let lines = value.replace("\r\n", "\n").replace('\r', "\n");
-            editor::insert(&mut screen.editor, &lines);
-            return Ok(Action::Refresh);
-        }
-        event::Event::Mouse(mouse) => {
-            let kind = Some(mouse.kind);
-            if modal::open(&screen.transcript.tools) {
-                modal::wheel(&mut screen.transcript.tools, mouse.kind);
-            } else {
-                transcript::scroll(&mut screen.transcript, Binding::Ignore, kind);
-            }
-            return Ok(Action::Refresh);
-        }
-        event::Event::FocusGained
-        | event::Event::FocusLost
-        | event::Event::Key(_)
-        | event::Event::Resize(..) => return Ok(Action::Refresh),
-    };
-    apply_key(screen, key).await
-}
-
-async fn apply_key(screen: &mut Screen, key: event::KeyEvent) -> Result<Action, Error> {
+fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<'static>, Error> {
     let name = if let event::KeyCode::Char(ch) = key.code {
         ch.to_string()
     } else {
@@ -541,13 +538,17 @@ async fn apply_key(screen: &mut Screen, key: event::KeyEvent) -> Result<Action, 
             "false"
         }
     };
-    let mode = modal::mode(&screen.transcript.tools);
-    let draft = editor::draft(&screen.editor).trim();
+    let mode = modal::mode(&screen.model.transcript.tools);
+    let draft = editor::draft(&screen.model.editor).trim();
     let character = matches!(key.code, event::KeyCode::Char(_)).to_string();
     let now = tokio::time::Instant::now();
-    let armed = if screen.stop_until.is_some_and(|time| now < time) {
-        "jobs"
-    } else if screen.exit_until.is_some_and(|time| now < time) {
+    let armed = if screen.model.stop_until.is_some_and(|time| now < time) {
+        if screen.model.stop_workers {
+            "workers"
+        } else {
+            "jobs"
+        }
+    } else if screen.model.exit_until.is_some_and(|time| now < time) {
         "true"
     } else {
         "false"
@@ -558,199 +559,46 @@ async fn apply_key(screen: &mut Screen, key: event::KeyEvent) -> Result<Action, 
         flag(event::KeyModifiers::ALT),
         flag(event::KeyModifiers::SHIFT),
         mode,
-        if screen.agents > 0 {
+        if screen.model.reviewing {
             "review"
         } else {
-            phase(screen)
+            ui::phase(&screen.model)
         },
         draft,
         &character,
         armed,
     ];
-    let request = extensions::text(&mut screen.bindings, &args);
+    let request = extensions::text(&mut screen.views.bindings, &args);
     let action = editor::binding(&request).map_err(io::Error::other)?;
     if matches!(
         action,
         Binding::Cancel
             | Binding::Interrupt
             | Binding::StopJobs
+            | Binding::StopWorkers
             | Binding::ConfirmExit
             | Binding::Exit
     ) && key.kind != event::KeyEventKind::Press
     {
-        return Ok(Action::Refresh);
+        return Ok(ui::Message::Refresh);
     }
-    screen.exit_until = None;
-    screen.stop_until = None;
-    if matches!(action, Binding::StopJobs) {
-        jobs::stop_all(&screen.jobs).await;
-        return Ok(Action::Refresh);
-    }
-    if matches!(action, Binding::Interrupt) {
-        if jobs::running(&screen.jobs).await > 0 {
-            screen.stop_until = Some(now + Duration::from_secs(1));
-        }
-        return Ok(Action::Cancel);
-    }
-    if matches!(action, Binding::ConfirmExit) {
-        let window = Duration::from_secs(2);
-        screen.exit_until = Some(tokio::time::Instant::now() + window);
-        return Ok(Action::Refresh);
-    }
-    if matches!(action, Binding::Exit) {
-        return Ok(Action::Exit);
-    }
-    if matches!(action, Binding::Cancel) {
-        return Ok(Action::Cancel);
-    }
-    if matches!(action, Binding::ToggleMouse) {
-        toggle_mouse(screen)?;
-        return Ok(Action::Refresh);
-    }
-    if matches!(action, Binding::WorkerSteer) {
-        steer_worker(screen).await;
-        return Ok(Action::Refresh);
-    }
-    if matches!(action, Binding::Steer) {
-        let message = editor::take(&mut screen.editor);
-        let steer = Action::Steer(message);
-        return Ok(steer);
-    }
-    if modal::handle(&mut screen.transcript.tools, action) {
-        if request.starts_with("consume:") {
-            editor::take(&mut screen.editor);
-        }
-        return Ok(Action::Refresh);
-    }
-    if transcript::scroll(&mut screen.transcript, action, None) {
-        return Ok(Action::Refresh);
-    }
-    let result = editor::handle(&mut screen.editor, action, &name);
-    Ok(result)
+    let pressed = ui::Key {
+        binding: action,
+        consume: request.starts_with("consume:"),
+        name,
+        now,
+    };
+    let message = ui::Message::Key(pressed);
+    Ok(message)
 }
-
-fn toggle_mouse(screen: &mut Screen) -> io::Result<()> {
-    if screen.native_mouse {
-        crossterm::execute!(io::stdout(), event::EnableMouseCapture)?;
-    } else {
-        crossterm::execute!(io::stdout(), event::DisableMouseCapture)?;
-    }
-    screen.native_mouse = !screen.native_mouse;
-    Ok(())
-}
-
 fn invalid_action(screen: &mut Screen, file: &str, action: &str) {
     let notice = format!("{file}: invalid action {action}\n");
-    transcript::text(&mut screen.transcript, &notice);
-}
-
-async fn worker_policy(screen: &mut Screen, original: &str, args: &str) -> Option<String> {
-    let file = screen.handlers.with_file_name("agent.scm");
-    let file = file.as_path();
-    let path = Some(file);
-    let running = workers::running(&screen.workers).to_string();
-    let values = [original, args, &running];
-    let policy = pank::hooks::policy(path, pank::runtime::AGENT, "worker-workflow", &values).await;
-    let action = match policy {
-        Ok(Some(value)) => value,
-        other => {
-            let notice = format!("agent.scm: {other:?}\n");
-            transcript::text(&mut screen.transcript, &notice);
-            return None;
-        }
-    };
-    if let Some(notice) = action.strip_prefix("notice ") {
-        transcript::text(&mut screen.transcript, notice);
-        transcript::newline(&mut screen.transcript);
-        return None;
-    }
-
-    Some(action)
-}
-
-async fn steer_worker(screen: &mut Screen) {
-    let message = editor::take(&mut screen.editor);
-    if let Some((_, text)) = message.trim().split_once(char::is_whitespace) {
-        let args = text.trim();
-        let Some(route) = worker_policy(screen, "worker-steer", args).await else {
-            return;
-        };
-        if !matches!(
-            clap::ValueEnum::from_str(&route, false),
-            Ok(Command::WorkerSteer)
-        ) {
-            invalid_action(screen, "agent.scm", &route);
-            return;
-        }
-        let notice = match workers::command(&screen.workers, &route, args) {
-            Ok(value) => value,
-            Err(error) => match error {
-                workers::Error::Usage => {
-                    let usage = extensions::text(&mut screen.interface, &["worker"]);
-                    format!("{error}: {usage}")
-                }
-                workers::Error::Closed(..)
-                | workers::Error::Invalid(_)
-                | workers::Error::Missing(_) => error.to_string(),
-            },
-        };
-        let line = format!("\n{notice}\n");
-        transcript::text(&mut screen.transcript, &line);
-    }
-}
-
-async fn worker_action(
-    screen: &mut Screen,
-    route: &str,
-    action: Command,
-    args: &str,
-    client: &reqwest::Client,
-    port: Option<u16>,
-) -> Result<(), Error> {
-    let notice = match action {
-        Command::Spawn if args.is_empty() => extensions::text(&mut screen.interface, &["spawn"]),
-        Command::Spawn => {
-            let launch = workers::Launch {
-                client: client.clone(),
-                handlers: screen.handlers.clone(),
-                instructions: load_instructions(screen).await?,
-                port,
-                provider: extensions::active(&screen.settings).clone(),
-            };
-            workers::start(&mut screen.workers, launch, args)
-        }
-        Command::Cache
-        | Command::Continue
-        | Command::Context
-        | Command::Handoff
-        | Command::Instructions
-        | Command::Job
-        | Command::Jobs
-        | Command::New
-        | Command::Omit
-        | Command::Preview
-        | Command::Reload
-        | Command::Restore
-        | Command::Resume
-        | Command::Review
-        | Command::Send
-        | Command::Sessions
-        | Command::StopJob
-        | Command::Usage
-        | Command::Worker
-        | Command::WorkerSteer
-        | Command::Workers => match workers::command(&screen.workers, route, args) {
-            Ok(value) => value,
-            Err(error) => error.to_string(),
-        },
-    };
-    transcript::text(&mut screen.transcript, &notice);
-    transcript::newline(&mut screen.transcript);
-    Ok(())
+    show_text(screen, &notice);
 }
 
 async fn local_action(
     request: (Command, &str, &str),
+    state: &mut session::Session,
     terminal: &mut ratatui::DefaultTerminal,
     screen: &mut Screen,
     events: &mut event::EventStream,
@@ -760,23 +608,21 @@ async fn local_action(
     let (command, route, arguments) = request;
     match command {
         Command::Preview => {
-            let state = arguments;
-            let directory = screen.handlers.parent();
-            let card = chat::preview(directory, state).await;
-            transcript::text(&mut screen.transcript, &card);
-            transcript::newline(&mut screen.transcript);
+            let directory = screen.views.handlers.parent();
+            let card = chat::preview(directory, arguments).await;
+            show_text(screen, &card);
+            ui::update(&mut screen.model, ui::Message::Newline);
         }
         Command::Jobs | Command::Job | Command::StopJob => {
-            let path = screen.handlers.with_file_name("agent.scm");
-            let file = Some(&*path);
-            let message = jobs::dispatch(&screen.jobs, file, route, arguments).await;
-            transcript::text(&mut screen.transcript, &message);
-            transcript::newline(&mut screen.transcript);
+            let path = screen.views.handlers.with_file_name("agent.scm");
+            let message = session::job_command(&state.execution, &path, route, arguments).await;
+            show_text(screen, &message);
+            ui::update(&mut screen.model, ui::Message::Newline);
         }
         Command::Review => {
-            let heading = extensions::text(&mut screen.interface, &["review"]);
-            transcript::text(&mut screen.transcript, &heading);
-            reply(terminal, screen, events, None, client, port).await?;
+            let heading = extensions::text(&mut screen.views.interface, &["review"]);
+            show_text(screen, &heading);
+            reply(terminal, screen, events, state, true, client, port).await?;
         }
         Command::Cache
         | Command::Continue
@@ -790,105 +636,84 @@ async fn local_action(
         | Command::Resume
         | Command::Send
         | Command::Sessions
-        | Command::Spawn
-        | Command::Usage
-        | Command::Worker
-        | Command::WorkerSteer
-        | Command::Workers => return Ok(false),
+        | Command::Usage => return Ok(false),
     }
     Ok(true)
 }
 
-async fn next_message(
-    terminal: &mut ratatui::DefaultTerminal,
-    events: &mut event::EventStream,
-    screen: &mut Screen,
-) -> Result<Option<String>, Error> {
+async fn provider_ready(screen: &mut Screen) -> bool {
     reload_provider(screen).await;
-    loop {
-        screen.processes = jobs::running(&screen.jobs).await;
-        modal::refresh(&mut screen.transcript.tools, &screen.jobs).await;
-        let state = screen.state;
-        herdr::publish(&mut screen.reporter, state)?;
-        draw(terminal, screen, false)?;
-        let action = if let Some(deadline) = screen.exit_until {
-            tokio::select! {
-                biased;
-                () = tokio::time::sleep_until(deadline) => {screen.exit_until = None; continue;},
-                result = input(events, screen) => result?,
-            }
-        } else {
-            input(events, screen).await?
-        };
-        match action {
-            Action::Steer(message) => editor::restore(&mut screen.editor, message),
-            Action::Exit => return Ok(None),
-            Action::Cancel | Action::Refresh => {}
-            Action::Job(notice) => lifecycle(screen, "job_complete", &notice).await,
-            Action::Submit(message) => {
-                reload_provider(screen).await;
-                if extensions::error(&screen.settings).is_some() {
-                    editor::restore(&mut screen.editor, message);
-                    continue;
-                }
-                {
-                    let next = Some(message);
-                    return Ok(next);
-                };
-            }
-        }
-    }
+    extensions::error(&screen.views.settings).is_none()
 }
 
 async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
     let extension = Extension::Lifecycle;
     let file = extensions::file(extension);
-    let path = screen.handlers.with_file_name(file);
+    let path = screen.views.handlers.with_file_name(file);
     let source = extensions::source(extension);
     let args = [event, detail];
-    let destination = extensions::text(&mut screen.interface, &[event]);
+    let destination = extensions::text(&mut screen.views.interface, &[event]);
     let target: Destination = match clap::ValueEnum::from_str(&destination, false) {
         Ok(target) => target,
         Err(reason) => {
-            transcript::text(&mut screen.transcript, &reason);
+            show_text(screen, &reason);
             return;
         }
     };
     let line = match pank::hooks::invoke(&path, source, "on-event", &args).await {
         Ok(None) => return,
         Ok(Some(text)) if matches!(target, Destination::Tools) => {
-            return modal::notice(&mut screen.transcript.tools, text);
+            let tool = ui::Message::ToolNotice(text);
+            ui::update(&mut screen.model, tool);
+            return;
         }
         Ok(Some(text)) => format!("\n{text}\n"),
         Err(error) => format!("\n{file}: {error} ({event}: {detail})\n"),
     };
-    transcript::text(&mut screen.transcript, &line);
+    show_text(screen, &line);
 }
 
 async fn reply(
     terminal: &mut ratatui::DefaultTerminal,
     screen: &mut Screen,
     events: &mut event::EventStream,
-    request: Option<&mut Conversation>,
+    state: &mut session::Session,
+    reviewing: bool,
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<bool, Error> {
-    let reviewing = request.is_none();
     let (start, end) = if reviewing {
         ("review_start", "review_end")
     } else {
         ("agent_start", "agent_end")
     };
     lifecycle(screen, start, "").await;
-    screen.agents = usize::from(reviewing);
-    let result = run_turn(terminal, screen, events, request, client, port).await;
-    screen.agents = 0;
+    let mut submitted = std::collections::VecDeque::new();
+    let request = (!reviewing).then_some(&mut state.conversation);
+    let result = run_turn(
+        terminal,
+        screen,
+        events,
+        (request, &mut state.execution),
+        client,
+        port,
+        &mut submitted,
+    )
+    .await;
+    if !reviewing {
+        for message in submitted {
+            let user = ui::Message::User(&message);
+            ui::update(&mut screen.model, user);
+            session::retain(state, &message);
+        }
+    }
+    ui::update(&mut screen.model, ui::Message::EndReview);
     let outcome = match &result {
         Err(error) => {
             tracing::error!(%error);
             "error"
         }
-        Ok(false) if screen.state == State::Error => "error",
+        Ok(false) if screen.model.state == State::Error => "error",
         Ok(false) => "cancelled",
         Ok(true) => "done",
     };
@@ -896,115 +721,62 @@ async fn reply(
     result
 }
 
+fn setup_workers(
+    screen: &mut Screen,
+    client: &reqwest::Client,
+    port: Option<u16>,
+) -> Result<Option<orchestration::Parent>, Error> {
+    let roles = match extensions::roles(&screen.views.config) {
+        Ok(value) => value,
+        Err(error) => {
+            let message = format!("config.scm: {error}");
+            show_text(screen, &message);
+            return Ok(None);
+        }
+    };
+    let data = orchestration::parent(
+        roles,
+        client,
+        port,
+        &screen.views.handlers,
+        &screen.views.instructions,
+    )?;
+    let settings = Some(data);
+    Ok(settings)
+}
 async fn run_turn(
     terminal: &mut ratatui::DefaultTerminal,
     screen: &mut Screen,
     events: &mut event::EventStream,
-    request: Option<&mut Conversation>,
+    work: (Option<&mut Conversation>, &mut session::Execution),
     client: &reqwest::Client,
     port: Option<u16>,
+    submitted: &mut std::collections::VecDeque<String>,
 ) -> Result<bool, Error> {
-    let (sender, mut receiver) = mpsc::channel(32);
-    let (steer_tx, steering) = mpsc::unbounded_channel();
+    let (request, execution) = work;
+    let provider = extensions::active(&screen.views.settings).clone();
+    let Some(parent) = setup_workers(screen, client, port)? else {
+        return Ok(false);
+    };
     let reviewing = request.is_none();
-    let initial = chat::Metrics::default();
-    let (progress, mut updates) = tokio::sync::watch::channel(initial);
-    let provider = extensions::active(&screen.settings).clone();
-    let path = screen.handlers.clone();
-    let registry = std::sync::Arc::clone(&screen.jobs);
-    let mut pending = std::pin::pin!(async {
-        if let Some(history) = request {
-            let handlers = Some(path.as_path());
-            let turn = chat::Turn {
-                handlers,
-                progress: Some(progress),
-                registry: &registry,
-                steering,
-            };
-            chat::send_with_handlers(client, port, &provider, history, &sender, turn)
-                .await
-                .map(Some)
-        } else {
-            chat::review(client, port, &provider, &sender, path.parent())
-                .await
-                .map(|()| None)
-        }
-    });
-
-    let period = Duration::from_millis(100);
-    let mut animation = tokio::time::interval(period);
-    animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    screen.state = State::Working;
-    herdr::publish(&mut screen.reporter, State::Working)?;
-    loop {
-        screen.processes = jobs::running(&screen.jobs).await;
-        modal::refresh(&mut screen.transcript.tools, &screen.jobs).await;
-        draw(terminal, screen, false)?;
-        tokio::select! {
-            _tick = animation.tick(), if screen.spinner_enabled => screen.spinner = screen.spinner.wrapping_add(1),
-            action = input(events, screen) => match action? {
-                Action::Cancel | Action::Exit => {
-                    screen.state = State::Idle;
-                    modal::finish(&mut screen.transcript.tools,"Cancelled".to_owned());
-                    let notice=extensions::text(&mut screen.interface,&["cancelled"]);transcript::text(&mut screen.transcript,&notice);
-                    return Ok(false);
-                }
-                Action::Steer(message) => {
-                    if reviewing {
-                        editor::restore(&mut screen.editor, message);
-                        let notice=extensions::text(&mut screen.interface,&["isolated"]);transcript::text(&mut screen.transcript,&notice);
-                    } else {
-                        let delivery = steer_tx.send(message);
-                        if let Err(error) = delivery {
-                                                    editor::restore(&mut screen.editor, error.0);
-                        }
-                    }
-                }
-                Action::Job(notice) => lifecycle(screen,"job_complete",&notice).await,
-                Action::Submit(message) => editor::restore(&mut screen.editor,message),
-                Action::Refresh => {}
-            },
-            Ok(()) = updates.changed(), if !reviewing => screen.footer.metrics.clone_from(&updates.borrow_and_update()),
-            Some(delta)=receiver.recv()=>transcript::append(&mut screen.transcript,delta),
-            result=&mut pending=>{
-                receiver.close();
-                while let Some(delta)=receiver.recv().await {
-                    transcript::append(&mut screen.transcript,delta);
-                }
-                match result {
-                    Ok(Some(metrics)) => {
-                        screen.footer.metrics = metrics;
-                    }
-                    Ok(None) => {},
-                    Err(error) => {
-                        screen.state = State::Error;
-                        let notice = format!(" [error: {error}]");
-                        transcript::text(&mut screen.transcript,&notice);
-                        return Ok(false);
-                    }
-                }
-                screen.state = State::Done;
-                return Ok(true);
-            }
-        }
-    }
-}
-
-fn session_id() -> Result<String, Error> {
-    let now = std::time::SystemTime::now();
-    let elapsed = now.duration_since(std::time::UNIX_EPOCH)?;
-    let id = elapsed.as_nanos().to_string();
-    Ok(id)
+    let begin = ui::Message::Begin(reviewing);
+    let mut turn = session::start(&parent, &provider, request, execution);
+    ui::update(&mut screen.model, begin);
+    let result = present(terminal, screen, events, &mut turn, execution).await;
+    *submitted = session::close(turn, |delta| {
+        let update = session::Event::Update(delta);
+        let event = ui::Message::Agent(update);
+        ui::update(&mut screen.model, event);
+    })
+    .await;
+    result
 }
 
 async fn session_action(
     terminal: &mut ratatui::DefaultTerminal,
     message: (String, Command, String, String),
     screen: &mut Screen,
-    conversation: &mut Conversation,
-    id: &mut String,
-    root: &std::path::Path,
-    project: &str,
+    state: &mut session::Session,
 ) -> Result<Option<String>, Error> {
     let (draft, command, arguments, route) = message;
     if !matches!(
@@ -1014,11 +786,11 @@ async fn session_action(
         let sent = Some(draft);
         return Ok(sent);
     }
-    let pending = (!editor::draft(&screen.editor).is_empty()).to_string();
+    let pending = (!editor::draft(&screen.model.editor).is_empty()).to_string();
     let plan = valid_plan().await.to_string();
-    let empty = conversation.history.is_empty().to_string();
+    let empty = state.conversation.history.is_empty().to_string();
     let args = [route.as_str(), &pending, &plan, &empty];
-    let file = screen.handoff.as_path();
+    let file = screen.views.handoff.as_path();
     let path = Some(file);
     let source = extensions::source(Extension::Handoff);
     let result = pank::hooks::policy(path, source, "session-workflow", &args).await;
@@ -1026,13 +798,13 @@ async fn session_action(
         Ok(Some(value)) => value,
         other => {
             let notice = format!("handoff.scm: {other:?}\n");
-            transcript::text(&mut screen.transcript, &notice);
+            show_text(screen, &notice);
             return Ok(None);
         }
     };
     if let Some(notice) = action.strip_prefix("notice ") {
-        transcript::text(&mut screen.transcript, notice);
-        transcript::newline(&mut screen.transcript);
+        show_text(screen, notice);
+        ui::update(&mut screen.model, ui::Message::Newline);
         return Ok(None);
     }
     let Ok(step) = <SessionStep as clap::ValueEnum>::from_str(&action, false) else {
@@ -1041,60 +813,65 @@ async fn session_action(
     };
     match step {
         SessionStep::Reset => {
-            reset(screen, conversation, id).await?;
+            let fresh = Conversation::default();
+            reset(screen, state, fresh).await?;
         }
         SessionStep::List => {
-            let notice = match sessions::list(root, project).await {
+            let notice = match sessions::list(&state.root, &state.project).await {
                 Ok(list) => list,
-                Err(error) => feedback(&screen.handlers, "sessions", &error).await,
+                Err(error) => feedback(&screen.views.handlers, "sessions", &error).await,
             };
-            transcript::text(&mut screen.transcript, &notice);
-            transcript::newline(&mut screen.transcript);
+            show_text(screen, &notice);
+            ui::update(&mut screen.model, ui::Message::Newline);
         }
         SessionStep::Resume => {
             draw(terminal, screen, true)?;
-            match sessions::load(root, project, &arguments).await {
-                Ok(mut saved) => {
-                    if !reset(screen, conversation, id).await? {
+            match sessions::load(&state.root, &state.project, &arguments).await {
+                Ok(saved) => {
+                    if !reset(screen, state, saved).await? {
                         return Ok(None);
                     }
-                    saved.instructions = std::mem::take(&mut conversation.instructions);
-                    *conversation = saved;
-                    replay_session(terminal, screen, conversation)?;
+                    replay_session(terminal, screen, &state.conversation)?;
                 }
                 Err(error) => {
-                    let notice = feedback(&screen.handlers, "resume", &error).await;
-                    transcript::text(&mut screen.transcript, &notice);
+                    let notice = feedback(&screen.views.handlers, "resume", &error).await;
+                    show_text(screen, &notice);
                 }
             }
         }
         SessionStep::Prompt | SessionStep::Fresh | SessionStep::Checkpoint => {
+            if !provider_ready(screen).await {
+                restore(screen, draft);
+                return Ok(None);
+            }
             let original = draft;
-            let prompt = pank::hooks::policy(path, source, "handoff", &[original.as_str()]).await;
+            let handoff = screen.views.handoff.as_path();
+            let prompt_path = Some(handoff);
+            let prompt =
+                pank::hooks::policy(prompt_path, source, "handoff", &[original.as_str()]).await;
             let prompt = match prompt {
                 Ok(Some(value)) if !value.trim().is_empty() => value,
                 _ => {
-                    let notice = feedback(&screen.handlers, "handoff", &"").await;
-                    transcript::text(&mut screen.transcript, &notice);
+                    let notice = feedback(&screen.views.handlers, "handoff", &"").await;
+                    show_text(screen, &notice);
                     return Ok(None);
                 }
             };
             if !matches!(step, SessionStep::Prompt) {
                 if matches!(step, SessionStep::Checkpoint)
-                    && let Err(error) = sessions::save(root, project, id, conversation).await
+                    && let Err(error) = session::save(state).await
                 {
-                    let warning = feedback(&screen.handlers, "checkpoint", &error).await;
-                    transcript::text(&mut screen.transcript, &warning);
+                    let warning = feedback(&screen.views.handlers, "checkpoint", &error).await;
+                    show_text(screen, &warning);
                     return Ok(None);
                 }
-                if !reset(screen, conversation, id).await? {
+                let fresh = Conversation::default();
+                if !reset(screen, state, fresh).await? {
                     return Ok(None);
                 }
             }
-            {
-                let next = Some(prompt);
-                return Ok(next);
-            };
+            let next = Some(prompt);
+            return Ok(next);
         }
     }
     Ok(None)
@@ -1113,25 +890,20 @@ async fn valid_plan() -> bool {
 
 async fn reset(
     screen: &mut Screen,
-    conversation: &mut Conversation,
-    id: &mut String,
+    state: &mut session::Session,
+    mut conversation: Conversation,
 ) -> Result<bool, Error> {
     let snapshot = match load_instructions(screen).await {
         Ok(value) => value,
         Err(error) => {
-            let notice = feedback(&screen.handlers, "reset", &error).await;
-            transcript::text(&mut screen.transcript, &notice);
+            let notice = feedback(&screen.views.handlers, "reset", &error).await;
+            show_text(screen, &notice);
             return Ok(false);
         }
     };
-    *id = session_id()?;
-    *conversation = Conversation {
-        instructions: snapshot,
-        ..Conversation::default()
-    };
-    screen.state = State::Idle;
-    screen.footer.metrics = chat::Metrics::default();
-    screen.transcript = Transcript::default();
+    conversation.instructions = snapshot;
+    session::replace(state, conversation).await?;
+    ui::update(&mut screen.model, ui::Message::Reset);
     Ok(true)
 }
 
@@ -1148,15 +920,17 @@ fn replay_session(
         Some(index) => history.split_at(index),
         None => history.split_at(0),
     };
-    screen.transcript.rows = transcript::replay(recent);
+    let internal = extensions::text(&mut screen.views.interface, &["internal-role"]);
+    let latest = ui::Message::Replay(recent, &internal);
+    ui::update(&mut screen.model, latest);
     draw(terminal, screen, false)?;
     if !older.is_empty() {
-        let mut rows = transcript::replay(older);
-        rows.append(&mut screen.transcript.rows);
-        screen.transcript.rows = rows;
+        let previous = ui::Message::Replay(older, &internal);
+        ui::update(&mut screen.model, previous);
         draw(terminal, screen, false)?;
     }
-    modal::replay(&mut screen.transcript.tools, history);
+    let tools = ui::Message::ToolHistory(history);
+    ui::update(&mut screen.model, tools);
     Ok(())
 }
 
@@ -1167,6 +941,10 @@ async fn startup(
     project: &str,
     continue_session: bool,
 ) -> Result<Conversation, Error> {
+    extensions::initialize(&mut screen.views.config).await?;
+    let enabled = extensions::text(&mut screen.views.config, &[]) == "true";
+    let spinner = ui::Message::Spinner(enabled);
+    ui::update(&mut screen.model, spinner);
     let mut conversation = Conversation::default();
     if continue_session {
         match sessions::resume(root, project).await {
@@ -1179,8 +957,8 @@ async fn startup(
                     let failure = Error::Sessions(error);
                     return Err(failure);
                 }
-                let notice = feedback(&screen.handlers, "startup", &error).await;
-                transcript::text(&mut screen.transcript, &notice);
+                let notice = feedback(&screen.views.handlers, "startup", &error).await;
+                show_text(screen, &notice);
             }
         }
     }
@@ -1195,7 +973,7 @@ fn route_message<'draft>(screen: &mut Screen, draft: &'draft str) -> (String, &'
         None => (raw, ""),
     };
     let route = if name.starts_with('/') {
-        extensions::text(&mut screen.builtins, &[name, args])
+        extensions::text(&mut screen.views.builtins, &[name, args])
     } else {
         "send".to_owned()
     };
@@ -1218,42 +996,6 @@ fn locations(
     };
     Ok((root, extensions, project))
 }
-async fn worker_workflow(
-    screen: &mut Screen,
-    workspace: (&std::path::Path, &str, &str, &Conversation),
-    request: (Command, &str, &str),
-    client: &reqwest::Client,
-    port: Option<u16>,
-) -> Result<bool, Error> {
-    let (root, project, id, conversation) = workspace;
-    let (command, original, args) = request;
-    if matches!(
-        command,
-        Command::Spawn | Command::Worker | Command::WorkerSteer | Command::Workers
-    ) {
-        let Some(action) = worker_policy(screen, original, args).await else {
-            return Ok(true);
-        };
-        let checkpoint = action.strip_prefix("checkpoint ");
-        let route = match checkpoint {
-            Some(next) => next,
-            None => &action,
-        };
-        let Ok(step @ (Command::Spawn | Command::Worker | Command::WorkerSteer | Command::Workers)) =
-            clap::ValueEnum::from_str(route, false)
-        else {
-            invalid_action(screen, "agent.scm", &action);
-            return Ok(true);
-        };
-        if checkpoint.is_some() {
-            sessions::save(root, project, id, conversation).await?;
-        }
-        worker_action(screen, route, step, args, client, port).await?;
-        return Ok(true);
-    }
-
-    Ok(false)
-}
 fn draw_initial(
     resume: bool,
     terminal: &mut ratatui::DefaultTerminal,
@@ -1265,110 +1007,73 @@ fn draw_initial(
     Ok(())
 }
 
-async fn session(
-    jobs: jobs::Registry,
-    terminal: &mut ratatui::DefaultTerminal,
-    port: Option<u16>,
-    extensions_dir: Option<std::path::PathBuf>,
-    continue_session: bool,
-) -> Result<(), Error> {
-    let (root, extensions, project) = locations(extensions_dir, port)?;
-    let mut id = session_id()?;
-    let mut events = event::EventStream::new();
-    let mut screen = new_screen(&extensions, jobs)?;
-    draw_initial(continue_session, terminal, &mut screen)?;
-    let policy = reqwest::redirect::Policy::none();
-    let client = reqwest::Client::builder().redirect(policy).build()?;
-    let mut conversation =
-        startup(terminal, &mut screen, &root, &project, continue_session).await?;
-    loop {
-        let owner = conversation
-            .cache_key
-            .get_or_insert_with(|| format!("pank-{id}"));
-        workers::select(&mut screen.workers, owner);
-        workers::deliver(&mut screen.workers, &mut screen.transcript);
-        let Some(draft) = next_message(terminal, &mut events, &mut screen).await? else {
-            break;
-        };
-        let Some(draft) = command_alias(&mut screen, draft).await else {
-            continue;
-        };
-        let (route, args) = route_message(&mut screen, &draft);
-        let command: Command =
-            clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
-        let workspace = (root.as_path(), project.as_str(), id.as_str(), &conversation);
-        let worker = (command, route.as_str(), args);
-        if worker_workflow(&mut screen, workspace, worker, &client, port).await? {
-            continue;
-        }
-        if instruction_command(&mut screen, &mut conversation, command).await {
-            continue;
-        }
-        let previous = conversation.omitted.clone();
-        if let Some(notice) = context_command(
-            &screen.handlers,
-            &mut conversation,
-            command,
-            args,
-            &screen.footer.metrics,
-        )
-        .await
+async fn handle_context(
+    screen: &mut Screen,
+    state: &mut session::Session,
+    command: Command,
+    args: &str,
+) -> bool {
+    let previous = state.conversation.omitted.clone();
+    if let Some(notice) = context_command(
+        &screen.views.handlers,
+        &mut state.conversation,
+        command,
+        args,
+        &screen.model.footer.metrics,
+    )
+    .await
+    {
+        show_text(screen, &notice);
+        ui::update(&mut screen.model, ui::Message::Newline);
+        if previous != state.conversation.omitted
+            && let Err(error) = session::save(state).await
         {
-            transcript::text(&mut screen.transcript, &notice);
-            transcript::newline(&mut screen.transcript);
-            if previous != conversation.omitted
-                && let Err(error) = sessions::save(&root, &project, &id, &conversation).await
-            {
-                let warning = feedback(&screen.handlers, "selection", &error).await;
-                transcript::text(&mut screen.transcript, &warning);
-            }
-            continue;
+            let warning = feedback(&screen.views.handlers, "selection", &error).await;
+            show_text(screen, &warning);
         }
-        if local_action(
+        return true;
+    }
+    false
+}
+
+async fn handle_draft(
+    screen: &mut Screen,
+    state: &mut session::Session,
+    draft: String,
+    context: DraftContext<'_>,
+) -> Result<Option<String>, Error> {
+    let Some(draft) = command_alias(screen, draft).await else {
+        return Ok(None);
+    };
+    let (route, args) = route_message(screen, &draft);
+    let command: Command = clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
+    if matches!(command, Command::Review | Command::Send) && !provider_ready(screen).await {
+        restore(screen, draft);
+        return Ok(None);
+    }
+    let DraftContext {
+        terminal,
+        events,
+        client,
+        port,
+    } = context;
+    if instruction_command(screen, &mut state.conversation, command).await
+        || handle_context(screen, state, command, args).await
+        || local_action(
             (command, &route, args),
+            state,
             terminal,
-            &mut screen,
-            &mut events,
-            &client,
+            screen,
+            events,
+            client,
             port,
         )
         .await?
-        {
-            continue;
-        }
-        let arguments = args.to_owned();
-        let Some(draft) = session_action(
-            terminal,
-            (draft, command, arguments, route),
-            &mut screen,
-            &mut conversation,
-            &mut id,
-            &root,
-            &project,
-        )
-        .await?
-        else {
-            continue;
-        };
-        conversation
-            .cache_key
-            .get_or_insert_with(|| format!("pank-{id}"));
-        transcript::user(&mut screen.transcript, &draft);
-        let start = conversation.history.len();
-        let user = serde_json::json!({"role":"user","content":draft});
-        conversation.history.push(user);
-        let request = Some(&mut conversation);
-        if reply(terminal, &mut screen, &mut events, request, &client, port).await? {
-            if let Err(error) = sessions::save(&root, &project, &id, &conversation).await {
-                let notice = feedback(&screen.handlers, "save", &error).await;
-                transcript::text(&mut screen.transcript, &notice);
-            }
-        } else {
-            conversation.history.truncate(start);
-            conversation.omitted = previous;
-        }
+    {
+        return Ok(None);
     }
-    Ok(())
+    let arguments = args.to_owned();
+    session_action(terminal, (draft, command, arguments, route), screen, state).await
 }
 
 #[tracing::instrument]
@@ -1387,11 +1092,8 @@ pub async fn run(
                 event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
             )
         )?;
-        let registry = jobs::Registry::default();
-        let owned = std::sync::Arc::clone(&registry);
-        let result = session(owned, &mut terminal, port, extensions_dir, continue_session).await;
-        jobs::shutdown(&registry).await;
-        result
+        let task = session(&mut terminal, port, extensions_dir, continue_session);
+        Box::pin(task).await
     }
     .await;
     let clear = herdr::write(State::Clear);
@@ -1401,8 +1103,246 @@ pub async fn run(
         event::DisableMouseCapture,
         event::DisableBracketedPaste
     );
-    ratatui::try_restore()?;
-    cleanup?;
-    clear?;
-    result
+    let restore = ratatui::try_restore();
+    let outcome = orchestration::finish(result, clear, Error::Multiple);
+    let commands = orchestration::finish(outcome, cleanup, Error::Multiple);
+    orchestration::finish(commands, restore, Error::Multiple)
+}
+
+fn draw(
+    terminal: &mut ratatui::DefaultTerminal,
+    screen: &mut Screen,
+    loading: bool,
+) -> Result<(), Error> {
+    let layout = view(terminal, &mut screen.views, &screen.model, loading)?;
+    ui::update(&mut screen.model, layout);
+    Ok(())
+}
+
+fn translate(screen: &mut Screen, event: event::Event) -> Result<ui::Message<'static>, Error> {
+    let message = match event {
+        event::Event::Key(key) if key.kind != event::KeyEventKind::Release => {
+            return key_message(screen, key);
+        }
+        event::Event::Paste(text) => ui::Message::Paste(text),
+        event::Event::Mouse(mouse) => ui::Message::Mouse(mouse.kind),
+        event::Event::FocusGained
+        | event::Event::FocusLost
+        | event::Event::Key(_)
+        | event::Event::Resize(..) => ui::Message::Refresh,
+    };
+    Ok(message)
+}
+
+async fn paint(
+    terminal: &mut ratatui::DefaultTerminal,
+    screen: &mut Screen,
+    execution: &mut session::Execution,
+) -> Result<(), Error> {
+    let mode = modal::mode(&screen.model.transcript.tools);
+    let snapshot = session::activity(execution, mode == "compact", mode == "full").await;
+    let message = ui::Message::Activity(snapshot);
+    ui::update(&mut screen.model, message);
+    let state = screen.model.state;
+    herdr::publish(&mut screen.views.reporter, state)?;
+    draw(terminal, screen, false)
+}
+
+async fn effect(
+    screen: &mut Screen,
+    execution: &mut session::Execution,
+    turn: Option<&mut session::Turn<'_>>,
+    message: ui::Message<'_>,
+) -> Result<Outcome, Error> {
+    let outcome = match ui::update(&mut screen.model, message) {
+        ui::Effect::None => Outcome::Refresh,
+        ui::Effect::End(completed) => Outcome::End(completed),
+        ui::Effect::Mouse(native) => {
+            if native {
+                crossterm::execute!(io::stdout(), event::DisableMouseCapture)?;
+            } else {
+                crossterm::execute!(io::stdout(), event::EnableMouseCapture)?;
+            }
+            Outcome::Refresh
+        }
+        ui::Effect::StopJobs => {
+            session::stop_jobs(execution).await;
+            Outcome::Refresh
+        }
+        ui::Effect::StopWorkers => {
+            session::stop_workers(execution);
+            Outcome::Refresh
+        }
+        ui::Effect::Dispatch(action) => dispatch(screen, turn, action).await,
+    };
+    Ok(outcome)
+}
+
+async fn dispatch(
+    screen: &mut Screen,
+    turn: Option<&mut session::Turn<'_>>,
+    action: Action,
+) -> Outcome {
+    match action {
+        Action::Exit if turn.is_none() => return Outcome::Exit,
+        Action::Cancel | Action::Exit => {
+            if turn.is_some() {
+                let notice = extensions::text(&mut screen.views.interface, &["cancelled"]);
+                let cancelled = ui::Message::Cancelled(notice);
+                ui::update(&mut screen.model, cancelled);
+                return Outcome::End(false);
+            }
+        }
+        Action::Submit(message) if turn.is_none() => return Outcome::Submit(message),
+        Action::Submit(message) => restore(screen, message),
+        Action::Steer(message) => {
+            if let Some(active) = turn
+                && !screen.model.reviewing
+            {
+                if let Err(error) = session::steer(active, message) {
+                    tracing::debug!(%error, "Steering retained after turn ended");
+                    return Outcome::End(false);
+                }
+            } else {
+                restore(screen, message);
+                if screen.model.reviewing {
+                    let notice = extensions::text(&mut screen.views.interface, &["isolated"]);
+                    show_text(screen, &notice);
+                }
+            }
+        }
+        Action::Job(notice) => lifecycle(screen, "job_complete", &notice).await,
+        Action::Refresh => {}
+    }
+    Outcome::Refresh
+}
+
+async fn present(
+    terminal: &mut ratatui::DefaultTerminal,
+    screen: &mut Screen,
+    events: &mut event::EventStream,
+    turn: &mut session::Turn<'_>,
+    execution: &mut session::Execution,
+) -> Result<bool, Error> {
+    let period = Duration::from_millis(100);
+    let mut animation = tokio::time::interval(period);
+    animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        paint(terminal, screen, execution).await?;
+        let message = tokio::select! {
+            _tick = animation.tick(), if screen.model.spinner_enabled => ui::Message::Animate,
+            result = input(events, screen, execution, Some(turn)) => result?,
+        };
+        let active = Some(&mut *turn);
+        if let Outcome::End(completed) = effect(screen, execution, active, message).await? {
+            return Ok(completed);
+        }
+    }
+}
+
+async fn next_message(
+    terminal: &mut ratatui::DefaultTerminal,
+    events: &mut event::EventStream,
+    screen: &mut Screen,
+    state: &mut session::Session,
+) -> Result<Option<Submission>, Error> {
+    reload_provider(screen).await;
+    loop {
+        if session::capture(state).await? && provider_ready(screen).await {
+            let notice = Some(Submission::WorkerNotice);
+            return Ok(notice);
+        }
+        let execution = &mut state.execution;
+        paint(terminal, screen, execution).await?;
+        let message = if let Some(deadline) = screen.model.exit_until {
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(deadline) => ui::Message::ExitExpired,
+                result = input(events, screen, execution, None) => result?,
+            }
+        } else {
+            input(events, screen, execution, None).await?
+        };
+        match effect(screen, execution, None, message).await? {
+            Outcome::Refresh | Outcome::End(_) => {}
+            Outcome::Exit => return Ok(None),
+            Outcome::Submit(message) => {
+                let draft = Submission::Draft(message);
+                let next = Some(draft);
+                return Ok(next);
+            }
+        }
+    }
+}
+
+async fn session(
+    terminal: &mut ratatui::DefaultTerminal,
+    port: Option<u16>,
+    extensions_dir: Option<std::path::PathBuf>,
+    continue_session: bool,
+) -> Result<(), Error> {
+    let (root, extensions, project) = locations(extensions_dir, port)?;
+    let mut events = event::EventStream::new();
+    let mut screen = new_screen(&extensions)?;
+    draw_initial(continue_session, terminal, &mut screen)?;
+    let policy = reqwest::redirect::Policy::none();
+    let client = reqwest::Client::builder().redirect(policy).build()?;
+    let conversation = startup(terminal, &mut screen, &root, &project, continue_session).await?;
+    let mut state = session::new(root, project, conversation)?;
+    let result = async {
+        loop {
+            session::activate(&mut state).await?;
+            let Some(submission) =
+                next_message(terminal, &mut events, &mut screen, &mut state).await?
+            else {
+                break;
+            };
+            let draft = match submission {
+                Submission::WorkerNotice => None,
+                Submission::Draft(draft) => {
+                    let context = DraftContext {
+                        terminal,
+                        events: &mut events,
+                        client: &client,
+                        port,
+                    };
+                    let Some(message) =
+                        handle_draft(&mut screen, &mut state, draft, context).await?
+                    else {
+                        continue;
+                    };
+                    let user = ui::Message::User(&message);
+                    ui::update(&mut screen.model, user);
+                    Some(message)
+                }
+            };
+            let (result, saved) = session::exchange(
+                &mut state,
+                draft,
+                async |session| {
+                    reply(
+                        terminal,
+                        &mut screen,
+                        &mut events,
+                        session,
+                        false,
+                        &client,
+                        port,
+                    )
+                    .await
+                },
+                |completed| *completed,
+            )
+            .await;
+            if let Err(error) = saved {
+                let notice = feedback(&screen.views.handlers, "save", &error).await;
+                show_text(&mut screen, &notice);
+            }
+            result?;
+        }
+        Ok(())
+    }
+    .await;
+    let cleanup = session::shutdown(&mut state).await;
+    orchestration::finish(result, cleanup, Error::Multiple)
 }

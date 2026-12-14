@@ -1,0 +1,235 @@
+use crate::{editor, footer, herdr, modal, session, tool_log, transcript};
+use crossterm::event;
+use std::{path, time};
+use tokio::time as clock;
+
+pub struct Model {
+    pub agents: usize,
+    pub editor: editor::Editor,
+    pub exit_until: Option<clock::Instant>,
+    pub footer: footer::Footer,
+    pub native_mouse: bool,
+    pub processes: usize,
+    pub reviewing: bool,
+    pub spinner: usize,
+    pub spinner_enabled: bool,
+    pub state: herdr::State,
+    pub stop_until: Option<clock::Instant>,
+    pub stop_workers: bool,
+    pub transcript: transcript::Transcript,
+}
+
+pub struct Key {
+    pub binding: editor::Binding,
+    pub consume: bool,
+    pub name: String,
+    pub now: clock::Instant,
+}
+
+pub enum Message<'data> {
+    Activity(session::Activity),
+    Agent(session::Event),
+    Animate,
+    Begin(bool),
+    Cancelled(String),
+    EndReview,
+    ExitExpired,
+    Key(Key),
+    Layout(transcript::Scroll, u16),
+    Mouse(event::MouseEventKind),
+    Newline,
+    Notice(&'data str),
+    Paste(String),
+    Plan((String, String)),
+    ProviderChanged,
+    Refresh,
+    Replay(&'data [serde_json::Value], &'data str),
+    Reset,
+    Restore(String),
+    Spinner(bool),
+    StopExpired,
+    ToolHistory(&'data [serde_json::Value]),
+    ToolNotice(String),
+    User(&'data str),
+}
+
+pub enum Effect {
+    Dispatch(editor::Action),
+    End(bool),
+    Mouse(bool),
+    None,
+    StopJobs,
+    StopWorkers,
+}
+
+pub fn init(cwd: &path::Path) -> Model {
+    Model {
+        agents: 0,
+        editor: editor::Editor::default(),
+        exit_until: None,
+        footer: footer::new(cwd),
+        native_mouse: false,
+        processes: 0,
+        reviewing: false,
+        spinner: 0,
+        spinner_enabled: false,
+        state: herdr::State::Idle,
+        stop_until: None,
+        stop_workers: false,
+        transcript: transcript::Transcript::default(),
+    }
+}
+
+pub fn phase(model: &Model) -> &'static str {
+    if model.state == herdr::State::Working {
+        "streaming"
+    } else {
+        "idle"
+    }
+}
+
+fn key(model: &mut Model, pressed: &Key) -> Effect {
+    let action = pressed.binding;
+    model.exit_until = None;
+    model.stop_until = None;
+    if matches!(action, editor::Binding::StopWorkers) {
+        return Effect::StopWorkers;
+    }
+    if matches!(
+        action,
+        editor::Binding::Interrupt | editor::Binding::StopJobs
+    ) {
+        let interrupt = matches!(action, editor::Binding::Interrupt);
+        model.stop_workers = !interrupt || model.processes == 0;
+        if !model.stop_workers || model.agents > 0 {
+            let deadline = pressed.now + time::Duration::from_secs(1);
+            model.stop_until = Some(deadline);
+        }
+        if interrupt {
+            return Effect::Dispatch(editor::Action::Cancel);
+        }
+        return Effect::StopJobs;
+    }
+    if matches!(action, editor::Binding::ConfirmExit) {
+        let deadline = pressed.now + time::Duration::from_secs(2);
+        model.exit_until = Some(deadline);
+        return Effect::None;
+    }
+    if matches!(action, editor::Binding::Exit) {
+        return Effect::Dispatch(editor::Action::Exit);
+    }
+    if matches!(action, editor::Binding::Cancel) {
+        return Effect::Dispatch(editor::Action::Cancel);
+    }
+    if matches!(action, editor::Binding::ToggleMouse) {
+        model.native_mouse = !model.native_mouse;
+        return Effect::Mouse(model.native_mouse);
+    }
+    if matches!(action, editor::Binding::Steer) {
+        let message = editor::take(&mut model.editor);
+        let command = editor::Action::Steer(message);
+        return Effect::Dispatch(command);
+    }
+    if modal::handle(&mut model.transcript.tools, action) {
+        if pressed.consume {
+            editor::take(&mut model.editor);
+        }
+        return Effect::None;
+    }
+    if transcript::scroll(&mut model.transcript, action, None) {
+        return Effect::None;
+    }
+    let command = editor::handle(&mut model.editor, action, &pressed.name);
+    Effect::Dispatch(command)
+}
+
+fn agent(model: &mut Model, event: session::Event) -> Effect {
+    match event {
+        session::Event::Update(delta) => transcript::append(&mut model.transcript, delta),
+        session::Event::Progress(metrics) => model.footer.metrics = metrics,
+        session::Event::WorkersChanged => {}
+        session::Event::Job(notice) => {
+            let command = editor::Action::Job(notice);
+            return Effect::Dispatch(command);
+        }
+        session::Event::Finished(Ok(metrics)) => {
+            if let Some(value) = metrics {
+                model.footer.metrics = value;
+            }
+            model.state = herdr::State::Done;
+            return Effect::End(true);
+        }
+        session::Event::Finished(Err(error)) => {
+            model.state = herdr::State::Error;
+            let notice = format!(" [error: {error}]");
+            transcript::text(&mut model.transcript, &notice);
+            return Effect::End(false);
+        }
+    }
+    Effect::None
+}
+
+pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
+    match message {
+        Message::Activity(snapshot) => {
+            model.agents = snapshot.agents;
+            model.processes = snapshot.processes;
+            model.transcript.tools.workers = snapshot.workers;
+            model.transcript.tools.log.jobs = snapshot.jobs;
+        }
+        Message::Agent(event) => return agent(model, event),
+        Message::Animate => model.spinner = model.spinner.wrapping_add(1),
+        Message::Begin(reviewing) => {
+            model.reviewing = reviewing;
+            model.state = herdr::State::Working;
+        }
+        Message::Cancelled(notice) => {
+            model.state = herdr::State::Idle;
+            let label = "Cancelled".to_owned();
+            tool_log::finish(&mut model.transcript.tools.log, label);
+            transcript::text(&mut model.transcript, &notice);
+        }
+        Message::EndReview => model.reviewing = false,
+        Message::ExitExpired => model.exit_until = None,
+        Message::Key(pressed) => return key(model, &pressed),
+        Message::Layout(scroll, offset) => {
+            model.transcript.scroll = scroll;
+            model.transcript.tools.offset = offset;
+        }
+        Message::Mouse(kind) => {
+            if modal::open(&model.transcript.tools) {
+                modal::wheel(&mut model.transcript.tools, kind);
+            } else {
+                let wheel = Some(kind);
+                transcript::scroll(&mut model.transcript, editor::Binding::Ignore, wheel);
+            }
+        }
+        Message::Newline => transcript::newline(&mut model.transcript),
+        Message::Notice(text) => transcript::text(&mut model.transcript, text),
+        Message::Paste(text) => {
+            model.exit_until = None;
+            let value = text.replace("\r\n", "\n").replace('\r', "\n");
+            editor::insert(&mut model.editor, &value);
+        }
+        Message::Plan(progress) => model.footer.plan = progress,
+        Message::ProviderChanged => model.footer.metrics = pank::chat::Metrics::default(),
+        Message::Refresh => {}
+        Message::Replay(history, internal) => {
+            let mut rows = transcript::replay(history, internal);
+            rows.append(&mut model.transcript.rows);
+            model.transcript.rows = rows;
+        }
+        Message::Reset => {
+            model.state = herdr::State::Idle;
+            model.footer.metrics = pank::chat::Metrics::default();
+            model.transcript = transcript::Transcript::default();
+        }
+        Message::Restore(draft) => editor::restore(&mut model.editor, draft),
+        Message::Spinner(enabled) => model.spinner_enabled = enabled,
+        Message::StopExpired => model.stop_until = None,
+        Message::ToolHistory(history) => tool_log::replay(&mut model.transcript.tools.log, history),
+        Message::ToolNotice(text) => tool_log::notice(&mut model.transcript.tools.log, text),
+        Message::User(message) => transcript::user(&mut model.transcript, message),
+    }
+    Effect::None
+}

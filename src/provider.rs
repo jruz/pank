@@ -38,12 +38,30 @@ pub fn parse(source: &str) -> Result<Provider, &'static str> {
         }
         _ => Err("expected nonempty provider, model and effort strings"),
     };
-    let backend = match field("provider")?.as_str() {
+    let provider = field("provider")?;
+    let model = field("model")?;
+    let effort = field("effort")?;
+    settings(&provider, model, effort)
+}
+
+pub fn preset(value: &str) -> Result<Provider, &'static str> {
+    let error = "expected provider/model:level";
+    let (provider, rest) = value.split_once('/').ok_or(error)?;
+    let (model, effort) = rest.rsplit_once(':').ok_or(error)?;
+    if model.trim().is_empty() || model.contains(char::is_control) {
+        return Err(error);
+    }
+    let model = model.to_owned();
+    let effort = effort.to_owned();
+    settings(provider, model, effort)
+}
+
+fn settings(provider: &str, model: String, effort: String) -> Result<Provider, &'static str> {
+    let backend = match provider {
         "codex" => Backend::Codex,
         "openai" => Backend::OpenAi,
         _ => return Err("provider must be codex or openai"),
     };
-    let effort = field("effort")?;
     if !matches!(
         effort.as_str(),
         "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
@@ -53,6 +71,6 @@ pub fn parse(source: &str) -> Result<Provider, &'static str> {
     Ok(Provider {
         backend,
         effort,
-        model: field("model")?,
+        model,
     })
 }

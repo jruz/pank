@@ -71,11 +71,12 @@ try {
     set savedDir $home/.config/pank/sessions/rust
     file mkdir $savedDir
     set checkpoint [open $savedDir/continue.json w]
-    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"type":"function_call","name":"codemode","arguments":"{\"paths\":[\"src/chat.rs\",\"src/jobs.rs\"],\"source\":\"(define (run chat jobs)\\n  (string-append chat jobs))\"}","call_id":"code"},{"type":"function_call_output","call_id":"code","output":"scheme-output"},{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}","call_id":"fixture"},{"type":"function_call_output","call_id":"fixture","output":"saved-command-output"},{"role":"assistant","content":"## **Use** `main`\n```rust\nfn main() { let n = 42; }\n```\n| Tool | State |\n| --- | --- |\n| **build** | ok |\n  - [docs](https://example.org)"}],"omitted":[1]}} $home]
+    puts $checkpoint [format {{"project":"%s/fixture","history":[{"role":"user","content":"checkpoint marker"},{"role":"developer","content":"Subagent 1 (reviewer): private-worker-result"},{"type":"function_call","name":"codemode","arguments":"{\"paths\":[\"src/chat.rs\",\"src/jobs.rs\"],\"source\":\"(define (run chat jobs)\\n  (string-append chat jobs))\"}","call_id":"code"},{"type":"function_call_output","call_id":"code","output":"scheme-output"},{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}","call_id":"fixture"},{"type":"function_call_output","call_id":"fixture","output":"saved-command-output"},{"role":"assistant","content":"## **Use** `main`\n```rust\nfn main() { let n = 42; }\n```\n| Tool | State |\n| --- | --- |\n| **build** | ok |\n  - [docs](https://example.org)"}],"omitted":[1]}} $home]
     close $checkpoint
     exec tmux send-keys -t $pane "(cd '$home/fixture' && env -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank' -c); echo continued-exited" Enter
     screen "checkpoint marker"
     set resumed [screen "\n  checkpoint marker\n\n\n\n  Use main\n  rust\n  fn main() { let n = 42; }"]
+    if {[string first "private-worker-result" $resumed] >= 0} {error "Worker response leaked into chat"}
     if {[string first "You:" $resumed] >= 0} {error "Unexpected user prefix"}
     if {[string first "Resumed conversation" $resumed] >= 0} {error "Unexpected resume notice"}
     set log [open $home/terminal.log rb]
@@ -95,10 +96,10 @@ try {
     puts $styled
     if {![regexp {rust {20,}} $styled] || ![regexp {m; \} {20,}} $styled]} {error "Short code background: $styled"}
     exec tmux send-keys -t $pane BSpace
-    exec tmux send-keys -t $pane "/tools 2" Enter
+    exec tmux send-keys -t $pane "/tools 1" Enter C-o
     screen "saved-command-output"
     foreach mode {full compact} {
-        screen "Tools · $mode"
+        screen "Tools · Main"
         screen "shell  pwd"
         screen "src/chat.rs"
         screen "src/jobs.rs"
@@ -106,14 +107,14 @@ try {
         screen "(string-append chat jobs))"
         set commands [exec tmux capture-pane -ept $pane]
         if {![regexp {38;2;198;160;246m(\x1b\[48;2;25;25;25m)?pwd} $commands]} {error "Missing command color: $commands"}
-        exec tmux send-keys -t $pane "/tools 1" Enter
+        if {$mode eq "full"} {exec tmux send-keys -t $pane C-o}
     }
     exec tmux resize-window -t $pane -x 120 -y 8
     exec tmux send-keys -t $pane -H 1b 5b 3c 36 35 3b 35 3b 35 4d
     screen "src/jobs.rs"
     exec tmux send-keys -t $pane -H 1b 5b 3c 36 34 3b 35 3b 35 4d
     screen "shell  pwd"
-    exec tmux resize-window -t $pane -x 120 -y 24
+    exec tmux resize-window -t $pane -x 240 -y 24
     after 150
     exec tmux send-keys -t $pane "/tools 0" Enter
     screen "checkpoint marker"
@@ -166,7 +167,7 @@ try {
     if {![catch {exec env HOME=$home target/docker/debug/pank eject prompt}]} {error "Overwrote user extension"}
     exec grep -q personal $userPrompt
     extension prompt {(define (render-prompt draft) (string-append "repo: " draft))}
-    exec tmux send-keys -t $pane "$fixture terminal_chat --nocapture" Enter
+    exec tmux send-keys -t $pane "$fixture terminal_chat --nocapture --test-threads=1" Enter
     screen "Context:"
     screen "Thinking: medium"
     screen "Account: Codex"
@@ -180,7 +181,7 @@ try {
     extension keybindings {(define (on-input key control alt shift mode state draft character armed) "compact")}
     after 500
     exec tmux send-keys -t $pane F4
-    screen "Tools · compact"
+    screen "Tools · Main"
     file delete $home/extensions/keybindings.scm
     after 500
     exec tmux send-keys -t $pane Escape
@@ -291,14 +292,14 @@ try {
     exec tmux send-keys -t $pane second Enter
     set working [screen "\n Working\n╭"]
     if {[string first "Ctrl-C cancel" $working] >= 0} {error "Unexpected cancellation hint"}
-    extension config {(define spinner #t)}
+    extension config {(define spinner #t) (define system-prompt "Main fixture") (define load-agents-md #t)}
     for {set i 0} {$i < 40} {incr i} {
         set spinning [exec tmux capture-pane -pt $pane]
         if {[regexp {[⠀-⣿] Working} $spinning]} {break}
         after 100
     }
     if {$i == 40} {error "Spinner did not appear"}
-    extension config {(define spinner #f)}
+    extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #t)}
     screen "\n Working\n"
     exec tmux send-keys -t $pane third
     # Kitty keyboard protocol: Shift+Enter.
@@ -357,28 +358,23 @@ try {
     extension tools {(define (handle-tool name args) (if (equal? name "read") "custom read" #f))}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace probe Enter
     screen " Working"
-    extension agent {(define (worker-workflow route args running) "notice active rejection")}
-    exec tmux send-keys -t $pane "/worker-steer 1 ignored" Enter
-    screen "active rejection"
-    file delete $home/extensions/agent.scm
     exec tmux send-keys -t $pane "steer fixture" Enter draft
     screen "│ draft "
     close [open $home/steer-release w]
     screen "overridden"
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /context Enter
-    puts [screen "Context: 6 of 6 turns active"]
+    puts [screen "Context: 7 of 7 turns active"]
     screen "steer fixture"
     screen "overridden"
     set hidden [screen "overridden"]
     if {[string first "read: tools.scm" $hidden] >= 0} {error "tool leaked into chat"}
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
-    screen "Tools · compact"
+    screen "Tools · Main"
     set compact [screen "read: tools.scm  missing-fixture"]
     if {[string first "custom read" $compact] >= 0} {error "output visible in compact mode"}
-    exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
-    screen "Tools · full"
+    exec tmux send-keys -t $pane C-o
     puts [screen "custom read"]
-    exec tmux send-keys -t $pane -H 1b 5b 34 38 3b 35 75
+    exec tmux send-keys -t $pane C-o Escape
     screen "overridden"
     extension agent {(define (review-instructions) "Review fixture")}
     extension adapter {(define (request-body model effort instructions input tools cache)
@@ -391,15 +387,11 @@ try {
     puts [screen "live │ ok"]
     file delete $home/extensions/agent.scm $home/extensions/adapter.scm
     exec tmux send-keys -t $pane /context Enter
-    screen "Context: 6 of 6 turns active"
+    screen "Context: 7 of 7 turns active"
     extension handoff {(define (session-workflow route pending plan empty) "notice workflow override")}
     exec tmux send-keys -t $pane /new Enter
     screen "workflow override"
     file delete $home/extensions/handoff.scm
-    extension agent {(define (worker-workflow route args running) "notice worker override")}
-    exec tmux send-keys -t $pane /workers Enter
-    screen "worker override"
-    file delete $home/extensions/agent.scm
     exec tmux send-keys -t $pane /continue Enter
     screen "Session unchanged"
     set plan [open $home/fixture/PLAN.md w]
@@ -409,31 +401,153 @@ try {
     exec tmux send-keys -t $pane /continue Enter
     screen "fresh reply"
     file delete $home/extensions/handoff.scm
-    exec tmux send-keys -t $pane "/spawn task-a" Enter "/spawn task-b" Enter
-    screen "2 subagents"
-    exec tmux send-keys -t $pane Escape Escape
-    exec tmux send-keys -t $pane "/worker-steer 1 change-a" Enter
-    screen "Steering worker 1"
-    exec tmux send-keys -t $pane /new Enter /workers Enter
-    set other [screen "Session workers:"]
-    if {[string first "Worker 1" $other] >= 0} {error "Worker leaked across sessions"}
-    close [open $home/worker-release w]
-    for {set i 0} {$i < 100} {incr i} {
-        set other [exec tmux capture-pane -pt $pane]
-        if {[string first subagent $other] < 0} {break}
+    extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents '(((name "incomplete") (tools ()) (load-agents-md #f))))}
+    after 500
+    exec tmux send-keys -t $pane /workers Enter
+    screen "Missing or invalid subagent field: system-prompt"
+    foreach legacy {/spawn /worker /worker-steer} {
+        exec tmux send-keys -t $pane $legacy Enter
+        screen $legacy
+    }
+    extension config {(define spinner 0) (define system-prompt "Main fixture") (define load-agents-md #t)}
+    screen "Config error"
+    extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #t) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read" "edit"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
+    for {set i 0} {$i < 40} {incr i} {
+        if {[string first "Config error" [exec tmux capture-pane -pt $pane]] < 0} {break}
         after 100
     }
-    if {[string first result- $other] >= 0} {error "Completion leaked across sessions"}
-    exec tmux send-keys -t $pane /resume Enter
-    screen "Worker 2 done: result-b"
-    puts [screen "Worker 1 done: result-a"]
-    exec tmux send-keys -t $pane "/worker 1" Enter
-    screen "User: change-a"
+    if {$i == 40} {error "Role config did not reload"}
+    extension instructions {(define (instruction-order) "invalid")}
+    exec tmux send-keys -t $pane /reload Enter
+    screen "No instruction files loaded."
+    file delete $home/extensions/instructions.scm
+    extension provider {(define provider "invalid")}
+    screen "Provider error:"
     exec tmux send-keys -t $pane /context Enter
-    screen "Context: 1 of 1 turns active"
-    extension config {(define spinner 0)}
+    screen "Context: 5 of 5 turns active"
+    exec tmux send-keys -t $pane /sessions Enter
+    screen "/resume "
+    file delete $home/extensions/provider.scm
+    exec tmux send-keys -t $pane delegate Enter draft
+    screen "2 subagents"
+    exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
+    screen "Tools · Subagents"
+    screen "builder-model"
+    set roster [screen "review-model"]
+    if {[string first task-b $roster] >= 0} {error "Expanded worker by default"}
+    exec tmux send-keys -t $pane C-o
+    screen task-b
+    exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
+    set main [screen "Tools · Main"]
+    if {[string first task-b $main] >= 0} {error "Worker expansion changed main view"}
+    exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
+    screen task-b
+    exec tmux send-keys -t $pane Escape
+    extension provider {(define provider "invalid")}
+    screen "Provider error:"
+    close [open $home/worker-release w]
+    exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
+    screen "ready for review"
+    set persisted 0
+    foreach path [glob $savedDir/*.json] {
+        set handle [open $path]
+        set stored [read $handle]
+        close $handle
+        if {[regexp {"pending_notices":\["[^\]]*result-a} $stored]} {incr persisted}
+    }
+    if {$persisted != 1} {error "Expected one pending worker result before provider recovery"}
+    exec tmux send-keys -t $pane Escape
+    set paused [screen "Provider error:"]
+    if {[string first "reviewed first" $paused] >= 0} {error "Invalid provider consumed the worker result"}
+    exec tmux send-keys -t $pane -l -- "-recovery"
+    screen "│ draft-recovery "
+    file delete $home/extensions/provider.scm
+    exec tmux send-keys -t $pane Enter draft
+    screen "│ draft "
+    close [open $home/draft-submitted w]
+    screen "reviewed first"
+    exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
+    puts [screen "context stop"]
+    screen result-b
+    file delete $home/extensions/status.scm
+    screen "Context: 25% remaining"
+    extension status {(define (render-status model state) (string-append "changed: " state))}
+    exec tmux send-keys -t $pane C-o
+    set recent [screen "review-probe-02"]
+    puts $recent
+    set probes [regexp -all -inline {review-probe-[0-9]+} $recent]
+    set expected {}
+    for {set n 11} {$n >= 2} {incr n -1} {lappend expected [format "review-probe-%02d" $n]}
+    if {$probes ne $expected} {error "Unexpected worker tool history: $probes"}
+    if {[string first review-model $recent] > [string first review-probe-11 $recent]} {error "Calls above their worker"}
+    exec tmux send-keys -t $pane Escape
+    screen "notice ready"
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace "notice steering" Enter saved
+    screen "│ saved "
+    close [open $home/notice-steered w]
+    screen "cancel notice"
+    set beforeCancel {idle working done idle working idle working done working done working done working done working done working done working}
+    statuses $beforeCancel
+    exec tmux send-keys -t $pane Escape
+    screen "changed: idle"
+    statuses [concat $beforeCancel idle]
+    extension provider {(define provider "invalid")}
+    screen "Provider error:"
+    exec tmux send-keys -t $pane C-c
+    screen "Press Ctrl-C again to exit"
+    exec tmux send-keys -t $pane C-c
+    set beforeCancel [concat $beforeCancel {idle clear}]
+    set restarted [screen "notice steering"]
+    if {[string first "result-b" $restarted] >= 0} {error "Pending notice leaked into replay"}
+    screen "reviewed both"
+    statuses [concat $beforeCancel {working done}]
+    set saved [glob $home/.config/pank/subagents/rust/*.json]
+    if {[llength $saved] != 2} {error "Missing worker history"}
+    set found 0
+    foreach path $saved {
+        set handle [open $path]
+        set history [read $handle]
+        if {[string first "result-b" $history] >= 0} {
+            if {[string first review-probe-01 $history] < 0} {error "Older tool call lost"}
+            set found 1
+        }
+        close $handle
+    }
+    if {!$found} {error "Context stop lost the reply"}
+    exec tmux resize-window -t $pane -x 240 -y 95
+    after 400
+    exec tmux send-keys -t $pane bulk Enter
+    screen "2 subagents"
+    exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
+    screen "Tools · Subagents"
+    exec tmux send-keys -t $pane C-o
+    screen interrupted-first
+    screen interrupted-second
+    close [open $home/allow-close w]
+    screen interrupted-esc-one
+    screen interrupted-esc-two
+    exec tmux send-keys -t $pane C-o Escape
+    exec tmux resize-window -t $pane -x 240 -y 24
+    screen "bulk cancellation ready"
+    screen "2 subagents"
+    exec tmux send-keys -t $pane Escape
+    screen "Press Esc again to stop all subagents (2)"
+    exec tmux send-keys -t $pane Escape
+    after 300
+    set cancelled [exec tmux capture-pane -pt $pane]
+    if {[string first "2 subagents" $cancelled] >= 0} {error "Stale worker count"}
+    exec tmux send-keys -t $pane verify Enter
+    screen "cancel confirmed"
+    foreach {id label} {1 first 2 second 3 esc-one 4 esc-two} {
+        set saved [glob $home/.config/pank/subagents/rust/*-$id.json]
+        set handle [open [lindex [lsort $saved] end]]
+        set history [read $handle]
+        close $handle
+        if {[regexp -all "interrupted-$label" $history] != 1} {error "Partial response not saved once for $label"}
+    }
+    extension config {(define spinner 0) (define system-prompt "Main fixture") (define load-agents-md #t)}
     screen "Config error"
-    extension config {(define spinner #t)}
+    extension config {(define spinner #t) (define system-prompt "Main fixture") (define load-agents-md #t) (define subagents '(((name "builder") (model "codex/builder-model:low") (system-prompt "Esc fixture") (load-agents-md #f) (tools ("read")))))}
     for {set i 0} {$i < 40} {incr i} {
         if {[string first "Config error" [exec tmux capture-pane -pt $pane]] < 0} {break}
         after 100
@@ -445,14 +559,14 @@ try {
     screen "hook: agent_end done"
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
     foreach mode {compact full} {
-        screen "Tools · $mode"
+        screen "Tools · Main"
         screen "hook: job_complete Job 1 \[exit status: 0\]"
         screen "Batch 3 complete: Job 3 \[exit status: 1\]"
         screen "sleep 0.3; exit 1"
         screen "Job 3  exit status: 1"
         screen "Job 2  running"
         puts [screen "sleep 60"]
-        if {$mode eq "compact"} {exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75}
+        if {$mode eq "compact"} {exec tmux send-keys -t $pane C-o}
     }
     extension tool-view {(define (tool-view mode) " Custom tools \n Close \nEmpty\n2 1")
     (define (tool-card event)
@@ -473,11 +587,9 @@ try {
     set chat [screen "│ draft "]
     if {[string first "job_complete" $chat] >= 0} {error "Completion leaked into chat"}
     screen " 1 process"
-    extension agent {(define (worker-workflow route args running) "checkpoint broken")
-                     (define (job-command route args) (job-message "live jobs"))}
+    extension agent {(define (job-command route args) (job-message "live jobs"))}
     extension handoff {(define (session-workflow route pending plan empty) "bad-session")}
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /workers Enter
-    screen "invalid action checkpoint broken"
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace
     exec tmux send-keys -t $pane /new Enter
     screen "invalid action bad-session"
     exec tmux send-keys -t $pane /jobs Enter
@@ -490,6 +602,8 @@ try {
     exec tmux send-keys -t $pane Escape
     screen "Press Esc again to stop background jobs"
     exec tmux send-keys -t $pane Escape
+    screen "Press Esc again to stop all subagents (1)"
+    exec tmux send-keys -t $pane Escape
     after 400
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /jobs Enter
     set stopped [screen "Job 2 "]
@@ -498,9 +612,15 @@ try {
     screen "Job 1 \[exit status: 0\]"
     exec tmux send-keys -t $pane "/job 1" Enter
     screen "\njob-output"
+    extension agent {(define (job-command route args) (job-launch "[\"sleep 60\"]" "single"))}
+    exec tmux send-keys -t $pane /jobs Enter
+    screen " 1 process"
+    file delete $home/extensions/agent.scm
     exec tmux send-keys -t $pane /resume Enter
     screen "changed: idle"
-    exec tmux send-keys -t $pane "/tools 2" Enter
+    exec tmux send-keys -t $pane /jobs Enter
+    screen "No background jobs."
+    exec tmux send-keys -t $pane "/tools 1" Enter C-o
     screen "Job 1 \[running\]: printf job-output"
     exec tmux send-keys -t $pane Escape
     screen "job probe"
@@ -517,7 +637,7 @@ try {
     extension lifecycle {(define (on-event event detail) (string-append event ": " detail))}
     puts [screen "changed: streaming tokens=123456"]
     exec tmux send-keys -t $pane "/tools 1" Enter
-    screen "Tools · compact"
+    screen "Tools · Main"
     screen "shell  "
     exec tmux send-keys -t $pane Escape
     screen "Working"
@@ -526,11 +646,29 @@ try {
     exec tmux send-keys -t $pane Escape
     screen "agent_end: cancelled"
     screen "changed: idle"
+    exec tmux send-keys -t $pane follow Enter
+    screen "partial-parent"
+    exec tmux send-keys -t $pane "cancel steering" Enter Escape
+    screen "changed: idle"
+    screen "cancel steering"
+    exec tmux send-keys -t $pane "failed submission" Enter
+    screen "Working"
+    exec tmux send-keys -t $pane "failure steering" Enter draft
+    screen "│ draft "
+    close [open $home/failure-steered w]
+    screen "agent_end: error"
+    screen "failure steering"
+    screen "│ draft "
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /new Enter /resume Enter
+    screen "partial-parent"
+    screen "failed submission"
+    exec tmux send-keys -t $pane again Enter
+    screen "history verified"
     exec tmux send-keys -t $pane C-c
     screen "Press Ctrl-C again to exit"
     exec tmux send-keys -t $pane C-c
     screen "1 passed"
-    statuses {idle working done idle working idle working done working done working done working done idle working done idle working idle clear}
+    statuses [concat $beforeCancel {working done working done working done working done idle working idle working idle working error idle working done clear}]
 } finally {
     file delete -force $home
     exec tmux kill-session -t $pane

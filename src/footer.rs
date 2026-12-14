@@ -9,7 +9,6 @@ pub struct Footer {
     pub metrics: chat::Metrics,
     pub path: String,
     pub plan: (String, String),
-    pub refresh: tokio::time::Interval,
 }
 
 fn display<T>(number: Option<T>) -> String
@@ -70,19 +69,16 @@ pub fn new(cwd: &path::Path) -> Footer {
         (Some(parent), Some(name)) => format!(".../{}/{}", parent.display(), name.display()),
         _ => cwd.display().to_string(),
     };
-    let interval = time::Duration::from_secs(2);
     Footer {
         metrics: chat::Metrics::default(),
         path,
         plan: (String::new(), String::new()),
-        refresh: tokio::time::interval(interval),
     }
 }
 
-pub async fn update(footer: &mut Footer) {
+pub async fn plan() -> (String, String) {
     let Ok(source) = tokio::fs::read_to_string("PLAN.md").await else {
-        footer.plan = (String::new(), String::new());
-        return;
+        return (String::new(), String::new());
     };
     let mut done = 0_usize;
     let mut total = 0_usize;
@@ -91,7 +87,7 @@ pub async fn update(footer: &mut Footer) {
         done += usize::from(checked);
         total += usize::from(checked || line.starts_with("- [ ]"));
     }
-    footer.plan = (done.to_string(), total.to_string());
+    (done.to_string(), total.to_string())
 }
 
 pub fn styled(source: &str) -> text::Text<'_> {

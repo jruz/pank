@@ -6,7 +6,6 @@
     ((or (equal? draft "/tools") (equal? draft "/tools 1")) "consume:compact")
     ((equal? draft "/tools 2") "consume:full")
     ((equal? draft "/toggle-tools") (string-append "consume:" (toggle mode)))
-    ((and (not (equal? state "idle")) (> (string-length draft) 14) (equal? (substring draft 0 14) "/worker-steer ")) "worker-steer")
     ((or (equal? state "streaming") (equal? state "review")) "steer")
     (else "submit")))
 
@@ -19,7 +18,7 @@
        ((equal? state "streaming") "cancel")
        ((equal? armed "true") "exit")
        (else "confirm-exit")))
-    ((and ctrl (equal? key "0")) "chat")
+    ((and ctrl (equal? key "o")) "toggle-output")
     ((and ctrl (equal? key "1")) "compact")
     ((and ctrl (equal? key "2")) "full")
     ((and meta (equal? key "m")) "toggle-mouse")
@@ -36,6 +35,7 @@
        (else "ignore")))
     ((equal? key "Esc")
      (cond
+       ((equal? armed "workers") "stop-workers")
        ((equal? armed "jobs") "stop-jobs")
        ((equal? state "review") "ignore")
        (else "interrupt")))

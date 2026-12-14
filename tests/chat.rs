@@ -82,17 +82,7 @@ async fn overridden(server: &net::TcpListener, original: &[serde_json::Value]) {
     next.push(serde_json::json!({"role":"user","content":"probe"}));
     let request_body = serde_json::json!(next);
     let mut socket = request(server, &request_body).await;
-    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
-    let release = std::path::PathBuf::from(home).join("steer-release");
-    let timeout = std::time::Duration::from_secs(30);
-    tokio::time::timeout(timeout, async {
-        while !release.exists() {
-            let interval = std::time::Duration::from_millis(25);
-            tokio::time::sleep(interval).await;
-        }
-    })
-    .await
-    .expect("steering release");
+    wait_for_terminal("steer-release").await;
     let call = serde_json::json!({"type":"function_call","name":"read","call_id":"probe","arguments":"{\"path\":\"missing-fixture\"}"});
     let completed = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
     let response = format!(
@@ -130,9 +120,145 @@ async fn review_request(server: &net::TcpListener) {
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"review feedback\\n| Task | State |\\n\"}\n\ndata: {\"type\":\"fixture.text\",\"fragment\":\"| :- | -: |\\n| live | ok |\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("review feedback");
 }
 
+async fn delegation(server: &net::TcpListener) {
+    let (mut socket, parent, _) = capture(server).await;
+    let prompt = parent
+        .get("instructions")
+        .and_then(serde_json::Value::as_str)
+        .expect("prompt");
+    assert!(prompt.contains("Main fixture"));
+    assert!(!prompt.contains("fixture-global-pank"));
+    assert!(!prompt.contains("fixture-resumed"));
+    assert!(!prompt.contains("Build fixture"));
+    let tools = parent
+        .get("tools")
+        .and_then(serde_json::Value::as_array)
+        .expect("tools");
+    let delegation = tools
+        .iter()
+        .find(|schema| schema.get("name").and_then(serde_json::Value::as_str) == Some("subagents"))
+        .expect("subagents");
+    assert_eq!(
+        delegation.get("strict"),
+        Some(&serde_json::Value::Bool(false))
+    );
+    assert_eq!(
+        delegation.pointer("/parameters/required"),
+        Some(&serde_json::json!(["action"]))
+    );
+    let action = |id: &str, arguments: serde_json::Value| serde_json::json!({"type":"function_call","name":"subagents","call_id":id,"arguments":arguments.to_string()});
+    let builder = action(
+        "a",
+        serde_json::json!({"action":"spawn","role":"builder","message":"task-a"}),
+    );
+    let reviewer = action(
+        "b",
+        serde_json::json!({"action":"spawn","role":"reviewer","message":"task-b"}),
+    );
+    let steer = action(
+        "s",
+        serde_json::json!({"action":"steer","id":1_u32,"message":"change-a"}),
+    );
+    let invalid = action(
+        "invalid",
+        serde_json::json!({"action":"spawn","role":"missing","message":"unknown role"}),
+    );
+    let completed = serde_json::json!({"type":"response.completed","response":{"output":[builder,reviewer,steer,invalid]}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
+    );
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("delegation");
+}
+async fn restricted_review(server: &net::TcpListener, mut socket: net::TcpStream) {
+    let write = serde_json::json!({"type":"function_call","name":"write","call_id":"blocked","arguments":"{\"path\":\"forbidden.txt\",\"content\":\"blocked\"}"});
+    let spawn = serde_json::json!({"type":"function_call","name":"subagents","call_id":"recursive","arguments":"{}"});
+    let mut calls = vec![write, spawn];
+    for index in 1_u8..=11 {
+        let path = format!("review-probe-{index:02}");
+        let args = serde_json::json!({"path":path}).to_string();
+        let call = serde_json::json!({"type":"function_call","name":"read","call_id":path,"arguments":args});
+        calls.push(call);
+    }
+    let event = serde_json::json!({"type":"response.completed","response":{"output":calls}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+    );
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("blocked calls");
+    let (mut next, body, _) = capture(server).await;
+    let history = body.get("input").expect("input").to_string();
+    assert!(history.contains("unknown tool write"));
+    assert!(history.contains("unknown tool subagents"));
+    next.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"result-b\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":300000},\"output\":[{\"role\":\"assistant\",\"content\":\"result-b\"}]}}\n\n").await.expect("context boundary");
+}
+
+fn verify_role(body: &serde_json::Value) {
+    let tools = body
+        .get("tools")
+        .and_then(serde_json::Value::as_array)
+        .expect("tools");
+    let names = tools
+        .iter()
+        .map(|tool| {
+            tool.get("name")
+                .and_then(serde_json::Value::as_str)
+                .expect("name")
+        })
+        .collect::<Vec<_>>();
+    let prompt = body
+        .get("instructions")
+        .and_then(serde_json::Value::as_str)
+        .expect("prompt");
+    assert!(!prompt.contains("Main fixture"));
+    if body.get("model").expect("model") == "builder-model" {
+        assert!(prompt.contains("fixture-global-pank"));
+        assert!(prompt.contains("fixture-resumed"));
+        assert!(prompt.contains("Build fixture"));
+        assert_eq!(names, ["edit", "read"]);
+    } else {
+        assert!(!prompt.contains("fixture-global-pank"));
+        assert!(!prompt.contains("fixture-resumed"));
+        assert_eq!(body.get("model").expect("model"), "review-model");
+        assert!(prompt.contains("Review task"));
+        assert_eq!(names, ["read"]);
+    }
+}
+
+async fn wait_for_terminal(marker: &str) {
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let release = std::path::PathBuf::from(home).join(marker);
+    let deadline = std::time::Duration::from_secs(30);
+    tokio::time::timeout(deadline, async {
+        while !release.exists() {
+            let interval = std::time::Duration::from_millis(25);
+            tokio::time::sleep(interval).await;
+        }
+    })
+    .await
+    .expect(marker);
+}
+
 async fn workers(server: &net::TcpListener) {
-    let (left, first, _) = capture(server).await;
-    let (right, second, _) = capture(server).await;
+    delegation(server).await;
+    let mut children = Vec::new();
+    for _ in 0_u8..3 {
+        let (connection, body, _) = capture(server).await;
+        if body
+            .get("tools")
+            .expect("tools")
+            .to_string()
+            .contains("subagents")
+        {
+            let delivered = body.get("input").expect("parent input").to_string();
+            assert!(delivered.contains("Unknown subagent role: missing"));
+            respond(connection, "delegated").await;
+            continue;
+        }
+        verify_role(&body);
+        children.push((connection, body));
+    }
+    let [(left, first), (right, second)] = children.try_into().expect("two children");
     let task_a = serde_json::json!([{"role":"user","content":"task-a"}]);
     let task_b = serde_json::json!([{"role":"user","content":"task-b"}]);
     let (alpha, beta) = if first.get("input") == Some(&task_a) {
@@ -143,21 +269,187 @@ async fn workers(server: &net::TcpListener) {
         assert_eq!(second.get("input"), Some(&task_a));
         (right, left)
     };
-    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
-    let release = std::path::PathBuf::from(home).join("worker-release");
-    while !release.exists() {
-        let interval = std::time::Duration::from_millis(25);
-        tokio::time::sleep(interval).await;
-    }
-    respond(beta, "result-b").await;
+    wait_for_terminal("worker-release").await;
     respond(alpha, "partial-a").await;
     let expected = serde_json::json!([{"role":"user","content":"task-a"},{"role":"assistant","content":"partial-a"},{"role":"user","content":"change-a"}]);
     answer(server, &expected, "result-a").await;
+    recover_provider(server).await;
+    restricted_review(server, beta).await;
+    rollback_notice(server).await;
+    verify_retry(server).await;
+}
+
+async fn verify_retry(server: &net::TcpListener) {
+    let (last, final_body, _) = capture(server).await;
+    assert!(
+        final_body
+            .get("input")
+            .expect("input")
+            .to_string()
+            .contains("result-b")
+    );
+    let delivered = final_body.get("input").expect("final input").to_string();
+    let draft = serde_json::json!({"role":"user","content":"draft-recovery"});
+    let history = final_body
+        .get("input")
+        .and_then(serde_json::Value::as_array)
+        .expect("parent history");
+    assert_eq!(history.iter().filter(|item| **item == draft).count(), 1);
+    assert_eq!(delivered.matches("result-a").count(), 1);
+    assert_eq!(delivered.matches("result-b").count(), 1);
+    assert_eq!(delivered.matches("notice steering").count(), 1);
+    assert!(!delivered.contains("discard this reply"));
+    assert!(delivered.contains("context stop"));
+    respond(last, "reviewed both").await;
+}
+
+async fn rollback_notice(server: &net::TcpListener) {
+    let (mut socket, parent, _) = capture(server).await;
+    assert!(
+        parent
+            .get("input")
+            .expect("notice")
+            .to_string()
+            .contains("result-b")
+    );
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"notice ready\"}\n\n").await.expect("ready");
+    wait_for_terminal("notice-steered").await;
+    socket.write_all(b"data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"role\":\"assistant\",\"content\":\"discard this reply\"}]}}\n\n").await.expect("complete");
+    let (mut next, body, _) = capture(server).await;
+    let input = body
+        .get("input")
+        .and_then(serde_json::Value::as_array)
+        .expect("continued");
+    assert_eq!(
+        input.last(),
+        Some(&serde_json::json!({"role":"user","content":"notice steering"}))
+    );
+    next.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"cancel notice\"}\n\n").await.expect("cancel");
+    assert_eq!(next.read(&mut [0]).await.expect("cancel"), 0);
+}
+
+async fn recover_provider(server: &net::TcpListener) {
+    let (socket, parent, _) = capture(server).await;
+    let input = parent.get("input").expect("parent input");
+    assert_eq!(input.to_string().matches("result-a").count(), 1, "{input}");
+    wait_for_terminal("draft-submitted").await;
+    close_first(server, socket).await;
+}
+
+async fn close_first(server: &net::TcpListener, mut socket: net::TcpStream) {
+    let call = serde_json::json!({"type":"function_call","name":"subagents","call_id":"close","arguments":"{\"action\":\"close\",\"id\":1}"});
+    let event = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+    );
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("close first");
+    let (next, body, _) = capture(server).await;
+    let history = body.get("input").expect("input").to_string();
+    assert!(history.contains("Closed 1"));
+    assert_eq!(history.matches("draft-recovery").count(), 1);
+    assert_eq!(history.matches("result-a").count(), 1);
+    respond(next, "reviewed first").await;
+}
+
+async fn stream_workers(
+    server: &net::TcpListener,
+) -> (net::TcpStream, serde_json::Value, Vec<net::TcpStream>) {
+    let mut pending = Vec::new();
+    let mut parent = None;
+    for _ in 0_u8..3 {
+        let (mut connection, body, _) = capture(server).await;
+        if body.get("model").expect("model") == "builder-model" {
+            let id = body
+                .pointer("/input/0/content")
+                .and_then(serde_json::Value::as_str)
+                .expect("message");
+            let data = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"interrupted-{id}\"}}\n\n"
+            );
+            let bytes = data.as_bytes();
+            connection.write_all(bytes).await.expect("partial");
+            pending.push(connection);
+        } else {
+            parent = Some((connection, body));
+        }
+    }
+    let (connection, body) = parent.expect("parent");
+    (connection, body, pending)
+}
+
+async fn cancellation_probe(server: &net::TcpListener) {
+    let (mut socket, retry, _) = capture(server).await;
+    let input = retry.get("input").expect("history").to_string();
+    assert_eq!(input.matches("result-b").count(), 1);
+    assert_eq!(input.matches("reviewed both").count(), 1);
+    let action = |id: &str, arguments: serde_json::Value| serde_json::json!({"type":"function_call","name":"subagents","call_id":id,"arguments":arguments.to_string()});
+    let spawn = |id: &str| {
+        action(
+            id,
+            serde_json::json!({"action":"spawn","role":"builder","message":id}),
+        )
+    };
+    let close = |id: &str| action(id, serde_json::json!({"action":"close_all"}));
+    let first = [spawn("first"), spawn("second")];
+    let first_event = serde_json::json!({"type":"response.completed","response":{"output":first}});
+    let data = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {first_event}\n\n"
+    );
+    let start = data.as_bytes();
+    socket.write_all(start).await.expect("first pair");
+    let (mut parent, _, _first_streams) = stream_workers(server).await;
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let marker = std::path::PathBuf::from(home).join("allow-close");
+    while !marker.exists() {
+        let delay = std::time::Duration::from_millis(25);
+        tokio::time::sleep(delay).await;
+    }
+    let calls = [
+        close("all"),
+        close("empty"),
+        spawn("esc-one"),
+        spawn("esc-two"),
+    ];
+    let event = serde_json::json!({"type":"response.completed","response":{"output":calls}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+    );
+    let bytes = response.as_bytes();
+    parent.write_all(bytes).await.expect("delegation");
+    let (connection, body, _second_streams) = stream_workers(server).await;
+    let report = body.get("input").expect("input").to_string();
+    assert!(report.contains("[1, 2]"));
+    assert!(report.contains("[]"));
+    respond(connection, "bulk cancellation ready").await;
+    let (confirm, _, _) = capture(server).await;
+    respond(confirm, "cancel confirmed").await;
+}
+
+async fn capture_parent(
+    server: &net::TcpListener,
+    pending: &mut Vec<net::TcpStream>,
+) -> (net::TcpStream, serde_json::Value, String) {
+    loop {
+        let request = capture(server).await;
+        if request.1.get("model").expect("model") != "builder-model" {
+            return request;
+        }
+        pending.push(request.0);
+    }
 }
 
 async fn background_request(server: &net::TcpListener) {
-    let input = serde_json::json!([{"role":"user","content":"Read PLAN.md and continue the plan. Follow AGENTS.md."},{"role":"assistant","content":"fresh reply"},{"role":"user","content":"job probe"}]);
-    let mut socket = request(server, &input).await;
+    let (mut socket, parent, _) = capture(server).await;
+    let items = parent
+        .get("input")
+        .expect("input")
+        .as_array()
+        .expect("input");
+    assert_eq!(
+        items.last().expect("job").get("content").expect("content"),
+        "job probe"
+    );
     let args =
         serde_json::json!({"action":"start","command":"printf job-output","notify_on_exit":true})
             .to_string();
@@ -167,19 +459,25 @@ async fn background_request(server: &net::TcpListener) {
     let batch =
         serde_json::json!({"action":"start_batch","commands":["sleep 0.3; exit 1"]}).to_string();
     let failure = serde_json::json!({"type":"function_call","name":"background","call_id":"batch","arguments":batch});
-    let completed =
-        serde_json::json!({"type":"response.completed","response":{"output":[call,long,failure]}});
+    let assignment =
+        serde_json::json!({"action":"spawn","role":"builder","message":"with jobs"}).to_string();
+    let worker = serde_json::json!({"type":"function_call","name":"subagents","call_id":"with-jobs","arguments":assignment});
+    let completed = serde_json::json!({"type":"response.completed","response":{"output":[worker,call,long,failure]}});
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
     );
     let bytes = response.as_bytes();
     socket.write_all(bytes).await.expect("job request");
-    let (next, continuation, _) = capture(server).await;
+    let mut pending = Vec::new();
+    let (next, continuation, _) = capture_parent(server, &mut pending).await;
     respond(next, "jobs started").await;
-    let (mut stalled_socket, stalled, _) = capture(server).await;
-    let reports = format!("{continuation} {stalled}");
+    let (mut stalled_socket, stalled, _) = capture_parent(server, &mut pending).await;
+    let reports = continuation.to_string();
     assert!(reports.contains("Job 1 [exit status: 0]"));
-    assert!(reports.contains("Batch 3 complete: Job 3 [exit status: 1]"));
+    let replacement = stalled.get("input").expect("new conversation").to_string();
+    assert!(!replacement.contains("Batch 3 complete:"));
+    assert!(!replacement.contains("Job 1 [exit status:"));
+    assert!(!replacement.contains("Job 4 ["));
     assert_eq!(
         stalled
             .pointer("/input/0/content")
@@ -187,6 +485,56 @@ async fn background_request(server: &net::TcpListener) {
         Some("hang")
     );
     stalled_tool(&mut stalled_socket).await;
+}
+
+async fn interrupted_history(server: &net::TcpListener) {
+    let (mut socket, parent, _) = capture(server).await;
+    let hang = serde_json::json!({"role":"user","content":"hang"});
+    let follow = serde_json::json!({"role":"user","content":"follow"});
+    assert_eq!(
+        parent.get("input"),
+        Some(&serde_json::json!([hang, follow]))
+    );
+    let call = serde_json::json!({"type":"function_call","name":"read","call_id":"done","arguments":"{\"path\":\"example.txt\"}"});
+    let event = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+    );
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("read");
+    let (mut stream, round, _) = capture(server).await;
+    let mut history = round
+        .get("input")
+        .and_then(serde_json::Value::as_array)
+        .expect("history")
+        .clone();
+    assert_eq!(history.len(), 4);
+    assert_eq!(history.get(2), Some(&call));
+    let output = history.last().expect("output");
+    assert_eq!(
+        output.get("type"),
+        Some(&serde_json::json!("function_call_output"))
+    );
+    assert_eq!(output.get("call_id"), Some(&serde_json::json!("done")));
+    assert!(output.to_string().contains("fixture-stage"));
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial-\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"parent\"}\n\n").await.expect("partial");
+    let closed = stream.read(&mut [0]).await.expect("cancel");
+    assert_eq!(closed, 0);
+    history.push(serde_json::json!({"role":"assistant","content":"partial-parent"}));
+    history.push(serde_json::json!({"role":"user","content":"cancel steering"}));
+    history.push(serde_json::json!({"role":"user","content":"failed submission"}));
+    let (mut failed, continuation, _) = capture(server).await;
+    assert_eq!(continuation.get("input"), Some(&serde_json::json!(history)));
+    wait_for_terminal("failure-steered").await;
+    history.push(serde_json::json!({"role":"user","content":"failure steering"}));
+    failed
+        .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("failure");
+    history.push(serde_json::json!({"role":"user","content":"again"}));
+    let (last, resumed, _) = capture(server).await;
+    assert_eq!(resumed.get("input"), Some(&serde_json::json!(history)));
+    respond(last, "history verified").await;
 }
 
 async fn stalled_tool(socket: &mut net::TcpStream) {
@@ -212,18 +560,13 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         let closed = socket.read(&mut [0]).await.expect("disconnect");
         assert_eq!(closed, 0);
     }
-    let two = serde_json::json!([first,reply,{"role":"user","content":"second"}]);
-    if interactive && let Some(home) = std::env::var_os("PANK_TEST_HOME") {
-        let release = std::path::PathBuf::from(home).join("release");
-        let limit = std::time::Duration::from_secs(30);
-        tokio::time::timeout(limit, async {
-            while !release.exists() {
-                let interval = std::time::Duration::from_millis(25);
-                tokio::time::sleep(interval).await;
-            }
-        })
-        .await
-        .expect("queue fixture released");
+    let two = if interactive {
+        serde_json::json!([first,reply,{"role":"user","content":"stall"},{"role":"assistant","content":"waiting"},{"role":"user","content":"second"}])
+    } else {
+        serde_json::json!([first,reply,{"role":"user","content":"second"}])
+    };
+    if interactive {
+        wait_for_terminal("release").await;
     }
     answer(server, &two, "beta").await;
     if interactive {
@@ -238,7 +581,9 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         let fresh = serde_json::json!([{"role":"user","content":"Read PLAN.md and continue the plan. Follow AGENTS.md."}]);
         answer(server, &fresh, "fresh reply").await;
         workers(server).await;
+        cancellation_probe(server).await;
         background_request(server).await;
+        interrupted_history(server).await;
     }
 }
 
@@ -341,6 +686,8 @@ async fn live_policy() {
     let first = "first".to_owned();
     sender.send(first).expect("steer");
     let turn = chat::Turn {
+        delegation: None,
+        worker_tools: None,
         registry: &registry,
         steering,
         handlers: Some(&handlers),
@@ -461,6 +808,82 @@ async fn chat_history() {
 }
 
 #[tokio::test]
+async fn delegation_channel_errors_are_distinct() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = server.local_addr().expect("address").port();
+    let port = Some(address);
+    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let client = reqwest::Client::new();
+    let registry = pank::jobs::Registry::default();
+    for receive in [false, true] {
+        let (sender, mut actions) = mpsc::channel(1);
+        let roles = vec!["builder".to_owned()];
+        let delegation = pank::runtime::Delegation { roles, sender };
+        let (_, steering) = mpsc::unbounded_channel();
+        let turn = chat::Turn {
+            delegation: Some(delegation),
+            worker_tools: None,
+            handlers: None,
+            progress: None,
+            registry: &registry,
+            steering,
+        };
+        let mut history = Conversation::default();
+        let (output, _updates) = mpsc::channel(8);
+        let task = chat::send_with_handlers(&client, port, &provider, &mut history, &output, turn);
+        let mock = async {
+            if !receive {
+                actions.close();
+            }
+            let (mut socket, _, _) = capture(&server).await;
+            let call = serde_json::json!({"type":"function_call","name":"subagents","call_id":"probe","arguments":"{}"});
+            let event =
+                serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+            );
+            let bytes = response.as_bytes();
+            socket.write_all(bytes).await.expect("delegate");
+            if receive {
+                let request = actions.recv().await.expect("request");
+                drop(request);
+            }
+        };
+        let (result, ()) = tokio::join!(task, mock);
+        if receive {
+            assert!(matches!(result, Err(chat::Error::DelegationReply(_))));
+        } else {
+            assert!(matches!(result, Err(chat::Error::Delegation(_))));
+        }
+    }
+}
+
+async fn restart_terminal(child: &mut process::Command, port: u16) {
+    assert!(child.status().await.expect("exit").success());
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let home = std::path::PathBuf::from(home);
+    let root = home.join(".config/pank/sessions");
+    let project = format!("fixture-{port}");
+    let saved = pank::sessions::resume(&root, &project)
+        .await
+        .expect("resume");
+    let history = serde_json::json!(saved.history).to_string();
+    assert!(!history.contains("result-b"));
+    assert_eq!(history.matches("notice steering").count(), 1);
+    let [notice]: [String; 1] = saved
+        .pending_notices
+        .try_into()
+        .expect("one pending notice");
+    assert!(notice.contains("result-b"));
+    let invalid = home.join("extensions/provider.scm");
+    tokio::fs::remove_file(invalid)
+        .await
+        .expect("restore provider before restarting");
+    let exit = child.arg("--continue").status().await.expect("restart");
+    assert!(exit.success());
+}
+
+#[tokio::test]
 async fn terminal_chat() {
     use std::io::IsTerminal as _;
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -484,8 +907,13 @@ async fn terminal_chat() {
     }
     child.args(["--local-port", &value]).kill_on_drop(true);
     if std::io::stdin().is_terminal() && std::env::args().any(|arg| arg == "--nocapture") {
-        let ((), exit) = tokio::join!(fixture(&server, true), child.status());
-        assert!(exit.expect("exit").success());
+        let scenario = async {
+            tokio::join!(fixture(&server, true), restart_terminal(&mut child, port));
+        };
+        let deadline = std::time::Duration::from_secs(180);
+        tokio::time::timeout(deadline, scenario)
+            .await
+            .expect("terminal scenario");
     } else {
         let closed = std::process::Stdio::null();
         let output = child.stdin(closed).output().await.expect("empty input");
@@ -903,8 +1331,23 @@ async fn headless_chat() {
         let result =
             serde_json::json!({"type":"function_call_output","call_id":"check","output":"hidden"});
         let continuation = serde_json::json!([user, call, result]);
-        answer(&server, &continuation, "alpha").await;
-        let second = serde_json::json!([user,call,result,{"role":"assistant","content":"alpha"},{"role":"user","content":"second\nline\n"}]);
+        let mut reply = request(&server, &continuation).await;
+        let mut stream = String::from(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        );
+        let text = "abcd".repeat(16);
+        for delta in text.chars() {
+            let event = serde_json::json!({"type":"response.output_text.delta","delta":delta});
+            let frame = format!("data: {event}\n\n");
+            stream.push_str(&frame);
+        }
+        let assistant = serde_json::json!({"role":"assistant","content":text});
+        let completed =
+            serde_json::json!({"type":"response.completed","response":{"output":[assistant]}});
+        let frames = format!("{stream}data: {completed}\n\n");
+        let payload = frames.as_bytes();
+        reply.write_all(payload).await.expect("streaming reply");
+        let second = serde_json::json!([user,call,result,assistant,{"role":"user","content":"second\nline\n"}]);
         answer(&server, &second, "beta").await;
     };
     let run = async {
@@ -924,7 +1367,8 @@ async fn headless_chat() {
             .await
             .expect("print");
         assert!(first.status.success(), "{:?}", first.stderr);
-        assert_eq!(first.stdout, b"alpha\n");
+        let expected = "abcd".repeat(16);
+        assert_eq!(first.stdout, format!("{expected}\n").as_bytes());
         let input_path = home.join("stdin");
         std::fs::write(&input_path, b"second\nline\n").expect("write");
         let input = std::fs::File::open(input_path).expect("open");

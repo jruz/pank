@@ -1,4 +1,4 @@
-(define (tool-view mode) (string-append " Tools · " mode " \n ↑↓ scroll · Alt+O toggle · Esc close \nNo tool calls yet\n2 1"))
+(define (tool-view mode) (string-append " Tools · " (if (equal? mode "full") "Subagents" "Main") " \n ↑↓ scroll · Ctrl+O output · Esc close \nNo tool calls yet\n2 1"))
 
 (define (icon state)
   (cond ((equal? state "running") (ui-style "number" "● "))
@@ -23,7 +23,50 @@
         (program "shell" (car commands))
         (launch-lines (cdr commands) (if (null? reports) reports (cdr reports)) jobs))))
 
+(define (worker-state state)
+  (cond ((equal? state "running") "running")
+        ((equal? state "settling") "settling")
+        ((equal? state "ready") "ready for review")
+        ((equal? state "failed") "failed")
+        ((equal? state "save_failed") "save failed")
+        ((equal? state "context_stop") "context stop")
+        ((equal? state "closed") "closed")
+        (else (error "Unknown worker state" state))))
+
+(define (worker-card event args result full)
+  (define context (ui-field event "context"))
+  (define settlement (ui-field event "settlement"))
+  (define (failure field label)
+    (let* ((value (and settlement (ui-field settlement field)))
+           (message (and value (if (equal? field "error") value (ui-field value "Err")))))
+      (if message (ui-style "error" (string-append label message)) (ui-column))))
+  (ui-column
+    (ui-row (ui-field args "id") " " (ui-style "accent" (ui-field args "role"))
+      "  " (ui-field args "model") "  " (worker-state (ui-field args "state"))
+      (if context (ui-style (ui-field event "level") (string-append "  " context)) ""))
+    (if full
+        (ui-column (ui-field args "message") result
+          (failure "error" "Failed: ") (failure "save" "Save failed: ")
+          (failure "cleanup" "Cleanup failed: ")
+          (if settlement
+              (apply ui-column (map (lambda (item) (ui-style "error" (string-append "Rejected steering: " item)))
+                                    (ui-field settlement "rejected")))
+              (ui-column)))
+        (ui-column))))
+
 (define (tool-card event)
+  (define label (ui-field event "label"))
+  (define args (ui-field event "arguments"))
+  (define full (equal? (ui-field event "mode") "full"))
+  (define result (ui-field event "result"))
+  (cond ((equal? label "worker") (worker-card event args result full))
+        ((ui-prefix label "subagents")
+          (ui-column (ui-row (ui-style "accent" "Subagent ") (or (ui-field args "role") (ui-field args "id") (ui-field args "action")) "  "
+            (if result (car (ui-split result ": /")) (ui-field args "action")))
+            (if full (or (ui-field args "message") "") (ui-column))))
+        (else (command-card event))))
+
+(define (command-card event)
   (define args (ui-field event "arguments"))
   (define label (ui-field event "label"))
   (define result (ui-field event "result"))

@@ -1,3 +1,4 @@
+use serde::Deserialize as _;
 use serde_json::Value;
 use steel::steel_vm::register_fn::RegisterFn as _;
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
@@ -15,6 +16,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("Unknown subagent tool: {0}")]
+    Tool(String),
 }
 
 pub enum Event {
@@ -69,10 +72,76 @@ pub enum Schedule {
     Steer,
 }
 
+pub type Action = (String, usize, tokio::sync::oneshot::Sender<String>);
+
+pub struct Requests {
+    pub limit: usize,
+    pub sender: tokio::sync::mpsc::Sender<Action>,
+}
+
+pub struct Delegation {
+    pub roles: Vec<String>,
+    pub sender: tokio::sync::mpsc::Sender<Action>,
+}
+
 pub struct Runtime {
     adapter: Engine,
     agent: Engine,
+    delegation: Option<(String, Requests)>,
     tools: crate::tools::Registry,
+}
+#[must_use]
+pub fn channel<'runtime>(runtime: &'runtime Runtime, name: &str) -> Option<&'runtime Requests> {
+    let (tool, sender) = runtime.delegation.as_ref()?;
+    (tool == name).then_some(sender)
+}
+pub fn restrict(
+    runtime: &mut Runtime,
+    names: &std::collections::BTreeSet<String>,
+) -> Result<(), Error> {
+    let tools = &mut runtime.tools;
+    for name in names {
+        if !tools.actions.contains_key(name) {
+            let key = name.clone();
+            let error = Error::Tool(key);
+            return Err(error);
+        }
+    }
+    tools.actions.retain(|name, _| names.contains(name));
+    let invalid = Error::Action("tool-registry");
+    let definitions = tools.definitions.as_array_mut().ok_or(invalid)?;
+    definitions.retain(|schema| {
+        schema
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| names.contains(name))
+    });
+    Ok(())
+}
+
+pub fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Error> {
+    let roles = serde_json::to_string(&delegation.roles)?;
+    let text = call(&mut runtime.agent, "delegation-schema", vec![roles])?;
+    let schema: Value = serde_json::from_str(&text)?;
+    let invalid = Error::Action("delegation-schema");
+    let name = schema
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or(invalid)?
+        .to_owned();
+    let registry = Error::Action("tool-registry");
+    let definitions = runtime.tools.definitions.as_array_mut().ok_or(registry)?;
+    let missing = Error::Action("delegation-schema message maxLength");
+    let limit = schema
+        .pointer("/parameters/properties/message/maxLength")
+        .ok_or(missing)?;
+    let requests = Requests {
+        limit: usize::deserialize(limit)?,
+        sender: delegation.sender,
+    };
+    definitions.push(schema);
+    runtime.delegation = Some((name, requests));
+    Ok(())
 }
 
 #[must_use]
@@ -190,6 +259,7 @@ pub async fn runtime(directory: Option<&std::path::Path>) -> Result<Runtime, Err
         Error::Action("tool-registry")
     })?;
     Ok(Runtime {
+        delegation: None,
         adapter,
         agent,
         tools,

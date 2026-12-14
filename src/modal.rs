@@ -1,28 +1,21 @@
 use crate::editor::Binding;
 use crate::theme::Palette;
+use crate::tool_log;
 use ratatui::{Frame, text::Line};
 use serde_json::Value;
-use std::collections::HashMap;
-
-struct Entry {
-    arguments: String,
-    elapsed: Option<std::time::Duration>,
-    label: String,
-    live: bool,
-    output: Option<String>,
-    started: Option<std::time::Instant>,
-}
 
 #[derive(Default)]
 pub struct History {
-    entries: Vec<Entry>,
-    jobs: std::collections::BTreeMap<String, String>,
-    mode: Mode,
-    offset: u16,
+    pub expanded: bool,
+    pub log: tool_log::History,
+    pub mode: Mode,
+    pub offset: u16,
+    pub worker_expanded: bool,
+    pub workers: Vec<tool_log::Snapshot>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Mode {
+pub enum Mode {
     #[default]
     Chat,
     Compact,
@@ -40,87 +33,6 @@ struct ToolEvent<'entry> {
     raw: &'entry str,
     result: Option<&'entry str>,
     width: usize,
-}
-
-pub fn start(history: &mut History, label: String, arguments: String) {
-    let now = std::time::Instant::now();
-    let entry = Entry {
-        elapsed: None,
-        started: Some(now),
-        live: true,
-        arguments,
-        label,
-        output: None,
-    };
-    history.entries.push(entry);
-}
-
-pub fn notice(history: &mut History, detail: String) {
-    let empty = String::new();
-    let entry = Entry {
-        elapsed: None,
-        started: None,
-        live: true,
-        arguments: String::new(),
-        label: detail,
-        output: Some(empty),
-    };
-    history.entries.push(entry);
-}
-
-fn active(history: &mut History) -> Option<&mut Entry> {
-    history
-        .entries
-        .iter_mut()
-        .rev()
-        .find(|entry| entry.output.is_none())
-}
-
-pub fn label(history: &mut History, value: String) {
-    if let Some(entry) = active(history)
-        && !value.contains('\n')
-    {
-        entry.label = value;
-    }
-}
-
-pub fn finish(history: &mut History, value: String) {
-    if let Some(entry) = active(history) {
-        entry.elapsed = entry.started.map(|time| time.elapsed());
-        entry.output = Some(value);
-    }
-}
-
-pub fn replay(history: &mut History, items: &[Value]) {
-    let mut results = HashMap::new();
-    for item in items {
-        if let (Some(id), Some(output)) = (
-            item.get("call_id").and_then(Value::as_str),
-            item.get("output").and_then(Value::as_str),
-        ) {
-            results.insert(id, output);
-        }
-    }
-    for item in items {
-        if item.get("type").and_then(Value::as_str) != Some("function_call") {
-            continue;
-        }
-        if let (Some(id), Some(name), Some(arguments)) = (
-            item.get("call_id").and_then(Value::as_str),
-            item.get("name").and_then(Value::as_str),
-            item.get("arguments").and_then(Value::as_str),
-        ) {
-            let entry = Entry {
-                elapsed: None,
-                started: None,
-                live: false,
-                arguments: arguments.to_owned(),
-                label: name.to_owned(),
-                output: results.get(id).map(|value| (*value).to_owned()),
-            };
-            history.entries.push(entry);
-        }
-    }
 }
 
 fn show(history: &mut History, mode: Mode) {
@@ -148,11 +60,20 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         Binding::PageDown => history.offset = history.offset.saturating_add(10),
         Binding::Top => history.offset = 0,
         Binding::Bottom => history.offset = u16::MAX,
+        Binding::ToggleOutput => {
+            let value = if history.mode == Mode::Full {
+                &mut history.worker_expanded
+            } else {
+                &mut history.expanded
+            };
+            *value = !*value;
+        }
         Binding::Backspace
         | Binding::Cancel
         | Binding::ConfirmExit
         | Binding::Interrupt
         | Binding::StopJobs
+        | Binding::StopWorkers
         | Binding::Exit
         | Binding::Delete
         | Binding::End
@@ -164,27 +85,21 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         | Binding::Right
         | Binding::Steer
         | Binding::ToggleMouse
-        | Binding::WorkerSteer
         | Binding::Submit => return false,
     }
     true
 }
 
-pub async fn refresh(history: &mut History, registry: &pank::jobs::Registry) {
-    if open(history) {
-        history.jobs = pank::jobs::outcomes(registry).await;
-    }
-}
-
 fn custom_card(
-    entry: &Entry,
-    history: &History,
+    entry: &tool_log::Entry,
+    history: &tool_log::History,
+    expanded: bool,
     renderer: &mut crate::extensions::Renderer,
     colors: &Palette,
     width: usize,
 ) -> std::io::Result<Vec<Line<'static>>> {
     let args = serde_json::from_str::<Value>(&entry.arguments)?;
-    let view = mode(history);
+    let view = if expanded { "full" } else { "compact" };
     let elapsed = entry
         .elapsed
         .or_else(|| entry.started.map(|time| time.elapsed()))
@@ -205,11 +120,25 @@ fn custom_card(
     crate::extensions::tool_card(renderer, &event, colors, width)
 }
 
+fn append_card(lines: &mut Vec<Line<'static>>, result: std::io::Result<Vec<Line<'static>>>) {
+    match result {
+        Ok(rows) => lines.extend(rows),
+        Err(error) => {
+            let message = error.to_string();
+            let line = Line::from(message);
+            lines.push(line);
+        }
+    }
+}
+
 pub fn render(
     frame: &mut Frame<'_>,
-    history: &mut History,
+    history: &History,
+    offset: &mut u16,
     colors: &Palette,
     renderer: &mut crate::extensions::Renderer,
+    interface: &mut crate::extensions::Renderer,
+    status: &mut crate::extensions::Renderer,
 ) {
     if !open(history) {
         return;
@@ -222,21 +151,61 @@ pub fn render(
     };
     let mut lines = Vec::new();
     let width = usize::from(frame.area().width).saturating_sub(6);
-    for entry in history.entries.iter().rev() {
-        if entry.arguments.is_empty() {
-            let label = entry.label.clone();
-            let notice = Line::from(label);
-            lines.push(notice);
-            continue;
-        }
-        let result = custom_card(entry, history, renderer, colors, width);
-        match result {
-            Ok(rows) => lines.extend(rows),
-            Err(error) => {
+    if history.mode == Mode::Full {
+        let setting = crate::extensions::text(interface, &["worker-tool-limit"]);
+        let Ok(limit) = setting.parse::<usize>() else {
+            return;
+        };
+        let mode = if history.worker_expanded {
+            "full"
+        } else {
+            "compact"
+        };
+        for worker in &history.workers {
+            let tools = &worker.tools;
+            let mut row = serde_json::json!({
+                "label": "worker",
+                "mode": mode,
+                "arguments": worker.arguments,
+                "settlement": worker.settlement,
+                "result": worker.output,
+            });
+            if let Err(error) = crate::extensions::worker_context(status, &mut row) {
                 let message = error.to_string();
                 let line = Line::from(message);
                 lines.push(line);
             }
+            let header = crate::extensions::tool_card(renderer, &row, colors, width);
+            append_card(&mut lines, header);
+            for entry in tools.entries.iter().rev().take(limit) {
+                let result = custom_card(
+                    entry,
+                    tools,
+                    history.worker_expanded,
+                    renderer,
+                    colors,
+                    width,
+                );
+                append_card(&mut lines, result);
+            }
+        }
+    } else {
+        for entry in history.log.entries.iter().rev() {
+            if entry.arguments.is_empty() {
+                let label = entry.label.clone();
+                let notice = Line::from(label);
+                lines.push(notice);
+                continue;
+            }
+            let result = custom_card(
+                entry,
+                &history.log,
+                history.expanded,
+                renderer,
+                colors,
+                width,
+            );
+            append_card(&mut lines, result);
         }
     }
     if lines.is_empty() {
@@ -244,7 +213,7 @@ pub fn render(
         let placeholder = Line::from(label);
         lines.push(placeholder);
     }
-    crate::capabilities::render::overlay(frame, lines, &mut history.offset, title, help, spacing);
+    crate::capabilities::render::overlay(frame, lines, offset, title, help, spacing);
 }
 
 pub fn wheel(history: &mut History, kind: crossterm::event::MouseEventKind) {

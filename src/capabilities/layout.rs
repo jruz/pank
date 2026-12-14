@@ -83,7 +83,8 @@ fn widget<'source>(
 pub fn render(
     frame: &mut Frame<'_>,
     area: Rect,
-    view: &mut Transcript,
+    view: &Transcript,
+    scroll: &mut crate::transcript::Scroll,
     colors: &Palette,
     renderer: &mut Renderer,
     spacing: &Spacing,
@@ -99,7 +100,6 @@ pub fn render(
     }
     let width = area.width.to_string();
     let page = usize::from(area.height);
-    let scroll = &mut view.scroll;
     scroll.page = page;
     let reading = scroll.position.is_some() || scroll.up > 0;
     let limit = if reading { view.rows.len() } else { page };

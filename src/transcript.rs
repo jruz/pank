@@ -3,7 +3,7 @@ use crossterm::event::MouseEventKind;
 use pank::chat::Update;
 use serde_json::Value;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Scroll {
     pub page: usize,
     pub position: Option<usize>,
@@ -36,10 +36,10 @@ pub fn append(view: &mut Transcript, row: Update) {
             }
         }
         Update::Started { arguments, name } => {
-            crate::modal::start(&mut view.tools, name, arguments);
+            crate::tool_log::start(&mut view.tools.log, name, arguments);
         }
-        Update::Tool(value) => crate::modal::label(&mut view.tools, value),
-        Update::Finished(value) => crate::modal::finish(&mut view.tools, value),
+        Update::Tool(value) => crate::tool_log::label(&mut view.tools.log, value),
+        Update::Finished(value) => crate::tool_log::finish(&mut view.tools.log, value),
     }
 }
 
@@ -75,12 +75,15 @@ fn message(content: &Value) -> String {
         .collect()
 }
 
-pub fn replay(items: &[Value]) -> Vec<Row> {
+pub fn replay(items: &[Value], internal_role: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     for item in items {
         let Some(role) = item.get("role").and_then(Value::as_str) else {
             continue;
         };
+        if role == internal_role {
+            continue;
+        }
         let Some(content) = item.get("content") else {
             continue;
         };

@@ -49,7 +49,7 @@ async fn live_completion_routing() {
   (if (equal? remaining "1")
       "{\"state\":\"first\",\"ui\":\"only UI\"}"
       (string-append "{\"state\":\"\",\"model\":" (json-string (string-append state " " mode)) "}")))"#).await.expect("completion policy");
-    jobs::shutdown(&registry).await;
+    jobs::shutdown(&registry).await.expect("shutdown");
     assert_eq!(jobs::running(&registry).await, 0);
     let deadline = Duration::from_secs(2);
     assert_eq!(
@@ -145,7 +145,7 @@ async fn bounded_output_and_explicit_stop() {
     );
     let stop = jobs::dispatch(&registry, None, "stop-job", "2").await;
     assert!(stop.starts_with("Job 2 [stopping]"));
-    jobs::shutdown(&registry).await;
+    jobs::shutdown(&registry).await.expect("shutdown");
     assert_eq!(
         jobs::dispatch(&registry, None, "jobs", "")
             .await
