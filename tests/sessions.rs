@@ -106,6 +106,8 @@ async fn jank_recovery_matches_metadata_and_preserves_originals() {
             .expect("unchanged modified time"),
         modified
     );
+    let saved_id = "new-process".to_owned();
+    recovered.saved_id = Some(saved_id);
     assert_eq!(
         sessions::resume(&root, "/synthetic/project")
             .await

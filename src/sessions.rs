@@ -116,7 +116,7 @@ pub async fn load(root: &path::Path, project: &str, id: &str) -> Result<Conversa
     }
     ordered.sort_unstable();
     for (_, file) in ordered.into_iter().rev() {
-        let bytes = fs::read(file).await?;
+        let bytes = fs::read(&file).await?;
         let session: serde_json::Value = serde_json::from_slice(&bytes)?;
         let saved_project = session
             .get("project")
@@ -125,7 +125,15 @@ pub async fn load(root: &path::Path, project: &str, id: &str) -> Result<Conversa
         if saved_project != project {
             continue;
         }
-        return decode(session);
+        let mut conversation = decode(session)?;
+        if file.parent() == target.parent() && !conversation.history.is_empty() {
+            conversation.saved_id = file
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .filter(|name| valid_id(name))
+                .map(str::to_owned);
+        }
+        return Ok(conversation);
     }
     Err(Error::NotFound)
 }

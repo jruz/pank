@@ -140,6 +140,7 @@ try {
     screen "Press Ctrl-C again to exit"
     exec tmux send-keys -t $pane C-c
     restored standalone
+    absent "Session ID:"
     local prompt {(define (render-prompt draft) (if (extension-state) "unexpected" "fresh state"))}
     statuses {}
     set savedDir $home/.config/pank/sessions/rust
@@ -217,8 +218,28 @@ try {
     if {$i == 500} {error "Missing live keyword color: $colors"}
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 1 turns active. Omitted: \[1\]"
+    file rename $savedDir $savedDir.bak
+    close [open $savedDir w]
+    exec tmux send-keys -t $pane "/restore 1" Enter
+    screen "Cannot save selection:"
     exec tmux send-keys -t $pane C-c C-c
     restored continued
+    puts [screen "Session ID: continue\ncontinued-exited:0"]
+    file delete $savedDir
+    file rename $savedDir.bak $savedDir
+    exec tmux send-keys -t $pane "($launch -c; $finish; echo saved-exited:\$result)" Enter
+    screen "checkpoint marker"
+    exec tmux send-keys -t $pane "/restore 1" Enter /context Enter
+    screen "Context: 1 of 1 turns active"
+    exec tmux send-keys -t $pane C-c C-c
+    restored saved
+    set files [glob $savedDir/*.json]
+    if {[llength $files] != 2} {error "Expected a new checkpoint: $files"}
+    foreach path $files {
+        if {$path eq "$savedDir/continue.json"} {continue}
+        set id [file rootname [file tail $path]]
+        puts [screen "Session ID: $id\nsaved-exited:0"]
+    }
     } else {
     proc rule {path text} {
         file mkdir [file dirname $path]

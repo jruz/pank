@@ -14,6 +14,8 @@ pub struct Conversation {
     pub omitted: BTreeSet<usize>,
     #[serde(default)]
     pub pending_notices: Vec<String>,
+    #[serde(skip)]
+    pub saved_id: Option<String>,
 }
 
 #[derive(serde::Deserialize)]

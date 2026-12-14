@@ -127,14 +127,19 @@ pub async fn activate(session: &mut Session) -> Result<(), Error> {
     Ok(())
 }
 
-pub async fn save(session: &Session) -> Result<(), sessions::Error> {
+pub async fn save(session: &mut Session) -> Result<(), sessions::Error> {
     sessions::save(
         &session.root,
         &session.project,
         &session.id,
         &session.conversation,
     )
-    .await
+    .await?;
+    if !session.conversation.history.is_empty() {
+        let id = session.id.clone();
+        session.conversation.saved_id = Some(id);
+    }
+    Ok(())
 }
 
 pub async fn capture(session: &mut Session) -> Result<bool, Error> {

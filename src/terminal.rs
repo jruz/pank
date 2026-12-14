@@ -1232,7 +1232,11 @@ pub async fn run(
     let restore = ratatui::try_restore();
     let outcome = orchestration::finish(result, clear, Error::Multiple);
     let commands = orchestration::finish(outcome, cleanup, Error::Multiple);
-    orchestration::finish(commands, restore, Error::Multiple)
+    if let Some(id) = orchestration::finish(commands, restore, Error::Multiple)? {
+        use std::io::Write as _;
+        writeln!(io::stdout(), "Session ID: {id}")?;
+    }
+    Ok(())
 }
 
 pub fn draw<B>(
@@ -1418,7 +1422,7 @@ pub async fn drive(
     port: Option<u16>,
     extensions_dir: Option<std::path::PathBuf>,
     continue_session: bool,
-) -> Result<(), Error> {
+) -> Result<Option<String>, Error> {
     let (root, extensions, project) = locations(extensions_dir, port)?;
 
     let mut screen = new_screen(&extensions).await?;
@@ -1472,5 +1476,6 @@ pub async fn drive(
     }
     .await;
     let cleanup = session::shutdown(&mut state).await;
-    orchestration::finish(result, cleanup, Error::Multiple)
+    orchestration::finish(result, cleanup, Error::Multiple)?;
+    Ok(state.conversation.saved_id)
 }
