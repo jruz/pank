@@ -384,7 +384,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
 async fn reload(view: &mut super::View, expected: &str) -> String {
     let next = async {
         let mut keys = futures_util::stream::pending();
-        let mut execution = session::Execution::default();
+        let mut execution = session::execution(false);
         loop {
             let message = terminal::input(&mut keys, &mut view.screen, &mut execution, None)
                 .await

@@ -695,7 +695,6 @@ async fn reply(
         ("agent_start", "agent_end")
     };
     lifecycle(screen, start, "").await;
-    let mut submitted = std::collections::VecDeque::new();
     let request = (!reviewing).then_some(&mut state.conversation);
     let result = run_turn(
         terminal,
@@ -704,16 +703,8 @@ async fn reply(
         (request, &mut state.execution),
         client,
         port,
-        &mut submitted,
     )
     .await;
-    if !reviewing {
-        for message in submitted {
-            let user = ui::Message::User(&message);
-            ui::update(&mut screen.model, user);
-            session::retain(state, &message);
-        }
-    }
     ui::update(&mut screen.model, ui::Message::EndReview);
     let outcome = match &result {
         Err(error) => {
@@ -758,7 +749,6 @@ async fn run_turn(
     work: (Option<&mut Conversation>, &mut session::Execution),
     client: &reqwest::Client,
     port: Option<u16>,
-    submitted: &mut std::collections::VecDeque<String>,
 ) -> Result<bool, Error> {
     let (request, execution) = work;
     let provider = extensions::active(&screen.views.settings).clone();
@@ -770,7 +760,7 @@ async fn run_turn(
     let mut turn = session::start(&parent, &provider, request, execution);
     ui::update(&mut screen.model, begin);
     let result = present(terminal, screen, events, &mut turn, execution).await;
-    *submitted = session::close(turn, |delta| {
+    session::close(turn, |delta| {
         let update = session::Event::Update(delta);
         let event = ui::Message::Agent(update);
         ui::update(&mut screen.model, event);
@@ -1214,10 +1204,7 @@ async fn dispatch(
             if let Some(active) = turn
                 && !screen.model.reviewing
             {
-                if let Err(error) = session::steer(active, message) {
-                    tracing::debug!(%error, "Steering retained after turn ended");
-                    return Outcome::End(false);
-                }
+                session::steer(active, message);
             } else {
                 restore(screen, message);
                 if screen.model.reviewing {

@@ -25,7 +25,6 @@
 
 (define (worker-state state)
   (cond ((equal? state "running") "running")
-        ((equal? state "settling") "settling")
         ((equal? state "ready") "ready for review")
         ((equal? state "failed") "failed")
         ((equal? state "save_failed") "save failed")

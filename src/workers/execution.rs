@@ -1,6 +1,6 @@
 use super::pool;
 use crate::{chat, instructions, jobs, sessions};
-use std::{collections, sync};
+use std::sync;
 use tokio::{
     runtime,
     sync::{mpsc, watch},
@@ -32,7 +32,7 @@ async fn execute(
     registry: jobs::Registry,
     sender: mpsc::Sender<chat::Update>,
     progress: watch::Sender<chat::Metrics>,
-    steering: mpsc::UnboundedReceiver<String>,
+    steering: chat::Steering,
 ) -> pool::Completion {
     if let Err(error) = prepare(&mut session).await {
         let (result, save) = if let pool::Error::Save(failure) = error {
@@ -100,11 +100,13 @@ pub fn begin(
     tasks: &mut task::JoinSet<pool::Completion>,
     mut session: Box<pool::Session>,
     registry: &jobs::Registry,
-    pending: &mut collections::VecDeque<String>,
+    pending: &chat::Steering,
 ) -> pool::State {
-    let queued = pending.drain(..).map(|message| pool::user(&message));
+    let queued = chat::take_steering(pending)
+        .into_iter()
+        .map(|message| pool::user(&message));
     session.history.history.extend(queued);
-    let (sender, steering) = mpsc::unbounded_channel();
+    let steering = pending.clone();
     let (events, updates) = mpsc::channel(32);
     let initial = chat::Metrics::default();
     let (progress, metrics) = watch::channel(initial);
@@ -114,7 +116,6 @@ pub fn begin(
     tasks.spawn_on(task, &runtime);
     let running = pool::Running {
         progress: metrics,
-        steering: sender,
         updates,
     };
     pool::State::Running(running)

@@ -69,7 +69,6 @@ pub struct Pool {
 pub enum State {
     Running(Running),
     Settled(Finished),
-    Settling(Finished),
 }
 
 pub struct Finished {
@@ -88,7 +87,6 @@ pub enum Destination {
 
 pub struct Running {
     pub progress: watch::Receiver<chat::Metrics>,
-    pub steering: mpsc::UnboundedSender<String>,
     pub updates: mpsc::Receiver<chat::Update>,
 }
 
@@ -112,7 +110,7 @@ pub struct Worker {
     pub model: String,
     pub name: String,
     pub output: String,
-    pub pending: collections::VecDeque<String>,
+    pub pending: chat::Steering,
     pub policy: path::PathBuf,
     pub registry: jobs::Registry,
     pub state: State,
@@ -148,12 +146,8 @@ pub struct Settlement {
     pub save: Report,
 }
 
-pub type Notification = std::pin::Pin<Box<dyn Future<Output = Delivery> + Send + Sync>>;
-
-pub struct Delivery {
-    pub id: usize,
-    pub notice: Result<Option<String>, Error>,
-}
+pub type Notification =
+    std::pin::Pin<Box<dyn Future<Output = Result<Option<String>, Error>> + Send + Sync>>;
 
 pub struct Completion {
     pub cleanup: Result<(), jobs::ShutdownError>,
@@ -194,9 +188,9 @@ fn spawn(
         owner: pool.owner.clone(),
         preparation: Preparation::Assigned,
     });
-    let mut pending = collections::VecDeque::new();
+    let pending = chat::steering();
     let registry = jobs::Registry::default();
-    let state = execution::begin(&mut pool.tasks, session, &registry, &mut pending);
+    let state = execution::begin(&mut pool.tasks, session, &registry, &pending);
     let worker = Worker {
         name,
         model,
@@ -258,23 +252,15 @@ fn steer(pool: &mut Pool, id: usize, message: String) -> Result<(), Error> {
     let missing = Error::Missing(id);
     let mut worker = pool.entries.remove(&id).ok_or(missing)?;
     match &worker.state {
-        State::Settling(finished) | State::Settled(finished)
-            if matches!(finished.destination, Destination::ContextStop) =>
-        {
+        State::Settled(finished) if matches!(finished.destination, Destination::ContextStop) => {
             pool.entries.insert(id, worker);
             let error = Error::Missing(id);
             return Err(error);
         }
-        State::Running(running) => {
-            let steering = message.clone();
-            if let Err(error) = running.steering.send(steering) {
-                tracing::debug!(%error, id, "Worker settling");
-            }
-        }
-        State::Settling(_) | State::Settled(_) => (),
+        State::Running(_) | State::Settled(_) => (),
     }
     let queued = message.clone();
-    worker.pending.push_back(queued);
+    chat::steer(&worker.pending, queued);
     worker.assignment = message;
     let worker = resume(&mut pool.tasks, worker);
     pool.entries.insert(id, worker);
@@ -291,7 +277,7 @@ pub fn resume(tasks: &mut task::JoinSet<Completion>, mut worker: Worker) -> Work
     }) = worker.state
     {
         worker.output.clear();
-        worker.state = execution::begin(tasks, session, &worker.registry, &mut worker.pending);
+        worker.state = execution::begin(tasks, session, &worker.registry, &worker.pending);
     }
     worker
 }
@@ -325,14 +311,13 @@ pub async fn shutdown(pool: &mut Pool) -> Result<(), Error> {
             running.updates.close();
             drain(worker);
         }
-        if !worker.pending.is_empty() {
-            let rejected = settlement::reject(*id, worker, &mut pool.notices).await;
-            pool.notices.append(&mut worker.pending);
-            result = orchestration::finish(result, rejected, Error::Multiple);
-        }
+        let mut messages = chat::take_steering(&worker.pending);
+        let rejected =
+            settlement::reject(*id, &worker.policy, &mut messages, &mut pool.notices).await;
+        pool.notices.append(&mut messages);
+        result = orchestration::finish(result, rejected, Error::Multiple);
     }
-    pool.entries
-        .retain(|_, worker| matches!(worker.state, State::Settling(_)));
+    pool.entries.clear();
     while running(pool) > 0 {
         let next = advance(pool).await;
         result = orchestration::finish(result, next, Error::Multiple);
@@ -357,12 +342,7 @@ pub fn drain(worker: &mut Worker) {
     let State::Running(running) = &mut worker.state else {
         return;
     };
-    let Worker {
-        tools,
-        output,
-        pending,
-        ..
-    } = worker;
+    let Worker { tools, output, .. } = worker;
     for _ in 0..running.updates.len() {
         let update = match running.updates.try_recv() {
             Ok(event) => event,
@@ -371,16 +351,11 @@ pub fn drain(worker: &mut Worker) {
                 break;
             }
         };
-        apply(tools, output, pending, update);
+        apply(tools, output, update);
     }
 }
 
-fn apply(
-    tools: &mut sync::Arc<tool_log::History>,
-    output: &mut String,
-    pending: &mut collections::VecDeque<String>,
-    update: chat::Update,
-) {
+fn apply(tools: &mut sync::Arc<tool_log::History>, output: &mut String, update: chat::Update) {
     let tools = sync::Arc::make_mut(tools);
     match update {
         chat::Update::Started { arguments, name } => tool_log::start(tools, name, arguments),
@@ -388,7 +363,6 @@ fn apply(
         chat::Update::Text(value) => output.push_str(&value),
         chat::Update::Tool(value) => tool_log::label(tools, value),
         chat::Update::Steered(_) => {
-            pending.pop_front();
             output.clear();
         }
     }
@@ -401,7 +375,6 @@ async fn progress(entries: &mut collections::BTreeMap<usize, Worker>) {
             let Worker {
                 tools,
                 output,
-                pending,
                 state,
                 ..
             } = worker;
@@ -410,7 +383,7 @@ async fn progress(entries: &mut collections::BTreeMap<usize, Worker>) {
             };
             let event = async move {
                 tokio::select! {
-                    Some(update) = running.updates.recv() => apply(tools, output, pending, update),
+                    Some(update) = running.updates.recv() => apply(tools, output, update),
                     Ok(()) = running.progress.changed() => (),
                     else => future::pending().await,
                 }
@@ -427,7 +400,8 @@ pub async fn advance(pool: &mut Pool) -> Result<(), Error> {
     let completed = tokio::select! {
         () = progress(&mut pool.entries) => return Ok(()),
         Some(delivery) = pool.policies.next() => {
-            return settlement::deliver(pool, delivery);
+            pool.notices.extend(delivery?);
+            return Ok(());
         },
         result = pool.tasks.join_next(), if !pool.tasks.is_empty() => result.transpose()?,
     };

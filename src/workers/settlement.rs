@@ -21,16 +21,15 @@ async fn failure(id: usize, failure: Failure) -> Result<Option<String>, pool::Er
 
 pub async fn reject(
     id: usize,
-    worker: &mut pool::Worker,
+    policy: &path::Path,
+    pending: &mut collections::VecDeque<String>,
     notices: &mut collections::VecDeque<String>,
 ) -> Result<(), pool::Error> {
     let label = id.to_string();
-    let policy = worker.policy.as_path();
     let file = Some(policy);
-    while !worker.pending.is_empty() {
+    while !pending.is_empty() {
         let mut bytes = 0;
-        let count = worker
-            .pending
+        let count = pending
             .iter()
             .take_while(|message| {
                 bytes += message.len() + 2;
@@ -38,7 +37,7 @@ pub async fn reject(
             })
             .count()
             .max(1);
-        let messages = worker.pending.range(..count).collect::<Vec<_>>();
+        let messages = pending.range(..count).collect::<Vec<_>>();
         let raw = serde_json::to_string(&messages)?;
         let args = [label.as_str(), raw.as_str()];
         match hooks::policy(file, crate::runtime::AGENT, "worker-shutdown", &args).await {
@@ -50,17 +49,18 @@ pub async fn reject(
                 notices.push_back(raw);
             }
         }
-        worker.pending.drain(..count);
+        pending.drain(..count);
     }
     Ok(())
 }
 
 pub fn complete(pool: &mut pool::Pool, done: pool::Completion) -> Result<(), pool::Error> {
     let id = done.session.id;
-    let reported = if let Some(worker) = pool.entries.get_mut(&id) {
-        pool::drain(worker);
+    let reported = if let Some(mut worker) = pool.entries.remove(&id) {
+        pool::drain(&mut worker);
         worker.tokens = done.session.history.last_input_tokens.or(worker.tokens);
-        let event = settle(worker, &done);
+        let event = settle(&worker, &done);
+        let resuming = event.resuming;
         if let Ok(reply) = &done.result {
             worker.output.clone_from(&reply.text);
         } else {
@@ -73,15 +73,14 @@ pub fn complete(pool: &mut pool::Pool, done: pool::Completion) -> Result<(), poo
         let notification = notify(file, policy_event, output);
         let policy = tokio::spawn(notification);
         let delivery = Box::pin(async move {
-            let notice = match policy.await {
+            match policy.await {
                 Ok(result) => result,
                 Err(error) => {
                     let reason = error.to_string();
                     let task = Failure::Task(reason);
                     failure(id, task).await
                 }
-            };
-            pool::Delivery { id, notice }
+            }
         });
         pool.policies.push(delivery);
         let destination = match (&done.result, &done.save, &done.cleanup) {
@@ -94,7 +93,11 @@ pub fn complete(pool: &mut pool::Pool, done: pool::Completion) -> Result<(), poo
             destination,
             settlement,
         };
-        worker.state = pool::State::Settling(finished);
+        worker.state = pool::State::Settled(finished);
+        if resuming {
+            worker = pool::resume(&mut pool.tasks, worker);
+        }
+        pool.entries.insert(id, worker);
         true
     } else {
         false
@@ -130,30 +133,10 @@ async fn notify(
     Ok(notice)
 }
 
-pub fn deliver(
-    pool: &mut pool::Pool,
-    pool::Delivery { id, notice }: pool::Delivery,
-) -> Result<(), pool::Error> {
-    if let Some(mut worker) = pool.entries.remove(&id) {
-        if let pool::State::Settling(finished) = worker.state {
-            let retry = !worker.pending.is_empty()
-                && matches!(finished.settlement.save, pool::Report::Succeeded(()))
-                && matches!(finished.settlement.cleanup, pool::Report::Succeeded(()));
-            worker.state = pool::State::Settled(finished);
-            if retry {
-                worker = pool::resume(&mut pool.tasks, worker);
-            }
-        }
-        pool.entries.insert(id, worker);
-    }
-    pool.notices.extend(notice?);
-    Ok(())
-}
-
-fn settle(worker: &mut pool::Worker, done: &pool::Completion) -> pool::Settlement {
+fn settle(worker: &pool::Worker, done: &pool::Completion) -> pool::Settlement {
     let resuming = matches!((&done.save, &done.cleanup), (Ok(()), Ok(())))
         && !matches!(&done.result, Ok(reply) if reply.metrics.context_stop)
-        && !worker.pending.is_empty();
+        && crate::chat::waiting(&worker.pending) > 0;
     let mut rejected = Vec::new();
     let outcome = match &done.result {
         Ok(reply) if reply.metrics.context_stop => {
@@ -170,7 +153,7 @@ fn settle(worker: &mut pool::Worker, done: &pool::Completion) -> pool::Settlemen
                 .map(str::to_owned)
                 .collect();
             rejected.reverse();
-            let pending = worker.pending.drain(..);
+            let pending = crate::chat::take_steering(&worker.pending);
             rejected.extend(pending);
             pool::Outcome::ContextStop
         }

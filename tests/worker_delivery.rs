@@ -33,7 +33,7 @@ async fn worker(
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
     let tools = std::collections::BTreeSet::new();
-    let (_, steering) = mpsc::unbounded_channel();
+    let steering = chat::steering();
     let turn = chat::Turn {
         delegation: None,
         handlers: None,

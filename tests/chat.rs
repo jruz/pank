@@ -761,9 +761,10 @@ async fn live_policy() {
     .await
     .expect("adapter");
     let registry = pank::jobs::Registry::default();
-    let (sender, steering) = mpsc::unbounded_channel();
+    let steering = chat::steering();
+    let sender = steering.clone();
     let first = "first".to_owned();
-    sender.send(first).expect("steer");
+    chat::steer(&sender, first);
     let turn = chat::Turn {
         delegation: None,
         worker_tools: None,
@@ -898,7 +899,7 @@ async fn delegation_channel_errors_are_distinct() {
         let (sender, mut actions) = mpsc::channel(1);
         let roles = vec!["builder".to_owned()];
         let delegation = pank::runtime::Delegation { roles, sender };
-        let (_, steering) = mpsc::unbounded_channel();
+        let steering = chat::steering();
         let turn = chat::Turn {
             delegation: Some(delegation),
             worker_tools: None,

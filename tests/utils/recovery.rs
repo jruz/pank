@@ -149,12 +149,12 @@ async fn events(
                 match text.as_str() {
                     "notice ready" => {
                         let steering = "notice steering".to_owned();
-                        session::steer(turn, steering).expect("notice steer");
+                        session::steer(turn, steering);
                         signal("notice-steered").await;
                     }
                     "partial-parent" => {
                         let steering = "cancel steering".to_owned();
-                        session::steer(turn, steering).expect("cancel steer");
+                        session::steer(turn, steering);
                         return Outcome::Cancelled;
                     }
                     _ if text.ends_with("cancel notice") => return Outcome::Cancelled,
@@ -179,7 +179,7 @@ async fn exchange(core: &mut Core, draft: Option<&str>, expected: Outcome) -> Ve
             let mut turn = session::start(&core.parent, &core.provider, history, &state.execution);
             if draft == Some("failed submission") {
                 let steering = "failure steering".to_owned();
-                session::steer(&mut turn, steering).expect("failure steer");
+                session::steer(&turn, steering);
                 signal("failure-steered").await;
             }
             let outcome = if draft == Some("hang") {
@@ -190,10 +190,7 @@ async fn exchange(core: &mut Core, draft: Option<&str>, expected: Outcome) -> Ve
             } else {
                 events(&mut turn, &mut state.execution, draft, &mut jobs).await
             };
-            let retained = session::close(turn, |_| {}).await;
-            for message in retained {
-                session::retain(state, &message);
-            }
+            session::close(turn, |_| {}).await;
             Ok::<_, session::Error>(outcome)
         },
         |outcome| *outcome == Outcome::Done,

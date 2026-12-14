@@ -137,7 +137,7 @@ async fn scheme_formats_typed_worker_settlement() {
 }
 
 #[tokio::test]
-async fn queued_steering_preserves_failure_before_recovery() {
+async fn queued_steering_retries_failed_worker() {
     run(Scenario::Steering).await;
 }
 
@@ -175,7 +175,7 @@ async fn automatic_failure_rolls_back_before_headless_resume() {
 }
 
 #[tokio::test]
-async fn shutdown_drains_worker_policies_before_headless_resume() {
+async fn shutdown_preserves_queued_steering_on_resume() {
     run(Scenario::Shutdown).await;
 }
 
@@ -216,21 +216,9 @@ fn queued_message(label: &str) -> String {
     format!("{label}{content}end-{label}")
 }
 
-async fn shutdown_during_policy(server: &net::TcpListener, root: &std::path::Path) {
+async fn shutdown_with_steering(server: &net::TcpListener, root: &std::path::Path) {
     spawn_worker(server).await;
-    let (initial, worker, _) = after_spawn(server).await;
-    let policy = root.join("agent.scm");
-    let status = process::Command::new("mkfifo")
-        .arg(&policy)
-        .status()
-        .await
-        .expect("policy barrier");
-    assert!(status.success());
-    answer(worker, "pending report").await;
-    let mut barrier = policy_barrier(&policy).await;
-    tokio::fs::remove_file(policy)
-        .await
-        .expect("remove barrier");
+    let (initial, mut worker, _) = after_spawn(server).await;
     let custom = r#"(define (worker-shutdown id messages)
         (define text (json-text (json-at messages "/0")))
         (if (equal? (substring text 0 1) "a") (string-append "custom rejection: " text) 42))"#;
@@ -253,22 +241,12 @@ async fn shutdown_during_policy(server: &net::TcpListener, root: &std::path::Pat
         .write_all(b"HTTP/1.1 500 Failure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         .await
         .expect("fail parent");
-    assert_eq!(parent.read(&mut [0]).await.expect("parent closed"), 0);
-    let sessions = root.join("sessions/rust");
-    let bundled = root.join(".config/pank/sessions/rust");
-    while !sessions.exists() && !bundled.exists() {
-        tokio::task::yield_now().await;
-    }
-    barrier
-        .write_all(b"(define (worker-notice event) (json-text (json-at event \"/output\")))")
-        .await
-        .expect("release policy");
+    assert_eq!(worker.read(&mut [0]).await.expect("worker shutdown"), 0);
 }
 
 async fn retry_notice(server: &net::TcpListener, scenario: &Scenario) {
     let (resumed, request) = capture(server).await;
     let input = request.get("input").expect("resumed input").to_string();
-    assert_eq!(input.matches("pending report").count(), 1, "{input}");
     if matches!(scenario, Scenario::Shutdown) {
         let first = queued_message("a");
         let second = queued_message("b");
@@ -292,6 +270,7 @@ async fn retry_notice(server: &net::TcpListener, scenario: &Scenario) {
             1
         );
     } else {
+        assert_eq!(input.matches("pending report").count(), 1);
         assert_eq!(input.matches("delegate").count(), 1, "{input}");
         assert!(!input.contains("function_call"), "{input}");
     }
@@ -445,18 +424,7 @@ async fn steer(parent: net::TcpStream, call_id: &str, message: &str) {
     respond(parent, call, "").await;
 }
 
-async fn policy_barrier(policy: &std::path::Path) -> net::unix::pipe::Sender {
-    loop {
-        let sender = net::unix::pipe::OpenOptions::new().open_sender(policy);
-        if matches!(&sender, Err(error) if error.raw_os_error() == Some(nix::libc::ENXIO)) {
-            tokio::task::yield_now().await;
-            continue;
-        }
-        return sender.expect("open policy barrier");
-    }
-}
-
-async fn steer_during_failure(server: &net::TcpListener, root: &std::path::Path) {
+async fn steer_during_failure(server: &net::TcpListener) {
     spawn_worker(server).await;
     let (parent, mut worker, _) = after_spawn(server).await;
     steer(parent, "b", "try again").await;
@@ -466,81 +434,11 @@ async fn steer_during_failure(server: &net::TcpListener, root: &std::path::Path)
             .to_string()
             .contains("Queued steering for 1")
     );
-    let policy = root.join("agent.scm");
-    let status = process::Command::new("mkfifo")
-        .arg(&policy)
-        .status()
-        .await
-        .expect("policy barrier");
-    assert!(status.success());
     worker
         .write_all(b"HTTP/1.1 500 Failure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         .await
         .expect("fail request");
-    let mut barrier = policy_barrier(&policy).await;
-    tokio::fs::remove_file(policy)
-        .await
-        .expect("unlink policy barrier");
-    steer(waiting, "c", "during settlement").await;
-    let (next, second) = capture(server).await;
-    assert!(
-        last_input(&second)
-            .to_string()
-            .contains("Queued steering for 1")
-    );
-    independent_worker(server, next).await;
-    let blocked = std::time::Duration::from_millis(250);
-    assert!(
-        tokio::time::timeout(blocked, server.accept())
-            .await
-            .is_err(),
-        "request before notification policy completed"
-    );
-    let override_policy = r#"(define (worker-notice event)
-        (string-append "barrier released: " (json-text (json-at event "/settlement/error"))))"#;
-    let bytes = override_policy.as_bytes();
-    barrier.write_all(bytes).await.expect("release policy");
-    drop(barrier);
-    verify_recovery(server).await;
-}
-
-async fn independent_worker(server: &net::TcpListener, next: net::TcpStream) {
-    let args = serde_json::json!({"action":"spawn","role":"builder","message":"independent"});
-    let call = serde_json::json!({"type":"function_call","name":"subagents","call_id":"d","arguments":args.to_string()});
-    respond(next, call, "").await;
-    let (parent, worker, _) = after_spawn(server).await;
-    answer(parent, "waiting").await;
-    answer(worker, "independent report").await;
-    let (report, received) = capture(server).await;
-    assert_eq!(
-        last_input(&received)
-            .get("content")
-            .and_then(serde_json::Value::as_str),
-        Some("Subagent 2 (builder): independent report")
-    );
-    let retry = serde_json::json!({"action":"steer","id":2_usize,"message":"continue"});
-    let steer = serde_json::json!({"type":"function_call","name":"subagents","call_id":"e","arguments":retry.to_string()});
-    respond(report, steer, "").await;
-    let (waiting, resumed, request) = after_spawn(server).await;
-    assert_eq!(
-        last_input(&request)
-            .get("content")
-            .and_then(serde_json::Value::as_str),
-        Some("continue")
-    );
     answer(waiting, "waiting").await;
-    answer(resumed, "second report").await;
-    let (confirmation, body) = capture(server).await;
-    assert_eq!(
-        last_input(&body)
-            .get("content")
-            .and_then(serde_json::Value::as_str),
-        Some("Subagent 2 (builder): second report")
-    );
-    answer(confirmation, "waiting").await;
-}
-
-async fn verify_recovery(server: &net::TcpListener) {
     let (left, left_body) = capture(server).await;
     let (right, right_body) = capture(server).await;
     let ((retry, steered), (report, failed)) =
@@ -549,14 +447,10 @@ async fn verify_recovery(server: &net::TcpListener) {
         } else {
             ((right, right_body), (left, left_body))
         };
-    let history = steered
-        .get("input")
-        .and_then(serde_json::Value::as_array)
-        .expect("retry history");
-    assert!(history.ends_with(&[
-        serde_json::json!({"role":"user","content":"try again"}),
-        serde_json::json!({"role":"user","content":"during settlement"}),
-    ]));
+    assert_eq!(
+        last_input(&steered),
+        &serde_json::json!({"role":"user","content":"try again"})
+    );
     let notice = last_input(&failed);
     assert_eq!(
         notice.get("role").and_then(serde_json::Value::as_str),
@@ -564,7 +458,7 @@ async fn verify_recovery(server: &net::TcpListener) {
     );
     let failure = notice.to_string();
     assert!(
-        failure.contains("barrier released: Worker execution failed") && failure.contains("500"),
+        failure.contains("Worker execution failed") && failure.contains("500"),
         "{failure}"
     );
     answer(report, "failure received").await;
@@ -755,7 +649,7 @@ async fn run(scenario: Scenario) {
         let provider = async {
             let progress = "x".repeat(128);
             match scenario {
-                Scenario::Shutdown => shutdown_during_policy(&server, &root).await,
+                Scenario::Shutdown => shutdown_with_steering(&server, &root).await,
                 Scenario::Restart => interrupt_notice(&server).await,
                 Scenario::ContextStop => context_stop(&server).await,
                 Scenario::Commentary => commentary(&server).await,
@@ -784,7 +678,7 @@ async fn run(scenario: Scenario) {
                     answer(socket, "final answer").await;
                 }
                 Scenario::Silent => delegate(&server, None).await,
-                Scenario::Steering => steer_during_failure(&server, &root).await,
+                Scenario::Steering => steer_during_failure(&server).await,
                 Scenario::Preparation => verify_assignment(&server, &root).await,
             }
         };

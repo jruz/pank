@@ -70,10 +70,10 @@ pub async fn run(view: super::View) {
     let count = atomic::AtomicUsize::new(0);
     let (keys, mut rx) = mpsc::unbounded_channel();
     let (timestamps, mut times) = mpsc::unbounded_channel();
-    let mut turn = session::stream(&parent, |channels| {
+    let mut execution = session::execution(false);
+    let mut turn = session::stream(&parent, &execution, |channels| {
         traffic(channels, &count, keys, timestamps)
     });
-    let mut execution = session::Execution::default();
     let mut input = futures_util::stream::poll_fn(|cx| rx.poll_recv(cx).map(|key| key.map(Ok)));
     let mut sent = None;
     let mut index: usize = 0;
@@ -112,8 +112,7 @@ pub async fn run(view: super::View) {
     assert_eq!(index, 6);
     assert!(count.load(atomic::Ordering::Relaxed) >= 1260);
     let close = session::close(turn, |_| {});
-    let pending = tokio::time::timeout(STREAM_LIMIT, close)
+    tokio::time::timeout(STREAM_LIMIT, close)
         .await
         .expect("turn shutdown stalled");
-    assert!(pending.is_empty());
 }

@@ -537,12 +537,17 @@ try {
     close [open $home/worker-release w]
     exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
     screen "ready for review"
-    set persisted 0
-    foreach path [glob $home/.config/pank/sessions/rust/*.json] {
-        set handle [open $path]
-        set stored [read $handle]
-        close $handle
-        if {[regexp {"pending_notices":\["[^\]]*smoke result} $stored]} {incr persisted}
+    set until [expr {[clock milliseconds] + 3000}]
+    while {1} {
+        set persisted 0
+        foreach path [glob $home/.config/pank/sessions/rust/*.json] {
+            set handle [open $path]
+            set stored [read $handle]
+            close $handle
+            if {[regexp {"pending_notices":\["[^\]]*smoke result} $stored]} {incr persisted}
+        }
+        if {$persisted == 1 || [clock milliseconds] >= $until} {break}
+        after 10
     }
     if {$persisted != 1} {error "Expected one pending worker result before provider recovery"}
     exec tmux send-keys -t $pane Escape

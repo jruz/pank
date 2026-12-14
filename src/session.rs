@@ -29,9 +29,9 @@ pub enum Error {
     Worker(#[from] workers::Error),
 }
 
-#[derive(Default)]
 pub struct Execution {
     jobs: jobs::Registry,
+    steering: chat::Steering,
     wake: bool,
     workers: workers::Pool,
 }
@@ -63,7 +63,7 @@ type Request<'turn> = future::BoxFuture<'turn, Result<Option<chat::Metrics>, cha
 pub struct Channels {
     pub delegation: Option<runtime::Delegation>,
     pub progress: watch::Sender<chat::Metrics>,
-    pub steering: mpsc::UnboundedReceiver<String>,
+    pub steering: chat::Steering,
     pub updates: mpsc::Sender<chat::Update>,
 }
 
@@ -72,8 +72,7 @@ pub struct Turn<'turn> {
     parent: &'turn orchestration::Parent,
     progress: watch::Receiver<chat::Metrics>,
     request: Request<'turn>,
-    steering: mpsc::UnboundedSender<String>,
-    submitted: collections::VecDeque<String>,
+    steering: chat::Steering,
     updates: mpsc::Receiver<chat::Update>,
 }
 
@@ -82,6 +81,16 @@ pub struct Activity {
     pub jobs: collections::BTreeMap<String, String>,
     pub processes: usize,
     pub workers: Vec<tool_log::Snapshot>,
+}
+
+#[must_use]
+pub fn execution(wake: bool) -> Execution {
+    Execution {
+        jobs: jobs::Registry::default(),
+        steering: chat::steering(),
+        wake,
+        workers: workers::Pool::default(),
+    }
 }
 
 fn identity() -> Result<String, Error> {
@@ -95,10 +104,8 @@ pub fn new(
     project: String,
     conversation: context::Conversation,
 ) -> Result<Session, Error> {
-    let execution = Execution {
-        wake: !conversation.pending_notices.is_empty(),
-        ..Execution::default()
-    };
+    let wake = !conversation.pending_notices.is_empty();
+    let execution = execution(wake);
     let session = Session {
         id: identity()?,
         root,
@@ -146,10 +153,8 @@ pub async fn replace(
 ) -> Result<(), Error> {
     shutdown(session).await?;
     session.id = identity()?;
-    session.execution = Execution {
-        wake: !conversation.pending_notices.is_empty(),
-        ..Execution::default()
-    };
+    let wake = !conversation.pending_notices.is_empty();
+    session.execution = execution(wake);
     session.conversation = conversation;
     activate(session).await
 }
@@ -195,6 +200,9 @@ async fn settle(
     checkpoint: Option<Checkpoint>,
     completed: bool,
 ) -> Result<(), sessions::Error> {
+    for message in chat::take_steering(&session.execution.steering) {
+        retain(session, &message);
+    }
     let conversation = &mut session.conversation;
     if !completed && let Some(previous) = checkpoint {
         let submitted = conversation
@@ -231,7 +239,7 @@ pub fn start<'turn>(
 ) -> Turn<'turn> {
     let registry = std::sync::Arc::clone(&execution.jobs);
     let launch = &parent.launch;
-    stream(parent, move |channels| async move {
+    stream(parent, execution, move |channels| async move {
         let Channels {
             delegation,
             progress: report,
@@ -259,7 +267,11 @@ pub fn start<'turn>(
     })
 }
 
-pub fn stream<'turn, F, Task>(parent: &'turn orchestration::Parent, run: F) -> Turn<'turn>
+pub fn stream<'turn, F, Task>(
+    parent: &'turn orchestration::Parent,
+    execution: &Execution,
+    run: F,
+) -> Turn<'turn>
 where
     F: FnOnce(Channels) -> Task,
     Task: std::future::Future<Output = Result<Option<chat::Metrics>, chat::Error>> + Send + 'turn,
@@ -269,7 +281,8 @@ where
         actions,
     } = orchestration::turn(parent);
     let (sender, updates) = mpsc::channel(32);
-    let (steering, messages) = mpsc::unbounded_channel();
+    let steering = execution.steering.clone();
+    let messages = steering.clone();
     let metrics = chat::Metrics::default();
     let (report, progress) = watch::channel(metrics);
     let channels = Channels {
@@ -281,26 +294,17 @@ where
     let task = run(channels);
     let request = Box::pin(task);
     Turn {
-        parent,
-        request,
         actions,
+        parent,
         progress,
+        request,
         steering,
         updates,
-        submitted: collections::VecDeque::new(),
     }
 }
 
-pub fn steer(turn: &mut Turn<'_>, message: String) -> Result<(), mpsc::error::SendError<String>> {
-    let queued = message.clone();
-    turn.submitted.push_back(message);
-    turn.steering.send(queued)
-}
-
-fn acknowledge(submitted: &mut collections::VecDeque<String>, update: &chat::Update) {
-    if matches!(update, chat::Update::Steered(_)) {
-        submitted.pop_front();
-    }
+pub fn steer(turn: &Turn<'_>, message: String) {
+    chat::steer(&turn.steering, message);
 }
 
 pub fn drain_ready<F>(turn: &mut Turn<'_>, mut emit: F)
@@ -311,22 +315,23 @@ where
         let Ok(update) = turn.updates.try_recv() else {
             break;
         };
-        acknowledge(&mut turn.submitted, &update);
         emit(update);
     }
 }
 
-pub async fn close<F>(mut turn: Turn<'_>, mut emit: F) -> collections::VecDeque<String>
+pub async fn close<F>(mut turn: Turn<'_>, mut emit: F)
 where
     F: FnMut(chat::Update),
 {
     drop(turn.request);
     turn.updates.close();
     while let Some(update) = turn.updates.recv().await {
-        acknowledge(&mut turn.submitted, &update);
         emit(update);
     }
-    turn.submitted
+    for message in chat::queued(&turn.steering) {
+        let event = chat::Update::Steered(message);
+        emit(event);
+    }
 }
 
 pub async fn poll(
@@ -360,7 +365,6 @@ async fn next(turn: &mut Turn<'_>, pool: &mut workers::Pool) -> Result<Event, Er
             Event::WorkersChanged
         }
         Some(update) = turn.updates.recv() => {
-            acknowledge(&mut turn.submitted, &update);
             Event::Update(update)
         }
         Ok(()) = turn.progress.changed() => Event::Progress(turn.progress.borrow_and_update().clone()),

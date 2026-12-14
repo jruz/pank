@@ -37,6 +37,9 @@ pub enum Error {
     Reminder(&'static str),
 
     #[error(transparent)]
+    Reserve(#[from] mpsc::error::SendError<()>),
+
+    #[error(transparent)]
     ReviewDiff(#[from] tools::Error),
     #[error(transparent)]
     Runtime(#[from] runtime::Error),
@@ -60,12 +63,15 @@ pub struct Reply {
     pub text: String,
 }
 
+#[derive(Clone)]
+pub struct Steering(tokio::sync::watch::Sender<std::collections::VecDeque<String>>);
+
 pub struct Turn<'session> {
     pub delegation: Option<runtime::Delegation>,
     pub handlers: Option<&'session std::path::Path>,
     pub progress: Option<tokio::sync::watch::Sender<Metrics>>,
     pub registry: &'session jobs::Registry,
-    pub steering: mpsc::UnboundedReceiver<String>,
+    pub steering: Steering,
     pub worker_tools: Option<&'session std::collections::BTreeSet<String>>,
 }
 
@@ -103,6 +109,33 @@ struct Invocation {
     arguments: String,
     call_id: String,
     name: String,
+}
+
+#[must_use]
+pub fn steering() -> Steering {
+    let messages = std::collections::VecDeque::new();
+    let queue = tokio::sync::watch::Sender::new(messages);
+    Steering(queue)
+}
+
+pub fn steer(queue: &Steering, message: String) {
+    queue.0.send_modify(|messages| messages.push_back(message));
+}
+
+#[must_use]
+pub fn waiting(queue: &Steering) -> usize {
+    queue.0.borrow().len()
+}
+
+#[must_use]
+pub fn queued(queue: &Steering) -> std::collections::VecDeque<String> {
+    queue.0.borrow().clone()
+}
+
+#[must_use]
+pub fn take_steering(queue: &Steering) -> std::collections::VecDeque<String> {
+    let empty = std::collections::VecDeque::new();
+    queue.0.send_replace(empty)
 }
 
 #[must_use]
@@ -573,7 +606,7 @@ pub async fn send(
     output: &mpsc::Sender<Update>,
 ) -> Result<Metrics, Error> {
     let registry = jobs::Registry::default();
-    let (_, steering) = mpsc::unbounded_channel();
+    let steering = steering();
     let turn = Turn {
         delegation: None,
         worker_tools: None,
@@ -622,12 +655,17 @@ async fn context_stop(
 async fn deliver_steering(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
-    message: String,
+    queue: &Steering,
 ) -> Result<(), Error> {
-    let user = serde_json::json!({"role":"user","content":message});
-    let event = Update::Steered(message);
-    output.send(event).await?;
-    input.history.push(user);
+    let permit = output.reserve().await?;
+    queue.0.send_modify(|messages| {
+        if let Some(message) = messages.pop_front() {
+            let user = serde_json::json!({"role":"user","content":message});
+            input.history.push(user);
+            let event = Update::Steered(message);
+            permit.send(event);
+        }
+    });
     Ok(())
 }
 
@@ -685,13 +723,20 @@ async fn check_delivery(worker: bool, registry: &jobs::Registry) -> Result<(), E
 
 async fn job_messages(
     registry: &jobs::Registry,
-    steering: &mut mpsc::UnboundedReceiver<String>,
+    steering: &Steering,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<usize, Error> {
+    let mut queued = steering.0.subscribe();
+    let ready = async {
+        queued
+            .wait_for(|messages| !messages.is_empty())
+            .await
+            .map(drop)
+    };
     tokio::select! {
-        Some(message) = steering.recv() => {
-            deliver_steering(input, output, message).await?;
+        Ok(()) = ready => {
+            deliver_steering(input, output, steering).await?;
             Ok(1)
         }
         () = jobs::wait_for_delivery(registry) => {
@@ -716,7 +761,7 @@ async fn scheduled(
     runtime: &mut Runtime,
     calls: &mut std::collections::VecDeque<Invocation>,
     waiting: usize,
-    steering: &mut mpsc::UnboundedReceiver<String>,
+    steering: &Steering,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<Option<Invocation>, Error> {
@@ -727,8 +772,7 @@ async fn scheduled(
         runtime::Schedule::First => calls.pop_front(),
         runtime::Schedule::Last => calls.pop_back(),
         runtime::Schedule::Steer if waiting > 0 => {
-            let message = steering.recv().await.ok_or(Error::Interrupted)?;
-            deliver_steering(input, output, message).await?;
+            deliver_steering(input, output, steering).await?;
             return Ok(None);
         }
         runtime::Schedule::Steer => None,
@@ -758,7 +802,7 @@ pub async fn run_turn(
     output: &mpsc::Sender<Update>,
     turn: Turn<'_>,
 ) -> Result<Reply, Error> {
-    let mut steering = turn.steering;
+    let steering = turn.steering;
     let handlers = turn.handlers;
     let registry = turn.registry;
     let mut metrics = Metrics::default();
@@ -810,12 +854,12 @@ pub async fn run_turn(
         let mut messages = 0;
         let mut pending = None;
         loop {
-            let waiting = *pending.get_or_insert_with(|| steering.len());
+            let waiting = *pending.get_or_insert_with(|| waiting(&steering));
             if calls.is_empty() && waiting == 0 {
                 break;
             }
             let Some(call) =
-                scheduled(runtime, &mut calls, waiting, &mut steering, input, output).await?
+                scheduled(runtime, &mut calls, waiting, &steering, input, output).await?
             else {
                 messages += 1;
                 pending = Some(waiting - 1);
@@ -834,7 +878,7 @@ pub async fn run_turn(
             break reply_text;
         }
         if worker && count == 0 && messages == 0 {
-            messages = job_messages(registry, &mut steering, input, output).await?;
+            messages = job_messages(registry, &steering, input, output).await?;
         }
         match runtime::round_action(runtime, count, messages)? {
             runtime::Round::Continue => {}

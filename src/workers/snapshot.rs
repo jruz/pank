@@ -16,11 +16,10 @@ pub fn view(pool: &pool::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
         let model = &worker.model;
         let tokens = match &worker.state {
             pool::State::Running(running) => running.progress.borrow().usage.as_ref().map(|usage|usage.input_tokens).or(worker.tokens),
-            pool::State::Settled(_) | pool::State::Settling(_) => worker.tokens,
+            pool::State::Settled(_) => worker.tokens,
         };
         let (state, settlement) = match &worker.state {
             pool::State::Running(_) => (serde_json::json!("running"), None),
-            pool::State::Settling(finished) => (serde_json::json!("settling"), Some(&*finished.settlement)),
             pool::State::Settled(finished) => (serde_json::json!(finished.destination), Some(&*finished.settlement)),
         };
         let arguments = serde_json::json!({"id":id,"role":worker.name,"model":model,"tokens":tokens,"state":state,"message":worker.assignment});

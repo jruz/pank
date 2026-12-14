@@ -45,7 +45,8 @@ async fn steering_reaches_provider_before_job_completion() {
     let started = pank::jobs::dispatch(&registry, file, "tool", "{}").await;
     assert_eq!(started, "started");
     let tools = std::collections::BTreeSet::new();
-    let (sender, steering) = mpsc::unbounded_channel();
+    let steering = chat::steering();
+    let sender = steering.clone();
     let initial = chat::Metrics::default();
     let (progress, mut rounds) = tokio::sync::watch::channel(initial);
     let turn = chat::Turn {
@@ -76,7 +77,7 @@ async fn steering_reaches_provider_before_job_completion() {
         drop(socket);
         rounds.changed().await.expect("first round");
         let message = String::from("redirect");
-        sender.send(message).expect("steer");
+        chat::steer(&sender, message);
         let (_, body, _) = capture(&server).await;
         body
     };
