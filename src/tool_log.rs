@@ -22,6 +22,7 @@ pub struct Entry {
 pub struct History {
     pub entries: Vec<Entry>,
     pub jobs: collections::BTreeMap<String, String>,
+    pub running: usize,
 }
 
 pub fn start(history: &mut History, label: String, arguments: String) {
@@ -34,6 +35,7 @@ pub fn start(history: &mut History, label: String, arguments: String) {
         label,
         output: None,
     };
+    history.running += 1;
     history.entries.push(entry);
 }
 
@@ -55,7 +57,7 @@ fn active(history: &mut History) -> Option<&mut Entry> {
         .entries
         .iter_mut()
         .rev()
-        .find(|entry| entry.output.is_none())
+        .find(|entry| entry.live && entry.output.is_none())
 }
 
 pub fn label(history: &mut History, value: String) {
@@ -70,6 +72,7 @@ pub fn finish(history: &mut History, value: String) {
     if let Some(entry) = active(history) {
         entry.elapsed = entry.started.map(|time| time.elapsed());
         entry.output = Some(value);
+        history.running -= 1;
     }
 }
 

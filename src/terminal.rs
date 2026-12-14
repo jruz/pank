@@ -372,26 +372,51 @@ async fn context_command(
     Some(hint)
 }
 
-fn status_line(views: &mut Views, model: &ui::Model) -> String {
+fn status_args(model: &ui::Model, settings: &Settings) -> Vec<String> {
     let state = ui::phase(model);
-    let provider = extensions::active(&views.settings);
-    let args = footer::args(&model.footer, state, provider);
+    let provider = extensions::active(settings);
+    let mut args = footer::args(&model.footer, state, provider);
+    let total = model.processes + model.worker_processes + model.transcript.tools.log.running;
+    let count = total.to_string();
+    args.push(count);
+    args
+}
+
+fn status_line(views: &mut Views, model: &ui::Model) -> String {
+    let args = status_args(model, &views.settings);
     let values = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let mut line = extensions::text(&mut views.status, &values);
+    extensions::text(&mut views.status, &values)
+}
+
+fn system_line(
+    views: &mut Views,
+    model: &ui::Model,
+) -> Result<ratatui::text::Line<'static>, Error> {
+    let mut hints = Vec::new();
+    if model.exit_until.is_some() {
+        let hint = extensions::text(&mut views.interface, &["exit"]);
+        hints.push(hint);
+    }
+    let mut errors = Vec::new();
+    if let Some(reason) = extensions::error(&views.settings) {
+        let error = format!("Provider error: {reason}");
+        errors.push(error);
+    }
     for (renderer, label) in [
-        (&views.activity, "Activity error | "),
-        (&views.builtins, "Builtins error | "),
-        (&views.bindings, "Keybindings error | "),
-        (&views.layout, "Layout error | "),
-        (&views.config, "Config error | "),
-        (&views.responses, "Responses error | "),
-        (&views.theme, "Theme error | "),
-        (&views.tool_view, "Tool view error | "),
-        (&views.status, "Status error \u{b7} "),
-        (&views.prompt, "Prompt error \u{b7} "),
+        (&views.activity, "Activity error"),
+        (&views.builtins, "Builtins error"),
+        (&views.bindings, "Keybindings error"),
+        (&views.layout, "Layout error"),
+        (&views.config, "Config error"),
+        (&views.responses, "Responses error"),
+        (&views.theme, "Theme error"),
+        (&views.tool_view, "Tool view error"),
+        (&views.status, "Status error"),
+        (&views.prompt, "Prompt error"),
     ] {
         if extensions::failed(renderer) {
-            line.insert_str(0, label);
+            let message = label.to_owned();
+            errors.push(message);
         }
     }
     if model.stop_until.is_some() && model.stop_workers {
@@ -400,25 +425,33 @@ fn status_line(views: &mut Views, model: &ui::Model) -> String {
             let hint = extensions::text(&mut views.interface, &["interrupt-workers"]);
             let count = active.to_string();
             let label = hint.replace("%count%", &count);
-            line.insert_str(0, &label);
+            hints.push(label);
         }
     }
     if !model.stop_workers && model.stop_until.is_some() && model.processes > 0 {
         let hint = extensions::text(&mut views.interface, &["interrupt"]);
-        line.insert_str(0, &hint);
+        hints.push(hint);
     }
     if model.native_mouse {
         let hint = extensions::text(&mut views.interface, &["selection"]);
-        line.insert_str(0, &hint);
+        hints.push(hint);
     }
-    if model.exit_until.is_some() {
-        let hint = extensions::text(&mut views.interface, &["exit"]);
-        line.insert_str(0, &hint);
+    let mut line = ratatui::text::Line::default();
+    for (messages, role) in [(hints, "hint-color"), (errors, "error-color")] {
+        if messages.is_empty() {
+            continue;
+        }
+        let name = extensions::text(&mut views.interface, &[role]);
+        let color = name
+            .parse::<ratatui::style::Color>()
+            .map_err(io::Error::other)?;
+        let separator = if line.width() == 0 { " " } else { " | " };
+        let content = messages.join(" | ");
+        let text = format!("{separator}{content}");
+        let span = ratatui::text::Span::raw(text).fg(color);
+        line.push_span(span);
     }
-    if let Some(reason) = extensions::error(&views.settings) {
-        line.insert_str(0, &format!("Provider error: {reason} | "));
-    }
-    line
+    Ok(line)
 }
 
 fn view(
@@ -459,7 +492,8 @@ fn view(
     let count = activity.len();
     let activity_height = u16::try_from(count)?;
     let remaining = area.height.saturating_sub(height + 1 + activity_height);
-    let gap = remaining.min(spacing.activity);
+    let reserved = spacing.activity.max(1);
+    let gap = remaining.min(reserved);
     let line = status_line(views, model);
     let footer = footer::styled(&line);
     let lines = footer.height();
@@ -467,8 +501,11 @@ fn view(
     let footer_height = u16::try_from(lines)?.min(available_rows);
     let order = extensions::text(&mut views.interface, &["rows"]);
     let rect = ratatui::layout::Rect::new(0, 0, area.width, area.height);
-    let [body, _gap, above, editor, bar] =
+    let [body, system, above, editor, mut bar] =
         layout::regions(rect, &order, [gap, activity_height, height, footer_height])?;
+    let system_line = system_line(views, model)?;
+    bar.x += 1;
+    bar.width = bar.width.saturating_sub(1);
     let mut scroll = model.transcript.scroll;
     let mut offset = model.transcript.tools.offset;
     terminal
@@ -488,6 +525,7 @@ fn view(
                     &spacing,
                 );
             }
+            layout::paragraph(frame, system, system_line);
             layout::paragraph(frame, above, activity);
             layout::paint(frame, editor, prompt);
             if cursor_x < editor.width
@@ -522,9 +560,7 @@ pub async fn input(
     turn: Option<&mut session::Turn<'_>>,
 ) -> Result<ui::Message<'static>, Error> {
     let prompt_args = [editor::draft(&screen.model.editor)];
-    let state = ui::phase(&screen.model);
-    let provider = extensions::active(&screen.views.settings);
-    let args = footer::args(&screen.model.footer, state, provider);
+    let args = status_args(&screen.model, &screen.views.settings);
     let status_args = args.iter().map(String::as_str).collect::<Vec<_>>();
     let deadline = screen.model.stop_until;
     let refresh = ui::Message::Refresh;

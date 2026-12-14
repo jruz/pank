@@ -17,6 +17,7 @@ pub struct Model {
     pub stop_until: Option<clock::Instant>,
     pub stop_workers: bool,
     pub transcript: transcript::Transcript,
+    pub worker_processes: usize,
 }
 
 pub struct Key {
@@ -71,6 +72,7 @@ pub fn init(cwd: &path::Path) -> Model {
         footer: footer::new(cwd),
         native_mouse: false,
         processes: 0,
+        worker_processes: 0,
         reviewing: false,
         spinner: 0,
         spinner_enabled: false,
@@ -176,6 +178,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Activity(snapshot) => {
             model.agents = snapshot.agents;
             model.processes = snapshot.processes;
+            model.worker_processes = snapshot.worker_processes;
             model.transcript.tools.workers = snapshot.workers;
             model.transcript.tools.log.jobs = snapshot.jobs;
         }

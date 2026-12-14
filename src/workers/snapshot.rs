@@ -2,6 +2,16 @@ use super::pool;
 use crate::jobs;
 use crate::tool_log;
 use std::sync;
+pub async fn processes(pool: &pool::Pool) -> usize {
+    let mut total = 0;
+    for worker in pool.entries.values() {
+        if matches!(worker.state, pool::State::Running(_)) {
+            total += worker.tools.running + jobs::running(&worker.registry).await;
+        }
+    }
+    total
+}
+
 pub async fn refresh_jobs(pool: &mut pool::Pool) {
     for worker in pool.entries.values_mut() {
         let outcomes = jobs::outcomes(&worker.registry).await;

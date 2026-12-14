@@ -49,7 +49,7 @@
     (string-append (muted label) (bar pct color)
       (if pct (string-append " " (share pct) " (" (duration reset) ")") ""))))
 
-(define (render-dashboard model state effort path input cached completed total short short-reset long long-reset account)
+(define (render-process-dashboard model state effort path input cached completed total short short-reset long long-reset account processes)
   (let* ((count (numeric input)) (hits (numeric cached))
          (context (and count (percent count context-budget)))
          (cache (and count hits (percent hits count)))
@@ -67,8 +67,8 @@
       (meter "PLAN.md: " plan "accent" (if plan (string-append (share plan) " (" completed "/" total ")") "not-available"))
       (muted (pad "Hooks:" 22)) (muted "Path: ") path "\n"
       (muted "Account: ") (paint "accent" account) (spaces (- 26 (string-length account))) (muted "Process:")
-      (if (equal? state "streaming") (paint "warning" " Streaming")
-          (if (and context (>= context 80)) (paint "warning" " Consider /handoff") "")))))
+      (if (equal? processes "0") "" (string-append " " processes))
+      (if (and context (>= context 80)) (paint "warning" " Consider /handoff") ""))))
 
 ;; Older Pank binaries only support a single plain-text line.
 (define (render-status model state)
@@ -76,4 +76,4 @@
 
 ;; Compatibility with the original four-row footer API.
 (define (render-footer model state effort path input cached completed total short short-reset long long-reset)
-  (render-dashboard model state effort path input cached completed total short short-reset long long-reset "Codex"))
+  (render-process-dashboard model state effort path input cached completed total short short-reset long long-reset "Codex" ""))

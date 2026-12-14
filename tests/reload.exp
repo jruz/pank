@@ -106,11 +106,17 @@ try {
     screen "No saved conversation in this project. Starting fresh."
     screen "Context: ──────────                Model:"
     screen "Cache:   ──────────                Thinking:"
+    set idle [screen "Process:"]
+    if {![regexp {Process:(\n|$)} $idle]} {error "Expected a blank idle process count: $idle"}
     screen "Account: Codex"
     exec tmux send-keys -t $pane /context Enter
-    screen "Context: 0 of 0 turns active"
+    set before [screen "Context: 0 of 0 turns active"]
     exec tmux send-keys -t $pane C-c
-    screen "Press Ctrl-C again to exit"
+    set confirmation [screen "Press Ctrl-C again to exit"]
+    puts $confirmation
+    if {[string first "\n Press Ctrl-C again to exit\n╭" $confirmation] < 0} {error "Exit hint outside system row"}
+    if {[string first "\n Context: ─" $confirmation] < 0} {error "Missing status padding"}
+    if {[string map {" Press Ctrl-C again to exit" ""} $confirmation] ne $before} {error "Exit hint shifted the layout"}
     exec tmux send-keys -t $pane x
     screen "│ x "
     set directory $home/.config/pank

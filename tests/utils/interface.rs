@@ -163,6 +163,7 @@ fn activity(
     view: &mut super::View,
     agents: usize,
     processes: usize,
+    worker_processes: usize,
     workers: Vec<tool_log::Snapshot>,
 ) {
     let jobs = std::collections::BTreeMap::from([
@@ -174,6 +175,7 @@ fn activity(
         agents,
         jobs,
         processes,
+        worker_processes,
         workers,
     };
     let message = ui::Message::Activity(snapshot);
@@ -211,8 +213,9 @@ pub async fn workers() {
         worker(1, "builder", "task-a", "interrupted-first", "running"),
         worker(2, "review", "task-b", "interrupted-second", "running"),
     ];
-    activity(&mut view, 2, 0, running);
+    activity(&mut view, 2, 0, 3, running);
     assert!(super::draw(&mut view).contains("2 subagents"));
+    assert!(super::draw(&mut view).contains("Process: 3"));
     let roster = super::shortcut(&mut view, '2');
     assert!(
         roster.contains("builder-model")
@@ -230,7 +233,7 @@ pub async fn workers() {
         worker(1, "builder", "task-a", "result-a", "ready"),
         worker(2, "review", "task-b", "result-b", "context_stop"),
     ];
-    activity(&mut view, 0, 0, settled);
+    activity(&mut view, 0, 0, 0, settled);
     let full = super::shortcut(&mut view, '2');
     for text in [
         "ready for review",
@@ -257,7 +260,7 @@ pub async fn workers() {
     );
     super::escape(&mut view);
     let empty = Vec::new();
-    activity(&mut view, 2, 0, empty);
+    activity(&mut view, 2, 0, 0, empty);
     assert!(
         super::escape(&mut view)
             .1
@@ -268,7 +271,7 @@ pub async fn workers() {
         ui::Effect::StopWorkers
     ));
     let stopped = Vec::new();
-    activity(&mut view, 0, 0, stopped);
+    activity(&mut view, 0, 0, 0, stopped);
     assert!(!super::draw(&mut view).contains("2 subagents"));
 }
 
@@ -287,7 +290,7 @@ pub async fn jobs() {
     .expect("hook");
     terminal::lifecycle(&mut view.screen, "agent_start", "").await;
     let empty = Vec::new();
-    activity(&mut view, 1, 1, empty);
+    activity(&mut view, 1, 1, 2, empty);
     let draft = super::paste("draft");
     super::input(&mut view, draft);
     for (id, command) in [
@@ -305,6 +308,7 @@ pub async fn jobs() {
             arguments: args.to_string(),
         };
         super::update(&mut view, started);
+        assert!(super::draw(&mut view).contains("Process: 4"));
         let finished = chat::Update::Finished(format!("Job {id} [running]: {command}"));
         super::update(&mut view, finished);
     }
@@ -316,6 +320,7 @@ pub async fn jobs() {
         terminal::lifecycle(&mut view.screen, "job_complete", detail).await;
     }
     let log = super::draw(&mut view);
+    assert!(log.contains("Process: 3"));
     assert!(log.contains("hook: agent_start") && log.contains("hook: agent_end done"));
     job_cards(&mut view, &root).await;
     fs::write(&lifecycle, "(define (on-event event detail) 42)")
@@ -366,7 +371,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     assert!(next_hint.contains("Press Esc again to stop all subagents (1)"));
     assert!(matches!(super::escape(view).0, ui::Effect::StopWorkers));
     let empty = Vec::new();
-    activity(view, 0, 0, empty);
+    activity(view, 0, 0, 0, empty);
     assert!(!super::draw(view).contains(" 1 process"));
     let reset = ui::Message::Reset;
     terminal::update(&mut view.screen, reset);

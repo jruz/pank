@@ -223,11 +223,19 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         Extension::Theme => ("theme", args),
         Extension::Status
             if matches!(
+                engine.extract_value("render-process-dashboard"),
+                Ok(SteelVal::Closure(_))
+            ) =>
+        {
+            ("render-process-dashboard", args)
+        }
+        Extension::Status
+            if matches!(
                 engine.extract_value("render-dashboard"),
                 Ok(SteelVal::Closure(_))
             ) =>
         {
-            ("render-dashboard", args)
+            ("render-dashboard", args.get(..13)?)
         }
         Extension::Status
             if matches!(
