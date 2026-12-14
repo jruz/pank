@@ -61,8 +61,12 @@ async fn answer(server: &net::TcpListener, expected: &serde_json::Value, text: &
     respond(socket, text).await;
 }
 
-async fn respond(mut socket: net::TcpStream, text: &str) {
-    let completed = serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":200_000_u32,"input_tokens_details":{"cached_tokens":50_000_u32},"output_tokens":12_345_u32},"output":[{"role":"assistant","content":text}]}});
+async fn respond(socket: net::TcpStream, text: &str) {
+    respond_cached(socket, text, 50_000).await;
+}
+
+async fn respond_cached(mut socket: net::TcpStream, text: &str, cached: u32) {
+    let completed = serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":200_000_u32,"input_tokens_details":{"cached_tokens":cached},"output_tokens":12_345_u32},"output":[{"role":"assistant","content":text}]}});
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
@@ -579,7 +583,8 @@ async fn fixture(server: &net::TcpListener, interactive: bool) {
         overridden(server, &next).await;
         review_request(server).await;
         let fresh = serde_json::json!([{"role":"user","content":"Read PLAN.md and continue the plan. Follow AGENTS.md."}]);
-        answer(server, &fresh, "fresh reply").await;
+        let fresh_socket = request(server, &fresh).await;
+        respond_cached(fresh_socket, "fresh reply", 0).await;
         workers(server).await;
         cancellation_probe(server).await;
         background_request(server).await;

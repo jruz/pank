@@ -400,6 +400,11 @@ try {
     extension handoff {(define (session-workflow route pending plan empty) "checkpoint")}
     exec tmux send-keys -t $pane /continue Enter
     screen "fresh reply"
+    file delete $home/extensions/status.scm
+    puts [screen "Cache:   ────────── MISS"]
+    set colors [exec tmux capture-pane -ept $pane]
+    if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red"}
+    extension status {(define (render-status model state) (string-append "changed: " state))}
     file delete $home/extensions/handoff.scm
     extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents '(((name "incomplete") (tools ()) (load-agents-md #f))))}
     after 500

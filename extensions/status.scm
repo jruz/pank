@@ -60,7 +60,9 @@
     (string-append
       (meter "Context: " context level (detail context count))
       (muted "Model: ") name (spaces (- 15 (string-length model))) (quota "5h: " (numeric short) (numeric short-reset)) "\n"
-      (meter "Cache:   " cache "accent" (detail cache hits))
+      (if (and count (> count 0) hits (= hits 0))
+          (string-append (muted "Cache:   ") (bar 0 "error") " " (paint "error" "MISS") (spaces 11))
+          (meter "Cache:   " cache "accent" (detail cache hits)))
       (muted "Thinking: ") (pad effort 12) (quota "7d: " (numeric long) (numeric long-reset)) "\n"
       (meter "PLAN.md: " plan "accent" (if plan (string-append (share plan) " (" completed "/" total ")") "not-available"))
       (muted (pad "Hooks:" 22)) (muted "Path: ") path "\n"
