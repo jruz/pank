@@ -371,6 +371,7 @@ try {
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
     screen "Tools · Main"
     set compact [screen "read: tools.scm  missing-fixture"]
+    if {![regexp {read: tools\.scm  missing-fixture  [0-9]+\.[0-9]s} $compact]} {error "Expected elapsed seconds with one decimal place"}
     if {[string first "custom read" $compact] >= 0} {error "output visible in compact mode"}
     exec tmux send-keys -t $pane C-o
     puts [screen "custom read"]

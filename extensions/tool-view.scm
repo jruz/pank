@@ -66,6 +66,11 @@
             (if full (or (ui-field args "message") "") (ui-column))))
         (else (command-card event))))
 
+(define (elapsed-seconds time)
+  (let ((tenths (exact (floor (+ (* 10 (string->number time)) 0.5)))))
+    (string-append (number->string (quotient tenths 10)) "."
+                   (number->string (modulo tenths 10)) "s")))
+
 (define (command-card event)
   (define args (ui-field event "arguments"))
   (define label (ui-field event "label"))
@@ -93,7 +98,7 @@
           (else (ui-field event "raw"))))
   (ui-column
     (ui-style "panel" (ui-row (icon state) (ui-style "accent" (ui-style "bold" label)) "  " detail
-      (if time (ui-style "muted" (string-append "  " time "s")) "")))
+      (if time (ui-style "muted" (string-append "  " (elapsed-seconds time))) "")))
     (cond
       (launch (launch-lines (if command (list command) (ui-field args "commands"))
                  (if result (ui-split result "\n") '()) (ui-field event "jobs")))
