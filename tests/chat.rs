@@ -942,6 +942,7 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
     };
     let mock = async {
         let mut active = vec![current.clone()];
+        let mut baseline = None;
         for (id, include, notice) in [
             ("hide", false, "Omitted turn 1"),
             ("restore", true, "Restored turn 1"),
@@ -951,7 +952,16 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
             } else {
                 serde_json::json!(history)
             };
-            let mut socket = request(&server, &expected).await;
+            let (mut socket, body, _) = capture(&server).await;
+            assert_eq!(body.get("input"), Some(&expected));
+            let instructions = body
+                .get("instructions")
+                .and_then(serde_json::Value::as_str)
+                .expect("instructions");
+            assert!(!instructions.contains("select_turn"));
+            assert!(!instructions.contains("Omitted turn numbers"));
+            let original = baseline.get_or_insert_with(|| instructions.to_owned());
+            assert_eq!(original, instructions);
             let arguments = serde_json::json!({"turn":1_u32,"include":include}).to_string();
             let call = serde_json::json!({"type":"function_call","name":"select_turn","call_id":id,"arguments":arguments});
             let completed =
@@ -1164,7 +1174,7 @@ async fn stop_reminder_only_reaches_next_request_above_target() {
                     .and_then(serde_json::Value::as_str)
                     .expect("content");
                 assert!(content.contains("220000"));
-                assert!(content.contains("select_turn"));
+                assert!(!content.contains("select_turn"));
             }
             let result = serde_json::json!({"type":"response.completed","response":{"output":[],"usage":{"input_tokens":count}}});
             let response = format!(

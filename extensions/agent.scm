@@ -5,7 +5,7 @@
   (if (and (equal? calls "0") (equal? messages "0")) "finish" "continue"))
 
 (define (agent-instructions omitted prompt)
-  (string-append "Never display credentials. User turns are numbered from 1 in original order, skipping omitted numbers. Use select_turn to omit completed turns that are no longer relevant, or restore them for exact details. Never omit the current turn. Omitted turn numbers: " omitted ".\n\n" prompt))
+  (string-append "Never display credentials.\n\n" prompt))
 
 (define (job-notice report)
   (string-append "Background jobs finished:\n" report))
