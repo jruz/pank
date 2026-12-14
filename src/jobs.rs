@@ -57,6 +57,8 @@ enum Action {
 struct Launch {
     commands: Vec<String>,
     mode: String,
+    #[serde(default, deserialize_with = "tools::explicit_timeout")]
+    timeout: Option<u64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -73,6 +75,8 @@ enum Error {
     Json(#[from] serde_json::Error),
     #[error("agent.scm: {0}")]
     Policy(&'static str),
+    #[error(transparent)]
+    Tool(#[from] tools::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -359,8 +363,9 @@ async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Resu
         Action::Launch(request) => {
             let declared = policy(file, "job-requires-delivery", &[&request.mode]).await?;
             let delivery = serde_json::from_str(&declared)?;
+            let timeout = tools::command_timeout(file, request.timeout).await?;
             let mut jobs = registry.lock().await;
-            launch(registry, &mut jobs, file, request, delivery)
+            launch(registry, &mut jobs, file, request, delivery, timeout)
         }
         Action::Notice { text } => json!({"notice":text}),
     };
@@ -373,6 +378,7 @@ fn launch(
     file: Option<&Path>,
     request: Launch,
     requires_delivery: bool,
+    timeout: u64,
 ) -> Value {
     let commands = request.commands;
     if commands.is_empty() || commands.len() > LIMIT {
@@ -400,7 +406,7 @@ fn launch(
         jobs.next += 1;
         let id = jobs.next;
         let (cancel, stopped) = oneshot::channel();
-        if let Err(error) = tools::background(registry, id, &command, stopped) {
+        if let Err(error) = tools::background(registry, id, &command, timeout, stopped) {
             rows.push(json!({"error":error.to_string()}));
             continue;
         }

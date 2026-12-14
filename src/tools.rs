@@ -34,6 +34,10 @@ pub enum Error {
     Signal(#[from] nix::errno::Errno),
     #[error(transparent)]
     Task(#[from] tokio::task::JoinError),
+    #[error("Command timed out after {0}s")]
+    Timeout(u64),
+    #[error("Invalid agent.scm command-timeout")]
+    TimeoutPolicy,
     #[error("Unknown tool: {0}")]
     Unknown(String),
     #[error("Write exceeds 1048576 bytes")]
@@ -51,6 +55,8 @@ struct Code {
 #[serde(deny_unknown_fields)]
 struct Shell {
     command: String,
+    #[serde(default, deserialize_with = "explicit_timeout")]
+    timeout: Option<u64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -183,10 +189,12 @@ fn shell_command(script: &str) -> tokio::process::Command {
     command
 }
 
-async fn supervise(
+async fn supervise<T>(
     mut child: tokio::process::Child,
     cancelled: oneshot::Receiver<()>,
-) -> Result<String, Error> {
+    timeout: u64,
+    read: impl AsyncFnOnce(tokio::process::ChildStdout, tokio::process::ChildStderr) -> Result<T, Error>,
+) -> Result<(T, process::ExitStatus), Error> {
     let id = child.id().ok_or(Error::Process)?;
     let raw = i32::try_from(id)?;
     let group = nix::unistd::Pid::from_raw(raw);
@@ -194,18 +202,15 @@ async fn supervise(
     let stderr = child.stderr.take().ok_or(Error::Process)?;
     let result = {
         let completion = async {
-            let (stdout, stderr, status) =
-                tokio::try_join!(capture(stdout), capture(stderr), async {
-                    Ok::<_, Error>(child.wait().await?)
-                })?;
-            let message =
-                serde_json::json!({"status":status.code(),"stdout":stdout,"stderr":stderr})
-                    .to_string();
-            Ok::<_, Error>(message)
+            tokio::try_join!(read(stdout, stderr), async {
+                Ok::<_, Error>(child.wait().await?)
+            })
         };
+        let duration = std::time::Duration::from_secs(timeout);
         tokio::select! {
             result = completion => result,
             _result = cancelled => Err(Error::Cancelled),
+            () = tokio::time::sleep(duration), if timeout != 0 => Err(Error::Timeout(timeout)),
         }
     };
     match nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL) {
@@ -219,15 +224,46 @@ async fn supervise(
     result
 }
 
-async fn shell(arguments: &Shell) -> Result<String, Error> {
+pub fn explicit_timeout<'de, D>(input: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let seconds = serde::Deserialize::deserialize(input)?;
+    let supplied = Some(seconds);
+    Ok(supplied)
+}
+
+pub async fn command_timeout(
+    file: Option<&std::path::Path>,
+    seconds: Option<u64>,
+) -> Result<u64, Error> {
+    if let Some(timeout) = seconds {
+        return Ok(timeout);
+    }
+    let Ok(Some(value)) =
+        crate::hooks::policy(file, crate::runtime::AGENT, "command-timeout", &[]).await
+    else {
+        return Err(Error::TimeoutPolicy);
+    };
+    let configured = serde_json::from_str(&value)?;
+    Ok(configured)
+}
+
+pub async fn shell(file: Option<&std::path::Path>, raw: &str) -> Result<String, Error> {
+    let arguments: Shell = serde_json::from_str(raw)?;
+    let timeout = command_timeout(file, arguments.timeout).await?;
     let mut command = shell_command(&arguments.command);
     let child = command.spawn()?;
     let (cancel, cancelled) = oneshot::channel();
-    let worker = supervise(child, cancelled);
+    let worker = supervise(child, cancelled, timeout, async |stdout, stderr| {
+        tokio::try_join!(capture(stdout), capture(stderr))
+    });
     let task = tokio::spawn(worker);
-    let result = task.await?;
+    let ((stdout, stderr), status) = task.await??;
     drop(cancel);
-    result
+    let message = serde_json::json!({"status":status.code(),"stdout":stdout,"stderr":stderr});
+    let output = message.to_string();
+    Ok(output)
 }
 
 #[tracing::instrument(skip_all)]
@@ -242,10 +278,7 @@ pub async fn execute(name: &str, arguments: &str) -> Result<String, Error> {
             let code = serde_json::from_str(arguments)?;
             codemode(code).await
         }
-        "shell" => {
-            let arguments = serde_json::from_str(arguments)?;
-            shell(&arguments).await
-        }
+        "shell" => shell(None, arguments).await,
         "read" => {
             let arguments: Read = serde_json::from_str(arguments)?;
             tokio::task::spawn_blocking(move || read_file(&arguments.path)).await?
@@ -308,44 +341,37 @@ async fn drain_tail(
     Ok(())
 }
 
+fn background_failure(error: &Error) -> String {
+    if matches!(error, Error::Cancelled) {
+        return "stopped".to_owned();
+    }
+    if matches!(error, Error::Timeout(_)) {
+        return error.to_string();
+    }
+    format!("failed: {error}")
+}
+
 pub fn background(
     registry: &crate::jobs::Registry,
     id: u64,
     script: &str,
+    timeout: u64,
     stopped: oneshot::Receiver<()>,
 ) -> Result<(), Error> {
-    let mut child = shell_command(script).spawn()?;
-    let pid = child.id().ok_or(Error::Process)?;
-    let raw = i32::try_from(pid)?;
-    let group = nix::unistd::Pid::from_raw(raw);
-    let stdout = child.stdout.take().ok_or(Error::Process)?;
-    let stderr = child.stderr.take().ok_or(Error::Process)?;
+    let child = shell_command(script).spawn()?;
     let registry = std::sync::Arc::clone(registry);
     let worker = tokio::spawn(async move {
-        let outcome = {
-            let completion = async {
-                tokio::try_join!(
-                    drain_tail(stdout, &registry, id),
-                    drain_tail(stderr, &registry, id),
-                    child.wait()
-                )
-            };
-            tokio::select! {
-                result = completion => match result {
-                    Ok(((),(),status)) => status.to_string(),
-                    Err(error) => format!("failed: {error}"),
-                },
-                _stop = stopped => "stopped".to_owned(),
-            }
-        };
-        let signal = nix::sys::signal::Signal::SIGKILL;
-        let outcome = match nix::sys::signal::killpg(group, signal) {
-            Ok(()) | Err(nix::errno::Errno::ESRCH) => outcome,
-            Err(error) => format!("cleanup failed: {error}"),
-        };
-        let outcome = match child.wait().await {
-            Ok(_) => outcome,
-            Err(error) => format!("wait failed: {error}"),
+        let result = supervise(child, stopped, timeout, async |stdout, stderr| {
+            tokio::try_join!(
+                drain_tail(stdout, &registry, id),
+                drain_tail(stderr, &registry, id)
+            )?;
+            Ok(())
+        })
+        .await;
+        let outcome = match result {
+            Ok(((), status)) => status.to_string(),
+            Err(error) => background_failure(&error),
         };
         crate::jobs::finish(&registry, id, outcome).await;
     });

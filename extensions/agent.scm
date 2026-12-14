@@ -54,8 +54,20 @@
         (string-append "{\"op\":\"" op "\",\"id\":" (number->string id) "}")
         (job-message "Usage: /job N or /stop-job N"))))
 
+(define (command-timeout) "60")
+
+(define (job-launch-with-timeout commands mode timeout)
+  (string-append "{\"op\":\"launch\",\"commands\":" commands ",\"mode\":" (json-string mode)
+                 ",\"timeout\":" timeout "}"))
+
 (define (job-launch commands mode)
   (string-append "{\"op\":\"launch\",\"commands\":" commands ",\"mode\":" (json-string mode) "}"))
+
+(define (launch-request args fields commands mode)
+  (cond ((json-fields? args fields) (job-launch commands mode))
+        ((json-fields? args (string-append fields " timeout"))
+         (job-launch-with-timeout commands mode (json-at args "/timeout")))
+        (else (job-message "Invalid background arguments"))))
 
 (define (job-requires-delivery mode) (if (equal? mode "silent") "false" "true"))
 
@@ -70,12 +82,15 @@
           ((and (equal? action "\"list\"") (json-fields? args "action")) "{\"op\":\"snapshot\"}")
           ((and (equal? action "\"status\"") (json-fields? args "action id")) (job-target "inspect" (json-at args "/id")))
           ((and (equal? action "\"stop\"") (json-fields? args "action id")) (job-target "cancel" (json-at args "/id")))
-          ((and (equal? action "\"start_batch\"") (json-fields? args "action commands")) (job-launch (json-at args "/commands") "batch"))
-          ((and (equal? action "\"start\"") (or (json-fields? args "action command")
-                   (and (json-fields? args "action command notify_on_exit")
-                        (member (json-at args "/notify_on_exit") '("true" "false")))))
-           (job-launch (string-append "[" (json-at args "/command") "]")
-                       (if (equal? (json-at args "/notify_on_exit") "true") "single" "silent")))
+          ((equal? action "\"start_batch\"")
+           (launch-request args "action commands" (json-at args "/commands") "batch"))
+          ((equal? action "\"start\"")
+           (let ((commands (string-append "[" (json-at args "/command") "]"))
+                 (notify (json-at args "/notify_on_exit")))
+             (if (member notify '("true" "false"))
+                 (launch-request args "action command notify_on_exit" commands
+                                 (if (equal? notify "true") "single" "silent"))
+                 (launch-request args "action command" commands "silent"))))
           (else (job-message "Invalid background arguments")))))))
 
 (define (job-label id outcome)

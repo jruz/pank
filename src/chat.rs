@@ -435,16 +435,24 @@ fn invocations(
     Ok(calls)
 }
 
-async fn native_tool(action: Option<&Capability>, arguments: &str) -> String {
-    let native = match action {
-        Some(Capability::Read) => "read",
-        Some(Capability::Write) => "write",
-        Some(Capability::Shell) => "shell",
-        Some(Capability::Edit) => "edit",
-        Some(Capability::Codemode) => "codemode",
+async fn native_tool(
+    action: Option<&Capability>,
+    arguments: &str,
+    handlers: Option<&std::path::Path>,
+) -> String {
+    let result = match action {
+        Some(Capability::Read) => tools::execute("read", arguments).await,
+        Some(Capability::Write) => tools::execute("write", arguments).await,
+        Some(Capability::Shell) => {
+            let file = handlers.map(|path| path.with_file_name("agent.scm"));
+            let path = file.as_deref();
+            tools::shell(path, arguments).await
+        }
+        Some(Capability::Edit) => tools::execute("edit", arguments).await,
+        Some(Capability::Codemode) => tools::execute("codemode", arguments).await,
         _ => return tools::Error::Registry.to_string(),
     };
-    match tools::execute(native, arguments).await {
+    match result {
         Ok(text) => text,
         Err(error) => format!("Tool failed: {error}"),
     }
@@ -543,7 +551,7 @@ async fn run(
         let name = call.name.clone();
         let label = Update::Tool(name);
         output.send(label).await?;
-        native_tool(action, &call.arguments).await
+        native_tool(action, &call.arguments, handlers).await
     };
     let copy = result.clone();
     let finished = Update::Finished(copy);
