@@ -1,11 +1,67 @@
 use std::{collections::BTreeMap, env, io, path, sync::OnceLock};
 
+use steel::steel_vm::{engine::Engine, register_fn::RegisterFn as _};
+use tokio::sync::watch;
+
+const EMPTY: BTreeMap<path::PathBuf, watch::Sender<Option<String>>> = BTreeMap::new();
+static STATE: std::sync::Mutex<BTreeMap<path::PathBuf, watch::Sender<Option<String>>>> =
+    std::sync::Mutex::new(EMPTY);
 static SOURCES: OnceLock<Sources> = OnceLock::new();
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Script {
+    Embedded(String),
+    Local(path::PathBuf, String),
+}
 
 pub struct Sources {
     pub config: Option<path::PathBuf>,
     pub discover: bool,
     pub files: BTreeMap<&'static str, Vec<path::PathBuf>>,
+}
+
+#[must_use]
+pub fn embedded(text: &str) -> Script {
+    let source = text.to_owned();
+    Script::Embedded(source)
+}
+
+fn register_state(engine: &mut Engine, file: &path::Path) -> io::Result<()> {
+    let path = file.to_owned();
+    let mut states = STATE.lock().map_err(|error| {
+        let reason = error.to_string();
+        io::Error::other(reason)
+    })?;
+    let state = states
+        .entry(path)
+        .or_insert_with(|| watch::Sender::new(None));
+    let read = state.clone();
+    let write = state.clone();
+    let reset = state.clone();
+    drop(states);
+    engine.register_fn("extension-state", move || read.borrow().clone());
+    engine.register_fn("set-extension-state!", move |value: String| {
+        let next = Some(value);
+        write.send_replace(next)
+    });
+    engine.register_fn("reset-extension-state!", move || reset.send_replace(None));
+    Ok(())
+}
+
+pub fn evaluate(engine: &mut Engine, script: Script) -> io::Result<()> {
+    let result = match script {
+        Script::Embedded(text) => engine.run(text),
+        Script::Local(file, text) => {
+            let path = path::absolute(file)?;
+            register_state(engine, &path)?;
+            engine.compile_and_run_raw_program_with_path(text, path)
+        }
+    };
+    result.map(drop).map_err(|error| {
+        let reason = error.to_string();
+        io::Error::other(reason)
+    })?;
+    Ok(())
 }
 
 pub fn configure(sources: Sources) -> io::Result<()> {
@@ -23,20 +79,23 @@ pub fn variable(name: &str) -> Option<path::PathBuf> {
         .map(path::PathBuf::from)
 }
 
-async fn required(path: &path::Path) -> io::Result<String> {
-    tokio::fs::read_to_string(path).await.map_err(|error| {
+async fn required(path: &path::Path) -> io::Result<Script> {
+    let file = path.to_owned();
+    let text = tokio::fs::read_to_string(path).await.map_err(|error| {
         let reason = format!("{}: {error}", path.display());
         io::Error::other(reason)
-    })
+    })?;
+    let script = Script::Local(file, text);
+    Ok(script)
 }
 
-pub fn overrides(scripts: Vec<String>, bundled: &str) -> impl Iterator<Item = String> {
-    let repeated = scripts.first().is_some_and(|first| first == bundled);
+pub fn overrides(scripts: Vec<Script>, bundled: &str) -> impl Iterator<Item = Script> {
+    let repeated = matches!(scripts.first(),Some(Script::Local(_, first)) if first == bundled);
     let skip = usize::from(repeated);
     scripts.into_iter().skip(skip)
 }
 
-pub async fn source(path: &path::Path) -> io::Result<Vec<String>> {
+pub async fn source(path: &path::Path) -> io::Result<Vec<Script>> {
     let name = path.file_name().and_then(std::ffi::OsStr::to_str);
     let mut scripts = Vec::new();
     let settings = SOURCES.get();
@@ -66,10 +125,12 @@ pub async fn source(path: &path::Path) -> io::Result<Vec<String>> {
     Ok(scripts)
 }
 
-async fn discovered(path: &path::Path) -> io::Result<Option<String>> {
+async fn discovered(path: &path::Path) -> io::Result<Option<Script>> {
     match tokio::fs::read_to_string(path).await {
         Ok(text) => {
-            let observed = Some(text);
+            let file = path.to_owned();
+            let script = Script::Local(file, text);
+            let observed = Some(script);
             Ok(observed)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

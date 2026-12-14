@@ -157,17 +157,17 @@ async fn load(
     name: &'static str,
     bundled: &'static str,
 ) -> Result<Engine, Error> {
-    let mut scripts = vec![bundled.to_owned()];
+    let mut scripts = vec![crate::config::embedded(bundled)];
     if let Some(root) = directory {
         let path = root.join(name);
         let sources = crate::config::source(&path).await?;
         let overrides = crate::config::overrides(sources, bundled);
         scripts.extend(overrides);
     }
-    let mut engine = Engine::new_sandboxed();
+    let mut engine = Engine::new();
     register_json(&mut engine);
     for script in scripts {
-        let Ok(_values) = engine.run(script) else {
+        let Ok(()) = crate::config::evaluate(&mut engine, script) else {
             let failure = Error::Compile(name);
             return Err(failure);
         };

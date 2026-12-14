@@ -24,17 +24,15 @@ pub fn label(provider: &Provider) -> &'static str {
 }
 
 pub fn parse(source: &str) -> Result<Provider, &'static str> {
-    parse_sources(&[source])
+    let script = crate::config::embedded(source);
+    parse_sources(&[script])
 }
 
-pub fn parse_sources<S>(sources: &[S]) -> Result<Provider, &'static str>
-where
-    S: AsRef<str>,
-{
+pub fn parse_sources(sources: &[crate::config::Script]) -> Result<Provider, &'static str> {
     let mut engine = Engine::new();
     for source in sources {
-        let code = source.as_ref().to_owned();
-        let Ok(_values) = engine.run(code) else {
+        let code = source.clone();
+        let Ok(()) = crate::config::evaluate(&mut engine, code) else {
             return Err("cannot evaluate provider.scm");
         };
     }

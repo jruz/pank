@@ -99,10 +99,31 @@ try {
     screen "Press Ctrl-C again to exit"
     exec tmux send-keys -t $pane x
     screen "│ x "
+    set directory $home/.config/pank
+    file mkdir $directory
+    proc local {name code} {
+        global directory
+        set file [open $directory/$name.scm w]
+        puts $file $code
+        close $file
+    }
+    local label {(provide label) (define label "module:")}
+    local prompt {(require "label.scm")
+        (define (render-prompt draft)
+          (set-extension-state! "saved")
+          (string-append label draft))}
+    screen "module:x"
+    local prompt {(define (render-prompt draft) (string-append "reload:" (extension-state)))}
+    screen "reload:saved"
+    local prompt {(define (render-prompt draft) (reset-extension-state!) (if (extension-state) "unexpected" "cleared"))}
+    screen "cleared"
+    local prompt {(define (render-prompt draft) (set-extension-state! "saved") "before restart")}
+    screen "before restart"
     exec tmux send-keys -t $pane C-c
     screen "Press Ctrl-C again to exit"
     exec tmux send-keys -t $pane C-c
     restored standalone
+    local prompt {(define (render-prompt draft) (if (extension-state) "unexpected" "fresh state"))}
     statuses {}
     set savedDir $home/.config/pank/sessions/rust
     file mkdir $savedDir
@@ -114,6 +135,8 @@ try {
     close $checkpoint
     exec tmux send-keys -t $pane "($launch -c; $finish; echo continued-exited:\$result)" Enter
     screen "checkpoint marker"
+    puts [screen "fresh state"]
+    file delete $directory/prompt.scm
     set log [open $home/terminal.log rb]
     set output [read $log]
     close $log

@@ -1,3 +1,4 @@
+use crate::config::{Script, embedded, evaluate};
 use crate::provider::{self, Provider};
 use std::{io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
@@ -33,7 +34,7 @@ pub struct Renderer {
     extension: Extension,
     failed: bool,
     fallback: Option<Engine>,
-    observed: Result<Vec<String>, io::ErrorKind>,
+    observed: Result<Vec<Script>, io::ErrorKind>,
     path: path::PathBuf,
     poll: time::Interval,
 }
@@ -41,7 +42,7 @@ pub struct Renderer {
 pub struct Settings {
     active: Provider,
     error: Option<&'static str>,
-    observed: Vec<String>,
+    observed: Vec<Script>,
     path: path::PathBuf,
 }
 
@@ -114,21 +115,18 @@ pub fn error(settings: &Settings) -> Option<&'static str> {
     settings.error
 }
 
-fn compile(sources: &[String]) -> io::Result<Engine> {
+fn compile(sources: &[Script]) -> io::Result<Engine> {
     let mut engine = Engine::new();
     crate::capabilities::render::register(&mut engine);
     let api = include_str!("capabilities/ui.scm");
     let entries = Vec::<SteelVal>::new().into_iter().collect();
     let empty = SteelVal::ListV(entries);
     engine.register_value("subagents", empty);
-    let extensions = sources.iter().map(String::as_str);
-    let scripts = std::iter::once(api).chain(extensions);
-    for script in scripts {
-        let code = script.to_owned();
-        let Ok(_values) = engine.run(code) else {
-            let failure = io::Error::other("Invalid Scheme renderer");
-            return Err(failure);
-        };
+    let api = embedded(api);
+    evaluate(&mut engine, api)?;
+    for script in sources {
+        let source = script.clone();
+        evaluate(&mut engine, source)?;
     }
     Ok(engine)
 }
@@ -335,7 +333,8 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
         let observed = match crate::config::source(&renderer.path).await {
             Ok(mut scripts) => {
                 if scripts.is_empty() {
-                    let embedded = source(renderer.extension).to_owned();
+                    let bundled = source(renderer.extension);
+                    let embedded = embedded(bundled);
                     scripts.push(embedded);
                 }
                 Ok(scripts)
@@ -367,7 +366,7 @@ pub fn renderer(directory: &path::Path, extension: Extension) -> io::Result<Rend
     let mut poll = time::interval(delay);
     poll.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let code = source(extension);
-    let text = vec![code.to_owned()];
+    let text = vec![embedded(code)];
     let active = compile(&text)?;
     let name = file(extension);
     let root = if matches!(extension, Extension::Config) {
@@ -482,7 +481,7 @@ pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
         return value;
     }
     let code = source(renderer.extension);
-    let bundled = [code.to_owned()];
+    let bundled = [embedded(code)];
     let Ok(mut embedded) = compile(&bundled) else {
         return "Invalid embedded renderer".to_owned();
     };
@@ -499,14 +498,14 @@ pub fn settings(directory: &path::Path) -> io::Result<Settings> {
     Ok(Settings {
         active,
         error: None,
-        observed: vec![provider::BUNDLED.to_owned()],
+        observed: vec![embedded(provider::BUNDLED)],
         path: directory.join(name),
     })
 }
 
 pub async fn refresh(settings: &mut Settings) -> bool {
     let candidate = match crate::config::source(&settings.path).await {
-        Ok(scripts) if scripts.is_empty() => vec![provider::BUNDLED.to_owned()],
+        Ok(scripts) if scripts.is_empty() => vec![embedded(provider::BUNDLED)],
         Ok(scripts) => scripts,
         Err(error) => {
             tracing::error!(%error);

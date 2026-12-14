@@ -1,3 +1,4 @@
+use crate::config::{Script, embedded};
 use std::{path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 use tokio::{sync::oneshot, task, time};
@@ -9,17 +10,24 @@ pub const TOOLS: &str = include_str!("../extensions/tools.scm");
 // The caller owns the sender. Dropping the request (Ctrl+C) also interrupts
 // the worker, instead of leaving Scheme running behind the next turn.
 async fn evaluate(
-    source: Vec<String>,
+    source: Vec<Script>,
     function: &'static str,
     args: Vec<SteelVal>,
     cancelled: oneshot::Receiver<()>,
 ) -> Result<Option<String>, &'static str> {
-    let mut engine = Engine::new_sandboxed();
+    let mut engine = if source
+        .iter()
+        .any(|script| matches!(script, Script::Local(..)))
+    {
+        Engine::new()
+    } else {
+        Engine::new_sandboxed()
+    };
     crate::runtime::register_json(&mut engine);
     let control = engine.get_thread_state_controller();
     let mut worker = task::spawn_blocking(move || {
         for script in source {
-            let Ok(_values) = engine.run(script) else {
+            let Ok(()) = crate::config::evaluate(&mut engine, script) else {
                 return Err("cannot evaluate extension");
             };
         }
@@ -63,7 +71,7 @@ pub async fn invoke(
     args: &[&str],
 ) -> Result<Option<String>, &'static str> {
     let source = match crate::config::source(path).await {
-        Ok(scripts) if scripts.is_empty() => vec![bundled.to_owned()],
+        Ok(scripts) if scripts.is_empty() => vec![embedded(bundled)],
         Ok(scripts) => scripts,
         Err(error) => {
             tracing::error!(%error);
@@ -79,7 +87,7 @@ pub async fn policy(
     function: &'static str,
     args: &[&str],
 ) -> Result<Option<String>, &'static str> {
-    let mut source = vec![bundled.to_owned()];
+    let mut source = vec![embedded(bundled)];
     if let Some(file) = path {
         match crate::config::source(file).await {
             Ok(scripts) => {
@@ -96,12 +104,12 @@ pub async fn policy(
 }
 
 pub async fn bundled_stop(args: &[&str]) -> Result<Option<String>, &'static str> {
-    let source = STOP.to_owned();
+    let source = embedded(STOP);
     invoke_source(vec![source], "on-stop", args).await
 }
 
 async fn invoke_source(
-    source: Vec<String>,
+    source: Vec<Script>,
     function: &'static str,
     args: &[&str],
 ) -> Result<Option<String>, &'static str> {
@@ -127,13 +135,13 @@ pub async fn code(source: String, files: Vec<Option<String>>) -> Result<String, 
             None => SteelVal::BoolV(false),
         })
         .collect();
-    execute(vec![source], "run", values)
+    execute(vec![Script::Embedded(source)], "run", values)
         .await?
         .ok_or("run must return a string")
 }
 
 async fn execute(
-    source: Vec<String>,
+    source: Vec<Script>,
     function: &'static str,
     values: Vec<SteelVal>,
 ) -> Result<Option<String>, &'static str> {
