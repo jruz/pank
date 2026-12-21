@@ -439,6 +439,7 @@ pub fn drain(worker: &mut Worker) {
 fn apply(tools: &mut sync::Arc<tool_log::History>, output: &mut String, update: chat::Update) {
     let tools = sync::Arc::make_mut(tools);
     match update {
+        chat::Update::Accepted => {}
         chat::Update::Started { arguments, name } => tool_log::start(tools, name, arguments),
         chat::Update::Finished(value) => tool_log::finish(tools, value),
         chat::Update::Text(value) => output.push_str(&value),

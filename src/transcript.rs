@@ -11,8 +11,17 @@ pub struct Scroll {
     pub up: usize,
 }
 
+#[derive(Clone)]
+pub enum Delivery {
+    Failed(String),
+    Queued,
+    Sending,
+    Sent,
+}
+
 #[derive(Default)]
 pub struct Transcript {
+    pub queued: Vec<Row>,
     pub rows: Vec<Row>,
     pub scroll: Scroll,
     pub tools: crate::modal::History,
@@ -22,12 +31,16 @@ pub struct Transcript {
 pub enum Row {
     Assistant(String),
     Notice(String),
-    User(String),
+    User(String, Delivery),
 }
 
 pub fn append(view: &mut Transcript, row: Update) {
     match row {
-        Update::Steered(message) => user(view, &message),
+        Update::Accepted => accept(view),
+        Update::Steered(message) => {
+            dequeue(view, &message);
+            user(view, message, Delivery::Sending);
+        }
         Update::Text(value) => {
             if let Some(Row::Assistant(last)) = view.rows.last_mut() {
                 last.push_str(&value);
@@ -58,10 +71,52 @@ pub fn text(view: &mut Transcript, value: &str) {
     }
 }
 
-pub fn user(view: &mut Transcript, value: &str) {
-    let owned = value.to_owned();
-    let row = Row::User(owned);
+pub fn user(view: &mut Transcript, value: String, delivery: Delivery) {
+    let row = Row::User(value, delivery);
     view.rows.push(row);
+}
+
+pub fn queue(view: &mut Transcript, value: String) {
+    let row = Row::User(value, Delivery::Queued);
+    view.queued.push(row);
+}
+
+pub fn reset(view: &mut Transcript) {
+    let queued = std::mem::take(&mut view.queued);
+    *view = Transcript {
+        queued,
+        ..Transcript::default()
+    };
+}
+
+pub fn dequeue(view: &mut Transcript, value: &str) {
+    let position = view
+        .queued
+        .iter()
+        .position(|row| matches!(row, Row::User(text, _) if text == value));
+    if let Some(index) = position {
+        view.queued.remove(index);
+    }
+}
+
+pub fn accept(view: &mut Transcript) {
+    for row in &mut view.rows {
+        if let Row::User(_, delivery) = row {
+            *delivery = Delivery::Sent;
+        }
+    }
+}
+
+pub fn fail(view: &mut Transcript, reason: &str) -> bool {
+    let mut failed = false;
+    for row in &mut view.rows {
+        if let Row::User(_, delivery @ Delivery::Sending) = row {
+            let detail = reason.to_owned();
+            *delivery = Delivery::Failed(detail);
+            failed = true;
+        }
+    }
+    failed
 }
 
 fn message(content: &Value) -> String {
@@ -91,7 +146,7 @@ pub fn replay(items: &[Value], internal_role: &str) -> Vec<Row> {
         let value = message(content);
         let row = match role {
             "assistant" => Row::Assistant(value),
-            "user" => Row::User(value),
+            "user" => Row::User(value, Delivery::Sent),
             _ => Row::Notice(format!("{role}: {value}\n")),
         };
         rows.push(row);

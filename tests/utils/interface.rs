@@ -281,6 +281,7 @@ pub async fn jobs() {
     let screen = terminal::new_screen(&root).await.expect("screen");
     let display = super::display(160, 36);
     let mut view = super::View { display, screen };
+    super::draw(&mut view);
     let status = root.join("status.scm");
     fs::write(status, include_str!("../../examples/plan/status.scm"))
         .await

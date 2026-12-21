@@ -49,6 +49,7 @@ pub enum Error {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Update {
+    Accepted,
     Finished(String),
     Started { arguments: String, name: String },
     Steered(String),
@@ -648,6 +649,16 @@ async fn context_stop(
     .map_err(Error::Reminder)?;
     Ok(action.as_deref() == Some("stop"))
 }
+async fn report_accepted(
+    progress: Option<&tokio::sync::watch::Sender<Metrics>>,
+    output: &mpsc::Sender<Update>,
+) -> Result<(), Error> {
+    if progress.is_some() {
+        output.send(Update::Accepted).await?;
+    }
+    Ok(())
+}
+
 async fn deliver_steering(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
@@ -828,6 +839,8 @@ pub async fn run_turn(
             notification,
         )
         .await?;
+        let progress = turn.progress.as_ref();
+        report_accepted(progress, output).await?;
         let start = input.history.len();
         let history = &mut input.history;
         let mut items = stream(runtime, reply, &mut metrics, output, history).await?;

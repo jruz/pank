@@ -38,20 +38,30 @@ pub enum Message<'data> {
     Begin,
     Cancelled(String),
     CopyExpired,
+    Dequeue(&'data str),
     ExitExpired,
     Facts(serde_json::Value),
     Key(Key),
-    Layout(transcript::Scroll, u16, Option<ratatui::buffer::Buffer>),
+    Layout(
+        transcript::Scroll,
+        u16,
+        Option<ratatui::buffer::Buffer>,
+        editor::Geometry,
+    ),
     Mouse(event::MouseEventKind),
     Newline,
     Notice(&'data str),
     Paste(String),
     ProviderChanged,
+    Queue(&'data str),
     Refresh,
     Replay(&'data [serde_json::Value], &'data str),
     Reset,
     Restore(String),
+    Retain(String),
     Select(crate::selection::Action, ratatui::layout::Position),
+    SendFailed(String),
+    Sending(&'data str),
     Spinner(bool),
     StopExpired,
     ToolHistory(&'data [serde_json::Value]),
@@ -176,13 +186,17 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
         session::Event::Finished(Ok(reply)) => {
             model.metrics = reply.metrics;
             model.state = herdr::State::Done;
+            transcript::accept(&mut model.transcript);
             let answer = TurnOutcome::Completed(reply.text);
             return Effect::End(answer);
         }
         session::Event::Finished(Err(error)) => {
             model.state = herdr::State::Error;
-            let notice = format!(" [error: {error}]");
-            transcript::text(&mut model.transcript, &notice);
+            let reason = error.to_string();
+            if !transcript::fail(&mut model.transcript, &reason) {
+                let notice = format!(" [error: {reason}]");
+                transcript::text(&mut model.transcript, &notice);
+            }
             return Effect::End(TurnOutcome::Failed);
         }
     }
@@ -208,7 +222,28 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             model.state = herdr::State::Idle;
             let label = "Cancelled".to_owned();
             tool_log::finish(&mut model.transcript.tools.log, label);
-            transcript::text(&mut model.transcript, &notice);
+            let reason = notice.trim();
+            if !transcript::fail(&mut model.transcript, reason) {
+                transcript::text(&mut model.transcript, &notice);
+            }
+        }
+        Message::Dequeue(text) => transcript::dequeue(&mut model.transcript, text),
+        Message::Queue(message) => {
+            let text = message.to_owned();
+            transcript::queue(&mut model.transcript, text);
+        }
+        Message::Retain(text) => {
+            transcript::dequeue(&mut model.transcript, &text);
+            transcript::user(&mut model.transcript, text, transcript::Delivery::Queued);
+        }
+        Message::SendFailed(reason) => {
+            if !transcript::fail(&mut model.transcript, &reason) {
+                transcript::text(&mut model.transcript, &reason);
+            }
+        }
+        Message::Sending(message) => {
+            let text = message.to_owned();
+            transcript::user(&mut model.transcript, text, transcript::Delivery::Sending);
         }
         Message::CopyExpired => model.copied_until = None,
         Message::ExitExpired => model.exit_until = None,
@@ -220,7 +255,8 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
                 return Effect::Copy(text);
             }
         }
-        Message::Layout(scroll, offset, surface) => {
+        Message::Layout(scroll, offset, surface, geometry) => {
+            editor::arrange(&mut model.editor, geometry);
             if let Some(changed) = surface {
                 crate::selection::replace(&mut model.selection, changed);
             }
@@ -253,14 +289,17 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Reset => {
             model.state = herdr::State::Idle;
             model.metrics = crate::chat::Metrics::default();
-            model.transcript = transcript::Transcript::default();
+            transcript::reset(&mut model.transcript);
         }
         Message::Restore(draft) => editor::restore(&mut model.editor, draft),
         Message::Spinner(enabled) => model.spinner_enabled = enabled,
         Message::StopExpired => model.stop_until = None,
         Message::ToolHistory(history) => tool_log::replay(&mut model.transcript.tools.log, history),
         Message::ToolNotice(text) => tool_log::notice(&mut model.transcript.tools.log, text),
-        Message::User(message) => transcript::user(&mut model.transcript, message),
+        Message::User(message) => {
+            let text = message.to_owned();
+            transcript::user(&mut model.transcript, text, transcript::Delivery::Sent);
+        }
     }
     Effect::None
 }

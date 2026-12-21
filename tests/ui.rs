@@ -1,3 +1,5 @@
+#[path = "utils/drafts.rs"]
+mod drafts;
 #[path = "utils/interface.rs"]
 mod interface;
 #[path = "utils/selection.rs"]
@@ -100,6 +102,27 @@ fn update(view: &mut View, delta: chat::Update) {
     let event = session::Event::Update(delta);
     let message = ui::Message::Agent(event);
     terminal::update(&mut view.screen, message);
+}
+
+#[tokio::test]
+async fn long_messages_show_every_word() {
+    drafts::wrapping().await;
+}
+
+#[tokio::test]
+async fn message_delivery_states() {
+    drafts::delivery().await;
+}
+
+#[tokio::test]
+async fn accepted_failures_stay_visible() {
+    let failure = drafts::accepted_failure();
+    Box::pin(failure).await;
+}
+
+#[tokio::test]
+async fn multiline_drafts() {
+    drafts::editing().await;
 }
 
 #[tokio::test]

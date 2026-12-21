@@ -170,6 +170,12 @@ fn show_text(screen: &mut Screen, text: &str) {
     ui::update(&mut screen.model, notice);
 }
 
+fn enqueue(screen: &mut Screen, message: String) {
+    let queued = ui::Message::Queue(&message);
+    ui::update(&mut screen.model, queued);
+    screen.submissions.push_back(message);
+}
+
 fn restore(screen: &mut Screen, draft: String) {
     let restore = ui::Message::Restore(draft);
     ui::update(&mut screen.model, restore);
@@ -548,6 +554,18 @@ fn system_line(
     Ok(line)
 }
 
+fn delivery_labels(views: &mut Views) -> Result<layout::Labels, Error> {
+    let name = extensions::text(&mut views.interface, &["error-color"]);
+    let error = name.parse().map_err(io::Error::other)?;
+    let labels = layout::Labels {
+        error,
+        failed: extensions::text(&mut views.interface, &["message-failed"]),
+        queued: extensions::text(&mut views.interface, &["message-queued"]),
+        sending: extensions::text(&mut views.interface, &["message-sending"]),
+    };
+    Ok(labels)
+}
+
 fn selection_style(views: &mut Views) -> Result<ratatui::style::Modifier, Error> {
     let name = extensions::text(&mut views.interface, &["selection-style"]);
     let modifier = crate::selection::style(&name)?;
@@ -575,6 +593,7 @@ fn view(
     let padding = if boxed { spacing.input.min(maximum) } else { 0 };
     let width = usize::from(available - padding * 2);
     let (content, caret, column) = editor::layout(&model.editor, &rendered, width);
+    let geometry = editor::geometry(&model.editor, &rendered, width);
     let rows = content.split('\n').count().max(caret + 1);
     let total = u16::try_from(rows)?;
     let cursor_x = u16::try_from(column)? + u16::from(boxed) + padding;
@@ -608,6 +627,7 @@ fn view(
     let [body, system, above, editor, mut bar] =
         layout::regions(rect, &order, [gap, activity_height, height, footer_height])?;
     let modifier = selection_style(views)?;
+    let labels = delivery_labels(views)?;
     let system_line = system_line(views, model)?;
     bar.x += 1;
     bar.width = bar.width.saturating_sub(1);
@@ -627,7 +647,7 @@ fn view(
                     &model.transcript,
                     &mut scroll,
                     &colors,
-                    &mut views.responses,
+                    (&mut views.responses, &labels),
                     &spacing,
                 );
             }
@@ -656,8 +676,7 @@ fn view(
             }
         })
         .map_err(io::Error::other)?;
-    let captured = surface?;
-    let layout = ui::Message::Layout(scroll, offset, captured);
+    let layout = ui::Message::Layout(scroll, offset, surface?, geometry);
     Ok(layout)
 }
 
@@ -902,7 +921,8 @@ fn setup_workers(
         Ok(value) => value,
         Err(error) => {
             let message = format!("config.scm: {error}");
-            show_text(screen, &message);
+            let failure = ui::Message::SendFailed(message);
+            ui::update(&mut screen.model, failure);
             return Ok(None);
         }
     };
@@ -934,8 +954,12 @@ async fn run_turn(
     ui::update(&mut screen.model, ui::Message::Begin);
     let result = begin_turn(terminal, screen, events, &mut turn, execution).await;
     session::close(turn, |delta| {
-        let update = session::Event::Update(delta);
-        let event = ui::Message::Agent(update);
+        let event = if let chat::Update::Steered(message) = delta {
+            ui::Message::Retain(message)
+        } else {
+            let update = session::Event::Update(delta);
+            ui::Message::Agent(update)
+        };
         ui::update(&mut screen.model, event);
     })
     .await;
@@ -1185,7 +1209,7 @@ async fn responsive<T>(
                 let settled = preparation.await;
                 return Ok(settled);
             }
-            Outcome::Submit(submission) => screen.submissions.push_back(submission),
+            Outcome::Submit(submission) => enqueue(screen, submission),
         }
     }
 }
@@ -1653,6 +1677,8 @@ async fn dispatch(
         Action::Steer(message) => {
             if let Some(active) = turn {
                 screen.flow = Flow::Steered;
+                let queued = ui::Message::Queue(&message);
+                ui::update(&mut screen.model, queued);
                 session::steer(active, message);
             } else {
                 restore(screen, message);
@@ -1662,6 +1688,14 @@ async fn dispatch(
         Action::Refresh => {}
     }
     Outcome::Refresh
+}
+
+fn apply_ready(screen: &mut Screen, turn: &mut session::Turn<'_>) {
+    session::drain_ready(turn, |delta| {
+        let update = session::Event::Update(delta);
+        let message = ui::Message::Agent(update);
+        ui::update(&mut screen.model, message);
+    });
 }
 
 pub async fn present(
@@ -1681,16 +1715,15 @@ pub async fn present(
             result = input(events, screen, execution, Some(turn)) => result?,
         };
         let updated = matches!(message, ui::Message::Agent(session::Event::Update(_)));
+        if !updated {
+            apply_ready(screen, turn);
+        }
         let active = Some(&mut *turn);
         if let Outcome::End(completed) = effect(screen, execution, active, message).await? {
             return Ok(completed);
         }
         if updated {
-            session::drain_ready(turn, |delta| {
-                let update = session::Event::Update(delta);
-                let delta_message = ui::Message::Agent(update);
-                ui::update(&mut screen.model, delta_message);
-            });
+            apply_ready(screen, turn);
         }
     }
 }
@@ -1734,6 +1767,8 @@ async fn next_message(
     loop {
         if action.is_none() {
             if let Some(message) = screen.submissions.pop_front() {
+                let taken = ui::Message::Dequeue(&message);
+                ui::update(&mut screen.model, taken);
                 let draft = Submission::Draft(message);
                 let next = Some(draft);
                 return Ok(next);
@@ -1793,7 +1828,7 @@ async fn next_message(
         match effect(screen, execution, None, message).await? {
             Outcome::Refresh | Outcome::End(_) => {}
             Outcome::Exit => return Ok(None),
-            Outcome::Submit(message) => screen.submissions.push_back(message),
+            Outcome::Submit(message) => enqueue(screen, message),
         }
     }
 }
@@ -1805,8 +1840,8 @@ fn display_request(screen: &mut Screen, request: &Request) -> Option<String> {
         }
         Request::WorkerNotice => return None,
     };
-    let user = ui::Message::User(message);
-    ui::update(&mut screen.model, user);
+    let sending = ui::Message::Sending(message);
+    ui::update(&mut screen.model, sending);
     if matches!(request, Request::Continue(_)) {
         return None;
     }

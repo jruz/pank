@@ -20,6 +20,10 @@ pub enum Binding {
     Compact,
     ConfirmExit,
     Delete,
+    DeleteLineEnd,
+    DeleteLineStart,
+    DeleteWordLeft,
+    DeleteWordRight,
     Down,
     End,
     Exit,
@@ -41,12 +45,32 @@ pub enum Binding {
     ToggleOutput,
     Top,
     Up,
+    WordLeft,
+    WordRight,
+    Yank,
 }
 
 #[derive(Default)]
 pub struct Editor {
+    column: Option<usize>,
     cursor: usize,
+    deleted: String,
+    geometry: Geometry,
     text: String,
+}
+
+#[derive(Default)]
+pub struct Geometry {
+    prefix: String,
+    width: usize,
+}
+
+struct Cell<'text> {
+    break_before: bool,
+    column: usize,
+    grapheme: &'text str,
+    index: usize,
+    row: usize,
 }
 
 #[must_use]
@@ -63,35 +87,48 @@ pub fn binding(name: &str) -> Result<Binding, String> {
 }
 
 pub fn take(editor: &mut Editor) -> String {
+    editor.column = None;
     editor.cursor = 0;
     std::mem::take(&mut editor.text)
 }
 
 pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
+    if !matches!(binding, Binding::Up | Binding::Down) {
+        editor.column = None;
+    }
     match binding {
         Binding::Newline => insert(editor, "\n"),
         Binding::Submit if !editor.text.trim().is_empty() => {
-            editor.cursor = 0;
-            let message = std::mem::take(&mut editor.text);
+            let message = take(editor);
             return Action::Submit(message);
         }
         Binding::Insert => insert(editor, key),
         Binding::Left => editor.cursor = previous(editor),
         Binding::Right => editor.cursor = next(editor),
-        Binding::Home => {
-            editor.cursor = editor
-                .text
-                .split_at(editor.cursor)
-                .0
-                .rfind('\n')
-                .map_or(0, |index| index + 1);
+        Binding::Home => editor.cursor = line_start(editor),
+        Binding::End => editor.cursor = line_end(editor),
+        Binding::WordLeft => editor.cursor = word_left(editor),
+        Binding::WordRight => editor.cursor = word_right(editor),
+        Binding::Up | Binding::Down => vertical(editor, binding),
+        Binding::DeleteLineStart => {
+            let start = line_start(editor);
+            delete(editor, start..editor.cursor);
         }
-        Binding::End => {
-            let after = editor.text.split_at(editor.cursor).1;
-            editor.cursor += match after.find('\n') {
-                Some(end) => end,
-                None => after.len(),
-            };
+        Binding::DeleteLineEnd => {
+            let end = line_end(editor);
+            delete(editor, editor.cursor..end);
+        }
+        Binding::DeleteWordLeft => {
+            let start = word_left(editor);
+            delete(editor, start..editor.cursor);
+        }
+        Binding::DeleteWordRight => {
+            let end = word_right(editor);
+            delete(editor, editor.cursor..end);
+        }
+        Binding::Yank => {
+            let deleted = editor.deleted.clone();
+            insert(editor, &deleted);
         }
         Binding::Backspace => {
             let start = previous(editor);
@@ -111,7 +148,6 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::StopJobs
         | Binding::StopWorkers
         | Binding::Exit
-        | Binding::Down
         | Binding::Full
         | Binding::Ignore
         | Binding::PageDown
@@ -120,55 +156,158 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::ToggleMouse
         | Binding::ToggleOutput
         | Binding::Submit
-        | Binding::Top
-        | Binding::Up => {}
+        | Binding::Top => {}
     }
     Action::Refresh
 }
 
 pub fn insert(editor: &mut Editor, value: &str) {
+    editor.column = None;
     editor.text.insert_str(editor.cursor, value);
     editor.cursor += value.len();
 }
 
-#[must_use]
-pub fn layout(editor: &Editor, rendered: &str, width: usize) -> (String, usize, usize) {
-    let content = match rendered.strip_suffix(CARET) {
-        Some(prefix) => prefix,
-        None => rendered,
-    };
-    let position = match content.rfind(&editor.text) {
-        Some(start) => start + editor.cursor,
-        None => content.len(),
-    };
-    let mut output = String::new();
+fn delete(editor: &mut Editor, range: std::ops::Range<usize>) {
+    if range.is_empty() {
+        return;
+    }
+    editor.cursor = range.start;
+    editor.deleted = editor.text.drain(range).collect();
+}
+
+fn line_start(editor: &Editor) -> usize {
+    let before = editor.text.split_at(editor.cursor).0;
+    before.rfind('\n').map_or(0, |index| index + 1)
+}
+
+fn line_end(editor: &Editor) -> usize {
+    let after = editor.text.split_at(editor.cursor).1;
+    match after.find('\n') {
+        Some(end) => editor.cursor + end,
+        None => editor.text.len(),
+    }
+}
+
+fn separator(ch: char) -> bool {
+    ch.is_whitespace() || ch.is_ascii_punctuation()
+}
+
+fn word_left(editor: &Editor) -> usize {
+    let before = editor.text.split_at(editor.cursor).0;
+    let word = before.trim_end_matches(separator);
+    word.trim_end_matches(|ch| !separator(ch)).len()
+}
+
+fn word_right(editor: &Editor) -> usize {
+    let after = editor.text.split_at(editor.cursor).1;
+    let word = after.trim_start_matches(separator);
+    let rest = word.trim_start_matches(|ch| !separator(ch));
+    editor.text.len() - rest.len()
+}
+
+fn cells(content: &str, width: usize) -> (Vec<Cell<'_>>, (usize, usize)) {
     let mut column = 0;
     let mut row = 0;
-    let mut caret = (0, 0);
+    let mut cells = Vec::new();
     for (index, grapheme) in content.grapheme_indices(true) {
-        let cells = grapheme.width();
-        if column > 0 && column + cells > width {
-            output.push('\n');
+        let size = grapheme.width();
+        let break_before = column > 0 && column + size > width;
+        if break_before {
             row += 1;
             column = 0;
         }
-        if index <= position {
-            caret = (row, column);
-        }
+        let cell = Cell {
+            break_before,
+            column,
+            grapheme,
+            index,
+            row,
+        };
+        cells.push(cell);
         if grapheme == "\n" {
             column = 0;
             row += 1;
         } else {
-            column += cells;
+            column += size;
         }
-        output.push_str(grapheme);
     }
-    if position == content.len() {
-        caret = (row, column);
+    let end = if column >= width {
+        (row + 1, 0)
+    } else {
+        (row, column)
+    };
+    (cells, end)
+}
+
+fn vertical(editor: &mut Editor, binding: Binding) {
+    let start = editor.geometry.prefix.len();
+    let content = format!("{}{}", editor.geometry.prefix, editor.text);
+    let (cells, end) = cells(&content, editor.geometry.width);
+    let last = std::iter::once((content.len(), end.0, end.1));
+    let positions = cells
+        .iter()
+        .map(|cell| (cell.index, cell.row, cell.column))
+        .chain(last)
+        .filter(|(index, _, _)| *index >= start)
+        .collect::<Vec<_>>();
+    let cursor = start + editor.cursor;
+    let Some((_, row, column)) = positions.iter().find(|(index, _, _)| *index == cursor) else {
+        return;
+    };
+    let goal = match editor.column {
+        Some(preferred) => preferred,
+        None => *column,
+    };
+    let target = if matches!(binding, Binding::Up) {
+        row.checked_sub(1)
+    } else {
+        row.checked_add(1)
+    };
+    let line = positions.iter().filter(|(_, y, _)| Some(*y) == target);
+    let nearest = line.min_by_key(|(_, _, x)| (*x > goal, x.abs_diff(goal)));
+    if let Some((index, _, _)) = nearest {
+        editor.column = Some(goal);
+        editor.cursor = index - start;
     }
-    if caret.1 >= width {
-        caret = (caret.0 + 1, 0);
+}
+
+fn unmarked(rendered: &str) -> &str {
+    match rendered.strip_suffix(CARET) {
+        Some(prefix) => prefix,
+        None => rendered,
     }
+}
+
+#[must_use]
+pub fn geometry(editor: &Editor, rendered: &str, width: usize) -> Geometry {
+    let content = unmarked(rendered);
+    let prefix = match content.rfind(&editor.text) {
+        Some(start) => content.split_at(start).0.to_owned(),
+        None => String::new(),
+    };
+    Geometry { prefix, width }
+}
+
+pub fn arrange(editor: &mut Editor, geometry: Geometry) {
+    editor.geometry = geometry;
+}
+
+#[must_use]
+pub fn layout(editor: &Editor, rendered: &str, width: usize) -> (String, usize, usize) {
+    let content = unmarked(rendered);
+    let position = match content.rfind(&editor.text) {
+        Some(start) => start + editor.cursor,
+        None => content.len(),
+    };
+    let (cells, end) = cells(content, width);
+    let caret = match cells.iter().rfind(|cell| cell.index <= position) {
+        Some(cell) if position < content.len() => (cell.row, cell.column),
+        _ => end,
+    };
+    let output = cells
+        .iter()
+        .flat_map(|cell| [if cell.break_before { "\n" } else { "" }, cell.grapheme])
+        .collect();
     (output, caret.0, caret.1)
 }
 
@@ -185,6 +324,7 @@ fn previous(editor: &Editor) -> usize {
         .map_or(0, |(index, _)| index)
 }
 pub fn restore(editor: &mut Editor, message: String) {
+    editor.column = None;
     editor.cursor = message.len();
     editor.text = message;
 }

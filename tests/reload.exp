@@ -356,7 +356,8 @@ try {
     screen "│ draft "
     close [open $home/failure-steered w]
     screen "agent_end: error"
-    screen "failure steering"
+    screen "failed submission\n  Not delivered: HTTP status client error (400"
+    screen "failure steering\n  Queued"
     screen "│ draft "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /new Enter /resume Enter
     statuses {idle working idle working idle working error idle}
@@ -425,6 +426,27 @@ try {
     file delete $home/extensions/instructions.scm
     rule $home/fixture/.pank/AGENTS.md fixture-edited-not-reloaded
     screen "╭─"
+    exec tmux send-keys -t $pane "one two" C-j "x" C-j "three four" Up Up
+    screen "│ three four "
+    for {set i 0} {$i < 500} {incr i} {
+        set x [exec tmux display-message -pt $pane {#{cursor_x}}]
+        if {$x == 12} {break}
+        after 10
+    }
+    if {$i == 500} {error "Expected cursor above column 10, got $x"}
+    exec tmux send-keys -t $pane !
+    screen "repo: one !two"
+    exec tmux send-keys -t $pane C-e C-w
+    screen "│ repo: one !   "
+    exec tmux send-keys -t $pane C-y M-b M-b M-d
+    screen "│ repo:  !two "
+    exec tmux send-keys -t $pane C-a C-k DC C-k DC C-k
+    set wide [string repeat 界 130]
+    exec tmux send-keys -t $pane -l $wide
+    screen "\n│ [string repeat 界 15] "
+    exec tmux send-keys -t $pane Up !
+    screen "repo: [string repeat 界 12]!界"
+    exec tmux send-keys -t $pane C-a C-k
     exec tmux send-keys -t $pane frst Left Left Left Left Right i End
     screen "repo: first"
     extension status {(define (render-status model state) (string-append "bar: " state " / " model))}
@@ -509,6 +531,7 @@ try {
     screen "│ line "
     exec tmux send-keys -t $pane Enter
     exec tmux send-keys -t $pane fourth Enter
+    screen "  fourth\n  Queued"
     exec tmux send-keys -t $pane -l "dra👩‍💻ft"
     exec tmux send-keys -t $pane Left Left BSpace
     puts [screen "│ draft "]
@@ -521,7 +544,7 @@ try {
     screen "│  draft "
     file delete $home/extensions/layout.scm
     exec tmux resize-window -t $pane -x 120 -y 14
-    exec tmux send-keys -t $pane PageUp PageUp PageUp
+    exec tmux send-keys -t $pane PageUp PageUp PageUp PageUp PageUp PageUp
     screen " first"
     screen "│ draft "
     statuses {idle working idle working}

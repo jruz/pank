@@ -1,7 +1,7 @@
 use crate::{
     extensions::{self, Renderer},
     theme::{Palette, Spacing, layout},
-    transcript::{Row, Transcript},
+    transcript::{Delivery, Row, Transcript},
 };
 use ratatui::{
     Frame,
@@ -10,12 +10,24 @@ use ratatui::{
     widgets::{Block, Padding, Paragraph, Wrap},
 };
 use std::borrow::Cow;
-fn surface(area: Rect, horizontal: u16, vertical: u16) -> Block<'static> {
+
+pub struct Labels {
+    pub error: ratatui::style::Color,
+    pub failed: String,
+    pub queued: String,
+    pub sending: String,
+}
+
+fn surface_padding(area: Rect, horizontal: u16, vertical: u16) -> Padding {
     let max_x = area.width.saturating_sub(1).midpoint(0);
     let max_y = area.height.saturating_sub(1).midpoint(0);
     let x = horizontal.min(max_x);
     let y = vertical.min(max_y);
-    let padding = Padding::symmetric(x, y);
+    Padding::symmetric(x, y)
+}
+
+fn surface(area: Rect, horizontal: u16, vertical: u16) -> Block<'static> {
+    let padding = surface_padding(area, horizontal, vertical);
     Block::default().padding(padding)
 }
 
@@ -38,17 +50,67 @@ fn markdown(
     }
 }
 
+fn user(
+    renderer: &mut Renderer,
+    value: &str,
+    delivery: &Delivery,
+    labels: &Labels,
+    colors: &Palette,
+    area: Rect,
+) -> (Paragraph<'static>, u16) {
+    let padding = 2;
+    let (label, color) = match delivery {
+        Delivery::Failed(reason) => {
+            let text = labels.failed.replace("%reason%", reason);
+            (Some(text), labels.error)
+        }
+        Delivery::Queued => {
+            let text = labels.queued.clone();
+            (Some(text), colors.muted)
+        }
+        Delivery::Sending => {
+            let text = labels.sending.clone();
+            (Some(text), colors.muted)
+        }
+        Delivery::Sent => (None, colors.muted),
+    };
+    let margin = padding * 2;
+    let inner = area.width.saturating_sub(margin);
+    let available = usize::from(inner);
+    let mut lines = match extensions::markdown(renderer, value, colors, available) {
+        Ok(lines) => lines,
+        Err(error) => {
+            let notice = error.to_string();
+            vec![notice.into()]
+        }
+    };
+    let status = label.map(|text| ratatui::text::Line::from(text).fg(color));
+    let labelled = status.is_some();
+    lines.extend(status);
+    let mut inset = surface_padding(area, padding, 1);
+    if labelled {
+        inset.bottom = 0;
+    }
+    let panel = Block::default().padding(inset).bg(colors.code);
+    let body = Paragraph::new(lines)
+        .fg(colors.text)
+        .bg(colors.code)
+        .block(panel);
+    (body, padding)
+}
+
 fn response<'source>(
     value: &'source str,
     colors: &Palette,
     area: Rect,
     renderer: &mut Renderer,
-) -> Paragraph<'source> {
+) -> (Paragraph<'source>, u16) {
     let spec = match layout(value) {
         Ok(spec) => spec,
         Err(error) => {
             let notice = error.to_string();
-            return Paragraph::new(notice);
+            let body = Paragraph::new(notice);
+            return (body, 0);
         }
     };
     let body = if spec.highlight {
@@ -57,36 +119,36 @@ fn response<'source>(
         Paragraph::new(spec.body)
     };
     let surface = surface(area, spec.horizontal, spec.vertical);
-    if spec.panel {
+    let block = if spec.panel {
         let panel = surface.bg(colors.panel);
         body.fg(colors.text).bg(colors.panel).block(panel)
     } else {
         body.block(surface)
-    }
+    };
+    (block, spec.horizontal)
 }
 
 fn widget<'source>(
     row: &'source Row,
+    labels: &Labels,
     colors: &Palette,
     area: Rect,
     renderer: &mut Renderer,
-) -> Paragraph<'source> {
-    let body = match row {
+) -> (Paragraph<'source>, usize) {
+    let (body, padding) = match row {
         Row::Notice(value) => {
             let text = value.trim_end_matches('\n');
-            Paragraph::new(text)
+            let notice = Paragraph::new(text);
+            (notice, 0)
         }
-        Row::User(value) => {
-            let padding = 2;
-            let panel = surface(area, padding, 1).bg(colors.code);
-            markdown(renderer, value, colors, area.width, padding)
-                .fg(colors.text)
-                .bg(colors.code)
-                .block(panel)
-        }
+        Row::User(value, delivery) => user(renderer, value, delivery, labels, colors, area),
         Row::Assistant(value) => response(value, colors, area, renderer),
     };
-    body.wrap(Wrap { trim: false })
+    let limit = area.width.saturating_sub(1).midpoint(0);
+    let inset = padding.min(limit) * 2;
+    let wrapped = body.wrap(Wrap { trim: false });
+    let lines = wrapped.line_count(area.width - inset);
+    (wrapped, lines)
 }
 
 pub fn render(
@@ -95,7 +157,7 @@ pub fn render(
     view: &Transcript,
     scroll: &mut crate::transcript::Scroll,
     colors: &Palette,
-    renderer: &mut Renderer,
+    (renderer, labels): (&mut Renderer, &Labels),
     spacing: &Spacing,
 ) {
     let limit_x = area.width.saturating_sub(1).midpoint(0);
@@ -110,7 +172,7 @@ pub fn render(
     let width = area.width.to_string();
     let page = usize::from(area.height);
     scroll.page = page;
-    let end = view.rows.len();
+    let end = view.rows.len() + view.queued.len();
     let (anchor, limit) = match scroll.position {
         Some(offset) => (scroll.anchor, page + offset + 1),
         None => (end, 0),
@@ -119,6 +181,7 @@ pub fn render(
     let rows = view
         .rows
         .iter()
+        .chain(&view.queued)
         .skip(window_start)
         .take(anchor - window_start + limit)
         .map(|row| match row {
@@ -128,7 +191,7 @@ pub fn render(
                 let response_row = Row::Assistant(value);
                 Cow::Owned(response_row)
             }
-            Row::User(_) | Row::Notice(_) => Cow::Borrowed(row),
+            Row::User(..) | Row::Notice(_) => Cow::Borrowed(row),
         })
         .collect::<Vec<_>>();
     let mut blocks = Vec::new();
@@ -145,8 +208,7 @@ pub fn render(
             total += usize::from(spacing.conversation);
         }
         previous = panel;
-        let block = widget(row, colors, area, renderer);
-        let count = block.line_count(area.width);
+        let (block, count) = widget(row, labels, colors, area, renderer);
         blocks.push((total, count, block));
         total += count;
     }

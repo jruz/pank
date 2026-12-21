@@ -76,6 +76,10 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         | Binding::StopWorkers
         | Binding::Exit
         | Binding::Delete
+        | Binding::DeleteLineEnd
+        | Binding::DeleteLineStart
+        | Binding::DeleteWordLeft
+        | Binding::DeleteWordRight
         | Binding::End
         | Binding::Home
         | Binding::Ignore
@@ -85,7 +89,10 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         | Binding::Right
         | Binding::Steer
         | Binding::ToggleMouse
-        | Binding::Submit => return false,
+        | Binding::Submit
+        | Binding::WordLeft
+        | Binding::WordRight
+        | Binding::Yank => return false,
     }
     true
 }
