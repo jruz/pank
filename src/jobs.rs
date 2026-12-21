@@ -12,17 +12,57 @@ const LIMIT: usize = 8;
 const RETAIN: usize = 32;
 const TAIL: usize = 4096;
 
-pub type Registry = Arc<Mutex<Jobs>>;
+pub type Registry = Arc<Scope>;
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct WorkerId(String);
+
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+enum Owner {
+    #[default]
+    Main,
+    Worker(WorkerId),
+}
+
+#[derive(Clone)]
+enum NotificationTarget {
+    Inbox(Owner),
+    Retired,
+}
 
 #[derive(Default)]
-pub struct Jobs {
-    completed: VecDeque<Job>,
+pub struct Scope {
+    owner: Owner,
+    shared: Arc<Mutex<Jobs>>,
+}
+
+#[derive(Default)]
+pub enum DeliveryMode {
+    Handoff,
+    #[default]
+    Open,
+}
+
+#[derive(Default)]
+struct Inbox {
     delivery: VecDeque<(u64, String)>,
-    next: u64,
+    mode: DeliveryMode,
     notifications: VecDeque<Result<String, Error>>,
+    sequence: u64,
+}
+
+pub struct Snapshot<'registry> {
+    jobs: tokio::sync::MutexGuard<'registry, Jobs>,
+    registry: &'registry Registry,
+}
+
+#[derive(Default)]
+struct Jobs {
+    completed: VecDeque<Job>,
+    inboxes: BTreeMap<Owner, Inbox>,
+    next: u64,
     ready: Arc<Notify>,
     running: Vec<Job>,
-    sequence: u64,
 }
 
 struct Group {
@@ -39,7 +79,9 @@ struct Job {
     group: Arc<Group>,
     id: u64,
     outcome: String,
+    owner: Owner,
     tail: VecDeque<u8>,
+    target: NotificationTarget,
 }
 
 #[derive(serde::Deserialize)]
@@ -81,8 +123,21 @@ enum Error {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ShutdownError {
+    #[error("{0}")]
+    Delivery(String),
     #[error("background job shutdown timed out after 2 seconds")]
     Timeout,
+}
+
+#[must_use]
+pub fn worker(parent: &Registry, key: &str) -> Registry {
+    let name = key.to_owned();
+    let id = WorkerId(name);
+    let scope = Scope {
+        owner: Owner::Worker(id),
+        shared: Arc::clone(&parent.shared),
+    };
+    Arc::new(scope)
 }
 
 async fn policy(
@@ -102,7 +157,7 @@ fn row(job: &Job) -> Value {
 }
 
 pub async fn append(registry: &Registry, id: u64, bytes: &[u8]) {
-    let mut jobs = registry.lock().await;
+    let mut jobs = registry.shared.lock().await;
     if let Some(job) = jobs.running.iter_mut().find(|job| job.id == id) {
         job.tail.extend(bytes);
         let excess = job.tail.len().saturating_sub(TAIL);
@@ -133,7 +188,7 @@ async fn completion(
 
 pub async fn finish(registry: &Registry, id: u64, outcome: String) {
     let group = {
-        let jobs = registry.lock().await;
+        let jobs = registry.shared.lock().await;
         let Some(job) = jobs.running.iter().find(|job| job.id == id) else {
             return;
         };
@@ -143,6 +198,7 @@ pub async fn finish(registry: &Registry, id: u64, outcome: String) {
     };
     let mut state = group.state.lock().await;
     let remaining = registry
+        .shared
         .lock()
         .await
         .running
@@ -150,21 +206,32 @@ pub async fn finish(registry: &Registry, id: u64, outcome: String) {
         .filter(|job| job.id != id && Arc::ptr_eq(&job.group, &group))
         .count();
     let result = completion(&group, id, &outcome, remaining, &state).await;
-    let mut jobs = registry.lock().await;
-    if let Some(index) = jobs.running.iter().position(|job| job.id == id) {
-        let mut job = jobs.running.remove(index);
-        job.cancel = None;
-        job.outcome = outcome;
-        jobs.completed.push_front(job);
-        jobs.completed.truncate(RETAIN);
-    }
+    let mut jobs = registry.shared.lock().await;
+    let Some(index) = jobs.running.iter().position(|job| job.id == id) else {
+        return;
+    };
+    let mut job = jobs.running.remove(index);
+    job.cancel = None;
+    job.outcome = outcome;
+    let target = job.target.clone();
+    jobs.completed.push_front(job);
+    jobs.completed.truncate(RETAIN);
+    let NotificationTarget::Inbox(owner) = target else {
+        match result {
+            Ok(delivery) => *state = delivery.state,
+            Err(error) => tracing::error!(%error, id),
+        }
+        jobs.ready.notify_waiters();
+        return;
+    };
+    let inbox = jobs.inboxes.entry(owner).or_default();
     let ui = match result {
         Ok(delivery) => {
             *state = delivery.state;
             if let Some(message) = delivery.model {
-                jobs.sequence += 1;
-                let sequence = jobs.sequence;
-                jobs.delivery.push_back((sequence, message));
+                inbox.sequence += 1;
+                let sequence = inbox.sequence;
+                inbox.delivery.push_back((sequence, message));
             }
             delivery.ui.map(Ok)
         }
@@ -175,7 +242,7 @@ pub async fn finish(registry: &Registry, id: u64, outcome: String) {
     };
     drop(state);
     if let Some(message) = ui {
-        jobs.notifications.push_back(message);
+        inbox.notifications.push_back(message);
     }
     jobs.ready.notify_waiters();
 }
@@ -185,9 +252,12 @@ fn completion_failure(error: &Error) -> String {
 }
 
 pub async fn take_worker_failures(registry: &Registry) -> Vec<String> {
-    let mut jobs = registry.lock().await;
+    let mut jobs = registry.shared.lock().await;
     let mut failures = Vec::new();
-    for notice in jobs.notifications.drain(..) {
+    let Some(inbox) = jobs.inboxes.get_mut(&registry.owner) else {
+        return failures;
+    };
+    for notice in inbox.notifications.drain(..) {
         if let Err(error) = notice {
             let reason = completion_failure(&error);
             failures.push(reason);
@@ -200,11 +270,14 @@ pub async fn take_worker_failures(registry: &Registry) -> Vec<String> {
 pub async fn wait_for_delivery(registry: &Registry) {
     loop {
         let ready = {
-            let jobs = registry.lock().await;
-            if jobs.notifications.iter().any(Result::is_err)
-                || !jobs.delivery.is_empty()
-                || !jobs.running.iter().any(|job| job.group.requires_delivery)
-            {
+            let jobs = registry.shared.lock().await;
+            let pending = jobs.inboxes.get(&registry.owner).is_some_and(|inbox| {
+                inbox.notifications.iter().any(Result::is_err) || !inbox.delivery.is_empty()
+            });
+            if pending || !jobs.running.iter().any(|job| {
+                matches!(&job.target, NotificationTarget::Inbox(owner) if *owner == registry.owner)
+                    && job.group.requires_delivery
+            }) {
                 return;
             }
             Arc::clone(&jobs.ready).notified_owned()
@@ -216,8 +289,11 @@ pub async fn wait_for_delivery(registry: &Registry) {
 pub async fn next_notice(registry: &Registry) -> String {
     loop {
         let ready = {
-            let mut jobs = registry.lock().await;
-            if let Some(notice) = jobs.notifications.pop_front() {
+            let mut jobs = registry.shared.lock().await;
+            if let Some(inbox) = jobs.inboxes.get_mut(&registry.owner)
+                && matches!(inbox.mode, DeliveryMode::Open)
+                && let Some(notice) = inbox.notifications.pop_front()
+            {
                 return match notice {
                     Ok(message) => message,
                     Err(error) => completion_failure(&error),
@@ -230,9 +306,13 @@ pub async fn next_notice(registry: &Registry) -> String {
 }
 
 pub async fn pending(registry: &Registry) -> Option<(u64, String)> {
-    let jobs = registry.lock().await;
-    let (sequence, _) = jobs.delivery.back()?;
-    let report = jobs
+    let jobs = registry.shared.lock().await;
+    let inbox = jobs.inboxes.get(&registry.owner)?;
+    if matches!(inbox.mode, DeliveryMode::Handoff) {
+        return None;
+    }
+    let (sequence, _) = inbox.delivery.back()?;
+    let report = inbox
         .delivery
         .iter()
         .map(|(_, message)| message.as_str())
@@ -244,15 +324,35 @@ pub async fn pending(registry: &Registry) -> Option<(u64, String)> {
 }
 
 pub async fn acknowledge(registry: &Registry, through: u64) {
-    let mut jobs = registry.lock().await;
-    jobs.delivery.retain(|(sequence, _)| *sequence > through);
+    let mut jobs = registry.shared.lock().await;
+    if let Some(inbox) = jobs.inboxes.get_mut(&registry.owner) {
+        inbox.delivery.retain(|(sequence, _)| *sequence > through);
+    }
 }
 
-pub async fn outcomes(registry: &Registry) -> BTreeMap<String, String> {
-    let jobs = registry.lock().await;
+pub async fn set_delivery(registry: &Registry, mode: DeliveryMode) {
+    let mut jobs = registry.shared.lock().await;
+    let owner = registry.owner.clone();
+    let wake = matches!(mode, DeliveryMode::Open);
+    jobs.inboxes.entry(owner).or_default().mode = mode;
+    if wake {
+        jobs.ready.notify_waiters();
+    }
+}
+
+pub async fn snapshot(registry: &Registry) -> Snapshot<'_> {
+    let jobs = registry.shared.lock().await;
+    Snapshot { jobs, registry }
+}
+
+#[must_use]
+pub fn outcomes(snapshot: &Snapshot<'_>) -> BTreeMap<String, String> {
+    let jobs = &snapshot.jobs;
+    let registry = snapshot.registry;
     jobs.running
         .iter()
         .chain(&jobs.completed)
+        .filter(|job| visible(registry, job))
         .map(|job| {
             let key = format!("Job {}", job.id);
             let status = job.outcome.clone();
@@ -261,12 +361,68 @@ pub async fn outcomes(registry: &Registry) -> BTreeMap<String, String> {
         .collect()
 }
 
+#[must_use]
+pub fn counts(snapshot: &Snapshot<'_>) -> (usize, usize) {
+    let total = snapshot.jobs.running.len();
+    let workers = snapshot
+        .jobs
+        .running
+        .iter()
+        .filter(|job| matches!(job.owner, Owner::Worker(_)))
+        .count();
+    (total - workers, workers)
+}
+
 pub async fn running(registry: &Registry) -> usize {
-    registry.lock().await.running.len()
+    registry
+        .shared
+        .lock()
+        .await
+        .running
+        .iter()
+        .filter(|job| job.owner == registry.owner)
+        .count()
+}
+
+pub async fn running_ids(registry: &Registry) -> Vec<u64> {
+    registry
+        .shared
+        .lock()
+        .await
+        .running
+        .iter()
+        .map(|job| job.id)
+        .collect()
+}
+
+fn visible(registry: &Registry, job: &Job) -> bool {
+    registry.owner == Owner::Main || registry.owner == job.owner
+}
+
+pub async fn release(registry: &Registry) -> Result<(), ShutdownError> {
+    let mut jobs = registry.shared.lock().await;
+    for job in &mut jobs.running {
+        if job.owner == registry.owner {
+            job.owner = Owner::Main;
+            job.target = NotificationTarget::Retired;
+        }
+    }
+    let previous = jobs.inboxes.remove(&registry.owner);
+    drop(jobs);
+    if let Some(inbox) = previous {
+        for notice in inbox.notifications {
+            if let Err(error) = notice {
+                let reason = completion_failure(&error);
+                let failure = ShutdownError::Delivery(reason);
+                return Err(failure);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub async fn stop_all(registry: &Registry) {
-    let mut jobs = registry.lock().await;
+    let mut jobs = registry.shared.lock().await;
     for job in &mut jobs.running {
         job.cancel = None;
     }
@@ -286,7 +442,7 @@ pub async fn shutdown(registry: &Registry) -> Result<(), ShutdownError> {
 async fn wait_for_idle(registry: &Registry) {
     loop {
         let ready = {
-            let jobs = registry.lock().await;
+            let jobs = registry.shared.lock().await;
             if jobs.running.is_empty() {
                 return;
             }
@@ -322,22 +478,24 @@ async fn workflow(
 async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Result<Value, Error> {
     let event = match action {
         Action::Snapshot => {
-            let jobs = registry.lock().await;
+            let jobs = registry.shared.lock().await;
             let rows = jobs
                 .running
                 .iter()
                 .chain(&jobs.completed)
+                .filter(|job| visible(registry, job))
                 .map(row)
                 .collect::<Vec<_>>();
             drop(jobs);
             json!({"rows":rows})
         }
         Action::Inspect { id } => {
-            let jobs = registry.lock().await;
+            let jobs = registry.shared.lock().await;
             let Some(job) = jobs
                 .running
                 .iter()
                 .chain(&jobs.completed)
+                .filter(|job| visible(registry, job))
                 .find(|job| job.id == id)
             else {
                 let missing = json!({"missing":id});
@@ -349,8 +507,12 @@ async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Resu
             json!({"rows":[entry],"tail":String::from_utf8_lossy(&bytes)})
         }
         Action::Cancel { id } => {
-            let mut jobs = registry.lock().await;
-            let Some(job) = jobs.running.iter_mut().find(|job| job.id == id) else {
+            let mut jobs = registry.shared.lock().await;
+            let Some(job) = jobs
+                .running
+                .iter_mut()
+                .find(|job| job.id == id && visible(registry, job))
+            else {
                 let inactive = json!({"inactive":id});
                 return Ok(inactive);
             };
@@ -364,7 +526,7 @@ async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Resu
             let declared = policy(file, "job-requires-delivery", &[&request.mode]).await?;
             let delivery = serde_json::from_str(&declared)?;
             let timeout = tools::command_timeout(file, request.timeout).await?;
-            let mut jobs = registry.lock().await;
+            let mut jobs = registry.shared.lock().await;
             launch(registry, &mut jobs, file, request, delivery, timeout)
         }
         Action::Notice { text } => json!({"notice":text}),
@@ -410,11 +572,14 @@ fn launch(
             rows.push(json!({"error":error.to_string()}));
             continue;
         }
+        let recipient = registry.owner.clone();
         let job = Job {
             group: Arc::clone(&group),
             id,
             command,
             outcome: "running".to_owned(),
+            target: NotificationTarget::Inbox(recipient),
+            owner: registry.owner.clone(),
             cancel: Some(cancel),
             tail: VecDeque::new(),
         };

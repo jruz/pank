@@ -503,11 +503,34 @@ async fn background_request(server: &net::TcpListener) {
     let mut pending = Vec::new();
     let (next, continuation, _) = capture_parent(server, &mut pending).await;
     respond(next, "jobs started").await;
+    wait_for_terminal("launch-worker-server").await;
+    let mut child = if let Some(connection) = pending.pop() {
+        connection
+    } else {
+        let (connection, body, _) = capture(server).await;
+        assert_eq!(body.get("model"), Some(&serde_json::json!("builder-model")));
+        connection
+    };
+    let server_job = serde_json::json!({"type":"response.completed","response":{"output":[long]}});
+    let launch = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {server_job}\n\n"
+    );
+    let request = launch.as_bytes();
+    child.write_all(request).await.expect("worker server");
+    let (ready, body, _) = capture(server).await;
+    assert!(body.to_string().contains("Job 4 [running]"));
+    wait_for_terminal("finish-under-contention").await;
+    respond(ready, "worker server ready").await;
     let (mut stalled_socket, stalled, _) = capture_parent(server, &mut pending).await;
     let reports = continuation.to_string();
     assert!(reports.contains("Job 1 [exit status: 0]"));
     let replacement = stalled.get("input").expect("new conversation").to_string();
-    assert!(!replacement.contains("Batch 3 complete:"));
+    assert_eq!(
+        replacement
+            .matches("Batch 3 complete: Job 3 [exit status: 1]")
+            .count(),
+        1
+    );
     assert!(!replacement.contains("Job 1 [exit status:"));
     assert!(!replacement.contains("Job 4 ["));
     assert_eq!(
@@ -609,13 +632,139 @@ async fn fixture(server: &net::TcpListener, scenario: &str) {
         return;
     }
     if scenario == "delegation" {
-        let fresh = serde_json::json!([{"role":"user","content":"Read PLAN.md and continue the plan. Follow AGENTS.md."}]);
-        let fresh_socket = request(server, &fresh).await;
-        respond_cached(fresh_socket, "fresh reply", 0).await;
+        handoffs(server).await;
         smoke_test(server).await;
         return;
     }
     conversation_fixture(server, scenario).await;
+}
+
+async fn failed_handoffs(server: &net::TcpListener) {
+    let (empty, history, _) = capture(server).await;
+    assert_eq!(
+        history.pointer("/input/1/content"),
+        Some(&serde_json::json!("alpha"))
+    );
+    assert!(
+        history
+            .pointer("/input/2/content")
+            .expect("summary prompt")
+            .to_string()
+            .contains("Running background job IDs: [1]")
+    );
+    respond(empty, " ").await;
+    let (failed, retained, _) = capture(server).await;
+    assert_eq!(
+        retained.pointer("/input/2/content"),
+        history.pointer("/input/2/content")
+    );
+    respond(failed, "unsaved summary").await;
+    let (pending, _, _) = capture(server).await;
+    wait_for_terminal("summary-steered").await;
+    respond(pending, "discarded summary").await;
+    let (steered, body, _) = capture(server).await;
+    assert!(
+        body.get("input")
+            .expect("steering")
+            .to_string()
+            .contains("change direction")
+    );
+    respond(steered, "unrelated answer").await;
+}
+
+async fn handoffs(server: &net::TcpListener) {
+    failed_handoffs(server).await;
+    let (mut summary, first, _) = capture(server).await;
+    assert!(
+        first
+            .get("input")
+            .expect("history")
+            .to_string()
+            .contains("unrelated answer")
+    );
+    assert_eq!(
+        first.pointer("/input/5/content"),
+        Some(&serde_json::json!("unsaved summary"))
+    );
+    assert_eq!(
+        first.pointer("/input/1/content"),
+        Some(&serde_json::json!("alpha"))
+    );
+    assert!(
+        first
+            .pointer("/input/2/content")
+            .expect("prompt")
+            .to_string()
+            .contains("Summarize this conversation")
+    );
+    let complete = serde_json::json!({"type":"response.completed","response":{"output":[{"role":"assistant","content":"continue from "},{"role":"assistant","content":"user summary"}]}});
+    let stream = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {complete}\n\n"
+    );
+    let bytes = stream.as_bytes();
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let home = std::path::PathBuf::from(home);
+    let release = home.join("release-job");
+    tokio::fs::write(release, "").await.expect("release job");
+    wait_for_terminal("job-completed").await;
+    let root = home.join(".config/pank/sessions");
+    let checkpoint_lock = tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(root).expect("session directory");
+        file.lock().expect("checkpoint lock");
+        file
+    })
+    .await
+    .expect("checkpoint lock task");
+    let locked = home.join("summary-checkpoint-locked");
+    tokio::fs::write(locked, "")
+        .await
+        .expect("checkpoint locked");
+    summary.write_all(bytes).await.expect("multipart summary");
+    wait_for_terminal("release-summary-checkpoint").await;
+    drop(checkpoint_lock);
+    let fresh = serde_json::json!([{"role":"user","content":"continue from user summary"}]);
+    answer(server, &fresh, "manual handoff resumed").await;
+    let (initiator, next, _) = capture(server).await;
+    assert_eq!(
+        next.pointer("/input/3/role"),
+        Some(&serde_json::json!("developer"))
+    );
+    assert_eq!(
+        next.pointer("/input/2/content"),
+        Some(&serde_json::json!("transfer"))
+    );
+    respond(initiator, "/handoff").await;
+    let (automatic, second, _) = capture(server).await;
+    assert!(
+        second
+            .pointer("/input/4/content")
+            .expect("automatic prompt")
+            .to_string()
+            .contains("Summarize this conversation")
+    );
+    respond(automatic, "continue from agent summary").await;
+    let continuation = serde_json::json!([{"role":"user","content":"continue from agent summary"}]);
+    let fresh_socket = request(server, &continuation).await;
+    inspect_server(server, fresh_socket).await;
+}
+
+async fn inspect_server(server: &net::TcpListener, mut socket: net::TcpStream) {
+    let status = serde_json::json!({"action":"status","id":1_u64}).to_string();
+    let call = serde_json::json!({"type":"function_call","name":"background","call_id":"server","arguments":status});
+    let complete = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+    let stream = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {complete}\n\n"
+    );
+    let bytes = stream.as_bytes();
+    socket.write_all(bytes).await.expect("inspect server");
+    let (reply, request, _) = capture(server).await;
+    let output = request
+        .pointer("/input/2/output")
+        .and_then(serde_json::Value::as_str)
+        .expect("server status");
+    assert!(output.contains("Job 1 [running]"));
+    assert!(output.ends_with("server-ready"));
+    respond_cached(reply, "fresh reply", 0).await;
 }
 
 async fn conversation_fixture(server: &net::TcpListener, scenario: &str) {
@@ -957,6 +1106,15 @@ async fn job_recovery() {
     run_recovery(recovery::Case::Jobs, "job_recovery").await;
 }
 
+#[tokio::test]
+async fn job_retirement_preserves_completed_worker_reply() {
+    run_recovery(
+        recovery::Case::JobsRetirement,
+        "job_retirement_preserves_completed_worker_reply",
+    )
+    .await;
+}
+
 async fn run_recovery(case: recovery::Case, name: &str) {
     if std::env::var_os("PANK_TEST_HOME").is_some() {
         let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -967,7 +1125,7 @@ async fn run_recovery(case: recovery::Case, name: &str) {
                     workers(&server).await;
                     cancellation_probe(&server).await;
                 }
-                recovery::Case::Jobs => {
+                recovery::Case::Jobs | recovery::Case::JobsRetirement => {
                     background_request(&server).await;
                     interrupted_history(&server).await;
                 }

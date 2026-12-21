@@ -64,7 +64,7 @@ proc absent {pattern} {
     global pane
     set deadline [expr {[clock milliseconds] + 3000}]
     while {[string first $pattern [exec tmux capture-pane -pt $pane]] >= 0} {
-        if {[clock milliseconds] >= $deadline} {error "Still visible: $pattern"}
+        if {[clock milliseconds] >= $deadline} {error "Still visible: $pattern: [exec tmux capture-pane -pt $pane]"}
         after 10
     }
 }
@@ -236,6 +236,18 @@ try {
         set id [file rootname [file tail $path]]
         puts [screen "Session ID: $id\nsaved-exited:0"]
     }
+    local handoff {(define (handoff action) (let loop () (loop)))}
+    exec tmux send-keys -t $pane "($launch -c; $finish; echo delayed-exited:\$result)" Enter
+    screen "checkpoint marker"
+    after 100
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane responsive-startup
+    puts [screen "│ responsive-startup "]
+    if {[clock milliseconds] - $start > 800} {error "Blocked during resumed instruction loading"}
+    screen "handoff.scm: extension timed out"
+    screen "delayed-exited:1"
+    if {[exec cmp $home/before $home/after] ne ""} {error "Terminal settings changed"}
+    file delete $directory/handoff.scm
     } else {
     proc rule {path text} {
         file mkdir [file dirname $path]
@@ -287,18 +299,28 @@ try {
     screen "│ saved "
     close [open $home/notice-steered w]
     screen "cancel notice"
-    statuses {working}
+    statuses {idle working}
     exec tmux send-keys -t $pane Escape
-    statuses {working idle}
+    statuses {idle working idle}
+    set savedDir $home/.config/pank/sessions/rust
+    file rename $savedDir $savedDir.bak
+    close [open $savedDir w]
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /handoff Enter
+    puts [screen "Could not checkpoint; session unchanged:"]
+    file delete $savedDir
+    file rename $savedDir.bak $savedDir
+    extension handoff {(define (summary-prompt jobs) (let loop () (loop)))}
+    exec tmux send-keys -t $pane /handoff Enter
+    after 300
     extension provider {(define provider "invalid")}
     screen "Provider error:"
     exec tmux send-keys -t $pane C-c
     screen "Press Ctrl-C again to exit"
     exec tmux send-keys -t $pane C-c
-    statuses {working idle clear working done}
+    statuses {idle working idle clear idle working done}
     set restarted [screen "reviewed both"]
     if {[string first "notice steering" $restarted] < 0 || [string first "result-b" $restarted] >= 0} {error "Incorrect notice replay: $restarted"}
-    set states {working idle clear working done clear}
+    set states {idle working idle clear idle working done clear}
     } elseif {$argv eq "interrupt"} {
     extension status {(define (render-dashboard)
         (define facts (ui-snapshot))
@@ -582,18 +604,138 @@ try {
     extension handoff {(define (session-workflow route pending facts empty) "notice workflow override")}
     exec tmux send-keys -t $pane /new Enter
     screen "workflow override"
-    foreach name {facts handoff commands builtins status} {
+    file delete $home/extensions/handoff.scm
+    extension agent {(define (job-command route args) (job-launch-with-timeout "[\"printf server-ready; sleep 90\"]" "silent" "0"))}
+    exec tmux send-keys -t $pane /jobs Enter
+    screen "Job 1 \[running\]"
+    file delete $home/extensions/agent.scm
+    exec tmux send-keys -t $pane /new Enter
+    absent " alpha"
+    exec tmux send-keys -t $pane /continue Enter
+    screen " alpha"
+    extension handoff {(define (handoff action) (let loop () (loop)))}
+    exec tmux send-keys -t $pane /reload Enter
+    after 300
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane typing
+    puts [screen "│ typing "]
+    if {[clock milliseconds] - $start > 800} {error "Blocked during reload"}
+    puts [screen "Reload failed; instructions unchanged: handoff.scm: extension timed out"]
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
+    extension handoff {(define (session-workflow route pending facts empty) (let loop () (loop)))}
+    exec tmux send-keys -t $pane /handoff Enter
+    after 300
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane draft
+    screen "│ draft "
+    if {[clock milliseconds] - $start > 800} {error "Blocked in workflow"}
+    puts [screen "Session unchanged: handoff.scm: extension timed out"]
+    extension handoff {(define (summary-prompt jobs) (let loop () (loop)))}
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /handoff Enter
+    after 300
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane probe
+    screen "│ probe "
+    if {[clock milliseconds] - $start > 800} {error "Blocked preparing handoff"}
+    exec tmux send-keys -t $pane C-c
+    screen "Press Ctrl-C again to exit"
+    absent "Press Ctrl-C again to exit"
+    puts [screen "Session unchanged: handoff.scm: extension timed out"]
+    file delete $home/extensions/handoff.scm
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /handoff Enter
+    puts [screen "Handoff failed. Session unchanged."]
+    set savedDir $home/.config/pank/sessions/rust
+    set previous [glob $savedDir/???????????????????.json]
+    set expected [file rootname [file tail $previous]]
+    file rename $savedDir $savedDir.bak
+    close [open $savedDir w]
+    extension interface {(require-builtin steel/time)
+        (define (feedback event detail)
+            (begin (time/sleep-ms 1400) (string-append "Cannot save conversation: " detail "\n")))}
+    exec tmux send-keys -t $pane /handoff Enter
+    screen "changed: streaming"
+    absent "changed: streaming"
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane saving
+    puts [screen "│ saving "]
+    if {[clock milliseconds] - $start > 800} {error "Blocked during checkpoint feedback"}
+    puts [screen "Cannot save conversation:"]
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
+    file delete $home/extensions/interface.scm
+    file delete $savedDir
+    file rename $savedDir.bak $savedDir
+    exec tmux send-keys -t $pane /handoff Enter
+    screen "changed: streaming"
+    exec tmux send-keys -t $pane "change direction" Enter pending
+    screen "│ pending "
+    close [open $home/summary-steered w]
+    puts [screen "Handoff cancelled by steering. Session unchanged."]
+    extension lifecycle {(define (on-event event detail)
+        (if (equal? event "job_complete") (string-append "Delivered " detail) #f))}
+    extension agent {(define (job-command route args) (job-launch-with-timeout "[\"while ! test -f ../release-job; do sleep 0.05; done\"]" "single" "20"))}
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
+    screen "Job 2 \[running\]"
+    screen "2 processes"
+    file delete $home/extensions/agent.scm
+    exec tmux send-keys -t $pane /handoff Enter
+    screen "changed: streaming"
+    puts [screen "1 process"]
+    extension interface {(require-builtin steel/time)
+        (define (feedback event detail)
+        (if (equal? event "transferred")
+            (begin (time/sleep-ms 1400) (string-append "Previous session: " detail "\n"))
+            (string-append "Feedback: " detail "\n")))}
+    extension handoff {(define (agent-action kind text) 42)}
+    set start [clock milliseconds]
+    close [open $home/job-completed w]
+    for {set i 0} {$i < 1000 && ![file exists $home/summary-checkpoint-locked]} {incr i} {after 10}
+    if {![file exists $home/summary-checkpoint-locked]} {error "Checkpoint lock was not acquired"}
+    absent "changed: streaming"
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane locked
+    puts [screen "│ locked "]
+    if {[clock milliseconds] - $start > 800} {error "Blocked during summary checkpoint"}
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
+    close [open $home/release-summary-checkpoint w]
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane typed
+    puts [screen "│ typed "]
+    if {[clock milliseconds] - $start > 800} {error "Blocked during transfer feedback"}
+    for {set i 0} {$i < 100} {incr i} {
+        set persisted 0
+        foreach path [glob $savedDir/???????????????????.json] {
+            set handle [open $path]
+            set checkpoint [read $handle]
+            close $handle
+            if {[regexp {"history":\[\{"content":"continue from user summary","role":"user"\}\]} $checkpoint]} {incr persisted}
+        }
+        if {$persisted == 1} {break}
+        after 10
+    }
+    if {$persisted != 1} {error "Handoff summary was not checkpointed before feedback"}
+    if {[string first "Previous session: $expected" [exec tmux capture-pane -pt $pane]] >= 0} {error "Handoff feedback preceded checkpoint verification"}
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace
+    set manual [screen "manual handoff resumed"]
+    if {[string first "Previous session: $expected" $manual] < 0} {error "Session changed on failure: $manual"}
+    if {![regexp {Previous session: ([0-9]+)} $manual _ original]} {error "Missing handoff ID: $manual"}
+    puts $manual
+    puts [screen "Feedback: handoff.scm: expected #f or a string"]
+    exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
+    set delivered [screen "Delivered Job 2"]
+    if {[regexp -all {Delivered Job 2} $delivered] != 1} {error "Duplicate job notice: $delivered"}
+    puts $delivered
+    exec tmux send-keys -t $pane Escape
+    file delete $home/extensions/handoff.scm $home/extensions/interface.scm $home/extensions/lifecycle.scm
+    foreach name {facts status} {
         file copy -force examples/plan/$name.scm $home/extensions/$name.scm
     }
     screen "PLAN.md: ────────── not-available"
     exec tmux send-keys -t $pane /help Enter
-    screen "Plan: /handoff"
+    screen "/continue  /handoff"
     extension prompt {(define (render-prompt draft)
         (define plan (ui-field (ui-field (ui-snapshot) "extensions") "plan"))
         (string-append "progress: " (if plan (ui-field plan "state") "off") " " draft))}
     screen "progress: missing"
-    exec tmux send-keys -t $pane /continue Enter
-    screen "Session unchanged"
     rule $home/fixture/PLAN.md " "
     screen "progress: invalid"
     rule $home/fixture/PLAN.md "- \[x\] Done\n- \[ \] Example"
@@ -614,8 +756,10 @@ try {
     file copy -force examples/plan/facts.scm $home/extensions/facts.scm
     screen "progress: ready"
     file delete $home/extensions/prompt.scm
-    exec tmux send-keys -t $pane /continue Enter
-    screen "fresh reply"
+    exec tmux send-keys -t $pane transfer Enter
+    set automatic [screen "fresh reply"]
+    if {![regexp {Previous session: ([0-9]+)} $automatic _ second] || $second eq $original} {error "Expected distinct handoffs: $automatic"}
+    puts $automatic
     puts [screen "Cache:   ────────── MISS"]
     set colors [exec tmux capture-pane -ept $pane]
     if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red"}
@@ -623,8 +767,19 @@ try {
     set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━───── 50%  7d: 10%"]
     if {[string first "5h:" $weekly] >= 0} {error "Unexpected five-hour quota"}
     puts $weekly
+    exec tmux send-keys -t $pane "/job 1" Enter
+    puts [screen "\nserver-ready"]
+    exec tmux send-keys -t $pane "/stop-job 1" Enter
+    screen "Job 1 \[stopping\]"
     extension status {(define (render-status model state) (string-append "changed: " state))}
-    file delete $home/extensions/handoff.scm
+    exec tmux send-keys -t $pane "/resume $original" Enter
+    screen "unrelated answer"
+    screen "user summary"
+    exec tmux send-keys -t $pane C-Home
+    screen " alpha"
+    exec tmux send-keys -t $pane C-End
+    exec tmux send-keys -t $pane /continue Enter
+    screen "fresh reply"
     extension config {(define spinner 0)}
     screen "Config error"
     extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents '(((name "incomplete") (tools ()) (load-agents-md #f))))}
@@ -662,9 +817,21 @@ try {
     screen "│ draft "
     extension provider {(define provider "invalid")}
     screen "Provider error:"
+    extension agent {(require-builtin steel/time)
+        (define (worker-notice event) (time/sleep-ms 1500) "smoke result")}
     close [open $home/worker-release w]
     exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
     screen "ready for review"
+    exec tmux send-keys -t $pane Escape
+    screen "│ draft "
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /new Enter
+    after 200
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane probe
+    puts [screen "│ probe "]
+    if {[clock milliseconds] - $start > 800} {error "Blocked during worker settlement"}
+    absent "delegated"
+    file delete $home/extensions/agent.scm
     set until [expr {[clock milliseconds] + 3000}]
     while {1} {
         set persisted 0
@@ -678,7 +845,8 @@ try {
         after 10
     }
     if {$persisted != 1} {error "Expected one pending worker result before provider recovery"}
-    exec tmux send-keys -t $pane Escape
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /continue Enter draft
+    screen "delegated"
     set paused [screen "Provider error:"]
     if {[string first "delegation complete" $paused] >= 0} {error "Invalid provider consumed the worker result"}
     exec tmux send-keys -t $pane -l -- "-recovery"
@@ -689,7 +857,7 @@ try {
     close [open $home/draft-submitted w]
     screen "delegation complete"
     screen "│ draft "
-    set states {idle working done working done working done clear}
+    set states {idle working done working done working done working done idle working done working done working done idle working done idle working done idle working done clear}
     }
     exec tmux send-keys -t $pane C-c
     screen "Press Ctrl-C again to exit"

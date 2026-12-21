@@ -12,6 +12,7 @@
     ((not (equal? args "")) "send")
     ((equal? name "/instructions") "instructions")
     ((equal? name "/reload") "reload")
+    ((equal? name "/handoff") "workflow")
     ((equal? name "/new") "new")
     ((equal? name "/sessions") "sessions")
     ((equal? name "/jobs") "jobs")

@@ -62,6 +62,8 @@ pub enum Error {
     Multiple(Box<Self>, Box<Self>),
     #[error(transparent)]
     Orchestration(#[from] orchestration::Error),
+    #[error("handoff.scm: {0}")]
+    Policy(&'static str),
     #[error(transparent)]
     Session(#[from] session::Error),
     #[error(transparent)]
@@ -74,22 +76,35 @@ pub enum Error {
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum SessionStep {
-    Checkpoint,
-    Fresh,
+    Handoff,
     List,
-    Prompt,
     Reset,
     Resume,
 }
 
 #[derive(Debug)]
-enum Submission {
-    Draft(String),
+enum Request {
+    Continue(String),
+    Message(String),
+    Summarize(String),
     WorkerNotice,
 }
 
+#[derive(Debug)]
+enum Submission {
+    Draft(String),
+    Handoff,
+    Prepared(Request),
+}
+
+enum Selection {
+    Exit,
+    Idle,
+    Send(Request),
+}
+
 enum Outcome {
-    End(bool),
+    End(ui::TurnOutcome),
     Exit,
     Refresh,
     Submit(String),
@@ -99,8 +114,20 @@ pub type Render<'driver> = dyn FnMut(&mut Screen, bool) -> Result<(), Error> + S
 pub type Input<'driver> =
     dyn futures_util::Stream<Item = io::Result<event::Event>> + Unpin + Send + 'driver;
 
+type AgentAction = futures_util::future::BoxFuture<'static, Result<Option<Submission>, Error>>;
+
+enum Flow {
+    Continuation(String),
+    Deciding(AgentAction),
+    Exit,
+    Idle,
+    Steered,
+}
+
 pub struct Screen {
+    flow: Flow,
     model: ui::Model,
+    submissions: std::collections::VecDeque<String>,
     views: Views,
 }
 
@@ -209,7 +236,12 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         theme,
     };
     let model = ui::init(&cwd);
-    Ok(Screen { model, views })
+    Ok(Screen {
+        submissions: std::collections::VecDeque::new(),
+        model,
+        flow: Flow::Idle,
+        views,
+    })
 }
 
 async fn reload_provider(screen: &mut Screen) {
@@ -242,10 +274,31 @@ fn activity(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<'st
         .collect()
 }
 
-async fn load_instructions(screen: &Screen) -> Result<instructions::Snapshot, Error> {
-    let profile = extensions::profile(&screen.views.config)?;
-    let snapshot = instructions::load(&profile, &screen.views.instructions).await?;
-    Ok(snapshot)
+fn load_instructions(
+    views: &Views,
+) -> impl std::future::Future<Output = Result<instructions::Snapshot, Error>> + use<> {
+    let profile = extensions::profile(&views.config);
+    let instructions_path = views.instructions.clone();
+    let handoff = views.handoff.clone();
+    async move {
+        let profile = profile?;
+        let mut snapshot = instructions::load(&profile, &instructions_path).await?;
+        let file = handoff.as_path();
+        let path = Some(file);
+        let source = extensions::source(Extension::Handoff);
+        let policy = crate::hooks::policy(path, source, "handoff", &["instructions"]).await;
+        let prompt = match policy {
+            Ok(value) => value,
+            Err(reason) => {
+                let error = Error::Policy(reason);
+                return Err(error);
+            }
+        };
+        if let Some(text) = prompt {
+            snapshot.prompt = format!("{text}\n\n{}", snapshot.prompt);
+        }
+        Ok(snapshot)
+    }
 }
 
 async fn feedback(
@@ -265,21 +318,55 @@ async fn feedback(
     }
 }
 
-async fn instruction_command(
+async fn report_feedback(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
     screen: &mut Screen,
-    conversation: &mut Conversation,
+    execution: &mut session::Execution,
+    event: &str,
+    detail: &(impl std::fmt::Display + Sync),
+) -> Result<(), Error> {
+    let handlers = screen.views.handlers.clone();
+    let task = feedback(&handlers, event, detail);
+    let notice = responsive(terminal, events, screen, execution, task).await?;
+    show_text(screen, &notice);
+    Ok(())
+}
+
+async fn instruction_command(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
     command: Command,
-) -> bool {
-    let notice = match command {
-        Command::Instructions => instructions::report(&conversation.instructions),
-        Command::Reload => match load_instructions(screen).await {
-            Ok(snapshot) => {
-                conversation.instructions = snapshot;
-                let report = instructions::report(&conversation.instructions);
-                feedback(&screen.views.handlers, "reloaded", &report).await
-            }
-            Err(error) => feedback(&screen.views.handlers, "reload", &error).await,
-        },
+) -> Result<bool, Error> {
+    let conversation = &mut state.conversation;
+    match command {
+        Command::Instructions => {
+            let notice = instructions::report(&conversation.instructions);
+            show_text(screen, &notice);
+        }
+        Command::Reload => {
+            let load = load_instructions(&screen.views);
+            let (event, detail) =
+                match responsive(terminal, events, screen, &mut state.execution, load).await? {
+                    Ok(snapshot) => {
+                        conversation.instructions = snapshot;
+                        let report = instructions::report(&conversation.instructions);
+                        ("reloaded", report)
+                    }
+                    Err(error) => ("reload", error.to_string()),
+                };
+            report_feedback(
+                terminal,
+                events,
+                screen,
+                &mut state.execution,
+                event,
+                &detail,
+            )
+            .await?;
+        }
         Command::Cache
         | Command::Workflow
         | Command::Context
@@ -293,11 +380,10 @@ async fn instruction_command(
         | Command::Send
         | Command::Sessions
         | Command::StopJob
-        | Command::Usage => return false,
-    };
-    show_text(screen, &notice);
+        | Command::Usage => return Ok(false),
+    }
     ui::update(&mut screen.model, ui::Message::Newline);
-    true
+    Ok(true)
 }
 
 async fn command_alias(screen: &mut Screen, draft: String) -> Option<String> {
@@ -559,8 +645,10 @@ pub async fn input(
     let args = status_args(&screen.model, &screen.views.settings);
     let status_args = args.iter().map(String::as_str).collect::<Vec<_>>();
     let deadline = screen.model.stop_until;
+    let exit = screen.model.exit_until;
     let refresh = ui::Message::Refresh;
     let next = tokio::select! {
+        () = async { if let Some(time) = exit { tokio::time::sleep_until(time).await; } }, if exit.is_some() => return Ok(ui::Message::ExitExpired),
         result = session::poll(turn, execution) => {
             let event = ui::Message::Agent(result?);
             return Ok(event);
@@ -753,7 +841,7 @@ async fn reply(
     state: &mut session::Session,
     client: &reqwest::Client,
     port: Option<u16>,
-) -> Result<bool, Error> {
+) -> Result<ui::TurnOutcome, Error> {
     let result = run_turn(
         terminal,
         screen,
@@ -768,9 +856,9 @@ async fn reply(
             tracing::error!(%error);
             "error"
         }
-        Ok(false) if screen.model.state == State::Error => "error",
-        Ok(false) => "cancelled",
-        Ok(true) => "done",
+        Ok(ui::TurnOutcome::Failed) => "error",
+        Ok(ui::TurnOutcome::Cancelled) => "cancelled",
+        Ok(ui::TurnOutcome::Completed(_)) => "done",
     };
     lifecycle(screen, "agent_end", outcome).await;
     result
@@ -806,13 +894,14 @@ async fn run_turn(
     work: (&mut Conversation, &mut session::Execution),
     client: &reqwest::Client,
     port: Option<u16>,
-) -> Result<bool, Error> {
+) -> Result<ui::TurnOutcome, Error> {
     let (request, execution) = work;
     let provider = extensions::active(&screen.views.settings).clone();
     let Some(parent) = setup_workers(screen, client, port)? else {
-        return Ok(false);
+        return Ok(ui::TurnOutcome::Failed);
     };
     let mut turn = session::start(&parent, &provider, request, execution);
+    screen.flow = Flow::Idle;
     ui::update(&mut screen.model, ui::Message::Begin);
     let result = begin_turn(terminal, screen, events, &mut turn, execution).await;
     session::close(turn, |delta| {
@@ -830,7 +919,7 @@ async fn begin_turn(
     events: &mut Input<'_>,
     turn: &mut session::Turn<'_>,
     execution: &mut session::Execution,
-) -> Result<bool, Error> {
+) -> Result<ui::TurnOutcome, Error> {
     let event = "agent_start";
     let file = extensions::file(Extension::Lifecycle);
     let path = screen.views.handlers.with_file_name(file);
@@ -856,50 +945,71 @@ async fn begin_turn(
 }
 
 async fn workflow(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
     screen: &mut Screen,
-    state: &session::Session,
+    state: &mut session::Session,
     action_name: &str,
-) -> Option<SessionStep> {
+) -> Result<Option<SessionStep>, Error> {
     let pending = (!editor::draft(&screen.model.editor).is_empty()).to_string();
     let facts = screen.model.facts.to_string();
     let empty = state.conversation.history.is_empty().to_string();
     let args = [action_name, &pending, &facts, &empty];
-    let file = screen.views.handoff.as_path();
+    let file = screen.views.handoff.clone();
+    let file = file.as_path();
     let path = Some(file);
     let source = extensions::source(Extension::Handoff);
-    let result = crate::hooks::policy(path, source, "session-workflow", &args).await;
+    let policy = crate::hooks::policy(path, source, "session-workflow", &args);
+    let result = responsive(terminal, events, screen, &mut state.execution, policy).await?;
+    if matches!(screen.flow, Flow::Exit) {
+        return Ok(None);
+    }
     let action = match result {
         Ok(Some(value)) => value,
         other => {
-            let notice = format!("handoff.scm: {other:?}\n");
-            show_text(screen, &notice);
-            return None;
+            let error = match other {
+                Err(reason) => Error::Policy(reason),
+                Ok(_) => Error::Policy("missing workflow"),
+            };
+            report_feedback(
+                terminal,
+                events,
+                screen,
+                &mut state.execution,
+                "handoff",
+                &error,
+            )
+            .await?;
+            return Ok(None);
         }
     };
     if let Some(notice) = action.strip_prefix("notice ") {
         show_text(screen, notice);
         ui::update(&mut screen.model, ui::Message::Newline);
-        return None;
+        return Ok(None);
     }
     let Ok(step) = <SessionStep as clap::ValueEnum>::from_str(&action, false) else {
         invalid_action(screen, "handoff.scm", &action);
-        return None;
+        return Ok(None);
     };
-    Some(step)
+    let selected = Some(step);
+    Ok(selected)
 }
 
 async fn session_action(
+    events: &mut Input<'_>,
     terminal: &mut Render<'_>,
     message: (String, Command, String, String),
     screen: &mut Screen,
     state: &mut session::Session,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<Request>, Error> {
     let (draft, command, arguments, route) = message;
     if !matches!(
         command,
         Command::New | Command::Sessions | Command::Resume | Command::Workflow
     ) {
-        let sent = Some(draft);
+        let request = Request::Message(draft);
+        let sent = Some(request);
         return Ok(sent);
     }
     let action_name = if command == Command::Workflow {
@@ -907,17 +1017,30 @@ async fn session_action(
     } else {
         route.as_str()
     };
-    let Some(step) = workflow(screen, state, action_name).await else {
+    let Some(step) = workflow(terminal, events, screen, state, action_name).await? else {
         return Ok(None);
     };
-    let source = extensions::source(Extension::Handoff);
     match step {
         SessionStep::Reset => {
             let fresh = Conversation::default();
-            reset(screen, state, fresh).await?;
+            reset(
+                terminal,
+                events,
+                screen,
+                state,
+                fresh,
+                session::Transition::Switch,
+            )
+            .await?;
         }
         SessionStep::List => {
-            let notice = match sessions::list(&state.root, &state.project).await {
+            let listing = sessions::list(&state.root, &state.project);
+            let result =
+                responsive(terminal, events, screen, &mut state.execution, listing).await?;
+            if matches!(screen.flow, Flow::Exit) {
+                return Ok(None);
+            }
+            let notice = match result {
                 Ok(list) => list,
                 Err(error) => feedback(&screen.views.handlers, "sessions", &error).await,
             };
@@ -926,9 +1049,24 @@ async fn session_action(
         }
         SessionStep::Resume => {
             terminal(screen, true)?;
-            match sessions::load(&state.root, &state.project, &arguments).await {
+            let loading = sessions::load(&state.root, &state.project, &arguments);
+            let result =
+                responsive(terminal, events, screen, &mut state.execution, loading).await?;
+            if matches!(screen.flow, Flow::Exit) {
+                return Ok(None);
+            }
+            match result {
                 Ok(saved) => {
-                    if !reset(screen, state, saved).await? {
+                    if !reset(
+                        terminal,
+                        events,
+                        screen,
+                        state,
+                        saved,
+                        session::Transition::Switch,
+                    )
+                    .await?
+                    {
                         return Ok(None);
                     }
                     replay_session(terminal, screen, &state.conversation)?;
@@ -939,59 +1077,180 @@ async fn session_action(
                 }
             }
         }
-        SessionStep::Prompt | SessionStep::Fresh | SessionStep::Checkpoint => {
-            if !provider_ready(screen).await {
-                restore(screen, draft);
-                return Ok(None);
-            }
-            let original = draft;
-            let handoff = screen.views.handoff.as_path();
-            let prompt_path = Some(handoff);
-            let prompt =
-                crate::hooks::policy(prompt_path, source, "handoff", &[original.as_str()]).await;
-            let prompt = match prompt {
-                Ok(Some(value)) if !value.trim().is_empty() => value,
-                _ => {
-                    let notice = feedback(&screen.views.handlers, "handoff", &"").await;
-                    show_text(screen, &notice);
-                    return Ok(None);
-                }
-            };
-            if !matches!(step, SessionStep::Prompt) {
-                if matches!(step, SessionStep::Checkpoint)
-                    && let Err(error) = session::save(state).await
-                {
-                    let warning = feedback(&screen.views.handlers, "checkpoint", &error).await;
-                    show_text(screen, &warning);
-                    return Ok(None);
-                }
-                let fresh = Conversation::default();
-                if !reset(screen, state, fresh).await? {
-                    return Ok(None);
-                }
-            }
-            let next = Some(prompt);
-            return Ok(next);
+        SessionStep::Handoff => {
+            return summary_request(terminal, events, screen, state).await;
         }
     }
     Ok(None)
 }
 
+async fn summary_request(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+) -> Result<Option<Request>, Error> {
+    if !provider_ready(screen).await {
+        return Ok(None);
+    }
+    session::delivery(&state.execution, session::Transition::Handoff).await;
+    let Some(mut foreground) =
+        retire_workers(terminal, events, screen, &mut state.execution, "checkpoint").await?
+    else {
+        return Ok(None);
+    };
+    let file = screen.views.handoff.clone();
+    let handlers = screen.views.handlers.clone();
+    let preparation = prepare_summary(state, &file, &handlers);
+    match responsive(terminal, events, screen, &mut foreground, preparation).await? {
+        Ok(_) if matches!(screen.flow, Flow::Exit) => Ok(None),
+        Ok(request) => {
+            let next = Some(request);
+            Ok(next)
+        }
+        Err(notice) => {
+            show_text(screen, &notice);
+            Ok(None)
+        }
+    }
+}
+
+async fn responsive<T>(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    foreground: &mut session::Execution,
+    task: impl std::future::Future<Output = T>,
+) -> Result<T, Error> {
+    let mut preparation = std::pin::pin!(task);
+    loop {
+        if let Err(error) = paint(terminal, screen, foreground) {
+            let settled = preparation.await;
+            drop(settled);
+            return Err(error);
+        }
+        let incoming = tokio::select! {
+            result = &mut preparation => return Ok(result),
+            result = input(events, screen, foreground, None) => result,
+        };
+        let message = match incoming {
+            Ok(message) => message,
+            Err(error) => {
+                let settled = preparation.await;
+                drop(settled);
+                return Err(error);
+            }
+        };
+        let outcome = match effect(screen, foreground, None, message).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let settled = preparation.await;
+                drop(settled);
+                return Err(error);
+            }
+        };
+        match outcome {
+            Outcome::Refresh | Outcome::End(_) => {}
+            Outcome::Exit => {
+                screen.flow = Flow::Exit;
+                let settled = preparation.await;
+                return Ok(settled);
+            }
+            Outcome::Submit(submission) => screen.submissions.push_back(submission),
+        }
+    }
+}
+
+async fn retire_workers(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    execution: &mut session::Execution,
+    failure: &str,
+) -> Result<Option<session::Execution>, Error> {
+    match session::retire(execution) {
+        Ok(foreground) => {
+            let retired = Some(foreground);
+            Ok(retired)
+        }
+        Err(error) => {
+            report_feedback(terminal, events, screen, execution, failure, &error).await?;
+            Ok(None)
+        }
+    }
+}
+
+async fn prepare_summary(
+    state: &mut session::Session,
+    file: &std::path::Path,
+    handlers: &std::path::Path,
+) -> Result<Request, String> {
+    if let Err(error) = session::finish_workers(state).await {
+        let notice = feedback(handlers, "checkpoint", &error).await;
+        return Err(notice);
+    }
+    let ids = session::running_jobs(&state.execution).await;
+    let jobs = format!("{ids:?}");
+    let path = Some(file);
+    let source = extensions::source(Extension::Handoff);
+    let result = crate::hooks::policy(path, source, "summary-prompt", &[&jobs]).await;
+    let error = match result {
+        Ok(Some(prompt)) if !prompt.trim().is_empty() => {
+            let request = Request::Summarize(prompt);
+            return Ok(request);
+        }
+        Ok(_) => Error::Policy("missing summary prompt"),
+        Err(reason) => Error::Policy(reason),
+    };
+    let notice = feedback(handlers, "handoff", &error).await;
+    Err(notice)
+}
+
 async fn reset(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
     mut conversation: Conversation,
+    transition: session::Transition,
 ) -> Result<bool, Error> {
-    let snapshot = match load_instructions(screen).await {
+    let load = load_instructions(&screen.views);
+    let snapshot = match responsive(terminal, events, screen, &mut state.execution, load).await? {
+        Ok(_) if matches!(screen.flow, Flow::Exit) => return Ok(false),
         Ok(value) => value,
         Err(error) => {
-            let notice = feedback(&screen.views.handlers, "reset", &error).await;
-            show_text(screen, &notice);
+            report_feedback(
+                terminal,
+                events,
+                screen,
+                &mut state.execution,
+                "reset",
+                &error,
+            )
+            .await?;
             return Ok(false);
         }
     };
     conversation.instructions = snapshot;
-    session::replace(state, conversation).await?;
+    let Some(mut foreground) =
+        retire_workers(terminal, events, screen, &mut state.execution, "reset").await?
+    else {
+        return Ok(false);
+    };
+    let replacement = session::replace(state, conversation, transition);
+    let result = responsive(terminal, events, screen, &mut foreground, replacement).await?;
+    if let Err(error) = result {
+        report_feedback(
+            terminal,
+            events,
+            screen,
+            &mut state.execution,
+            "reset",
+            &error,
+        )
+        .await?;
+        return Ok(false);
+    }
     ui::update(&mut screen.model, ui::Message::Reset);
     Ok(true)
 }
@@ -1025,6 +1284,7 @@ fn replay_session(
 
 async fn startup(
     terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
     screen: &mut Screen,
     root: &std::path::Path,
     project: &str,
@@ -1036,7 +1296,13 @@ async fn startup(
     ui::update(&mut screen.model, spinner);
     let mut conversation = Conversation::default();
     if continue_session {
-        match sessions::resume(root, project).await {
+        let mut foreground = session::execution(false);
+        let loading = sessions::resume(root, project);
+        let result = responsive(terminal, events, screen, &mut foreground, loading).await?;
+        if matches!(screen.flow, Flow::Exit) {
+            return Ok(conversation);
+        }
+        match result {
             Ok(saved) => {
                 conversation = saved;
                 replay_session(terminal, screen, &conversation)?;
@@ -1051,7 +1317,10 @@ async fn startup(
             }
         }
     }
-    conversation.instructions = load_instructions(screen).await?;
+    let mut foreground = session::execution(false);
+    let loading = load_instructions(&screen.views);
+    conversation.instructions =
+        responsive(terminal, events, screen, &mut foreground, loading).await??;
     Ok(conversation)
 }
 
@@ -1122,11 +1391,12 @@ async fn handle_context(
 }
 
 async fn handle_draft(
+    events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
     draft: String,
     terminal: &mut Render<'_>,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<Request>, Error> {
     let Some(draft) = command_alias(screen, draft).await else {
         return Ok(None);
     };
@@ -1136,14 +1406,21 @@ async fn handle_draft(
         restore(screen, draft);
         return Ok(None);
     }
-    if instruction_command(screen, &mut state.conversation, command).await
+    if instruction_command(terminal, events, screen, state, command).await?
         || handle_context(screen, state, command, args).await
         || local_action((command, &route, args), state, screen).await?
     {
         return Ok(None);
     }
     let arguments = args.to_owned();
-    session_action(terminal, (draft, command, arguments, route), screen, state).await
+    session_action(
+        events,
+        terminal,
+        (draft, command, arguments, route),
+        screen,
+        state,
+    )
+    .await
 }
 
 #[tracing::instrument]
@@ -1278,13 +1555,14 @@ async fn dispatch(
                 let notice = extensions::text(&mut screen.views.interface, &["cancelled"]);
                 let cancelled = ui::Message::Cancelled(notice);
                 ui::update(&mut screen.model, cancelled);
-                return Outcome::End(false);
+                return Outcome::End(ui::TurnOutcome::Cancelled);
             }
         }
         Action::Submit(message) if turn.is_none() => return Outcome::Submit(message),
         Action::Submit(message) => restore(screen, message),
         Action::Steer(message) => {
             if let Some(active) = turn {
+                screen.flow = Flow::Steered;
                 session::steer(active, message);
             } else {
                 restore(screen, message);
@@ -1302,7 +1580,7 @@ pub async fn present(
     events: &mut Input<'_>,
     turn: &mut session::Turn<'_>,
     execution: &mut session::Execution,
-) -> Result<bool, Error> {
+) -> Result<ui::TurnOutcome, Error> {
     let period = Duration::from_millis(100);
     let mut animation = tokio::time::interval(period);
     animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1327,39 +1605,267 @@ pub async fn present(
     }
 }
 
+async fn capture_notices(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+) -> Result<bool, Error> {
+    if session::collect_notices(state) {
+        let persistence = session::checkpoint(
+            &state.root,
+            &state.project,
+            &state.id,
+            &mut state.conversation,
+        );
+        responsive(terminal, events, screen, &mut state.execution, persistence).await??;
+    }
+    let pending = session::acknowledge_notices(&mut state.execution);
+    Ok(pending)
+}
+
 async fn next_message(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
 ) -> Result<Option<Submission>, Error> {
+    let mut action = match std::mem::replace(&mut screen.flow, Flow::Idle) {
+        Flow::Deciding(task) => Some(task),
+        Flow::Continuation(summary) => {
+            let request = Request::Continue(summary);
+            let queued = Submission::Prepared(request);
+            let submission = Some(queued);
+            return Ok(submission);
+        }
+        Flow::Exit | Flow::Idle | Flow::Steered => None,
+    };
     reload_provider(screen).await;
     loop {
-        if session::capture(state).await? && provider_ready(screen).await {
-            let notice = Some(Submission::WorkerNotice);
-            return Ok(notice);
-        }
-        let execution = &mut state.execution;
-        paint(terminal, screen, execution)?;
-        let message = if let Some(deadline) = screen.model.exit_until {
-            tokio::select! {
-                biased;
-                () = tokio::time::sleep_until(deadline) => ui::Message::ExitExpired,
-                result = input(events, screen, execution, None) => result?,
-            }
-        } else {
-            input(events, screen, execution, None).await?
-        };
-        match effect(screen, execution, None, message).await? {
-            Outcome::Refresh | Outcome::End(_) => {}
-            Outcome::Exit => return Ok(None),
-            Outcome::Submit(message) => {
+        if action.is_none() {
+            if let Some(message) = screen.submissions.pop_front() {
                 let draft = Submission::Draft(message);
                 let next = Some(draft);
                 return Ok(next);
             }
+            let captured = capture_notices(terminal, events, screen, state).await;
+            if matches!(screen.flow, Flow::Exit) {
+                return Ok(None);
+            }
+            match captured {
+                Ok(_) if !screen.submissions.is_empty() => continue,
+                Ok(true) if provider_ready(screen).await => {
+                    let request = Request::WorkerNotice;
+                    let prepared = Submission::Prepared(request);
+                    let notice = Some(prepared);
+                    return Ok(notice);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    report_feedback(
+                        terminal,
+                        events,
+                        screen,
+                        &mut state.execution,
+                        "save",
+                        &error,
+                    )
+                    .await?;
+                    if matches!(screen.flow, Flow::Exit) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        let execution = &mut state.execution;
+        paint(terminal, screen, execution)?;
+        let message = tokio::select! {
+            biased;
+            result = async { match action.as_mut() {
+                Some(task) => task.await,
+                None => std::future::pending().await,
+            }} => {
+                action = None;
+                match result {
+                    Ok(Some(submission)) => return Ok(Some(submission)),
+                    Ok(None) => {}
+                    Err(error) => {
+                        report_feedback(terminal, events, screen, execution, "handoff", &error).await?;
+                        if matches!(screen.flow, Flow::Exit) {
+                            return Ok(None);
+                        }
+                    }
+                }
+                continue;
+            }
+            result = input(events, screen, execution, None) => result?,
+        };
+        match effect(screen, execution, None, message).await? {
+            Outcome::Refresh | Outcome::End(_) => {}
+            Outcome::Exit => return Ok(None),
+            Outcome::Submit(message) => screen.submissions.push_back(message),
         }
     }
+}
+
+fn display_request(screen: &mut Screen, request: &Request) -> Option<String> {
+    let message = match request {
+        Request::Message(message) | Request::Summarize(message) | Request::Continue(message) => {
+            message
+        }
+        Request::WorkerNotice => return None,
+    };
+    let user = ui::Message::User(message);
+    ui::update(&mut screen.model, user);
+    if matches!(request, Request::Continue(_)) {
+        return None;
+    }
+    let draft = message.clone();
+    Some(draft)
+}
+
+async fn after_reply(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+    request: Request,
+    outcome: ui::TurnOutcome,
+) -> Result<Option<String>, Error> {
+    let answer = match outcome {
+        ui::TurnOutcome::Completed(text) => Some(text),
+        ui::TurnOutcome::Cancelled | ui::TurnOutcome::Failed => None,
+    };
+    let response = answer
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let kind = match request {
+        Request::Continue(_) => "continuation",
+        Request::Summarize(_) if matches!(screen.flow, Flow::Steered) => {
+            report_feedback(
+                terminal,
+                events,
+                screen,
+                &mut state.execution,
+                "steered",
+                &"",
+            )
+            .await?;
+            return Ok(None);
+        }
+        Request::Summarize(_) => {
+            return transfer(terminal, events, screen, state, response).await;
+        }
+        Request::Message(_) => "message",
+        Request::WorkerNotice => "notice",
+    };
+    let Some(text) = answer else {
+        return Ok(None);
+    };
+    let file = screen.views.handoff.clone();
+    let task: AgentAction = Box::pin(async move {
+        let file = file.as_path();
+        let path = Some(file);
+        let source = extensions::source(Extension::Handoff);
+        let content = text.trim();
+        let result = crate::hooks::policy(path, source, "agent-action", &[kind, content]).await;
+        agent_action(result)
+    });
+    screen.flow = Flow::Deciding(task);
+    Ok(None)
+}
+
+async fn transfer(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+    response: Option<&str>,
+) -> Result<Option<String>, Error> {
+    let Some(summary) = response else {
+        report_feedback(
+            terminal,
+            events,
+            screen,
+            &mut state.execution,
+            "summary",
+            &"",
+        )
+        .await?;
+        return Ok(None);
+    };
+    let previous = state.id.clone();
+    let fresh = Conversation {
+        history: vec![serde_json::json!({"role":"user","content":summary})],
+        ..Conversation::default()
+    };
+    if !reset(
+        terminal,
+        events,
+        screen,
+        state,
+        fresh,
+        session::Transition::Handoff,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+    report_feedback(
+        terminal,
+        events,
+        screen,
+        &mut state.execution,
+        "transferred",
+        &previous,
+    )
+    .await?;
+    if matches!(screen.flow, Flow::Exit) {
+        return Ok(None);
+    }
+    let message = summary.to_owned();
+    let continuation = Some(message);
+    Ok(continuation)
+}
+
+fn agent_action(result: Result<Option<String>, &'static str>) -> Result<Option<Submission>, Error> {
+    let action = match result {
+        Ok(None) => return Ok(None),
+        Ok(Some(action)) => action,
+        Err(reason) => {
+            let error = Error::Policy(reason);
+            return Err(error);
+        }
+    };
+    let step = <SessionStep as clap::ValueEnum>::from_str(&action, false);
+    if !matches!(step, Ok(SessionStep::Handoff)) {
+        let error = Error::Policy("invalid agent action");
+        return Err(error);
+    }
+    let submission = Some(Submission::Handoff);
+    Ok(submission)
+}
+
+async fn select_request(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+) -> Result<Selection, Error> {
+    let request = match next_message(terminal, events, screen, state).await? {
+        None => return Ok(Selection::Exit),
+        Some(Submission::Prepared(request)) => Some(request),
+        Some(Submission::Handoff) => summary_request(terminal, events, screen, state).await?,
+        Some(Submission::Draft(draft)) => {
+            handle_draft(events, screen, state, draft, terminal).await?
+        }
+    };
+    let selection = match request {
+        Some(request) => Selection::Send(request),
+        None => Selection::Idle,
+    };
+    Ok(selection)
 }
 
 pub async fn drive(
@@ -1375,44 +1881,79 @@ pub async fn drive(
     draw_initial(continue_session, terminal, &mut screen)?;
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
-    let conversation = startup(terminal, &mut screen, &root, &project, continue_session).await?;
+    let conversation = startup(
+        terminal,
+        events,
+        &mut screen,
+        &root,
+        &project,
+        continue_session,
+    )
+    .await?;
     let mut state = session::new(root, project, conversation)?;
     let result = async {
-        loop {
-            session::activate(&mut state).await?;
-            let Some(submission) = next_message(terminal, events, &mut screen, &mut state).await?
-            else {
-                break;
-            };
-            let draft = match submission {
-                Submission::WorkerNotice => None,
-                Submission::Draft(draft) => {
-                    let Some(message) =
-                        handle_draft(&mut screen, &mut state, draft, terminal).await?
-                    else {
-                        continue;
-                    };
-                    let user = ui::Message::User(&message);
-                    ui::update(&mut screen.model, user);
-                    Some(message)
-                }
-            };
-            let (result, saved) = session::exchange(
-                &mut state,
-                draft,
-                async |session| reply(terminal, &mut screen, events, session, &client, port).await,
-                |completed| *completed,
-            )
-            .await;
-            if let Err(error) = saved {
-                let notice = feedback(&screen.views.handlers, "save", &error).await;
-                show_text(&mut screen, &notice);
+        while !matches!(screen.flow, Flow::Exit) {
+            if !matches!(screen.flow, Flow::Continuation(_)) {
+                session::delivery(&state.execution, session::Transition::Switch).await;
             }
-            result?;
+            session::activate(&mut state).await?;
+            let request = match select_request(terminal, events, &mut screen, &mut state).await? {
+                Selection::Exit => break,
+                Selection::Idle => continue,
+                Selection::Send(request) => request,
+            };
+            let draft = display_request(&mut screen, &request);
+            let checkpoint = session::submit(&mut state, draft);
+            let result = reply(terminal, &mut screen, events, &mut state, &client, port).await;
+            let finished = matches!(&result, Ok(ui::TurnOutcome::Completed(_)));
+            session::settle(&mut state, checkpoint, finished);
+            let persistence = session::checkpoint(
+                &state.root,
+                &state.project,
+                &state.id,
+                &mut state.conversation,
+            );
+            let saved = responsive(
+                terminal,
+                events,
+                &mut screen,
+                &mut state.execution,
+                persistence,
+            )
+            .await?;
+            let completed = result?;
+            if let Err(error) = saved {
+                report_feedback(
+                    terminal,
+                    events,
+                    &mut screen,
+                    &mut state.execution,
+                    "save",
+                    &error,
+                )
+                .await?;
+                continue;
+            }
+            if matches!(screen.flow, Flow::Exit) {
+                break;
+            }
+            if let Some(next) = after_reply(
+                terminal,
+                events,
+                &mut screen,
+                &mut state,
+                request,
+                completed,
+            )
+            .await?
+            {
+                screen.flow = Flow::Continuation(next);
+            }
         }
         Ok(())
     }
     .await;
+    session::delivery(&state.execution, session::Transition::Switch).await;
     let cleanup = session::shutdown(&mut state).await;
     orchestration::finish(result, cleanup, Error::Multiple)?;
     Ok(state.conversation.saved_id)

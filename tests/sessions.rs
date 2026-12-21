@@ -189,6 +189,120 @@ async fn saves_are_private_atomic_checkpoints_with_distinct_session_ids() {
 }
 
 #[tokio::test]
+async fn concurrent_checkpoint_creation_keeps_exactly_one_writer() {
+    let root = root().await;
+    let count: usize = 32;
+    let barrier = tokio::sync::Barrier::new(count);
+    let gate = std::sync::Arc::new(barrier);
+    let runtime = tokio::runtime::Handle::current();
+    let mut tasks = tokio::task::JoinSet::new();
+    for writer in 0..count {
+        let root = root.clone();
+        let gate = std::sync::Arc::clone(&gate);
+        let task = async move {
+            let conversation = Conversation {
+                history: vec![serde_json::json!({"role":"user","content":writer.to_string()})],
+                ..Conversation::default()
+            };
+            gate.wait().await;
+            let result = sessions::create(&root, "/project", "shared", &conversation).await;
+            (conversation.history, result)
+        };
+        tasks.spawn_on(task, &runtime);
+    }
+    let mut winner = None;
+    let mut rejected: usize = 0;
+    while let Some(done) = tasks.join_next().await {
+        let (history, result) = done.expect("writer task");
+        match result {
+            Ok(()) => {
+                assert!(winner.is_none(), "only one publication succeeds");
+                winner = Some(history);
+            }
+            Err(error) => {
+                assert!(
+                    matches!(&error, sessions::Error::Exists(id) if id == "shared"),
+                    "{error}"
+                );
+                rejected += 1;
+            }
+        }
+    }
+    assert_eq!(rejected, count - 1);
+    let saved = sessions::load(&root, "/project", "shared")
+        .await
+        .expect("winner");
+    assert_eq!(saved.history, winner.expect("successful publication"));
+    let directory = root.join("rust");
+    let mut entries = fs::read_dir(directory).await.expect("checkpoints");
+    assert_eq!(
+        entries
+            .next_entry()
+            .await
+            .expect("entry")
+            .expect("winner")
+            .file_name(),
+        "shared.json"
+    );
+    assert!(
+        entries
+            .next_entry()
+            .await
+            .expect("no temporary files")
+            .is_none()
+    );
+    fs::remove_dir_all(root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn checkpoint_readers_wait_for_publication_or_rollback() {
+    let root = root().await;
+    let original =
+        serde_json::json!({"project":"/project","history":[{"role":"user","content":"original"}]});
+    fixture(&root, "rust/original.json", &original, 10).await;
+    let directory = root.clone();
+    let locked = tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(directory).expect("session directory");
+        file.lock().expect("publication lock");
+        file
+    })
+    .await
+    .expect("lock task");
+    let provisional = serde_json::json!({"project":"/project","history":[{"role":"user","content":"unconfirmed"}]});
+    fixture(&root, "rust/provisional.json", &provisional, 20).await;
+    let load_task = sessions::resume(&root, "/project");
+    let list_task = sessions::list(&root, "/project");
+    let mut resume = Box::pin(load_task);
+    let mut list = Box::pin(list_task);
+    let delay = time::Duration::from_millis(50);
+    let (loading, listing) = tokio::join!(
+        tokio::time::timeout(delay, &mut resume),
+        tokio::time::timeout(delay, &mut list),
+    );
+    assert!(loading.is_err(), "resume waits for confirmed publication");
+    assert!(listing.is_err(), "listing waits for confirmed publication");
+    let failed = root.join("rust/provisional.json");
+    fs::remove_file(failed).await.expect("rollback");
+    drop(locked);
+    let (loaded, listed) = tokio::join!(resume, list);
+    let loaded = loaded.expect("original session");
+    assert_eq!(
+        loaded.history,
+        original
+            .get("history")
+            .expect("history")
+            .as_array()
+            .expect("messages")
+            .clone()
+    );
+    assert_eq!(
+        listed.expect("confirmed sessions"),
+        "/resume original  (1 turn)"
+    );
+    fs::remove_dir_all(&root).await.expect("cleanup");
+}
+
+#[tokio::test]
 async fn missing_project_and_invalid_sessions_are_explicit_errors() {
     let root = root().await;
     assert!(matches!(
@@ -232,6 +346,10 @@ async fn invalid_ids_cannot_write_outside_session_directory() {
     for id in ["", "..", "../escape", "/absolute", "a/b", "a\\b"] {
         assert!(matches!(
             sessions::save(&root, "/project", id, &Conversation::default()).await,
+            Err(sessions::Error::InvalidId)
+        ));
+        assert!(matches!(
+            sessions::create(&root, "/project", id, &Conversation::default()).await,
             Err(sessions::Error::InvalidId)
         ));
     }
@@ -309,5 +427,131 @@ async fn named_recovery_is_scoped_to_native_project_checkpoints() {
         sessions::load(&root, "a", "../other").await,
         Err(sessions::Error::InvalidId)
     ));
+    fs::remove_dir_all(root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn failed_replacement_activation_preserves_identity_and_conversation() {
+    let root = root().await;
+    let history = vec![serde_json::json!({"role":"user","content":"original"})];
+    let conversation = Conversation {
+        history,
+        ..Conversation::default()
+    };
+    let directory = root.clone();
+    let project = "/project".to_owned();
+    let mut state = pank::session::new(directory, project, conversation).expect("session");
+    pank::session::activate(&mut state).await.expect("activate");
+    pank::session::save(&mut state).await.expect("checkpoint");
+    let id = state.id.clone();
+    let original = sessions::load(&root, "/project", &id)
+        .await
+        .expect("original checkpoint");
+    let invalid = " ".to_owned();
+    let replacement = Conversation {
+        cache_key: Some(invalid),
+        ..Conversation::default()
+    };
+    let result =
+        pank::session::replace(&mut state, replacement, pank::session::Transition::Handoff).await;
+    assert!(matches!(result, Err(pank::session::Error::Worker(_))));
+    assert_eq!(state.id, id);
+    assert_eq!(state.conversation, original);
+    fs::remove_dir_all(root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn handoff_checkpoints_the_summary_before_replacing_the_session() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = root().await;
+    let directory = root.clone();
+    let project = "/project".to_owned();
+    let conversation = Conversation {
+        history: vec![serde_json::json!({"role":"user","content":"original"})],
+        ..Conversation::default()
+    };
+    let mut state = pank::session::new(directory, project, conversation).expect("session");
+    pank::session::activate(&mut state).await.expect("activate");
+    pank::session::save(&mut state).await.expect("checkpoint");
+    let previous = state.id.clone();
+    let original = sessions::load(&root, "/project", &previous)
+        .await
+        .expect("original");
+    let summary = vec![serde_json::json!({"role":"user","content":"summary"})];
+    let replacement = || Conversation {
+        history: summary.clone(),
+        ..Conversation::default()
+    };
+    let backup = root.with_extension("backup");
+    fs::rename(&root, &backup).await.expect("move checkpoint");
+    fs::write(&root, "blocked").await.expect("block saving");
+    let fresh = replacement();
+    let result =
+        pank::session::replace(&mut state, fresh, pank::session::Transition::Handoff).await;
+    assert!(matches!(result, Err(pank::session::Error::Sessions(_))));
+    assert_eq!(state.id, previous);
+    assert_eq!(state.conversation, original);
+    fs::remove_file(&root).await.expect("unblock saving");
+    fs::rename(&backup, &root)
+        .await
+        .expect("restore checkpoint");
+    let checkpoints = root.join("rust");
+    let restricted = std::fs::Permissions::from_mode(0o300);
+    fs::set_permissions(&checkpoints, restricted)
+        .await
+        .expect("prevent directory sync");
+    let partial = replacement();
+    sessions::save(&root, "/project", "post-rename", &partial)
+        .await
+        .expect_err("directory sync must fail after publication");
+    let published = checkpoints.join("post-rename.json");
+    assert!(
+        fs::try_exists(&published)
+            .await
+            .expect("published checkpoint")
+    );
+    fs::remove_file(published)
+        .await
+        .expect("remove failed probe");
+    let unsynced = replacement();
+    pank::session::replace(&mut state, unsynced, pank::session::Transition::Handoff)
+        .await
+        .expect_err("unsynced handoff");
+    assert_eq!(state.id, previous);
+    assert_eq!(state.conversation, original);
+    let private = std::fs::Permissions::from_mode(0o700);
+    fs::set_permissions(checkpoints, private)
+        .await
+        .expect("restore directory access");
+    assert_eq!(
+        sessions::resume(&root, "/project")
+            .await
+            .expect("continue original after failed publication"),
+        original
+    );
+    let retry = replacement();
+    pank::session::replace(&mut state, retry, pank::session::Transition::Handoff)
+        .await
+        .expect("handoff");
+    assert_ne!(state.id, previous);
+    assert_eq!(state.conversation.saved_id.as_ref(), Some(&state.id));
+    assert_eq!(state.conversation.history, summary);
+    assert_eq!(
+        sessions::load(&root, "/project", &state.id)
+            .await
+            .expect("saved replacement"),
+        state.conversation
+    );
+    assert!(matches!(
+        sessions::create(&root, "/project", &previous, &state.conversation).await,
+        Err(sessions::Error::Exists(_))
+    ));
+    assert_eq!(
+        sessions::load(&root, "/project", &previous)
+            .await
+            .expect("saved original"),
+        original
+    );
     fs::remove_dir_all(root).await.expect("cleanup");
 }

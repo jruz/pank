@@ -55,9 +55,15 @@ pub enum Message<'data> {
     User(&'data str),
 }
 
+pub enum TurnOutcome {
+    Cancelled,
+    Completed(String),
+    Failed,
+}
+
 pub enum Effect {
     Dispatch(editor::Action),
-    End(bool),
+    End(TurnOutcome),
     Mouse(bool),
     None,
     StopJobs,
@@ -159,18 +165,17 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
             let command = editor::Action::Job(notice);
             return Effect::Dispatch(command);
         }
-        session::Event::Finished(Ok(metrics)) => {
-            if let Some(value) = metrics {
-                model.metrics = value;
-            }
+        session::Event::Finished(Ok(reply)) => {
+            model.metrics = reply.metrics;
             model.state = herdr::State::Done;
-            return Effect::End(true);
+            let answer = TurnOutcome::Completed(reply.text);
+            return Effect::End(answer);
         }
         session::Event::Finished(Err(error)) => {
             model.state = herdr::State::Error;
             let notice = format!(" [error: {error}]");
             transcript::text(&mut model.transcript, &notice);
-            return Effect::End(false);
+            return Effect::End(TurnOutcome::Failed);
         }
     }
     Effect::None

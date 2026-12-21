@@ -154,3 +154,67 @@ async fn bounded_output_and_explicit_stop() {
         8
     );
 }
+
+#[tokio::test]
+async fn process_keeps_worker_server_after_release() {
+    let main = jobs::Registry::default();
+    let worker = jobs::worker(&main, "worker");
+    let other = jobs::worker(&main, "other");
+    let command = r#"{"action":"start","command":"printf ready; sleep 60","timeout":0,"notify_on_exit":true}"#;
+    let started = jobs::dispatch(&worker, None, "tool", command).await;
+    assert!(started.starts_with("Job 1 [running]"));
+    let denied = jobs::dispatch(&other, None, "stop-job", "1").await;
+    assert!(denied.contains("No running job"));
+    let before = jobs::snapshot(&main).await;
+    assert_eq!(jobs::counts(&before), (0, 1));
+    drop(before);
+    jobs::release(&worker).await.expect("release");
+    let after = jobs::snapshot(&main).await;
+    assert_eq!(jobs::counts(&after), (1, 0));
+    drop(after);
+    assert_eq!(jobs::running(&main).await, 1);
+    let deadline = Duration::from_secs(5);
+    tokio::time::timeout(deadline, async {
+        loop {
+            let status = jobs::dispatch(&main, None, "job", "1").await;
+            if status.ends_with("\nready") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("server output");
+    let stopped = jobs::dispatch(&main, None, "stop-job", "1").await;
+    assert!(stopped.contains("Job 1 [stopping]"));
+    jobs::shutdown(&main).await.expect("shutdown");
+    assert!(jobs::pending(&main).await.is_none());
+    assert!(jobs::pending(&worker).await.is_none());
+    let notice = jobs::next_notice(&main);
+    let timeout = Duration::from_millis(100);
+    tokio::time::timeout(timeout, notice)
+        .await
+        .expect_err("private worker notice");
+}
+
+#[tokio::test]
+async fn deferred_delivery_wakes_ui_and_preserves_model_notice() {
+    let registry = jobs::Registry::default();
+    jobs::set_delivery(&registry, jobs::DeliveryMode::Handoff).await;
+    let command = r#"{"action":"start","command":"true","notify_on_exit":true}"#;
+    let started = jobs::dispatch(&registry, None, "tool", command).await;
+    assert!(started.starts_with("Job 1"));
+    jobs::wait_for_delivery(&registry).await;
+    assert!(jobs::pending(&registry).await.is_none());
+    let mut notice = std::pin::pin!(jobs::next_notice(&registry));
+    let short = Duration::from_millis(100);
+    tokio::time::timeout(short, &mut notice)
+        .await
+        .expect_err("premature notice");
+    jobs::set_delivery(&registry, jobs::DeliveryMode::Open).await;
+    let (_, model) = jobs::pending(&registry).await.expect("model notice");
+    let ui = tokio::time::timeout(short, notice)
+        .await
+        .expect("ui notice");
+    assert_eq!(model, ui);
+}

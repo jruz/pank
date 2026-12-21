@@ -134,7 +134,8 @@ async fn notify(
 }
 
 fn settle(worker: &pool::Worker, done: &pool::Completion) -> pool::Settlement {
-    let resuming = matches!((&done.save, &done.cleanup), (Ok(()), Ok(())))
+    let resuming = matches!(worker.lifecycle, pool::Lifecycle::Active)
+        && matches!((&done.save, &done.cleanup), (Ok(()), Ok(())))
         && !matches!(&done.result, Ok(reply) if reply.metrics.context_stop)
         && crate::chat::waiting(&worker.pending) > 0;
     let mut rejected = Vec::new();

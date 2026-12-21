@@ -32,6 +32,8 @@ pub enum Error {
     NotStarted,
     #[error("agent.scm: worker-failure: {0}")]
     Notification(&'static str),
+    #[error("A worker requires a selected session")]
+    Owner,
     #[error("Unknown subagent role: {0}")]
     Role(String),
     #[error(transparent)]
@@ -56,13 +58,18 @@ pub struct Launch {
     pub root: path::PathBuf,
 }
 
+#[derive(Clone)]
+pub struct SessionId(String);
+
 #[derive(Default)]
 pub struct Pool {
     pub entries: collections::BTreeMap<usize, Worker>,
+    pub jobs: jobs::Registry,
     pub last_id: usize,
     pub notices: collections::VecDeque<String>,
-    pub owner: String,
+    pub owner: Option<SessionId>,
     pub policies: stream::FuturesUnordered<Notification>,
+    pub retired: Vec<(usize, path::PathBuf, collections::VecDeque<String>)>,
     pub tasks: task::JoinSet<Completion>,
 }
 
@@ -87,6 +94,7 @@ pub enum Destination {
 
 pub struct Running {
     pub progress: watch::Receiver<chat::Metrics>,
+    pub task: task::AbortHandle,
     pub updates: mpsc::Receiver<chat::Update>,
 }
 
@@ -100,13 +108,19 @@ pub struct Session {
     pub id: usize,
     pub key: String,
     pub launch: Launch,
-    pub owner: String,
+    pub owner: SessionId,
     pub preparation: Preparation,
     pub role: roles::Role,
 }
 
+pub enum Lifecycle {
+    Active,
+    Retiring,
+}
+
 pub struct Worker {
     pub assignment: String,
+    pub lifecycle: Lifecycle,
     pub model: String,
     pub name: String,
     pub output: String,
@@ -151,6 +165,7 @@ pub type Notification =
 
 pub struct Completion {
     pub cleanup: Result<(), jobs::ShutdownError>,
+    pub registry: jobs::Registry,
     pub result: Result<chat::Reply, Error>,
     pub save: Result<(), sessions::Error>,
     pub session: Box<Session>,
@@ -167,9 +182,11 @@ fn spawn(
     role: roles::Role,
     message: String,
 ) -> Result<String, Error> {
+    let owner = pool.owner.as_ref().ok_or(Error::Owner)?;
     let id = pool.last_id + 1;
     let elapsed = time::SystemTime::now().duration_since(time::UNIX_EPOCH)?;
     let key = format!("worker-{}-{id}", elapsed.as_nanos());
+    let registry = jobs::worker(&pool.jobs, &key);
     let path = launch.root.join("rust").join(format!("{key}.json"));
     let model = role.provider.model.clone();
     let cache_key = key.clone();
@@ -185,13 +202,13 @@ fn spawn(
         role,
         launch,
         key,
-        owner: pool.owner.clone(),
+        owner: owner.clone(),
         preparation: Preparation::Assigned,
     });
     let pending = chat::steering();
-    let registry = jobs::Registry::default();
     let state = execution::begin(&mut pool.tasks, session, &registry, &pending);
     let worker = Worker {
+        lifecycle: Lifecycle::Active,
         name,
         model,
         pending,
@@ -242,7 +259,8 @@ pub fn dispatch(
         }
         Action::Close { id } => {
             let missing = Error::Missing(id);
-            pool.entries.remove(&id).ok_or(missing)?;
+            let worker = pool.entries.remove(&id).ok_or(missing)?;
+            release_settled(pool, worker);
             Ok(format!("Closed {id}"))
         }
     }
@@ -289,53 +307,116 @@ pub fn running(pool: &Pool) -> usize {
 pub fn active(pool: &Pool) -> usize {
     pool.entries
         .values()
-        .filter(|worker| matches!(worker.state, State::Running(_)))
+        .filter(|worker| match &worker.state {
+            State::Running(running) => !running.task.is_finished(),
+            State::Settled(_) => false,
+        })
         .count()
 }
 
 pub fn cancel_running(pool: &mut Pool) -> Vec<usize> {
     pool.entries
-        .extract_if(.., |_, worker| matches!(worker.state, State::Running(_)))
+        .extract_if(.., |_, worker| matches!(&worker.state, State::Running(running) if !running.task.is_finished()))
         .map(|(id, _)| id)
         .collect()
 }
 
+fn settle_release(pool: &Pool, registry: jobs::Registry, settled: Result<(), Error>) {
+    let release = Box::pin(async move {
+        let released = jobs::release(&registry).await;
+        orchestration::finish(settled, released, Error::Multiple)?;
+        Ok(None)
+    });
+    pool.policies.push(release);
+}
+
+fn release_settled(pool: &Pool, worker: Worker) {
+    if matches!(worker.state, State::Settled(_)) {
+        let settled = Ok(());
+        settle_release(pool, worker.registry, settled);
+    }
+}
+
 pub fn close_all(pool: &mut Pool) -> Vec<usize> {
-    mem::take(&mut pool.entries).into_keys().collect()
+    let mut ids = Vec::new();
+    for (id, worker) in mem::take(&mut pool.entries) {
+        ids.push(id);
+        release_settled(pool, worker);
+    }
+    ids
+}
+
+pub fn retire(pool: &mut Pool) -> Result<(), Error> {
+    for (id, mut worker) in mem::take(&mut pool.entries) {
+        if matches!(worker.lifecycle, Lifecycle::Retiring) {
+            pool.entries.insert(id, worker);
+            continue;
+        }
+        worker.lifecycle = Lifecycle::Retiring;
+        if let State::Running(running) = &mut worker.state {
+            running.updates.close();
+            drain(&mut worker);
+        }
+        let messages = chat::take_steering(&worker.pending);
+        let policy = worker.policy.clone();
+        pool.retired.push((id, policy, messages));
+        match worker.state {
+            State::Running(_) => {
+                pool.entries.insert(id, worker);
+            }
+            State::Settled(_) => release_settled(pool, worker),
+        }
+    }
+    let mut result = Ok(());
+    while let Some(done) = pool.tasks.try_join_next() {
+        let settled = match done {
+            Ok(done) => complete(pool, done),
+            Err(error) => {
+                let failure = Error::Join(error);
+                Err(failure)
+            }
+        };
+        result = orchestration::finish(result, settled, Error::Multiple);
+    }
+    result
 }
 
 pub async fn shutdown(pool: &mut Pool) -> Result<(), Error> {
-    let mut result = Ok(());
-    for (id, worker) in &mut pool.entries {
-        if let State::Running(running) = &mut worker.state {
-            running.updates.close();
-            drain(worker);
-        }
-        let mut messages = chat::take_steering(&worker.pending);
-        let rejected =
-            settlement::reject(*id, &worker.policy, &mut messages, &mut pool.notices).await;
+    let mut result = retire(pool);
+    for (id, policy, mut messages) in mem::take(&mut pool.retired) {
+        let rejected = settlement::reject(id, &policy, &mut messages, &mut pool.notices).await;
         pool.notices.append(&mut messages);
         result = orchestration::finish(result, rejected, Error::Multiple);
     }
-    pool.entries.clear();
     while running(pool) > 0 {
         let next = advance(pool).await;
         result = orchestration::finish(result, next, Error::Multiple);
     }
     let notices = mem::take(&mut pool.notices);
     *pool = Pool {
+        jobs: sync::Arc::clone(&pool.jobs),
         notices,
+        owner: pool.owner.take(),
         ..Pool::default()
     };
     result
 }
 
 pub async fn select(pool: &mut Pool, owner: &str) -> Result<(), Error> {
-    if pool.owner != owner {
+    if owner.trim().is_empty() {
+        return Err(Error::Owner);
+    }
+    if pool.owner.as_ref().is_none_or(|current| current.0 != owner) {
         shutdown(pool).await?;
-        owner.clone_into(&mut pool.owner);
+        let key = owner.to_owned();
+        let selected = SessionId(key);
+        pool.owner = Some(selected);
     }
     Ok(())
+}
+
+pub fn owner(session: &Session) -> &str {
+    &session.owner.0
 }
 
 pub fn drain(worker: &mut Worker) {
@@ -406,8 +487,28 @@ pub async fn advance(pool: &mut Pool) -> Result<(), Error> {
         result = pool.tasks.join_next(), if !pool.tasks.is_empty() => result.transpose()?,
     };
     if let Some(done) = completed {
-        settlement::complete(pool, done)?;
+        complete(pool, done)?;
     }
+    Ok(())
+}
+
+fn complete(pool: &mut Pool, done: Completion) -> Result<(), Error> {
+    let id = done.session.id;
+    if pool.entries.contains_key(&id) {
+        let result = settlement::complete(pool, done);
+        if pool
+            .entries
+            .get(&id)
+            .is_some_and(|worker| matches!(worker.lifecycle, Lifecycle::Retiring))
+            && let Some(worker) = pool.entries.remove(&id)
+        {
+            release_settled(pool, worker);
+        }
+        return result;
+    }
+    let registry = sync::Arc::clone(&done.registry);
+    let settled = settlement::complete(pool, done);
+    settle_release(pool, registry, settled);
     Ok(())
 }
 

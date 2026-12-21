@@ -11,7 +11,7 @@ async fn traffic(
     count: &atomic::AtomicUsize,
     keys: mpsc::UnboundedSender<event::Event>,
     timestamps: mpsc::UnboundedSender<time::Instant>,
-) -> Result<Option<chat::Metrics>, chat::Error> {
+) -> Result<chat::Reply, chat::Error> {
     let mut index: usize = 0;
     let mut id: usize = 0;
     while !channels.updates.is_closed() {
@@ -32,7 +32,11 @@ async fn traffic(
             keys.send(key).expect("keyboard");
         }
     }
-    Ok(None)
+    let reply = chat::Reply {
+        metrics: chat::Metrics::default(),
+        text: String::new(),
+    };
+    Ok(reply)
 }
 
 fn next_key(index: usize) -> event::Event {
@@ -108,7 +112,7 @@ pub async fn run(view: super::View) {
         .await
         .expect("navigation stalled")
         .expect("presentation");
-    assert!(!completed);
+    assert!(matches!(completed, pank::ui::TurnOutcome::Cancelled));
     assert_eq!(index, 6);
     assert!(count.load(atomic::Ordering::Relaxed) >= 1260);
     let close = session::close(turn, |_| {});

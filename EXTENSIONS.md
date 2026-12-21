@@ -6,7 +6,7 @@ Outside the checkout, Pank uses the current directory as the project unless `PAN
 
 Run `just run --continue` (or `pank -c`) to reopen this project's most recent conversation without sending a message.
 If there is no checkpoint, Pank starts fresh.
-The interactive `/continue` command is different: it starts a new session from `PLAN.md`.
+The interactive `/continue` command resumes the latest project session.
 
 ## Trust boundary
 
@@ -27,7 +27,10 @@ Deleting the override restores the embedded implementation.
 | Module                                      | Entry point                   | When evaluated                         |
 | ------------------------------------------- | ----------------------------- | -------------------------------------- |
 | [commands](extensions/commands.scm)         | `handle-command`              | Submitted slash command                |
-| [handoff](extensions/handoff.scm)           | `handoff`                     | `/handoff` or `/continue`              |
+| [handoff](extensions/handoff.scm)           | `session-workflow`            | Session commands                       |
+| [handoff](extensions/handoff.scm)           | `handoff`                     | Instruction loading and summary text   |
+| [handoff](extensions/handoff.scm)           | `summary-prompt`              | After worker shutdown for handoff      |
+| [handoff](extensions/handoff.scm)           | `agent-action`                | Non-summary main replies               |
 | [instructions](extensions/instructions.scm) | `instruction-order`           | Startup, session changes and `/reload` |
 | [preview](extensions/preview.scm)           | `render-preview`              | `/preview` or `chat_preview`           |
 | [prompt](extensions/prompt.scm)             | `render-prompt`               | Editor redraw                          |
@@ -148,8 +151,8 @@ For a compact footer, replace the whole file with:
 | `/sessions`, `/resume [id]`         | List ten recent native checkpoints or restore by ID; plain `/resume` includes legacy chats |
 | `/context`, `/omit N`, `/restore N` | Inspect or reversibly filter whole turns including tools, numbered from one                |
 | `/usage`, `/cache`                  | Inspect the last successful turn and per-request cache reads and writes                    |
-| `/handoff`                          | Ask the current model to update and verify `PLAN.md`                                       |
-| `/continue`                         | Checkpoint, start fresh and ask the model to read the plan                                 |
+| `/handoff`                          | Summarize and continue in a fresh session                                                  |
+| `/continue`                         | Resume the latest session for this project                                                 |
 | `/jobs`, `/job N`, `/stop-job N`    | List, inspect or cancel process-owned jobs                                                 |
 | Alt+O, `/toggle-tools`              | Hide or restore tool rows without modifying history                                        |
 | `/preview running`                  | Render synthetic data; also accepts `pending`, `failure` and `monitoring-error`            |
@@ -158,8 +161,8 @@ For a compact footer, replace the whole file with:
 Cached reads are a subset of input, not additional usage; `--` means unavailable.
 Remaining space uses a 400,000-token display budget, not a provider guarantee.
 
-At 80% the bundled footer suggests `/handoff` without sending another request.
-Review `PLAN.md` before `/continue`; it must be readable, nonempty and at most 65,536 bytes.
+The main agent can also request a handoff by replying with exactly `/handoff`.
+Pank saves the full transcript before sending the summary alone in a fresh session.
 Drafts and queue entries are memory-only and are not restored by `/resume`.
 
 The `background` tool supports `start` with `command`, `list`, and `status` or `stop` with `id`.

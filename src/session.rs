@@ -13,8 +13,6 @@ pub enum Error {
     Chat(#[from] chat::Error),
     #[error(transparent)]
     Cleanup(#[from] jobs::ShutdownError),
-    #[error("Agent turn ended without metrics")]
-    MissingMetrics,
     #[error("{0}; cleanup also failed: {1}")]
     Multiple(Box<Self>, Box<Self>),
     #[error(transparent)]
@@ -29,10 +27,15 @@ pub enum Error {
     Worker(#[from] workers::Error),
 }
 
+enum NoticeState {
+    Idle,
+    Ready,
+    Unsaved,
+}
+
 pub struct Execution {
-    jobs: jobs::Registry,
+    notices: NoticeState,
     steering: chat::Steering,
-    wake: bool,
     workers: workers::Pool,
 }
 
@@ -44,21 +47,27 @@ pub struct Session {
     pub root: path::PathBuf,
 }
 
-struct Checkpoint {
+pub struct Checkpoint {
     length: usize,
     omitted: collections::BTreeSet<usize>,
     tokens: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
+pub enum Transition {
+    Handoff,
+    Switch,
+}
+
 pub enum Event {
-    Finished(Result<Option<chat::Metrics>, chat::Error>),
+    Finished(Result<chat::Reply, chat::Error>),
     Job(String),
     Progress(chat::Metrics),
     Update(chat::Update),
     WorkersChanged,
 }
 
-type Request<'turn> = future::BoxFuture<'turn, Result<Option<chat::Metrics>, chat::Error>>;
+type Request<'turn> = future::BoxFuture<'turn, Result<chat::Reply, chat::Error>>;
 
 pub struct Channels {
     pub delegation: Option<runtime::Delegation>,
@@ -85,14 +94,28 @@ pub struct Activity {
     pub workers: Vec<tool_log::Snapshot>,
 }
 
+fn notice_state(pending: bool) -> NoticeState {
+    if pending {
+        NoticeState::Ready
+    } else {
+        NoticeState::Idle
+    }
+}
+
 #[must_use]
 pub fn execution(wake: bool) -> Execution {
     Execution {
-        jobs: jobs::Registry::default(),
+        notices: notice_state(wake),
         steering: chat::steering(),
-        wake,
         workers: workers::Pool::default(),
     }
+}
+
+pub fn retire(active: &mut Execution) -> Result<Execution, Error> {
+    workers::retire(&mut active.workers)?;
+    let mut foreground = execution(false);
+    foreground.workers.jobs = std::sync::Arc::clone(&active.workers.jobs);
+    Ok(foreground)
 }
 
 fn identity() -> Result<String, Error> {
@@ -128,42 +151,89 @@ pub async fn activate(session: &mut Session) -> Result<(), Error> {
 }
 
 pub async fn save(session: &mut Session) -> Result<(), sessions::Error> {
-    sessions::save(
+    checkpoint(
         &session.root,
         &session.project,
         &session.id,
-        &session.conversation,
+        &mut session.conversation,
     )
-    .await?;
-    if !session.conversation.history.is_empty() {
-        let id = session.id.clone();
-        session.conversation.saved_id = Some(id);
-    }
+    .await
+}
+
+pub async fn checkpoint(
+    root: &path::Path,
+    project: &str,
+    id: &str,
+    conversation: &mut context::Conversation,
+) -> Result<(), sessions::Error> {
+    sessions::save(root, project, id, conversation).await?;
+    mark_saved(conversation, id);
     Ok(())
 }
 
-pub async fn capture(session: &mut Session) -> Result<bool, Error> {
+fn mark_saved(conversation: &mut context::Conversation, id: &str) {
+    if !conversation.history.is_empty() {
+        let saved = id.to_owned();
+        conversation.saved_id = Some(saved);
+    }
+}
+
+pub fn collect_notices(session: &mut Session) -> bool {
     let pool = &mut session.execution.workers;
     if workers::pending(pool) {
         while let Some(notice) = workers::take(pool) {
             session.conversation.pending_notices.push(notice);
         }
-        save(session).await?;
-        session.execution.wake = true;
+        session.execution.notices = NoticeState::Unsaved;
     }
-    Ok(session.execution.wake)
+    matches!(session.execution.notices, NoticeState::Unsaved)
+}
+
+pub fn acknowledge_notices(execution: &mut Execution) -> bool {
+    if matches!(execution.notices, NoticeState::Unsaved) {
+        execution.notices = NoticeState::Ready;
+    }
+    matches!(execution.notices, NoticeState::Ready)
+}
+
+pub async fn capture(session: &mut Session) -> Result<bool, Error> {
+    if collect_notices(session) {
+        save(session).await?;
+    }
+    let pending = acknowledge_notices(&mut session.execution);
+    Ok(pending)
 }
 
 pub async fn replace(
     session: &mut Session,
     conversation: context::Conversation,
+    transition: Transition,
 ) -> Result<(), Error> {
-    shutdown(session).await?;
-    session.id = identity()?;
-    let wake = !conversation.pending_notices.is_empty();
-    session.execution = execution(wake);
-    session.conversation = conversation;
-    activate(session).await
+    finish_workers(session).await?;
+    let pending = !conversation.pending_notices.is_empty();
+    let mut execution = execution(pending);
+    execution.workers.jobs = std::sync::Arc::clone(&session.execution.workers.jobs);
+    let mut replacement = Session {
+        id: identity()?,
+        root: session.root.clone(),
+        project: session.project.clone(),
+        conversation,
+        execution,
+    };
+    activate(&mut replacement).await?;
+    if matches!(transition, Transition::Handoff) {
+        sessions::create(
+            &replacement.root,
+            &replacement.project,
+            &replacement.id,
+            &replacement.conversation,
+        )
+        .await?;
+        mark_saved(&mut replacement.conversation, &replacement.id);
+    }
+    delivery(&replacement.execution, transition).await;
+    *session = replacement;
+    Ok(())
 }
 
 pub async fn exchange<T, E, F>(
@@ -178,12 +248,13 @@ where
     let checkpoint = submit(session, draft);
     let result = run(session).await;
     let finished = result.as_ref().is_ok_and(completed);
-    let saved = settle(session, checkpoint, finished).await;
+    settle(session, checkpoint, finished);
+    let saved = save(session).await;
     (result, saved)
 }
 
-fn submit(session: &mut Session, draft: Option<String>) -> Option<Checkpoint> {
-    session.execution.wake = false;
+pub fn submit(session: &mut Session, draft: Option<String>) -> Option<Checkpoint> {
+    session.execution.notices = NoticeState::Idle;
     let conversation = &mut session.conversation;
     let checkpoint = draft.is_none().then(|| Checkpoint {
         length: conversation.history.len(),
@@ -202,11 +273,7 @@ pub fn retain(session: &mut Session, message: &str) {
     session.conversation.history.push(user);
 }
 
-async fn settle(
-    session: &mut Session,
-    checkpoint: Option<Checkpoint>,
-    completed: bool,
-) -> Result<(), sessions::Error> {
+pub fn settle(session: &mut Session, checkpoint: Option<Checkpoint>, completed: bool) {
     for message in chat::take_steering(&session.execution.steering) {
         retain(session, &message);
     }
@@ -226,14 +293,23 @@ async fn settle(
     } else {
         conversation.pending_notices.clear();
     }
-    save(session).await
+}
+
+pub async fn finish_workers(session: &mut Session) -> Result<(), Error> {
+    let cleanup = workers::shutdown(&mut session.execution.workers).await;
+    let saved = capture(session).await;
+    orchestration::finish(saved, cleanup, Error::Multiple)?;
+    if matches!(session.execution.notices, NoticeState::Idle)
+        && !session.conversation.pending_notices.is_empty()
+    {
+        save(session).await?;
+    }
+    Ok(())
 }
 
 pub async fn shutdown(session: &mut Session) -> Result<(), Error> {
-    let cleanup = workers::shutdown(&mut session.execution.workers).await;
-    let saved = capture(session).await;
-    let outcome = orchestration::finish(saved, cleanup, Error::Multiple);
-    let shutdown = jobs::shutdown(&session.execution.jobs).await;
+    let outcome = finish_workers(session).await;
+    let shutdown = jobs::shutdown(&session.execution.workers.jobs).await;
     orchestration::finish(outcome, shutdown, Error::Multiple)?;
     Ok(())
 }
@@ -244,7 +320,7 @@ pub fn start<'turn>(
     history: &'turn mut context::Conversation,
     execution: &Execution,
 ) -> Turn<'turn> {
-    let registry = std::sync::Arc::clone(&execution.jobs);
+    let registry = std::sync::Arc::clone(&execution.workers.jobs);
     let launch = &parent.launch;
     stream(parent, execution, move |channels| async move {
         let Channels {
@@ -263,9 +339,7 @@ pub fn start<'turn>(
             registry: &registry,
             steering: messages,
         };
-        chat::send_with_handlers(client, port, provider, history, &sender, turn)
-            .await
-            .map(Some)
+        chat::run_turn(client, port, provider, history, &sender, turn).await
     })
 }
 
@@ -276,7 +350,7 @@ pub fn stream<'turn, F, Task>(
 ) -> Turn<'turn>
 where
     F: FnOnce(Channels) -> Task,
-    Task: std::future::Future<Output = Result<Option<chat::Metrics>, chat::Error>> + Send + 'turn,
+    Task: std::future::Future<Output = Result<chat::Reply, chat::Error>> + Send + 'turn,
 {
     let orchestration::Turn {
         delegation,
@@ -340,7 +414,7 @@ pub async fn poll(
     active: Option<&mut Turn<'_>>,
     execution: &mut Execution,
 ) -> Result<Event, Error> {
-    let registry = std::sync::Arc::clone(&execution.jobs);
+    let registry = registry(execution);
     let event = tokio::select! {
         notice = jobs::next_notice(&registry) => Event::Job(notice),
         event = advance(active, &mut execution.workers) => event?,
@@ -375,16 +449,26 @@ async fn next(turn: &mut Turn<'_>, pool: &mut workers::Pool) -> Result<Event, Er
     Ok(event)
 }
 
+pub fn registry(execution: &Execution) -> jobs::Registry {
+    std::sync::Arc::clone(&execution.workers.jobs)
+}
+
+pub async fn job_snapshot(execution: &Execution) -> jobs::Snapshot<'_> {
+    jobs::snapshot(&execution.workers.jobs).await
+}
+
 pub async fn activity(execution: &mut Execution, tools: bool, agents: bool) -> Activity {
-    let pool = &mut execution.workers;
-    workers::refresh(pool);
-    let (worker_jobs, worker_tools) = snapshot::processes(pool).await;
-    let processes = jobs::running(&execution.jobs).await;
+    let snapshot = job_snapshot(execution).await;
+    let (processes, worker_jobs) = jobs::counts(&snapshot);
     let jobs = if tools {
-        jobs::outcomes(&execution.jobs).await
+        jobs::outcomes(&snapshot)
     } else {
         collections::BTreeMap::new()
     };
+    drop(snapshot);
+    let pool = &mut execution.workers;
+    workers::refresh(pool);
+    let worker_tools = snapshot::running_tools(pool);
     let workers = if agents {
         snapshot::refresh_jobs(pool).await;
         snapshot::view(pool).collect()
@@ -406,8 +490,20 @@ pub fn stop_workers(execution: &mut Execution) {
     tracing::debug!(?stopped);
 }
 
+pub async fn delivery(execution: &Execution, transition: Transition) {
+    let mode = match transition {
+        Transition::Switch => jobs::DeliveryMode::Open,
+        Transition::Handoff => jobs::DeliveryMode::Handoff,
+    };
+    jobs::set_delivery(&execution.workers.jobs, mode).await;
+}
+
+pub async fn running_jobs(execution: &Execution) -> Vec<u64> {
+    jobs::running_ids(&execution.workers.jobs).await
+}
+
 pub async fn stop_jobs(execution: &Execution) {
-    jobs::stop_all(&execution.jobs).await;
+    jobs::stop_all(&execution.workers.jobs).await;
 }
 
 pub async fn job_command(
@@ -417,7 +513,7 @@ pub async fn job_command(
     arguments: &str,
 ) -> String {
     let file = Some(policy);
-    jobs::dispatch(&execution.jobs, file, route, arguments).await
+    jobs::dispatch(&execution.workers.jobs, file, route, arguments).await
 }
 
 pub async fn answer(
@@ -468,7 +564,7 @@ async fn collect(
     let conversation = &mut session.conversation;
     let mut text = String::new();
     let mut turn = start(parent, provider, conversation, pool);
-    let metrics = loop {
+    let reply = loop {
         match next(&mut turn, &mut pool.workers).await? {
             Event::Update(chat::Update::Text(delta)) => text.push_str(&delta),
             Event::Finished(result) => break result?,
@@ -481,7 +577,7 @@ async fn collect(
         }
     })
     .await;
-    let metrics = metrics.ok_or(Error::MissingMetrics)?;
+    let metrics = reply.metrics;
     let response = (text, metrics);
     Ok(response)
 }

@@ -7,6 +7,8 @@ static TEMP_ID: atomic::AtomicU64 = atomic::AtomicU64::new(0);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Session checkpoint already exists: {0}")]
+    Exists(String),
     #[error("Invalid session id")]
     InvalidId,
     #[error("Invalid session metadata")]
@@ -14,9 +16,18 @@ pub enum Error {
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error(transparent)]
+    Join(#[from] tokio::task::JoinError),
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("No saved conversation in this project")]
     NotFound,
+    #[error("{0}; removing the failed checkpoint also failed: {1}")]
+    Rollback(Box<Self>, Box<Self>),
+}
+
+enum Publication {
+    Create,
+    Replace,
 }
 
 async fn candidates(root: &path::Path) -> Result<Vec<path::PathBuf>, Error> {
@@ -57,6 +68,13 @@ fn valid_id(id: &str) -> bool {
 // List only native checkpoints with stable, unambiguous ids. Unqualified
 // /resume also understands older project layouts.
 pub async fn list(root: &path::Path, project: &str) -> Result<String, Error> {
+    let reading = read_lock(root).await?;
+    let result = list_locked(root, project).await;
+    drop(reading);
+    result
+}
+
+async fn list_locked(root: &path::Path, project: &str) -> Result<String, Error> {
     let mut entries = Vec::new();
     let native = root.join("rust");
     for file in candidates(root).await? {
@@ -102,9 +120,16 @@ pub async fn resume(root: &path::Path, project: &str) -> Result<Conversation, Er
 
 #[tracing::instrument(skip_all)]
 pub async fn load(root: &path::Path, project: &str, id: &str) -> Result<Conversation, Error> {
-    if !id.is_empty() && !valid_id(id) {
+    if !valid_id(id) && !id.is_empty() {
         return Err(Error::InvalidId);
     }
+    let reading = read_lock(root).await?;
+    let result = load_locked(root, project, id).await;
+    drop(reading);
+    result
+}
+
+async fn load_locked(root: &path::Path, project: &str, id: &str) -> Result<Conversation, Error> {
     let target = root.join("rust").join(format!("{id}.json"));
     let mut ordered = Vec::new();
     for file in candidates(root).await? {
@@ -153,9 +178,31 @@ fn decode(session: serde_json::Value) -> Result<Conversation, Error> {
     Ok(saved)
 }
 
+async fn sync_directory(directory: &path::Path) -> Result<(), Error> {
+    fs::File::open(directory).await?.sync_all().await?;
+    Ok(())
+}
+
 async fn write_private(mut output: fs::File, bytes: &[u8]) -> Result<(), Error> {
     output.write_all(bytes).await?;
     output.sync_all().await?;
+    Ok(())
+}
+
+#[tracing::instrument(skip_all)]
+pub async fn create(
+    root: &path::Path,
+    project: &str,
+    id: &str,
+    conversation: &Conversation,
+) -> Result<(), Error> {
+    write(root, project, id, conversation, Publication::Create).await
+}
+
+async fn remove_checkpoint(destination: &path::Path) -> Result<(), Error> {
+    if fs::try_exists(destination).await? {
+        fs::remove_file(destination).await?;
+    }
     Ok(())
 }
 
@@ -165,6 +212,33 @@ pub async fn save(
     project: &str,
     id: &str,
     conversation: &Conversation,
+) -> Result<(), Error> {
+    write(root, project, id, conversation, Publication::Replace).await
+}
+
+async fn read_lock(root: &path::Path) -> Result<std::fs::File, Error> {
+    if !fs::try_exists(root).await? {
+        return Err(Error::NotFound);
+    }
+    let directory = root.to_path_buf();
+    lock(directory).await
+}
+
+async fn lock(root: path::PathBuf) -> Result<std::fs::File, Error> {
+    tokio::task::spawn_blocking(move || {
+        let directory = std::fs::File::open(root)?;
+        directory.lock()?;
+        Ok(directory)
+    })
+    .await?
+}
+
+async fn write(
+    root: &path::Path,
+    project: &str,
+    id: &str,
+    conversation: &Conversation,
+    publication: Publication,
 ) -> Result<(), Error> {
     if !valid_id(id) {
         return Err(Error::InvalidId);
@@ -195,8 +269,45 @@ pub async fn save(
         .await?;
     let result = async {
         write_private(output, &bytes).await?;
-        fs::rename(&temporary, &destination).await?;
-        fs::File::open(&directory).await?.sync_all().await?;
+        let directory_root = root.to_path_buf();
+        let publication_lock = lock(directory_root).await?;
+        match publication {
+            Publication::Create => {
+                match fs::hard_link(&temporary, &destination).await {
+                    Ok(()) => (),
+                    Err(error) => {
+                        let failure = if error.kind() == io::ErrorKind::AlreadyExists {
+                            let existing = id.to_owned();
+                            Error::Exists(existing)
+                        } else {
+                            Error::Io(error)
+                        };
+                        return Err(failure);
+                    }
+                }
+                let published = async {
+                    fs::remove_file(&temporary).await?;
+                    sync_directory(&directory).await
+                }
+                .await;
+                if let Err(error) = published {
+                    return match remove_checkpoint(&destination).await {
+                        Ok(()) => Err(error),
+                        Err(cleanup) => {
+                            let original = Box::new(error);
+                            let rollback = Box::new(cleanup);
+                            let failure = Error::Rollback(original, rollback);
+                            Err(failure)
+                        }
+                    };
+                }
+            }
+            Publication::Replace => {
+                fs::rename(&temporary, &destination).await?;
+                sync_directory(&directory).await?;
+            }
+        }
+        drop(publication_lock);
         Ok(())
     }
     .await;

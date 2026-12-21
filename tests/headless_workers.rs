@@ -7,6 +7,7 @@ enum Scenario {
     Commentary,
     ContextStop,
     Invalid,
+    Jobs,
     Limit,
     Policy,
     Preparation,
@@ -302,6 +303,40 @@ async fn commentary(server: &net::TcpListener) {
     answer(end, "final answer").await;
 }
 
+#[tokio::test]
+async fn settled_worker_can_stop_its_server_after_steering() {
+    run(Scenario::Jobs).await;
+}
+
+async fn worker_job(socket: net::TcpStream, id: &str, action: serde_json::Value) {
+    let call = serde_json::json!({"type":"function_call","name":"background","call_id":id,"arguments":action.to_string()});
+    respond(socket, call, "").await;
+}
+
+async fn worker_server(server: &net::TcpListener) {
+    spawn_worker(server).await;
+    let (parent, worker, _) = after_spawn(server).await;
+    let timeout: u64 = 0;
+    let launch = serde_json::json!({"action":"start","command":"sleep 60","timeout":timeout});
+    worker_job(worker, "launch", launch).await;
+    let (ready, body) = capture(server).await;
+    assert!(last_input(&body).to_string().contains("Job 1 [running]"));
+    answer(parent, "waiting").await;
+    answer(ready, "started").await;
+    let (report, _) = capture(server).await;
+    steer(report, "resume", "stop server").await;
+    let (waiting, resumed, _) = after_spawn(server).await;
+    let id: u64 = 1;
+    let stop = serde_json::json!({"action":"stop","id":id});
+    worker_job(resumed, "stop", stop).await;
+    let (done, result) = capture(server).await;
+    assert!(last_input(&result).to_string().contains("Job 1 [stopping]"));
+    answer(waiting, "waiting").await;
+    answer(done, "stopped").await;
+    let (end, _) = capture(server).await;
+    answer(end, "final answer").await;
+}
+
 async fn save_failure(server: &net::TcpListener, root: &std::path::Path) {
     spawn_worker(server).await;
     let (parent, worker, _, queued) = spawn_requests(server).await;
@@ -583,6 +618,7 @@ async fn configure(root: &std::path::Path, scenario: &Scenario) {
     tokio::fs::create_dir_all(share).await.expect("directory");
     let config = r#"(define spinner #f) (define load-agents-md #f) (define system-prompt "Main fixture") (define subagents '(((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read")))))"#;
     let config = match scenario {
+        Scenario::Jobs => config.replace("\"read\"", "\"background\""),
         Scenario::Limit => {
             let agent = root.join("agent.scm");
             tokio::fs::write(
@@ -654,6 +690,7 @@ async fn run(scenario: Scenario) {
                 Scenario::ContextStop => context_stop(&server).await,
                 Scenario::Commentary => commentary(&server).await,
                 Scenario::SaveFailure => save_failure(&server, &root).await,
+                Scenario::Jobs => worker_server(&server).await,
                 Scenario::Limit => reject_oversized_message(&server).await,
                 Scenario::Policy => {
                     let expected = format!("builder completed: {progress}worker report");

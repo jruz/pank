@@ -7,13 +7,8 @@ use tokio::{
     task,
 };
 async fn save(session: &pool::Session) -> Result<(), sessions::Error> {
-    sessions::save(
-        &session.launch.root,
-        &session.owner,
-        &session.key,
-        &session.history,
-    )
-    .await
+    let owner = pool::owner(session);
+    sessions::save(&session.launch.root, owner, &session.key, &session.history).await
 }
 
 async fn prepare(session: &mut pool::Session) -> Result<(), pool::Error> {
@@ -42,6 +37,7 @@ async fn execute(
         };
         return pool::Completion {
             cleanup: Ok(()),
+            registry,
             session,
             result,
             save,
@@ -69,7 +65,14 @@ async fn execute(
         turn,
     );
     let result = run_request(request, &sender).await;
-    let cleanup = jobs::shutdown(&registry).await;
+    let failures = jobs::take_worker_failures(&registry).await;
+    let cleanup = if failures.is_empty() {
+        Ok(())
+    } else {
+        let reason = failures.join("; ");
+        let failure = jobs::ShutdownError::Delivery(reason);
+        Err(failure)
+    };
     history.last_input_tokens = progress
         .borrow()
         .usage
@@ -79,6 +82,7 @@ async fn execute(
     let save = save(&session).await;
     pool::Completion {
         cleanup,
+        registry,
         result,
         save,
         session,
@@ -113,9 +117,10 @@ pub fn begin(
     let registry = sync::Arc::clone(registry);
     let task = execute(session, registry, events, progress, steering);
     let runtime = runtime::Handle::current();
-    tasks.spawn_on(task, &runtime);
+    let task = tasks.spawn_on(task, &runtime);
     let running = pool::Running {
         progress: metrics,
+        task,
         updates,
     };
     pool::State::Running(running)

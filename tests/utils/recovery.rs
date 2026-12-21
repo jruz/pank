@@ -8,6 +8,7 @@ const TOOL_START_TIMEOUT: time::Duration = time::Duration::from_secs(3);
 #[derive(Clone, Copy)]
 pub enum Case {
     Jobs,
+    JobsRetirement,
     Workers,
 }
 
@@ -49,7 +50,7 @@ async fn setup(port: u16, case: Case) -> Core {
             .expect("custom read");
             include_str!("../fixtures/roles.scm")
         }
-        Case::Jobs => {
+        Case::Jobs | Case::JobsRetirement => {
             fs::write("example.txt", "fixture-stage")
                 .await
                 .expect("file");
@@ -224,7 +225,9 @@ async fn resume(state: &mut session::Session) {
     let saved = sessions::resume(&state.root, &state.project)
         .await
         .expect("resume");
-    session::replace(state, saved).await.expect("replace");
+    session::replace(state, saved, session::Transition::Switch)
+        .await
+        .expect("replace");
 }
 
 async fn histories() -> Vec<(String, String)> {
@@ -274,6 +277,22 @@ async fn workers(core: &mut Core, port: u16) {
     cancel_workers(core).await;
 }
 
+async fn cancel_during_input(execution: &mut session::Execution) {
+    let root = path::Path::new("extensions");
+    let mut screen = pank::terminal::new_screen(root).await.expect("terminal");
+    let count: usize = 128;
+    let input = std::iter::repeat_n(crossterm::event::Event::FocusGained, count).map(Ok);
+    let mut events = futures_util::stream::iter(input);
+    session::stop_workers(execution);
+    for _ in 0..count {
+        let event = pank::terminal::input(&mut events, &mut screen, execution, None)
+            .await
+            .expect("concurrent input");
+        pank::terminal::update(&mut screen, event);
+        tokio::task::yield_now().await;
+    }
+}
+
 async fn cancel_workers(core: &mut Core) {
     let draft = Some("bulk");
     exchange(core, draft, Outcome::Done).await;
@@ -283,7 +302,8 @@ async fn cancel_workers(core: &mut Core) {
             .await
             .expect("worker replies");
     }
-    session::stop_workers(execution);
+    let input = cancel_during_input(execution);
+    Box::pin(input).await;
     let verify = Some("verify");
     exchange(core, verify, Outcome::Done).await;
     session::shutdown(&mut core.state).await.expect("shutdown");
@@ -305,7 +325,7 @@ async fn cancel_workers(core: &mut Core) {
     }
 }
 
-async fn jobs(core: &mut Core) {
+async fn jobs(core: &mut Core, retire_completed: bool) {
     let draft = Some("job probe");
     let mut notices = exchange(core, draft, Outcome::Done).await;
     let execution = &mut core.state.execution;
@@ -334,8 +354,239 @@ async fn jobs(core: &mut Core) {
     while session::activity(execution, false, false).await.processes > 0 {
         tokio::task::yield_now().await;
     }
-    session::stop_workers(execution);
+    count_worker_server(core, retire_completed).await;
     job_commands(core).await;
+}
+
+async fn contend_release(execution: &mut session::Execution) {
+    let root = path::Path::new("extensions");
+    let mut screen = pank::terminal::new_screen(root).await.expect("terminal");
+    let foreground = session::retire(execution).expect("retire");
+    let locked = session::job_snapshot(&foreground).await;
+    assert_eq!(pank::jobs::counts(&locked), (0, 1));
+    let pending = session::poll(None, execution);
+    let blocked = futures_util::FutureExt::now_or_never(pending);
+    assert!(blocked.is_none());
+    let focus = Ok(crossterm::event::Event::FocusGained);
+    let mut events = futures_util::stream::iter([focus]);
+    let event = pank::terminal::input(&mut events, &mut screen, execution, None)
+        .await
+        .expect("input during release");
+    pank::terminal::update(&mut screen, event);
+    drop(locked);
+    let changed = session::poll(None, execution)
+        .await
+        .expect("release resumed");
+    assert!(matches!(changed, session::Event::WorkersChanged));
+}
+
+async fn interrupt_completion(execution: &mut session::Execution) {
+    let root = path::Path::new("extensions");
+    let mut screen = pank::terminal::new_screen(root).await.expect("terminal");
+    finish_worker(execution).await;
+    session::stop_workers(execution);
+    let registry = session::registry(execution);
+    let locked = pank::jobs::snapshot(&registry).await;
+    loop {
+        let signal = std::sync::atomic::AtomicBool::new(false);
+        let delivered = std::sync::Arc::new(signal);
+        let ready = std::sync::Arc::clone(&delivered);
+        let mut pending = true;
+        let mut input = futures_util::stream::poll_fn(move |context| {
+            if pending {
+                pending = false;
+                context.waker().wake_by_ref();
+                return std::task::Poll::Pending;
+            }
+            ready.store(true, std::sync::atomic::Ordering::SeqCst);
+            let event = crossterm::event::Event::FocusGained;
+            let focus = Ok(event);
+            let input = Some(focus);
+            std::task::Poll::Ready(input)
+        });
+        let event = pank::terminal::input(&mut input, &mut screen, execution, None)
+            .await
+            .expect("completed worker during input");
+        let completed = matches!(
+            event,
+            pank::ui::Message::Agent(session::Event::WorkersChanged)
+        );
+        pank::terminal::update(&mut screen, event);
+        assert!(!delivered.load(std::sync::atomic::Ordering::SeqCst));
+        if completed {
+            break;
+        }
+    }
+    let mut input = futures_util::stream::iter([Ok(crossterm::event::Event::FocusGained)]);
+    let event = pank::terminal::input(&mut input, &mut screen, execution, None)
+        .await
+        .expect("interrupt completion");
+    pank::terminal::update(&mut screen, event);
+    drop(locked);
+}
+
+async fn retry_checkpoint(state: &mut session::Session) {
+    let backup = state.root.with_extension("backup");
+    fs::rename(&state.root, &backup)
+        .await
+        .expect("move sessions");
+    fs::write(&state.root, "blocked")
+        .await
+        .expect("prevent save");
+    loop {
+        match session::capture(state).await {
+            Ok(false) => {
+                session::poll(None, &mut state.execution)
+                    .await
+                    .expect("worker notice");
+            }
+            result => {
+                result.expect_err("checkpoint must fail");
+                break;
+            }
+        }
+    }
+    fs::remove_file(&state.root).await.expect("unblock");
+    fs::rename(backup, &state.root)
+        .await
+        .expect("restore sessions");
+    assert!(
+        session::capture(state)
+            .await
+            .expect("retry without a new notice")
+    );
+    assert_eq!(state.conversation.pending_notices.len(), 1);
+}
+
+async fn finish_worker(execution: &mut session::Execution) {
+    while session::activity(execution, false, false).await.worker_jobs == 0 {
+        session::poll(None, execution).await.expect("worker launch");
+    }
+    signal("finish-under-contention").await;
+    while session::activity(execution, false, false).await.agents > 0 {
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn retire_during_worker_checkpoint(core: &mut Core) {
+    let execution = &mut core.state.execution;
+    while session::activity(execution, false, false).await.worker_jobs == 0 {
+        session::poll(None, execution).await.expect("worker launch");
+    }
+    let directory = fs::File::open("../.config/pank/subagents")
+        .await
+        .expect("worker directory")
+        .into_std()
+        .await;
+    let locked = tokio::task::spawn_blocking(move || {
+        directory.lock().expect("lock worker checkpoint");
+        directory
+    })
+    .await
+    .expect("lock task");
+    signal("finish-under-contention").await;
+    loop {
+        let activity = session::activity(execution, false, true).await;
+        let mut files = fs::read_dir("../.config/pank/subagents/rust")
+            .await
+            .expect("worker checkpoints");
+        let mut checkpoint_pending = false;
+        while let Some(file) = files.next_entry().await.expect("worker checkpoint") {
+            checkpoint_pending |= file.path().extension().is_some_and(|ext| ext == "tmp");
+        }
+        if activity
+            .workers
+            .iter()
+            .any(|worker| worker.output.contains("worker server ready"))
+            && checkpoint_pending
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let mut turn = session::stream(&core.parent, execution, async |channels| {
+        let delegation = channels.delegation.expect("delegation");
+        let (reply, received) = tokio::sync::oneshot::channel();
+        let message =
+            r#"{"action":"steer","id":1,"message":"late checkpoint steering"}"#.to_owned();
+        delegation
+            .sender
+            .send((message, 4096, reply))
+            .await
+            .expect("steering action");
+        assert_eq!(
+            received.await.expect("steering response"),
+            "Queued steering for 1"
+        );
+        Ok(chat::Reply {
+            text: String::new(),
+            metrics: chat::Metrics::default(),
+        })
+    });
+    loop {
+        let active = Some(&mut turn);
+        if let session::Event::Finished(result) =
+            session::poll(active, execution).await.expect("steering")
+        {
+            result.expect("steering queued");
+            break;
+        }
+    }
+    session::close(turn, |_| {}).await;
+    drop(locked);
+    while session::activity(execution, false, false).await.agents > 0 {
+        tokio::task::yield_now().await;
+    }
+    session::retire(execution).expect("retire before worker task joins");
+    assert_eq!(session::activity(execution, false, false).await.agents, 0);
+}
+
+async fn count_worker_server(core: &mut Core, retire_completed: bool) {
+    signal("launch-worker-server").await;
+    if retire_completed {
+        retire_during_worker_checkpoint(core).await;
+    } else {
+        let interrupted = interrupt_completion(&mut core.state.execution);
+        Box::pin(interrupted).await;
+    }
+    retry_checkpoint(&mut core.state).await;
+    notice(&mut core.state, "worker server ready").await;
+    if retire_completed {
+        session::finish_workers(&mut core.state)
+            .await
+            .expect("retire steering");
+        assert!(
+            core.state
+                .conversation
+                .pending_notices
+                .iter()
+                .any(|notice| notice.contains("Rejected steering: late checkpoint steering"))
+        );
+    }
+    let settled = session::activity(&mut core.state.execution, false, false).await;
+    if retire_completed {
+        assert_eq!(
+            (settled.agents, settled.worker_jobs, settled.processes),
+            (0, 0, 1)
+        );
+    } else {
+        assert_eq!(
+            (settled.agents, settled.worker_jobs, settled.processes),
+            (0, 1, 0)
+        );
+        let retiring = contend_release(&mut core.state.execution);
+        Box::pin(retiring).await;
+    }
+    let retired = session::activity(&mut core.state.execution, false, false).await;
+    assert_eq!((retired.worker_jobs, retired.processes), (0, 1));
+    session::stop_jobs(&core.state.execution).await;
+    while session::activity(&mut core.state.execution, false, false)
+        .await
+        .processes
+        > 0
+    {
+        tokio::task::yield_now().await;
+    }
 }
 
 async fn job_commands(core: &mut Core) {
@@ -362,12 +613,17 @@ async fn job_commands(core: &mut Core) {
     );
     fs::remove_file(agent).await.expect("remove policy");
     resume(&mut core.state).await;
-    let empty = session::job_command(&core.state.execution, agent, "jobs", "").await;
-    assert!(empty.contains("No background jobs."));
+    let active = session::job_command(&core.state.execution, agent, "jobs", "").await;
+    assert!(active.contains("Job 5 [running]"));
     let fresh = context::Conversation::default();
-    session::replace(&mut core.state, fresh)
+    session::replace(&mut core.state, fresh, session::Transition::Switch)
         .await
         .expect("replace");
+    let current = &core.state.execution;
+    let running = session::job_command(current, agent, "job", "5").await;
+    assert!(running.contains("Job 5 [running]"));
+    let output = session::job_command(current, agent, "job", "1").await;
+    assert!(output.contains("job-output"));
     let draft = Some("hang");
     exchange(core, draft, Outcome::Cancelled).await;
     let follow = Some("follow");
@@ -383,7 +639,8 @@ async fn job_commands(core: &mut Core) {
 pub async fn run(port: u16, case: Case) {
     let mut core = setup(port, case).await;
     match case {
-        Case::Jobs => jobs(&mut core).await,
+        Case::Jobs => jobs(&mut core, false).await,
+        Case::JobsRetirement => jobs(&mut core, true).await,
         Case::Workers => workers(&mut core, port).await,
     }
 }

@@ -2,21 +2,19 @@ use super::pool;
 use crate::jobs;
 use crate::tool_log;
 use std::sync;
-pub async fn processes(pool: &pool::Pool) -> (usize, usize) {
-    let mut jobs = 0;
-    let mut tools = 0;
-    for worker in pool.entries.values() {
-        if matches!(worker.state, pool::State::Running(_)) {
-            tools += worker.tools.running;
-            jobs += jobs::running(&worker.registry).await;
-        }
-    }
-    (jobs, tools)
+pub fn running_tools(pool: &pool::Pool) -> usize {
+    pool.entries
+        .values()
+        .filter(|worker| matches!(worker.state, pool::State::Running(_)))
+        .map(|worker| worker.tools.running)
+        .sum()
 }
 
 pub async fn refresh_jobs(pool: &mut pool::Pool) {
     for worker in pool.entries.values_mut() {
-        let outcomes = jobs::outcomes(&worker.registry).await;
+        let snapshot = jobs::snapshot(&worker.registry).await;
+        let outcomes = jobs::outcomes(&snapshot);
+        drop(snapshot);
         if worker.tools.jobs != outcomes {
             sync::Arc::make_mut(&mut worker.tools).jobs = outcomes;
         }
