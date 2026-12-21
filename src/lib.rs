@@ -19,6 +19,7 @@ pub mod orchestration;
 pub mod provider;
 pub mod roles;
 pub mod runtime;
+pub mod selection;
 pub mod session;
 pub mod sessions;
 pub mod terminal;

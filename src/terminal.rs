@@ -15,10 +15,14 @@ use crate::{
     herdr::{self, Reporter, State},
     theme,
 };
+use base64::Engine as _;
 use crossterm::event;
 use futures_util::{FutureExt as _, StreamExt as _};
 use ratatui::style::Stylize as _;
-use std::{io, time::Duration};
+use std::{
+    io::{self, Write as _},
+    time::Duration,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Destination {
@@ -64,6 +68,8 @@ pub enum Error {
     Orchestration(#[from] orchestration::Error),
     #[error("handoff.scm: {0}")]
     Policy(&'static str),
+    #[error(transparent)]
+    Selection(#[from] crate::selection::Error),
     #[error(transparent)]
     Session(#[from] session::Error),
     #[error(transparent)]
@@ -143,6 +149,7 @@ struct Views {
     instructions: std::path::PathBuf,
     interface: Renderer,
     layout: Renderer,
+    mouse: Renderer,
     prompt: Renderer,
     refresh: tokio::time::Interval,
     reporter: Reporter,
@@ -193,6 +200,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         builtins,
         config,
         layout,
+        mouse,
         prompt,
         tool_view,
         responses,
@@ -205,6 +213,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         load(Extension::Builtins),
         load(Extension::Config),
         load(Extension::Layout),
+        load(Extension::Mouse),
         load(Extension::Prompt),
         load(Extension::ToolView),
         load(Extension::Responses),
@@ -227,6 +236,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         commands: path(Extension::Commands),
         config,
         layout,
+        mouse,
         prompt,
         tool_view,
         settings: extensions::settings(extensions)?,
@@ -483,6 +493,8 @@ fn system_line(
     for (renderer, label) in [
         (&views.activity, "Activity error"),
         (&views.builtins, "Builtins error"),
+        (&views.interface, "Interface error"),
+        (&views.mouse, "Mouse error"),
         (&views.bindings, "Keybindings error"),
         (&views.layout, "Layout error"),
         (&views.config, "Config error"),
@@ -514,6 +526,10 @@ fn system_line(
         let hint = extensions::text(&mut views.interface, &["selection"]);
         hints.push(hint);
     }
+    if model.copied_until.is_some() {
+        let hint = extensions::text(&mut views.interface, &["copied"]);
+        hints.push(hint);
+    }
     let mut line = ratatui::text::Line::default();
     for (messages, role) in [(hints, "hint-color"), (errors, "error-color")] {
         if messages.is_empty() {
@@ -530,6 +546,12 @@ fn system_line(
         line.push_span(span);
     }
     Ok(line)
+}
+
+fn selection_style(views: &mut Views) -> Result<ratatui::style::Modifier, Error> {
+    let name = extensions::text(&mut views.interface, &["selection-style"]);
+    let modifier = crate::selection::style(&name)?;
+    Ok(modifier)
 }
 
 fn view(
@@ -585,11 +607,13 @@ fn view(
     let rect = ratatui::layout::Rect::new(0, 0, area.width, area.height);
     let [body, system, above, editor, mut bar] =
         layout::regions(rect, &order, [gap, activity_height, height, footer_height])?;
+    let modifier = selection_style(views)?;
     let system_line = system_line(views, model)?;
     bar.x += 1;
     bar.width = bar.width.saturating_sub(1);
     let mut scroll = model.transcript.scroll;
     let mut offset = model.transcript.tools.offset;
+    let mut surface = Ok(None);
     terminal
         .draw(|frame| {
             if loading {
@@ -607,6 +631,7 @@ fn view(
                     &spacing,
                 );
             }
+            surface = crate::selection::capture(frame, body, &model.selection, modifier, loading);
             layout::paragraph(frame, system, system_line);
             layout::paragraph(frame, above, activity);
             layout::paint(frame, editor, prompt);
@@ -631,7 +656,8 @@ fn view(
             }
         })
         .map_err(io::Error::other)?;
-    let layout = ui::Message::Layout(scroll, offset);
+    let captured = surface?;
+    let layout = ui::Message::Layout(scroll, offset, captured);
     Ok(layout)
 }
 
@@ -646,9 +672,11 @@ pub async fn input(
     let status_args = args.iter().map(String::as_str).collect::<Vec<_>>();
     let deadline = screen.model.stop_until;
     let exit = screen.model.exit_until;
+    let copied = screen.model.copied_until;
     let refresh = ui::Message::Refresh;
     let next = tokio::select! {
         () = async { if let Some(time) = exit { tokio::time::sleep_until(time).await; } }, if exit.is_some() => return Ok(ui::Message::ExitExpired),
+        () = async { if let Some(time) = copied { tokio::time::sleep_until(time).await; } }, if copied.is_some() => return Ok(ui::Message::CopyExpired),
         result = session::poll(turn, execution) => {
             let event = ui::Message::Agent(result?);
             return Ok(event);
@@ -676,6 +704,7 @@ pub async fn input(
         () = extensions::changed(&mut screen.views.activity,&["streaming","0","1","1"]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.builtins,&["probe", ""]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.mouse,&["press","left","false","false","false","chat","0","0"]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.interface,&["loading"]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.layout,&[]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.responses,&["sample", "80"]) => return Ok(refresh),
@@ -1462,7 +1491,6 @@ pub async fn run(
     let outcome = orchestration::finish(result, clear, Error::Multiple);
     let commands = orchestration::finish(outcome, cleanup, Error::Multiple);
     if let Some(id) = orchestration::finish(commands, restore, Error::Multiple)? {
-        use std::io::Write as _;
         writeln!(io::stdout(), "Session ID: {id}")?;
     }
     Ok(())
@@ -1482,17 +1510,75 @@ where
     Ok(())
 }
 
+fn mouse_message(
+    screen: &mut Screen,
+    mouse: event::MouseEvent,
+) -> Result<ui::Message<'static>, Error> {
+    let (kind, button) = match mouse.kind {
+        event::MouseEventKind::Down(button) => ("press", button),
+        event::MouseEventKind::Drag(button) => ("drag", button),
+        event::MouseEventKind::Up(button) => ("release", button),
+        event::MouseEventKind::Moved
+        | event::MouseEventKind::ScrollDown
+        | event::MouseEventKind::ScrollUp
+        | event::MouseEventKind::ScrollLeft
+        | event::MouseEventKind::ScrollRight => {
+            let message = ui::Message::Mouse(mouse.kind);
+            return Ok(message);
+        }
+    };
+    let button = match button {
+        event::MouseButton::Left => "left",
+        event::MouseButton::Right => "right",
+        event::MouseButton::Middle => "middle",
+    };
+    let flag = |modifier| {
+        if mouse.modifiers.contains(modifier) {
+            "true"
+        } else {
+            "false"
+        }
+    };
+    let column = mouse.column.to_string();
+    let row = mouse.row.to_string();
+    let args = [
+        kind,
+        button,
+        flag(event::KeyModifiers::CONTROL),
+        flag(event::KeyModifiers::ALT),
+        flag(event::KeyModifiers::SHIFT),
+        modal::mode(&screen.model.transcript.tools),
+        &column,
+        &row,
+    ];
+    let request = extensions::text(&mut screen.views.mouse, &args);
+    let action = crate::selection::action(&request)?;
+    let point = ratatui::layout::Position::new(mouse.column, mouse.row);
+    let message = ui::Message::Select(action, point);
+    Ok(message)
+}
+
+fn clipboard(text: &str) -> io::Result<()> {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    let mut stdout = io::stdout();
+    write!(stdout, "\x1b]52;c;{encoded}\x07")?;
+    stdout.flush()
+}
+
 pub fn translate(screen: &mut Screen, event: event::Event) -> Result<ui::Message<'static>, Error> {
     let message = match event {
         event::Event::Key(key) if key.kind != event::KeyEventKind::Release => {
             return key_message(screen, key);
         }
         event::Event::Paste(text) => ui::Message::Paste(text),
-        event::Event::Mouse(mouse) => ui::Message::Mouse(mouse.kind),
-        event::Event::FocusGained
-        | event::Event::FocusLost
-        | event::Event::Key(_)
-        | event::Event::Resize(..) => ui::Message::Refresh,
+        event::Event::Mouse(mouse) => return mouse_message(screen, mouse),
+        event::Event::FocusGained | event::Event::FocusLost | event::Event::Key(_) => {
+            ui::Message::Refresh
+        }
+        event::Event::Resize(..) => {
+            let origin = ratatui::layout::Position::ORIGIN;
+            ui::Message::Select(crate::selection::Action::Cancel, origin)
+        }
     };
     Ok(message)
 }
@@ -1520,6 +1606,10 @@ async fn effect(
     message: ui::Message<'_>,
 ) -> Result<Outcome, Error> {
     let outcome = match ui::update(&mut screen.model, message) {
+        ui::Effect::Copy(text) => {
+            clipboard(&text)?;
+            Outcome::Refresh
+        }
         ui::Effect::None => Outcome::Refresh,
         ui::Effect::End(completed) => Outcome::End(completed),
         ui::Effect::Mouse(native) => {

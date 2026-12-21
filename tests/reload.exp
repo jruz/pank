@@ -186,9 +186,9 @@ try {
         }
     }
     exec tmux resize-window -t $pane -x 120 -y 8
-    exec tmux send-keys -t $pane -H 1b 5b 3c 36 35 3b 35 3b 35 4d
+    exec tmux send-keys -t $pane -l "\033\[<65;5;5M"
     screen "src/jobs.rs"
-    exec tmux send-keys -t $pane -H 1b 5b 3c 36 34 3b 35 3b 35 4d
+    exec tmux send-keys -t $pane -l "\033\[<64;5;5M"
     screen "shell  pwd"
     exec tmux resize-window -t $pane -x 240 -y 24
     screen "Tools · Main"
@@ -393,9 +393,17 @@ try {
     absent "Keybindings error"
     binding F4 "Tools · Main"
     binding Escape "repo:"
+    exec tmux send-keys -t $pane -l "\033\[<0;3;2M\033\[<0;3;2m"
+    binding F4 "Tools · Main"
+    binding Escape "repo:"
     extension keybindings $invalid
     screen "Keybindings error"
     file delete $home/extensions/keybindings.scm
+    absent "Keybindings error"
+    extension interface {(define (interface event) (cond ((equal? event "loading") "") ((equal? event "border") "Rounded") ((equal? event "rows") "conversation gap activity prompt footer") ((equal? event "selection-style") "inverse") (else "yellow")))}
+    screen "Interface error"
+    file delete $home/extensions/interface.scm
+    absent "Interface error"
     absent "Keybindings error"
     statuses {idle}
     extension preview {(define (render-preview state) (string-append "custom card: " state))}
@@ -522,6 +530,38 @@ try {
     puts [screen " first"]
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
+    set view [screen "│ draft "]
+    set rows [split $view "\n"]
+    set end [lsearch -regexp $rows {^ *delta *$}]
+    if {$end < 1} {error "Missing multiline mouse fixture"}
+    set expected {}
+    foreach row [lrange $rows 0 $end] {lappend expected [string trim $row]}
+    set expected [string trim [join $expected "\n"]]
+    if {[string first "\n" $expected] < 0} {error "Missing multiline drag content"}
+    set reversed {\x1b\[(0;)?7[;m]}
+    if {[regexp $reversed [exec tmux capture-pane -ept $pane]]} {error "Highlighted before selection"}
+    exec tmux send-keys -t $pane -l "\033\[<0;1;1M"
+    exec tmux send-keys -t $pane -l "\033\[<32;120;[expr {$end + 1}]M"
+    for {set i 0} {$i < 500} {incr i} {
+        if {[regexp $reversed [exec tmux capture-pane -ept $pane]]} {break}
+        after 10
+    }
+    if {$i == 500} {error "Selection not highlighted"}
+    exec tmux send-keys -t $pane -l "\033\[<0;120;[expr {$end + 1}]m"
+    for {set i 0} {$i < 500} {incr i} {
+        set log [open $home/terminal.log rb]
+        set raw [read $log]
+        close $log
+        if {[regexp {\x1b\]52;c;([A-Za-z0-9+/=]+)\x07} $raw _ encoded]} {break}
+        after 10
+    }
+    if {$i == 500} {error "Selection was not copied"}
+    set copied [encoding convertfrom utf-8 [binary decode base64 $encoded]]
+    if {$copied ne $expected} {error "Drag copy differs: expected <$expected>, got <$copied>"}
+    screen "Selection sent to the terminal clipboard"
+    absent "Selection sent to the terminal clipboard"
+    screen "│ draft "
+    if {[exec tmux display-message -pt $pane {#{mouse_any_flag}}] ne "1"} {error "Drag disabled mouse capture"}
     exec tmux send-keys -t $pane M-m
     screen "Native selection"
     foreach flag {mouse_any_flag mouse_button_flag mouse_standard_flag} {
@@ -542,9 +582,9 @@ try {
         after 10
     }
     if {$i == 500} {error "Native selection still enabled"}
-    exec tmux send-keys -t $pane -H 1b 5b 3c 36 34 3b 35 3b 35 4d
+    exec tmux send-keys -t $pane -l "\033\[<64;5;5M"
     puts [screen "  line"]
-    exec tmux send-keys -t $pane -H 1b 5b 3c 36 35 3b 35 3b 35 4d
+    exec tmux send-keys -t $pane -l "\033\[<65;5;5M"
     screen " delta"
     exec tmux resize-window -t $pane -x 240 -y 24
     screen "│ draft "

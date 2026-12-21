@@ -20,6 +20,7 @@ pub enum Extension {
     Keybindings,
     Layout,
     Lifecycle,
+    Mouse,
     Preview,
     Prompt,
     Provider,
@@ -188,6 +189,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Interface => "interface.scm",
         Extension::Layout => "layout.scm",
         Extension::Lifecycle => "lifecycle.scm",
+        Extension::Mouse => "mouse.scm",
         Extension::Preview => "preview.scm",
         Extension::Prompt => "prompt.scm",
         Extension::Provider => "provider.scm",
@@ -229,6 +231,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
             return None;
         }
         Extension::Activity => ("render-activity", args),
+        Extension::Mouse => ("on-mouse", args),
         Extension::Keybindings => ("on-input", args),
         Extension::Builtins => ("route-command", args),
         Extension::Interface => ("interface", args),
@@ -280,6 +283,11 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> Option<String> 
                 return None;
             };
         }
+        Extension::Mouse => {
+            let Ok(_action) = crate::selection::action(input) else {
+                return None;
+            };
+        }
         Extension::Keybindings => {
             let Ok(_binding) = crate::editor::binding(input) else {
                 return None;
@@ -287,6 +295,11 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> Option<String> 
         }
         Extension::Activity => {}
         Extension::Interface if args == ["loading"] => {}
+        Extension::Interface if args == ["selection-style"] => {
+            let Ok(_modifier) = crate::selection::style(input) else {
+                return None;
+            };
+        }
         _ if input.is_empty() => return None,
         Extension::Adapter
         | Extension::Agent
@@ -326,6 +339,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Interface => include_str!("../extensions/interface.scm"),
         Extension::Layout => include_str!("../extensions/layout.scm"),
         Extension::Lifecycle => include_str!("../extensions/lifecycle.scm"),
+        Extension::Mouse => include_str!("../extensions/mouse.scm"),
         Extension::Preview => crate::hooks::PREVIEW,
         Extension::Prompt => include_str!("../extensions/prompt.scm"),
         Extension::Provider => provider::BUNDLED,

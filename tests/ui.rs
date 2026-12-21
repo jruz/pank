@@ -1,5 +1,7 @@
 #[path = "utils/interface.rs"]
 mod interface;
+#[path = "utils/selection.rs"]
+mod selection;
 #[path = "utils/traffic.rs"]
 mod traffic;
 
@@ -98,6 +100,21 @@ fn update(view: &mut View, delta: chat::Update) {
     let event = session::Event::Update(delta);
     let message = ui::Message::Agent(event);
     terminal::update(&mut view.screen, message);
+}
+
+#[tokio::test]
+async fn mouse_selection() {
+    selection::copy().await;
+}
+
+#[tokio::test]
+async fn mouse_selection_survives_layout_changes() {
+    selection::interruptions().await;
+}
+
+#[tokio::test]
+async fn mouse_selection_keeps_indentation() {
+    selection::indentation().await;
 }
 
 #[tokio::test]

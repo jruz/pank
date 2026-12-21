@@ -5,6 +5,7 @@ use tokio::time as clock;
 
 pub struct Model {
     pub agents: usize,
+    pub copied_until: Option<clock::Instant>,
     pub editor: editor::Editor,
     pub exit_until: Option<clock::Instant>,
     pub facts: serde_json::Value,
@@ -12,6 +13,7 @@ pub struct Model {
     pub native_mouse: bool,
     pub path: String,
     pub processes: usize,
+    pub selection: crate::selection::Selection,
     pub spinner: usize,
     pub spinner_enabled: bool,
     pub state: herdr::State,
@@ -35,10 +37,11 @@ pub enum Message<'data> {
     Animate,
     Begin,
     Cancelled(String),
+    CopyExpired,
     ExitExpired,
     Facts(serde_json::Value),
     Key(Key),
-    Layout(transcript::Scroll, u16),
+    Layout(transcript::Scroll, u16, Option<ratatui::buffer::Buffer>),
     Mouse(event::MouseEventKind),
     Newline,
     Notice(&'data str),
@@ -48,6 +51,7 @@ pub enum Message<'data> {
     Replay(&'data [serde_json::Value], &'data str),
     Reset,
     Restore(String),
+    Select(crate::selection::Action, ratatui::layout::Position),
     Spinner(bool),
     StopExpired,
     ToolHistory(&'data [serde_json::Value]),
@@ -62,6 +66,7 @@ pub enum TurnOutcome {
 }
 
 pub enum Effect {
+    Copy(String),
     Dispatch(editor::Action),
     End(TurnOutcome),
     Mouse(bool),
@@ -75,6 +80,7 @@ pub fn init(cwd: &path::Path) -> Model {
     Model {
         agents: 0,
         editor: editor::Editor::default(),
+        copied_until: None,
         exit_until: None,
         facts: serde_json::json!({}),
         metrics: chat::Metrics::default(),
@@ -83,6 +89,7 @@ pub fn init(cwd: &path::Path) -> Model {
         processes: 0,
         worker_jobs: 0,
         worker_tools: 0,
+        selection: crate::selection::Selection::default(),
         spinner: 0,
         spinner_enabled: false,
         state: herdr::State::Idle,
@@ -136,6 +143,7 @@ fn key(model: &mut Model, pressed: &Key) -> Effect {
     }
     if matches!(action, editor::Binding::ToggleMouse) {
         model.native_mouse = !model.native_mouse;
+        crate::selection::cancel(&mut model.selection);
         return Effect::Mouse(model.native_mouse);
     }
     if matches!(action, editor::Binding::Steer) {
@@ -202,9 +210,20 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             tool_log::finish(&mut model.transcript.tools.log, label);
             transcript::text(&mut model.transcript, &notice);
         }
+        Message::CopyExpired => model.copied_until = None,
         Message::ExitExpired => model.exit_until = None,
         Message::Key(pressed) => return key(model, &pressed),
-        Message::Layout(scroll, offset) => {
+        Message::Select(action, point) => {
+            if let Some(text) = crate::selection::update(&mut model.selection, action, point) {
+                let deadline = clock::Instant::now() + time::Duration::from_secs(2);
+                model.copied_until = Some(deadline);
+                return Effect::Copy(text);
+            }
+        }
+        Message::Layout(scroll, offset, surface) => {
+            if let Some(changed) = surface {
+                crate::selection::replace(&mut model.selection, changed);
+            }
             model.transcript.scroll = scroll;
             model.transcript.tools.offset = offset;
         }

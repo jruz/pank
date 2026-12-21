@@ -12,6 +12,8 @@
     ((equal? event "interrupt-workers") "Press Esc again to stop all subagents (%count%)")
     ((equal? event "interrupt") "Press Esc again to stop background jobs")
     ((equal? event "selection") "Native selection | Alt+M to scroll")
+    ((equal? event "selection-style") "REVERSED")
+    ((equal? event "copied") "Selection sent to the terminal clipboard")
     ((equal? event "exit") "Press Ctrl-C again to exit")
     ((equal? event "job") "Usage: /job N or /stop-job N")
     ((equal? event "cancelled") " [cancelled]")
