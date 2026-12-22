@@ -23,7 +23,6 @@ pub enum Extension {
     Mouse,
     Preview,
     Prompt,
-    Provider,
     Responses,
     Status,
     Stop,
@@ -39,15 +38,31 @@ pub struct Renderer {
     fallback: Option<Engine>,
     observed: Result<Vec<Script>, io::ErrorKind>,
     path: path::PathBuf,
+    pending: Option<tokio::task::JoinHandle<io::Result<Engine>>>,
     poll: time::Interval,
     snapshot: tokio::sync::watch::Receiver<SteelVal>,
 }
 
 pub struct Settings {
     active: Provider,
-    error: Option<&'static str>,
+    error: Option<String>,
+    initialized: bool,
     observed: Vec<Script>,
     path: path::PathBuf,
+    pending: Option<tokio::task::JoinHandle<io::Result<Option<Selection>>>>,
+    policy: Engine,
+    preparation_revision: usize,
+    revision: usize,
+}
+
+struct Selection {
+    active: Provider,
+    prepared: Prepared,
+}
+
+pub struct Prepared {
+    engine: Engine,
+    sources: Vec<Script>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -91,18 +106,46 @@ pub fn profile(config: &Renderer) -> io::Result<crate::instructions::Profile> {
     read_profile(&config.active)
 }
 
-pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
-    let code = crate::config::source(&config.path).await?;
-    if !code.is_empty() {
-        let mut active = compile(&code, &config.snapshot, config.extension)?;
-        read_profile(&active)?;
-        if render(Extension::Config, &mut active, &[]).is_none() {
-            let error = io::Error::other("config.scm: expected boolean spinner");
-            return Err(error);
+pub fn initialization(
+    config: &Renderer,
+) -> futures_util::future::BoxFuture<'static, io::Result<Option<Prepared>>> {
+    let path = config.path.clone();
+    let snapshot = config.snapshot.clone();
+    let extension = config.extension;
+    Box::pin(async move {
+        let code = crate::config::source(&path).await?;
+        if code.is_empty() {
+            return Ok(None);
         }
-        config.active = active;
-        config.observed = Ok(code);
+        tokio::task::spawn_blocking(move || {
+            let mut active = compile(&code, &snapshot, extension)?;
+            read_profile(&active)?;
+            if render(Extension::Config, &mut active, &[]).is_none() {
+                let error = io::Error::other("config.scm: expected boolean spinner");
+                return Err(error);
+            }
+            let prepared = Prepared {
+                engine: active,
+                sources: code,
+            };
+            let ready = Some(prepared);
+            Ok(ready)
+        })
+        .await
+        .map_err(io::Error::other)?
+    })
+}
+
+pub fn initialized(config: &mut Renderer, prepared: Option<Prepared>) {
+    if let Some(prepared) = prepared {
+        config.active = prepared.engine;
+        config.observed = Ok(prepared.sources);
     }
+}
+
+pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
+    let prepared = initialization(config).await?;
+    initialized(config, prepared);
     Ok(())
 }
 
@@ -115,8 +158,8 @@ pub fn active(settings: &Settings) -> &Provider {
     &settings.active
 }
 #[must_use]
-pub fn error(settings: &Settings) -> Option<&'static str> {
-    settings.error
+pub fn error(settings: &Settings) -> Option<&str> {
+    settings.error.as_deref()
 }
 
 fn compile(
@@ -138,6 +181,11 @@ fn compile(
         let code = include_str!("../extensions/usage.scm");
         let script = embedded(code);
         evaluate(&mut engine, script)?;
+    }
+    if matches!(extension, Extension::Config) {
+        let code = source(Extension::Config);
+        let bundled = embedded(code);
+        evaluate(&mut engine, bundled)?;
     }
     for script in sources {
         let source = script.clone();
@@ -192,7 +240,6 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Mouse => "mouse.scm",
         Extension::Preview => "preview.scm",
         Extension::Prompt => "prompt.scm",
-        Extension::Provider => "provider.scm",
         Extension::Responses => "responses.scm",
         Extension::Status => "status.scm",
         Extension::Stop => "stop.scm",
@@ -225,7 +272,6 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         | Extension::Instructions
         | Extension::Lifecycle
         | Extension::Preview
-        | Extension::Provider
         | Extension::Stop
         | Extension::Tools => {
             return None;
@@ -313,7 +359,6 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> Option<String> 
         | Extension::Lifecycle
         | Extension::Preview
         | Extension::Prompt
-        | Extension::Provider
         | Extension::Status
         | Extension::Stop
         | Extension::ToolView
@@ -342,7 +387,6 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Mouse => include_str!("../extensions/mouse.scm"),
         Extension::Preview => crate::hooks::PREVIEW,
         Extension::Prompt => include_str!("../extensions/prompt.scm"),
-        Extension::Provider => provider::BUNDLED,
         Extension::Responses => include_str!("../extensions/responses.scm"),
         Extension::Status => include_str!("../extensions/status.scm"),
         Extension::Stop => crate::hooks::STOP,
@@ -354,6 +398,26 @@ pub fn source(extension: Extension) -> &'static str {
 
 pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
     loop {
+        if let Some(task) = &mut renderer.pending {
+            let outcome = match task.await {
+                Ok(result) => result,
+                Err(error) => {
+                    let failure = io::Error::other(error);
+                    Err(failure)
+                }
+            };
+            renderer.pending = None;
+            renderer.failed = true;
+            match outcome {
+                Ok(candidate) => {
+                    let previous = std::mem::replace(&mut renderer.active, candidate);
+                    renderer.fallback = Some(previous);
+                    renderer.failed = false;
+                }
+                Err(error) => tracing::warn!(%error),
+            }
+            return;
+        }
         renderer.poll.tick().await;
         let observed = match crate::config::source(&renderer.path).await {
             Ok(mut scripts) => {
@@ -380,16 +444,24 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
             continue;
         }
         renderer.observed = observed;
-        renderer.failed = true;
-        if let Ok(code) = &renderer.observed
-            && let Ok(mut candidate) = compile(code, &renderer.snapshot, renderer.extension)
-            && render(renderer.extension, &mut candidate, args).is_some()
-        {
-            let previous = std::mem::replace(&mut renderer.active, candidate);
-            renderer.fallback = Some(previous);
-            renderer.failed = false;
-        }
-        return;
+        let Ok(code) = &renderer.observed else {
+            renderer.failed = true;
+            return;
+        };
+        let scripts = code.clone();
+        let snapshot = renderer.snapshot.clone();
+        let extension = renderer.extension;
+        let arguments = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let task = tokio::task::spawn_blocking(move || {
+            let mut candidate = compile(&scripts, &snapshot, extension)?;
+            let values = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+            if render(extension, &mut candidate, &values).is_none() {
+                let error = io::Error::other("Invalid extension renderer");
+                return Err(error);
+            }
+            Ok(candidate)
+        });
+        renderer.pending = Some(task);
     }
 }
 
@@ -423,6 +495,7 @@ pub fn connected(
         fallback: None,
         observed: Ok(text),
         path: root.join(name),
+        pending: None,
         poll,
         snapshot,
     })
@@ -535,41 +608,177 @@ pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
     value
 }
 
-pub fn settings(directory: &path::Path) -> io::Result<Settings> {
-    let active = provider::parse(provider::BUNDLED).map_err(io::Error::other)?;
-    let name = file(Extension::Provider);
+fn selected(
+    policy: &mut Engine,
+    current: Option<&Provider>,
+    advance: bool,
+) -> io::Result<Provider> {
+    let name = match current {
+        Some(current) => {
+            let backend = provider::label(current).to_ascii_lowercase();
+            format!("{backend}/{}:{}", current.model, current.effort)
+        }
+        None => String::new(),
+    };
+    let models = policy.extract_value("models").map_err(io::Error::other)?;
+    let args = vec![
+        models,
+        SteelVal::StringV(name.into()),
+        SteelVal::BoolV(advance),
+    ];
+    let result = policy
+        .call_function_by_name_with_args("select-model", args)
+        .map_err(|error| io::Error::other(format!("config.scm: select-model failed: {error}")))?;
+    let SteelVal::StringV(value) = result else {
+        let error = io::Error::other("config.scm: select-model must return a preset");
+        return Err(error);
+    };
+    provider::preset(&value).map_err(io::Error::other)
+}
+
+fn model_policy(sources: &[Script]) -> io::Result<Engine> {
+    let mut engine = Engine::new();
+    for script in sources {
+        let code = script.clone();
+        evaluate(&mut engine, code)?;
+    }
+    let Ok(SteelVal::ListV(models)) = engine.extract_value("models") else {
+        let error = io::Error::other(
+            "config.scm: models must be a nonempty list of provider/model:level strings",
+        );
+        return Err(error);
+    };
+    if models.is_empty() {
+        let error = io::Error::other("config.scm: models must not be empty");
+        return Err(error);
+    }
+    for value in models.iter() {
+        let SteelVal::StringV(preset) = value else {
+            let error = io::Error::other("config.scm: models must contain preset strings");
+            return Err(error);
+        };
+        if let Err(reason) = provider::preset(preset) {
+            let message = format!("config.scm: invalid preset {preset:?}: {reason}");
+            let error = io::Error::other(message);
+            return Err(error);
+        }
+    }
+    Ok(engine)
+}
+
+pub fn cycle(settings: &mut Settings) -> bool {
+    let current = Some(&settings.active);
+    match selected(&mut settings.policy, current, true) {
+        Ok(next) if settings.error.is_none() => {
+            let changed = next != settings.active;
+            settings.active = next;
+            if changed {
+                settings.revision += 1;
+            }
+            changed
+        }
+        Ok(_) => false,
+        Err(error) => {
+            let reason = error.to_string();
+            settings.error = Some(reason);
+            false
+        }
+    }
+}
+
+pub fn settings() -> io::Result<Settings> {
+    let sources = vec![embedded(source(Extension::Config))];
+    let mut policy = model_policy(&sources)?;
+    let active = selected(&mut policy, None, false)?;
+    let root = crate::config::directory().map_err(io::Error::other)?;
     Ok(Settings {
         active,
+        initialized: false,
+        policy,
         error: None,
-        observed: vec![embedded(provider::BUNDLED)],
-        path: directory.join(name),
+        observed: sources,
+        path: root.join("config.scm"),
+        preparation_revision: 0,
+        pending: None,
+        revision: 0,
     })
 }
 
-pub async fn refresh(settings: &mut Settings) -> bool {
-    let candidate = match crate::config::source(&settings.path).await {
-        Ok(scripts) if scripts.is_empty() => vec![embedded(provider::BUNDLED)],
-        Ok(scripts) => scripts,
-        Err(error) => {
-            tracing::error!(%error);
-            settings.error = Some("cannot read provider.scm");
-            settings.observed.clear();
-            return false;
+#[must_use]
+pub fn loading(settings: &Settings) -> bool {
+    settings.pending.is_some()
+}
+
+pub fn start_refresh(settings: &mut Settings) {
+    if settings.pending.is_some() {
+        return;
+    }
+    let path = settings.path.clone();
+    let observed = settings.observed.clone();
+    let current = settings.initialized.then(|| settings.active.clone());
+    let task = tokio::spawn(async move {
+        let bundled = source(Extension::Config);
+        let mut candidate = vec![embedded(bundled)];
+        let scripts = crate::config::source(&path).await?;
+        let overrides = crate::config::overrides(scripts, bundled);
+        candidate.extend(overrides);
+        if candidate == observed {
+            return Ok(None);
         }
+        tokio::task::spawn_blocking(move || {
+            let mut engine = model_policy(&candidate)?;
+            let previous = current.as_ref();
+            let active = selected(&mut engine, previous, false)?;
+            let prepared = Prepared {
+                engine,
+                sources: candidate,
+            };
+            let selection = Selection { active, prepared };
+            let ready = Some(selection);
+            Ok(ready)
+        })
+        .await
+        .map_err(io::Error::other)?
+    });
+    settings.preparation_revision = settings.revision;
+    settings.pending = Some(task);
+}
+
+pub async fn refresh(settings: &mut Settings) -> bool {
+    start_refresh(settings);
+    let outcome = match &mut settings.pending {
+        Some(task) => match task.await {
+            Ok(result) => result,
+            Err(error) => {
+                let failure = io::Error::other(error);
+                Err(failure)
+            }
+        },
+        None => return false,
     };
-    if candidate == settings.observed {
+    settings.pending = None;
+    if settings.preparation_revision != settings.revision {
+        start_refresh(settings);
         return false;
     }
-    settings.observed = candidate;
-    match provider::parse_sources(&settings.observed) {
-        Ok(active) => {
+    match outcome {
+        Ok(Some(selection)) => {
+            settings.observed = selection.prepared.sources;
             settings.error = None;
-            let different = settings.active != active;
-            settings.active = active;
+            settings.initialized = true;
+            settings.policy = selection.prepared.engine;
+            let different = settings.active != selection.active;
+            settings.active = selection.active;
             different
         }
+        Ok(None) => {
+            settings.initialized = true;
+            false
+        }
         Err(error) => {
-            settings.error = Some(error);
+            settings.observed.clear();
+            let reason = error.to_string();
+            settings.error = Some(reason);
             false
         }
     }

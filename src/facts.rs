@@ -37,6 +37,12 @@ pub fn snapshot(model: &ui::Model, provider: &provider::Provider) -> Value {
     });
     let [short, long] = limits;
     serde_json::json!({
+        "status": match &model.status {
+            ui::Status::Pending => "pending",
+            ui::Status::Unavailable => "unavailable",
+            ui::Status::Ready => "ready",
+            ui::Status::Failed(_) => "failed",
+        },
         "model": {"name":provider.model,"effort":provider.effort},
         "provider":provider::label(provider).to_ascii_lowercase(),
         "account":provider::label(provider),

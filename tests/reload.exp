@@ -13,7 +13,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         exit
     }
     exec nu --commands {
-        [startup reload provider input delegation notice interrupt] | par-each {|scenario|
+        [startup reload provider presets input delegation notice interrupt] | par-each {|scenario|
             ^expect tests/reload.exp $scenario out>> /dev/stdout
         }
     } >@stdout 2>@stderr
@@ -25,7 +25,7 @@ if {$argv eq "performance"} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup reload provider input delegation notice interrupt}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup reload provider presets input delegation notice interrupt}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/pank-test-XXXXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -42,6 +42,14 @@ proc extension {name code} {
     close $file
     file rename -force $path.tmp $path
 }
+proc models {code} {
+    global home
+    set file [open $home/settings.scm]
+    set config [read $file]
+    close $file
+    regsub -all -line {^\(define models .*\n?} $config {} config
+    extension config "$config\n$code"
+}
 proc screen {pattern} {
     global pane
     for {set i 0} {$i < 1000} {incr i} {
@@ -50,6 +58,14 @@ proc screen {pattern} {
         after 10
     }
     error "Expected $pattern: $view"
+}
+proc marker {name} {
+    global home
+    for {set i 0} {$i < 1000} {incr i} {
+        if {[file exists $home/$name]} {return}
+        after 10
+    }
+    error "Missing marker: $name"
 }
 proc restored {label} {
     global pane home
@@ -103,13 +119,14 @@ try {
     set idle [screen "codex/gpt-6.3-astra:medium  Context: ──────────"]
     if {[regexp {5h:|7d:|Cache:|Process:} $idle]} {error "Unexpected status fields: $idle"}
     exec tmux send-keys -t $pane /context Enter
+    screen "Status error: Cannot access authentication credentials"
     set before [screen "Context: 0 of 0 turns active"]
     exec tmux send-keys -t $pane C-c
     set confirmation [screen "Press Ctrl-C again to exit"]
     puts $confirmation
-    if {[string first "\n Press Ctrl-C again to exit\n╭" $confirmation] < 0} {error "Exit hint outside system row"}
+    if {![regexp {\n Press Ctrl-C again to exit[^\n]*\n╭} $confirmation]} {error "Exit hint outside system row"}
     if {[string first "\n codex/" $confirmation] < 0} {error "Missing status padding"}
-    if {[string map {" Press Ctrl-C again to exit" ""} $confirmation] ne $before} {error "Exit hint shifted the layout"}
+    if {[string map {" Press Ctrl-C again to exit |" "" " Press Ctrl-C again to exit" ""} $confirmation] ne $before} {error "Exit hint shifted the layout"}
     exec tmux send-keys -t $pane x
     screen "│ x "
     set directory $home/.config/pank
@@ -291,9 +308,91 @@ try {
         return
     }
     if {$argv in {provider reload}} {extension prompt {(define (render-prompt draft) (string-append "repo: " draft))}}
+    if {$argv eq "presets"} {
+        extension adapter {(require-builtin steel/time) (time/sleep-ms 1600)}
+        extension agent {(error "unrelated-agent-policy-evaluated")}
+        extension tools {(error "unrelated-tools-policy-evaluated")}
+    }
     exec tmux send-keys -t $pane "PANK_SCENARIO=$argv $fixture terminal_chat --nocapture --test-threads=1" Enter
-    screen "codex/gpt-6.3-astra:medium  Context:"
-    if {$argv eq "notice"} {
+    if {$argv ne "presets"} {screen "codex/gpt-6.3-astra:medium"}
+    if {$argv eq "presets"} {
+    screen "codex/gpt-6.1-sol:medium"
+    screen "Status: pending"
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane first
+    screen "│ first "
+    if {[clock milliseconds] - $start > 800} {error "Typing blocked during startup status"}
+    close [open $home/startup-status w]
+    puts [screen "5h: 25%"]
+    screen "7d: 10%"
+    file delete $home/extensions/agent.scm $home/extensions/tools.scm
+    statuses {idle}
+    exec tmux send-keys -t $pane Enter draft
+    screen "│ draft "
+    statuses {idle working}
+    binding C-p "codex/gpt-6.3-astra:medium"
+    marker status-1-started
+    binding C-p "codex/gpt-6.1-terra:high"
+    screen "5h: 60%"
+    close [open $home/stale-status w]
+    marker status-1-sent
+    after 100
+    set selected [screen "codex/gpt-6.1-terra:high"]
+    if {[string first "5h: 99%" $selected] >= 0} {error "Stale status replaced current preset"}
+    screen "│ draft "
+    close [open $home/finish-first w]
+    screen "first complete"
+    screen "5h: 60%"
+    exec tmux send-keys -t $pane Enter
+    screen "second complete"
+    binding C-p "codex/gpt-6.1-sol:medium"
+    screen "first complete"
+    screen "second complete"
+    binding C-p "codex/gpt-6.3-astra:medium"
+    exec tmux send-keys -t $pane third Enter
+    screen "third complete"
+    models {(define models '("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high"))
+        (require-builtin steel/time)
+        (time/sleep-ms 1600)}
+    after 300
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane responsive
+    screen "│ responsive "
+    if {[clock milliseconds] - $start > 800} {error "Typing blocked during config evaluation"}
+    binding C-p "codex/gpt-6.1-terra:high"
+    after 3600
+    puts [screen "codex/gpt-6.1-terra:high"]
+    screen "│ responsive "
+    binding C-p "codex/gpt-6.1-sol:medium"
+    binding C-p "codex/gpt-6.3-astra:medium"
+    exec tmux send-keys -t $pane C-u
+    screen "│  "
+    set file [open $home/settings.scm]
+    set configured [string map [list "(time/sleep-ms 1600)" ""] [read $file]]
+    close $file
+    extension config "$configured\n(set! select-model (lambda (presets current advance) (error \"preset-choice-failed\")))"
+    screen "config.scm: select-model failed:"
+    screen "preset-choice-failed"
+    extension config $configured
+    absent "Provider error:"
+    foreach {invalid reason} {
+        {(define models (quote ()))} {models must not be empty}
+        {(define models (quote (42)))} {models must contain preset strings}
+        {(define models (quote ("broken")))} {expected provider/model:level}
+        {(define models (quote ("codex/model:wrong")))} {invalid reasoning effort}
+        {(define models (quote ("unknown/model:medium")))} {provider must be codex or openai}
+    } {
+        models $invalid
+        screen $reason
+        screen "codex/gpt-6.3-astra:medium"
+    }
+    exec tmux send-keys -t $pane retained Enter
+    screen "│ retained "
+    models {(define models (quote ("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high")))}
+    absent "Provider error:"
+    puts [screen "codex/gpt-6.3-astra:medium"]
+    set states {idle working done working done working done clear}
+    } elseif {$argv eq "notice"} {
     screen "notice ready"
     exec tmux send-keys -t $pane "notice steering" Enter saved
     screen "│ saved "
@@ -312,7 +411,7 @@ try {
     extension handoff {(define (summary-prompt jobs) (let loop () (loop)))}
     exec tmux send-keys -t $pane /handoff Enter
     after 300
-    extension provider {(define provider "invalid")}
+    models {(define models (quote ("invalid")))}
     screen "Provider error:"
     exec tmux send-keys -t $pane C-c
     screen "Press Ctrl-C again to exit"
@@ -370,13 +469,13 @@ try {
     screen "repo:"
     exec tmux send-keys -t $pane first
     screen "repo: first"
-    extension provider {(define provider "openai") (define model "test-model") (define effort "low")}
+    models {(define models (quote ("openai/test-model:low")))}
     screen "openai/test-model:low  Context:"
-    extension provider {(define provider "invalid")}
+    models {(define models (quote ("invalid")))}
     screen "Provider error:"
     exec tmux send-keys -t $pane Enter
     screen "repo: first"
-    file delete $home/extensions/provider.scm
+    models {(define models (quote ("codex/gpt-6.3-astra:medium")))}
     screen "codex/gpt-6.3-astra:medium"
     set states {idle clear}
     } elseif {$argv eq "reload"} {
@@ -820,7 +919,20 @@ try {
     screen "progress: ready"
     file delete $home/extensions/prompt.scm
     exec tmux send-keys -t $pane transfer Enter
+    screen " Working"
+    set file [open $home/settings.scm]
+    set automatic_config [read $file]
+    close $file
+    extension config "$automatic_config\n(require-builtin steel/time)\n(time/sleep-ms 1600)"
+    close [open $home/automatic-handoff w]
+    after 300
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane auto-draft
+    screen "│ auto-draft "
+    if {[clock milliseconds] - $start > 800} {error "Blocked preparing automatic handoff"}
+    exec tmux send-keys -t $pane C-u
     set automatic [screen "fresh reply"]
+    extension config $automatic_config
     if {![regexp {Previous session: ([0-9]+)} $automatic _ second] || $second eq $original} {error "Expected distinct handoffs: $automatic"}
     puts $automatic
     puts [screen "Cache:   ────────── MISS"]
@@ -852,9 +964,10 @@ try {
     exec tmux send-keys -t $pane /workers Enter
     screen "Missing or invalid subagent field: system-prompt"
     foreach legacy {/spawn /worker /worker-steer} {
-        exec tmux send-keys -t $pane $legacy Enter
-        screen $legacy
+        exec tmux send-keys -t $pane C-u $legacy Enter
+        screen "$legacy\n  Not delivered:"
     }
+    exec tmux send-keys -t $pane C-u
     extension config {(define spinner 0) (define system-prompt "Main fixture") (define load-agents-md #t)}
     screen "Config error"
     extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #t) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read" "edit"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
@@ -868,17 +981,18 @@ try {
     screen "No instruction files"
     screen "loaded."
     file delete $home/extensions/instructions.scm
-    extension provider {(define provider "invalid")}
+    models {(define models (quote ("invalid")))}
     screen "Provider error:"
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 5 of 5 turns active"
     exec tmux send-keys -t $pane /sessions Enter
     screen "/resume "
-    file delete $home/extensions/provider.scm
+    models {(define models (quote ("codex/gpt-6.3-astra:medium")))}
+    absent "Provider error:"
     exec tmux send-keys -t $pane delegate Enter draft
     screen "delegated"
     screen "│ draft "
-    extension provider {(define provider "invalid")}
+    models {(define models (quote ("invalid")))}
     screen "Provider error:"
     extension agent {(require-builtin steel/time)
         (define (worker-notice event) (time/sleep-ms 1500) "smoke result")}
@@ -914,7 +1028,9 @@ try {
     if {[string first "delegation complete" $paused] >= 0} {error "Invalid provider consumed the worker result"}
     exec tmux send-keys -t $pane -l -- "-recovery"
     screen "│ draft-recovery "
-    file delete $home/extensions/provider.scm
+    models {(define models '("codex/gpt-6.3-astra:medium"))}
+    absent "Provider error:"
+    marker notice-resumed
     exec tmux send-keys -t $pane Enter draft
     screen "│ draft "
     close [open $home/draft-submitted w]

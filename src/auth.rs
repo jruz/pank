@@ -1,12 +1,20 @@
 use base64::Engine as _;
-use std::{os::unix::fs::PermissionsExt as _, path, time};
-use tokio::io::AsyncWriteExt as _;
+use std::{
+    io::Write as _,
+    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+    path, time,
+};
 
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const TOKEN_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("{operation}; credential cleanup failed: {cleanup}")]
+    Cleanup {
+        cleanup: std::io::Error,
+        operation: Box<Self>,
+    },
     #[error("Cannot determine authentication expiry")]
     Clock(#[from] time::SystemTimeError),
     #[error("Invalid authentication credentials in ~/.config/pank/auth.json")]
@@ -25,6 +33,8 @@ pub enum Error {
     Json(serde_json::error::Category),
     #[error("Authentication refresh returned HTTP {0}")]
     Refresh(reqwest::StatusCode),
+    #[error("Authentication task failed")]
+    Task(#[from] tokio::task::JoinError),
 }
 
 #[derive(serde::Deserialize)]
@@ -93,14 +103,43 @@ fn headers(
     Ok(headers)
 }
 
+fn persist_bytes(file: &path::Path, data: &[u8]) -> Result<(), Error> {
+    let parent = file.parent().ok_or(Error::Credentials)?;
+    let permissions = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(parent, permissions)?;
+    let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    let result = (|| {
+        output.write_all(data)?;
+        output.sync_all()?;
+        std::fs::rename(&temporary, file)?;
+        Ok::<(), Error>(())
+    })();
+    if let Err(error) = result {
+        return match std::fs::remove_file(&temporary) {
+            Ok(()) => Err(error),
+            Err(cleanup) => {
+                let operation = Box::new(error);
+                let failure = Error::Cleanup { cleanup, operation };
+                Err(failure)
+            }
+        };
+    }
+    let directory = std::fs::File::open(parent)?;
+    directory.sync_all()?;
+    Ok(())
+}
+
 async fn persist(
     file: &path::Path,
     tokens: &serde_json::Map<String, serde_json::Value>,
+    lock: std::fs::File,
 ) -> Result<(), Error> {
-    let parent = file.parent().ok_or(Error::Credentials)?;
-    let permissions = std::fs::Permissions::from_mode(0o700);
-    tokio::fs::set_permissions(parent, permissions).await?;
-    let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
+    let destination = file.to_path_buf();
     let data = match serde_json::to_vec(tokens) {
         Ok(data) => data,
         Err(error) => {
@@ -109,32 +148,32 @@ async fn persist(
             return Err(issue);
         }
     };
-    let mut output = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)
-        .await?;
-    let result = async {
-        output.write_all(&data).await?;
-        output.sync_all().await?;
-        tokio::fs::rename(&temporary, file).await?;
-        Ok::<(), Error>(())
-    }
-    .await;
-    if let Err(error) = result {
-        tokio::fs::remove_file(&temporary).await?;
-        return Err(error);
-    }
-    Ok(())
+    tokio::task::spawn_blocking(move || {
+        let result = persist_bytes(&destination, &data);
+        drop(lock);
+        result
+    })
+    .await?
 }
 
-async fn authorize(
+async fn lock(file: &path::Path) -> Result<std::fs::File, Error> {
+    let parent = file.parent().ok_or(Error::Credentials)?;
+    let directory = parent.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let guard = std::fs::File::open(directory)?;
+        guard.lock()?;
+        Ok(guard)
+    })
+    .await?
+}
+
+async fn authorize_serialized(
     client: &reqwest::Client,
     file: &path::Path,
     force: bool,
     endpoint: &str,
 ) -> Result<reqwest::RequestBuilder, Error> {
+    let guard = lock(file).await?;
     let data = tokio::fs::read(file).await?;
     let stored: serde_json::Map<String, serde_json::Value> = decode_json(&data)?;
     let expiry = claims(&stored)?.exp;
@@ -142,8 +181,9 @@ async fn authorize(
         .duration_since(time::UNIX_EPOCH)?
         .as_secs();
     let tokens = if force || expiry < now + 60 {
-        refresh(client, file, stored, endpoint).await?
+        refresh(client, file, stored, endpoint, guard).await?
     } else {
+        drop(guard);
         stored
     };
     let values = headers(&tokens)?;
@@ -153,11 +193,31 @@ async fn authorize(
     Ok(request)
 }
 
+async fn authorize(
+    client: &reqwest::Client,
+    file: &path::Path,
+    force: bool,
+    endpoint: &str,
+) -> Result<reqwest::RequestBuilder, Error> {
+    let connection = client.clone();
+    let credentials = file.to_path_buf();
+    let url = endpoint.to_owned();
+    tokio::spawn(async move {
+        let result = authorize_serialized(&connection, &credentials, force, &url).await;
+        if let Err(error) = &result {
+            tracing::warn!(%error);
+        }
+        result
+    })
+    .await?
+}
+
 async fn refresh(
     client: &reqwest::Client,
     file: &path::Path,
     stored: serde_json::Map<String, serde_json::Value>,
     endpoint: &str,
+    lock: std::fs::File,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
     let token = required(&stored, "refresh_token")?;
     let Ok(response) = client
@@ -185,7 +245,7 @@ async fn refresh(
     let tokens = stored.into_iter().chain(fresh).collect();
     headers(&tokens)?;
     required(&tokens, "refresh_token")?;
-    persist(file, &tokens).await?;
+    persist(file, &tokens, lock).await?;
     Ok(tokens)
 }
 

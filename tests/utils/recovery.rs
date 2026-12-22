@@ -74,7 +74,7 @@ async fn setup(port: u16, case: Case) -> Core {
     let local = Some(port);
     let parent = orchestration::parent(definitions, &client, local, &handlers, &instructions)
         .expect("parent");
-    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let root = path::PathBuf::from("../.config/pank/sessions");
     let project = format!("fixture-{port}");
     let profile = extensions::profile(&settings).expect("profile");
@@ -247,17 +247,17 @@ async fn histories() -> Vec<(String, String)> {
 async fn workers(core: &mut Core, port: u16) {
     let draft = Some("delegate");
     exchange(core, draft, Outcome::Done).await;
-    let directory = path::Path::new("extensions");
-    let file = directory.join("provider.scm");
-    let mut settings = extensions::settings(directory).expect("provider");
-    fs::write(&file, "(define provider \"invalid\")")
+    let file = path::Path::new("extensions/config.scm");
+    let original = fs::read_to_string(file).await.expect("original config");
+    let mut settings = extensions::settings().expect("provider");
+    fs::write(file, format!("{original}\n(define models '(\"invalid\"))"))
         .await
         .expect("invalidate");
     extensions::refresh(&mut settings).await;
     assert!(extensions::error(&settings).is_some());
     signal("worker-release").await;
     notice(&mut core.state, "result-a").await;
-    fs::remove_file(file).await.expect("restore");
+    fs::write(file, original).await.expect("restore");
     extensions::refresh(&mut settings).await;
     assert!(extensions::error(&settings).is_none());
     core.provider = extensions::active(&settings).clone();

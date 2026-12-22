@@ -22,6 +22,7 @@ pub mod runtime;
 pub mod selection;
 pub mod session;
 pub mod sessions;
+mod status;
 pub mod terminal;
 mod theme;
 pub mod tool_log;

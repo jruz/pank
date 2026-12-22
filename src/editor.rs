@@ -19,6 +19,7 @@ pub enum Binding {
     Chat,
     Compact,
     ConfirmExit,
+    CycleModel,
     Delete,
     DeleteLineEnd,
     DeleteLineStart,
@@ -139,7 +140,8 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
             let end = next(editor);
             editor.text.replace_range(editor.cursor..end, "");
         }
-        Binding::Bottom
+        Binding::CycleModel
+        | Binding::Bottom
         | Binding::Cancel
         | Binding::Chat
         | Binding::Compact

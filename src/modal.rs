@@ -92,6 +92,7 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         | Binding::Submit
         | Binding::WordLeft
         | Binding::WordRight
+        | Binding::CycleModel
         | Binding::Yank => return false,
     }
     true

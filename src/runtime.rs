@@ -16,6 +16,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Task(#[from] tokio::task::JoinError),
     #[error("Unknown subagent tool: {0}")]
     Tool(String),
 }
@@ -82,6 +84,10 @@ pub struct Requests {
 pub struct Delegation {
     pub roles: Vec<String>,
     pub sender: tokio::sync::mpsc::Sender<Action>,
+}
+
+pub struct Adapter {
+    engine: Engine,
 }
 
 pub struct Runtime {
@@ -164,15 +170,23 @@ async fn load(
         let overrides = crate::config::overrides(sources, bundled);
         scripts.extend(overrides);
     }
-    let mut engine = Engine::new();
-    register_json(&mut engine);
-    for script in scripts {
-        let Ok(()) = crate::config::evaluate(&mut engine, script) else {
-            let failure = Error::Compile(name);
-            return Err(failure);
-        };
-    }
-    Ok(engine)
+    tokio::task::spawn_blocking(move || {
+        let mut engine = Engine::new();
+        register_json(&mut engine);
+        for script in scripts {
+            let Ok(()) = crate::config::evaluate(&mut engine, script) else {
+                let failure = Error::Compile(name);
+                return Err(failure);
+            };
+        }
+        Ok(engine)
+    })
+    .await?
+}
+
+pub async fn adapter_policy(directory: Option<&std::path::Path>) -> Result<Adapter, Error> {
+    let engine = load(directory, "adapter.scm", ADAPTER).await?;
+    Ok(Adapter { engine })
 }
 
 pub fn register_json(engine: &mut Engine) {
@@ -357,7 +371,21 @@ pub fn adapter<T>(runtime: &mut Runtime, name: &'static str, args: Vec<String>) 
 where
     T: serde::de::DeserializeOwned,
 {
-    let json = call(&mut runtime.adapter, name, args)?;
+    query_engine(&mut runtime.adapter, name, args)
+}
+
+pub fn query<T>(adapter: &mut Adapter, name: &'static str, args: Vec<String>) -> Result<T, Error>
+where
+    T: serde::de::DeserializeOwned,
+{
+    query_engine(&mut adapter.engine, name, args)
+}
+
+fn query_engine<T>(engine: &mut Engine, name: &'static str, args: Vec<String>) -> Result<T, Error>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let json = call(engine, name, args)?;
     let value = serde_json::from_str(&json)?;
     Ok(value)
 }
@@ -371,8 +399,16 @@ where
 }
 
 pub fn slot(runtime: &mut Runtime, minutes: u32) -> Result<Slot, Error> {
+    slot_engine(&mut runtime.adapter, minutes)
+}
+
+pub fn window_slot(adapter: &mut Adapter, minutes: u32) -> Result<Slot, Error> {
+    slot_engine(&mut adapter.engine, minutes)
+}
+
+fn slot_engine(engine: &mut Engine, minutes: u32) -> Result<Slot, Error> {
     let args = vec![minutes.to_string()];
-    let action = call(&mut runtime.adapter, "quota-slot", args)?;
+    let action = call(engine, "quota-slot", args)?;
     clap::ValueEnum::from_str(&action, false).map_err(|reason| {
         tracing::error!(%reason);
         Error::Action("quota-slot")

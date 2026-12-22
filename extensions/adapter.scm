@@ -40,3 +40,20 @@
   (cond ((equal? minutes "300") "short")
         ((equal? minutes "10080") "long")
         (else "ignore")))
+
+(define (status-source backend)
+  (if (equal? backend "codex")
+      (json-string "https://chatgpt.com/backend-api/wham/usage")
+      "null"))
+
+(define (status-windows raw)
+  (define (window path)
+    (define data (json-at raw path))
+    (if (equal? data "null") #f
+        (string-append "{\"window_minutes\":"
+          (number->string (quotient (string->number (json-at data "/limit_window_seconds")) 60))
+          ",\"used_percent\":" (json-at data "/used_percent")
+          ",\"reset_at\":" (json-at data "/reset_at") "}")))
+  (define windows (filter (lambda (item) item)
+    (list (window "/rate_limit/primary_window") (window "/rate_limit/secondary_window"))))
+  (string-append "[" (string-join windows ",") "]"))

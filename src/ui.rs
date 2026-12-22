@@ -3,6 +3,13 @@ use crossterm::event;
 use std::{path, time};
 use tokio::time as clock;
 
+pub enum Status {
+    Failed(String),
+    Pending,
+    Ready,
+    Unavailable,
+}
+
 pub struct Model {
     pub agents: usize,
     pub copied_until: Option<clock::Instant>,
@@ -13,10 +20,13 @@ pub struct Model {
     pub native_mouse: bool,
     pub path: String,
     pub processes: usize,
+    pub provider_revision: usize,
+    pub request_revision: usize,
     pub selection: crate::selection::Selection,
     pub spinner: usize,
     pub spinner_enabled: bool,
     pub state: herdr::State,
+    pub status: Status,
     pub stop_until: Option<clock::Instant>,
     pub stop_workers: bool,
     pub transcript: transcript::Transcript,
@@ -63,6 +73,8 @@ pub enum Message<'data> {
     SendFailed(String),
     Sending(&'data str),
     Spinner(bool),
+    Status(Result<chat::Metrics, String>),
+    StatusPending,
     StopExpired,
     ToolHistory(&'data [serde_json::Value]),
     ToolNotice(String),
@@ -77,6 +89,7 @@ pub enum TurnOutcome {
 
 pub enum Effect {
     Copy(String),
+    CycleModel,
     Dispatch(editor::Action),
     End(TurnOutcome),
     Mouse(bool),
@@ -88,6 +101,9 @@ pub enum Effect {
 #[must_use]
 pub fn init(cwd: &path::Path) -> Model {
     Model {
+        status: Status::Unavailable,
+        provider_revision: 0,
+        request_revision: 0,
         agents: 0,
         editor: editor::Editor::default(),
         copied_until: None,
@@ -122,6 +138,9 @@ fn key(model: &mut Model, pressed: &Key) -> Effect {
     let action = pressed.binding;
     model.exit_until = None;
     model.stop_until = None;
+    if matches!(action, editor::Binding::CycleModel) {
+        return Effect::CycleModel;
+    }
     if matches!(action, editor::Binding::StopWorkers) {
         return Effect::StopWorkers;
     }
@@ -174,17 +193,33 @@ fn key(model: &mut Model, pressed: &Key) -> Effect {
     Effect::Dispatch(command)
 }
 
+fn merge_metrics(model: &mut Model, mut metrics: chat::Metrics) {
+    if metrics.five_hour.is_none() {
+        metrics.five_hour = model.metrics.five_hour.take();
+    }
+    if metrics.weekly.is_none() {
+        metrics.weekly = model.metrics.weekly.take();
+    }
+    model.metrics = metrics;
+}
+
 fn agent(model: &mut Model, event: session::Event) -> Effect {
     match event {
         session::Event::Update(delta) => transcript::append(&mut model.transcript, delta),
-        session::Event::Progress(metrics) => model.metrics = metrics,
+        session::Event::Progress(metrics) => {
+            if model.request_revision == model.provider_revision {
+                merge_metrics(model, metrics);
+            }
+        }
         session::Event::WorkersChanged => {}
         session::Event::Job(notice) => {
             let command = editor::Action::Job(notice);
             return Effect::Dispatch(command);
         }
         session::Event::Finished(Ok(reply)) => {
-            model.metrics = reply.metrics;
+            if model.request_revision == model.provider_revision {
+                merge_metrics(model, reply.metrics);
+            }
             model.state = herdr::State::Done;
             transcript::accept(&mut model.transcript);
             let answer = TurnOutcome::Completed(reply.text);
@@ -203,6 +238,38 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
     Effect::None
 }
 
+fn select(
+    model: &mut Model,
+    action: crate::selection::Action,
+    point: ratatui::layout::Position,
+) -> Effect {
+    let Some(text) = crate::selection::update(&mut model.selection, action, point) else {
+        return Effect::None;
+    };
+    let deadline = clock::Instant::now() + time::Duration::from_secs(2);
+    model.copied_until = Some(deadline);
+    Effect::Copy(text)
+}
+
+fn status(model: &mut Model, result: Result<chat::Metrics, String>) {
+    match result {
+        Ok(metrics) => {
+            model.status = if metrics.five_hour.is_some() || metrics.weekly.is_some() {
+                Status::Ready
+            } else {
+                Status::Unavailable
+            };
+            if model.metrics.five_hour.is_none() {
+                model.metrics.five_hour = metrics.five_hour;
+            }
+            if model.metrics.weekly.is_none() {
+                model.metrics.weekly = metrics.weekly;
+            }
+        }
+        Err(error) => model.status = Status::Failed(error),
+    }
+}
+
 pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
     match message {
         Message::Activity(snapshot) => {
@@ -216,6 +283,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Agent(event) => return agent(model, event),
         Message::Animate => model.spinner = model.spinner.wrapping_add(1),
         Message::Begin => {
+            model.request_revision = model.provider_revision;
             model.state = herdr::State::Working;
         }
         Message::Cancelled(notice) => {
@@ -248,13 +316,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::CopyExpired => model.copied_until = None,
         Message::ExitExpired => model.exit_until = None,
         Message::Key(pressed) => return key(model, &pressed),
-        Message::Select(action, point) => {
-            if let Some(text) = crate::selection::update(&mut model.selection, action, point) {
-                let deadline = clock::Instant::now() + time::Duration::from_secs(2);
-                model.copied_until = Some(deadline);
-                return Effect::Copy(text);
-            }
-        }
+        Message::Select(action, point) => return select(model, action, point),
         Message::Layout(scroll, offset, surface, geometry) => {
             editor::arrange(&mut model.editor, geometry);
             if let Some(changed) = surface {
@@ -279,7 +341,12 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             editor::insert(&mut model.editor, &value);
         }
         Message::Facts(facts) => model.facts = facts,
-        Message::ProviderChanged => model.metrics = crate::chat::Metrics::default(),
+        Message::ProviderChanged => {
+            model.provider_revision += 1;
+            model.metrics = crate::chat::Metrics::default();
+        }
+        Message::Status(result) => status(model, result),
+        Message::StatusPending => model.status = Status::Pending,
         Message::Refresh => {}
         Message::Replay(history, internal) => {
             let mut rows = transcript::replay(history, internal);

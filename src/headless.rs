@@ -25,7 +25,7 @@ pub enum Error {
     #[error(transparent)]
     Orchestration(#[from] orchestration::Error),
     #[error("Provider error: {0}")]
-    Provider(&'static str),
+    Provider(String),
     #[error("config.scm: {0}")]
     Roles(#[from] roles::Error),
     #[error(transparent)]
@@ -70,10 +70,11 @@ async fn answer(
     roles: roles::Roles,
     message: String,
 ) -> Result<(String, chat::Metrics), Error> {
-    let mut settings = extensions::settings(dir)?;
+    let mut settings = extensions::settings()?;
     extensions::refresh(&mut settings).await;
     if let Some(reason) = extensions::error(&settings) {
-        let failure = Error::Provider(reason);
+        let description = reason.to_owned();
+        let failure = Error::Provider(description);
         return Err(failure);
     }
     let provider = extensions::active(&settings);

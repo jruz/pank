@@ -62,7 +62,7 @@ async fn steering_reaches_provider_before_job_completion() {
     input
         .history
         .push(serde_json::json!({"role":"user","content":"original"}));
-    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let client = reqwest::Client::new();
     let local = Some(port);
     let send = chat::send_with_handlers(&client, local, &provider, &mut input, &updates, turn);

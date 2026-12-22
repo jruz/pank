@@ -1,3 +1,6 @@
+#[path = "utils/presets.rs"]
+mod presets;
+
 #[path = "utils/recovery.rs"]
 mod recovery;
 
@@ -38,13 +41,24 @@ async fn request(server: &net::TcpListener, expected: &serde_json::Value) -> net
 }
 
 async fn capture(server: &net::TcpListener) -> (net::TcpStream, serde_json::Value, String) {
-    let (socket, _) = server.accept().await.expect("accept");
-    let mut reader = io::BufReader::new(socket);
-    let mut headers = String::new();
-    while !headers.ends_with("\r\n\r\n") {
-        let size = reader.read_line(&mut headers).await.expect("read headers");
-        assert_ne!(size, 0);
-    }
+    let (mut reader, headers) = loop {
+        let (socket, _) = server.accept().await.expect("accept");
+        let mut reader = io::BufReader::new(socket);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            let size = reader.read_line(&mut headers).await.expect("read headers");
+            assert_ne!(size, 0);
+        }
+        if !headers.starts_with("GET ") {
+            break (reader, headers);
+        }
+        assert!(headers.starts_with("GET /status "));
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .await
+            .expect("status response");
+    };
     assert!(headers.starts_with("POST /codex/responses "));
     assert!(!headers.to_lowercase().contains("authorization:"));
     let length = headers
@@ -271,9 +285,17 @@ async fn smoke_test(server: &net::TcpListener) {
     let (reply, request, _) = capture(server).await;
     let input = request.get("input").expect("input").to_string();
     assert_eq!(input.matches("smoke result").count(), 1);
-    assert_eq!(input.matches("draft-recovery").count(), 1);
+    assert!(!input.contains("draft-recovery"));
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let marker = std::path::PathBuf::from(home).join("notice-resumed");
+    tokio::fs::write(marker, "").await.expect("notice marker");
     wait_for_terminal("draft-submitted").await;
-    respond(reply, "delegation complete").await;
+    respond(reply, "notice received").await;
+    let (continuation, continued, _) = capture(server).await;
+    let history = continued.get("input").expect("input").to_string();
+    assert_eq!(history.matches("smoke result").count(), 1);
+    assert_eq!(history.matches("draft-recovery").count(), 1);
+    respond(continuation, "delegation complete").await;
 }
 
 async fn workers(server: &net::TcpListener) {
@@ -604,6 +626,10 @@ async fn stalled_tool(socket: &mut net::TcpStream) {
 }
 
 async fn fixture(server: &net::TcpListener, scenario: &str) {
+    if scenario == "presets" {
+        presets::fixture(server).await;
+        return;
+    }
     if scenario == "performance" {
         let (mut socket, _, _) = capture(server).await;
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"waiting\"}\n\n").await.expect("stream");
@@ -733,6 +759,7 @@ async fn handoffs(server: &net::TcpListener) {
         next.pointer("/input/2/content"),
         Some(&serde_json::json!("transfer"))
     );
+    wait_for_terminal("automatic-handoff").await;
     respond(initiator, "/handoff").await;
     let (automatic, second, _) = capture(server).await;
     assert!(
@@ -812,7 +839,7 @@ async fn conversation_fixture(server: &net::TcpListener, scenario: &str) {
 }
 
 async fn turns(port: u16) {
-    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let client = reqwest::Client::new();
     let project = "session-history";
     let root = std::env::temp_dir().join(format!("pank-history-{port}"));
@@ -845,7 +872,7 @@ async fn turns(port: u16) {
 async fn automatic_tool_continuation_beyond_128_requests() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
-    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let client = reqwest::Client::new();
     let mut history = Conversation::default();
     history
@@ -936,7 +963,7 @@ async fn live_policy() {
     input
         .history
         .push(serde_json::json!({"role":"user","content":"original"}));
-    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let client = reqwest::Client::new();
     let local = Some(port);
     let send = chat::send_with_handlers(&client, local, &provider, &mut input, &updates, turn);
@@ -1009,7 +1036,7 @@ async fn tool_continuation() {
         let next = serde_json::json!([user,tool,{"type":"function_call_output","call_id":"c1","output":contents}]);
         answer(&server, &next, "done").await;
     };
-    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let client = reqwest::Client::new();
     let mut history = Conversation {
         history: vec![user.clone()],
@@ -1050,7 +1077,7 @@ async fn delegation_channel_errors_are_distinct() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = server.local_addr().expect("address").port();
     let port = Some(address);
-    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let client = reqwest::Client::new();
     let registry = pank::jobs::Registry::default();
     for receive in [false, true] {
@@ -1189,10 +1216,10 @@ async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
     if mode == "notice" {
         verify_pending(port).await;
         let home = std::env::var_os("PANK_TEST_HOME").expect("fixture");
-        let invalid = std::path::PathBuf::from(home).join("extensions/provider.scm");
-        tokio::fs::remove_file(invalid)
+        let invalid = std::path::PathBuf::from(home).join("settings.scm");
+        tokio::fs::write(invalid, include_str!("../extensions/config.scm"))
             .await
-            .expect("restore provider");
+            .expect("restore config");
         assert!(child.status().await.expect("restart").success());
     }
 }
@@ -1233,6 +1260,15 @@ async fn terminal_chat() {
             .expect("scenario")
             .into_string()
             .expect("name");
+        if mode == "presets" {
+            let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+            let config = std::path::PathBuf::from(home).join("settings.scm");
+            let source = include_str!("../extensions/config.scm").replace(
+                "(define models '(\"codex/gpt-6.3-astra:medium\"))",
+                "(define models '(\"codex/gpt-6.1-sol:medium\" \"codex/gpt-6.3-astra:medium\" \"codex/gpt-6.1-terra:high\"))",
+            );
+            std::fs::write(config, source).expect("preset configuration");
+        }
         if matches!(
             mode.as_str(),
             "input" | "delegation" | "notice" | "performance"
@@ -1348,7 +1384,7 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
         let restored = serde_json::json!(history);
         answer(&server, &restored, "done").await;
     };
-    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let client = reqwest::Client::new();
     let (sender, mut receiver) = mpsc::channel(8);
     let local = Some(port);
@@ -1384,10 +1420,7 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
 async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
-    let provider = provider::parse(
-        r#"(define provider "codex") (define model "test-model") (define effort "low")"#,
-    )
-    .expect("scheme");
+    let provider = provider::preset("codex/test-model:low").expect("preset");
     let key = "fixture-session".to_owned();
     let mut conversation = Conversation {
         cache_key: Some(key),
@@ -1466,7 +1499,7 @@ async fn malformed_quota_reset_preserves_reply_and_usage() {
         socket.write_all(bytes).await.expect("reply");
     };
     let client = reqwest::Client::new();
-    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let mut conversation = Conversation::default();
     let (sender, mut receiver) = mpsc::channel(8);
     let local = Some(port);
@@ -1504,7 +1537,7 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
         final_socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("finish");
     };
     let client = reqwest::Client::new();
-    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let (sender, _receiver) = mpsc::channel(8);
     let local = Some(port);
     let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
@@ -1518,7 +1551,7 @@ async fn stop_reminder_only_reaches_next_request_above_target() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
     let client = reqwest::Client::new();
-    let provider = provider::parse(provider::BUNDLED).expect("bundled provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let (sender, _receiver) = mpsc::channel(8);
     let mut conversation = Conversation::default();
     for (count, remind) in [(220_000_u32, false), (200_000, true), (150_000, false)] {
@@ -1592,7 +1625,7 @@ async fn replay_fixture(fixture: &serde_json::Value) -> chat::Metrics {
         socket.write_all(bytes).await.expect("fixture");
     };
     let client = reqwest::Client::new();
-    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let mut conversation = Conversation::default();
     let (sender, mut receiver) = mpsc::channel(8);
     let local = Some(port);
@@ -1678,25 +1711,15 @@ async fn capture_only_allowed_metadata() {
 }
 
 fn write_sources(home: &std::path::Path) {
-    for (name, prompt) in [
-        ("settings/config.scm", "environment"),
-        ("custom.scm", "explicit"),
+    for (name, prompt, model) in [
+        ("settings/config.scm", "environment", "settings-model"),
+        ("custom.scm", "explicit", "explicit-model"),
     ] {
         let source = format!(
-            "(define spinner #f) (define system-prompt \"{prompt}\") (define load-agents-md #f)"
+            "(define spinner #f) (define system-prompt \"{prompt}\") (define load-agents-md #f) (define models '(\"codex/{model}:low\"))"
         );
         let file = home.join(name);
         std::fs::write(file, source).expect("config");
-    }
-    for (name, model) in [
-        ("settings/provider.scm", "settings-model"),
-        ("extensions/provider.scm", "discovered"),
-    ] {
-        let source = format!(
-            "(define provider \"codex\") (define model \"{model}\") (define effort \"low\")"
-        );
-        let file = home.join(name);
-        std::fs::write(file, source).expect("provider");
     }
     let directory = home.join("theme.scm");
     std::fs::create_dir_all(directory).expect("directory");
@@ -1708,24 +1731,6 @@ fn write_sources(home: &std::path::Path) {
     .expect("agent");
     let original = home.join("original-agent.scm");
     std::fs::write(original, pank::runtime::AGENT).expect("original");
-    let partial = home.join("partial-provider.scm");
-    std::fs::write(
-        partial,
-        "(define model (string-append provider \"-override\"))",
-    )
-    .expect("partial override");
-    let model_override = home.join("custom-provider.scm");
-    std::fs::write(
-        model_override,
-        "(define model (string-append prefix \"-selected\"))",
-    )
-    .expect("override");
-    let prefix = home.join("base-provider.scm");
-    std::fs::write(
-        prefix,
-        "(define prefix \"settings-model\") (define provider \"codex\") (define effort \"low\")",
-    )
-    .expect("base");
 }
 
 #[tokio::test]
@@ -1762,35 +1767,21 @@ async fn cli_sources() {
         for flags in [
             vec![],
             vec!["--config", "custom.scm", "--extensions-dir", "settings"],
-            vec![
-                "-e",
-                "partial-provider.scm",
-                "-e",
-                "custom-agent.scm",
-                "-e",
-                "original-agent.scm",
-            ],
+            vec!["-e", "custom-agent.scm", "-e", "original-agent.scm"],
             vec!["--no-extensions"],
-            vec![
-                "--no-extensions",
-                "-e",
-                "base-provider.scm",
-                "--extension",
-                "custom-provider.scm",
-            ],
+            vec!["--no-extensions", "-e", "custom-agent.scm"],
         ] {
             let output = command().args(flags).output().await.expect("run");
             assert!(output.status.success(), "{:?}", output.stderr);
         }
     };
     let mock = async {
-        let default_provider = provider::parse(provider::BUNDLED).expect("bundled");
         for (prompt, model) in [
-            ("environment", "discovered"),
-            ("explicit", "settings-model"),
-            ("environment", "codex-override"),
-            ("environment", default_provider.model.as_str()),
-            ("environment", "settings-model-selected"),
+            ("environment", "settings-model"),
+            ("explicit", "explicit-model"),
+            ("environment", "settings-model"),
+            ("environment", "settings-model"),
+            ("overridden", "settings-model"),
         ] {
             let (socket, body, _) = capture(&server).await;
             assert_eq!(body.get("model").expect("model"), model);

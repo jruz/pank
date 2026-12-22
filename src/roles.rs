@@ -26,7 +26,7 @@ pub enum Error {
     #[error("Missing or invalid subagent field: {0}")]
     Field(&'static str),
     #[error("Invalid subagent model: {0}")]
-    Model(&'static str),
+    Model(provider::Error),
     #[error("Expected subagents to be a list of roles with name, system-prompt and model")]
     Shape,
     #[error("Unknown field '{key}' for subagent role '{role}'")]

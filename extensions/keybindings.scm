@@ -18,6 +18,7 @@
        ((equal? state "streaming") "cancel")
        ((equal? armed "true") "exit")
        (else "confirm-exit")))
+    ((and ctrl (equal? key "p")) "cycle-model")
     ((and ctrl (equal? key "o")) "toggle-output")
     ((and ctrl (equal? key "1")) "compact")
     ((and ctrl (equal? key "2")) "full")

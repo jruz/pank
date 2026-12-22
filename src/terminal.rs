@@ -143,6 +143,7 @@ struct Views {
     builtins: Renderer,
     commands: std::path::PathBuf,
     config: Renderer,
+    config_loading: bool,
     facts: tokio::sync::watch::Receiver<serde_json::Value>,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
@@ -157,6 +158,9 @@ struct Views {
     settings: Settings,
     snapshot: tokio::sync::watch::Sender<steel::rvals::SteelVal>,
     status: Renderer,
+    status_context: Option<(reqwest::Client, Option<u16>)>,
+    status_provider: Option<crate::provider::Provider>,
+    status_request: Option<futures_util::future::BoxFuture<'static, Result<chat::Metrics, String>>>,
     theme: Renderer,
     tool_view: Renderer,
 }
@@ -241,14 +245,18 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         builtins,
         commands: path(Extension::Commands),
         config,
+        config_loading: false,
         layout,
         mouse,
         prompt,
         tool_view,
-        settings: extensions::settings(extensions)?,
+        settings: extensions::settings()?,
         reporter: Reporter::default(),
         responses,
         status,
+        status_context: None,
+        status_provider: None,
+        status_request: None,
         theme,
     };
     let model = ui::init(&cwd);
@@ -260,10 +268,31 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
     })
 }
 
-async fn reload_provider(screen: &mut Screen) {
-    if extensions::refresh(&mut screen.views.settings).await {
-        ui::update(&mut screen.model, ui::Message::ProviderChanged);
-    }
+fn reload_provider(screen: &mut Screen) {
+    extensions::start_refresh(&mut screen.views.settings);
+}
+
+fn refresh_status(screen: &mut Screen) {
+    let Some((client, port)) = &screen.views.status_context else {
+        return;
+    };
+    let client = client.clone();
+    let local_port = *port;
+    let provider = extensions::active(&screen.views.settings).clone();
+    let status_provider = provider.clone();
+    screen.views.status_provider = Some(status_provider);
+    let directory = screen.views.handlers.with_file_name("");
+    ui::update(&mut screen.model, ui::Message::StatusPending);
+    let request = Box::pin(async move {
+        match crate::status::fetch(&client, local_port, &provider, &directory).await {
+            Ok(metrics) => Ok(metrics),
+            Err(error) => {
+                let reason = error.to_string();
+                Err(reason)
+            }
+        }
+    });
+    screen.views.status_request = Some(request);
 }
 
 fn activity(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<'static>> {
@@ -492,6 +521,9 @@ fn system_line(
         hints.push(hint);
     }
     let mut errors = Vec::new();
+    if let ui::Status::Failed(reason) = &model.status {
+        errors.push(format!("Status error: {reason}"));
+    }
     if let Some(reason) = extensions::error(&views.settings) {
         let error = format!("Provider error: {reason}");
         errors.push(error);
@@ -709,13 +741,31 @@ pub async fn input(
             let update = ui::Message::Facts(facts);
             return Ok(update);
         },
-        _tick = screen.views.refresh.tick() => {
-            if screen.model.state != State::Working {
-                reload_provider(screen).await;
+        changed = extensions::refresh(&mut screen.views.settings), if extensions::loading(&screen.views.settings) => {
+            if changed {
+                ui::update(&mut screen.model, ui::Message::ProviderChanged);
+            }
+            if changed || screen.views.status_provider.is_none() {
+                refresh_status(screen);
             }
             return Ok(refresh);
         },
-        () = extensions::changed(&mut screen.views.config,&[]) => {
+        result = async {
+            match &mut screen.views.status_request {
+                Some(request) => request.await,
+                None => std::future::pending().await,
+            }
+        } => {
+            screen.views.status_request = None;
+            return Ok(ui::Message::Status(result));
+        },
+        _tick = screen.views.refresh.tick() => {
+            if screen.model.state != State::Working {
+                reload_provider(screen);
+            }
+            return Ok(refresh);
+        },
+        () = extensions::changed(&mut screen.views.config,&[]), if !screen.views.config_loading => {
             let enabled = extensions::text(&mut screen.views.config, &[]) == "true";
             let spinner = ui::Message::Spinner(enabled);
             return Ok(spinner);
@@ -839,9 +889,9 @@ async fn local_action(
     Ok(true)
 }
 
-async fn provider_ready(screen: &mut Screen) -> bool {
-    reload_provider(screen).await;
-    extensions::error(&screen.views.settings).is_none()
+fn provider_ready(screen: &Screen) -> bool {
+    !extensions::loading(&screen.views.settings)
+        && extensions::error(&screen.views.settings).is_none()
 }
 
 pub async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
@@ -1143,7 +1193,7 @@ async fn summary_request(
     screen: &mut Screen,
     state: &mut session::Session,
 ) -> Result<Option<Request>, Error> {
-    if !provider_ready(screen).await {
+    if !provider_ready(screen) {
         return Ok(None);
     }
     session::delivery(&state.execution, session::Transition::Handoff).await;
@@ -1343,13 +1393,17 @@ async fn startup(
     project: &str,
     continue_session: bool,
 ) -> Result<Conversation, Error> {
-    extensions::initialize(&mut screen.views.config).await?;
+    screen.views.config_loading = true;
+    let preparation = extensions::initialization(&screen.views.config);
+    let mut foreground = session::execution(false);
+    let prepared = responsive(terminal, events, screen, &mut foreground, preparation).await??;
+    extensions::initialized(&mut screen.views.config, prepared);
+    screen.views.config_loading = false;
     let enabled = extensions::text(&mut screen.views.config, &[]) == "true";
     let spinner = ui::Message::Spinner(enabled);
     ui::update(&mut screen.model, spinner);
     let mut conversation = Conversation::default();
     if continue_session {
-        let mut foreground = session::execution(false);
         let loading = sessions::resume(root, project);
         let result = responsive(terminal, events, screen, &mut foreground, loading).await?;
         if matches!(screen.flow, Flow::Exit) {
@@ -1370,7 +1424,6 @@ async fn startup(
             }
         }
     }
-    let mut foreground = session::execution(false);
     let loading = load_instructions(&screen.views);
     conversation.instructions =
         responsive(terminal, events, screen, &mut foreground, loading).await??;
@@ -1455,7 +1508,7 @@ async fn handle_draft(
     };
     let (route, args) = route_message(screen, &draft);
     let command: Command = clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
-    if command == Command::Send && !provider_ready(screen).await {
+    if command == Command::Send && !provider_ready(screen) {
         restore(screen, draft);
         return Ok(None);
     }
@@ -1630,6 +1683,13 @@ async fn effect(
     message: ui::Message<'_>,
 ) -> Result<Outcome, Error> {
     let outcome = match ui::update(&mut screen.model, message) {
+        ui::Effect::CycleModel => {
+            if extensions::cycle(&mut screen.views.settings) {
+                ui::update(&mut screen.model, ui::Message::ProviderChanged);
+                refresh_status(screen);
+            }
+            Outcome::Refresh
+        }
         ui::Effect::Copy(text) => {
             clipboard(&text)?;
             Outcome::Refresh
@@ -1763,10 +1823,12 @@ async fn next_message(
         }
         Flow::Exit | Flow::Idle | Flow::Steered => None,
     };
-    reload_provider(screen).await;
+    reload_provider(screen);
     loop {
         if action.is_none() {
-            if let Some(message) = screen.submissions.pop_front() {
+            if !extensions::loading(&screen.views.settings)
+                && let Some(message) = screen.submissions.pop_front()
+            {
                 let taken = ui::Message::Dequeue(&message);
                 ui::update(&mut screen.model, taken);
                 let draft = Submission::Draft(message);
@@ -1778,8 +1840,13 @@ async fn next_message(
                 return Ok(None);
             }
             match captured {
-                Ok(_) if !screen.submissions.is_empty() => continue,
-                Ok(true) if provider_ready(screen).await => {
+                Ok(_)
+                    if !screen.submissions.is_empty()
+                        && !extensions::loading(&screen.views.settings) =>
+                {
+                    continue;
+                }
+                Ok(true) if provider_ready(screen) => {
                     let request = Request::WorkerNotice;
                     let prepared = Submission::Prepared(request);
                     let notice = Some(prepared);
@@ -1809,7 +1876,7 @@ async fn next_message(
             result = async { match action.as_mut() {
                 Some(task) => task.await,
                 None => std::future::pending().await,
-            }} => {
+            }}, if !extensions::loading(&screen.views.settings) => {
                 action = None;
                 match result {
                     Ok(Some(submission)) => return Ok(Some(submission)),
@@ -2006,6 +2073,8 @@ pub async fn drive(
     draw_initial(continue_session, terminal, &mut screen)?;
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
+    screen.views.status_context = Some((client.clone(), port));
+    reload_provider(&mut screen);
     let conversation = startup(
         terminal,
         events,

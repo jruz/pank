@@ -44,7 +44,7 @@ async fn worker(
     };
     let (sender, mut updates) = mpsc::channel(8);
     let client = reqwest::Client::new();
-    let provider = provider::parse(provider::BUNDLED).expect("provider");
+    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let mut input = context::Conversation::default();
     input
         .history
