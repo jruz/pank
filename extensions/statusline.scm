@@ -1,0 +1,32 @@
+(define (meter label value color)
+  (define pct (max 0 (min 100 value)))
+  (define filled (exact (ceiling (/ pct 10))))
+  (string-append "  [[darkgray]]" label ": [[" color "]]" (make-string filled #\━)
+    "[[darkgray]]" (make-string (- 10 filled) #\─) "[[reset]] "
+    (number->string (exact (round pct))) "%"))
+
+(define (context-meter usage)
+  (define context-budget 400000)
+  (define input (ui-field usage "input"))
+  (if input
+      (let ((pct (/ (* 100 (string->number input)) context-budget)))
+        (meter "Context" pct (cond ((>= pct 75) "red") ((>= pct 50) "yellow") (else "cyan"))))
+      ""))
+
+(define (quota-meter limits key label)
+  (define window (ui-field limits key))
+  (define used (and window (ui-field window "used")))
+  (if used
+      (let ((left (- 100 (string->number used))))
+        (meter label left (cond ((< left 20) "red") ((<= left 40) "yellow") (else "cyan"))))
+      ""))
+
+(define (render-statusline)
+  (define facts (ui-snapshot))
+  (define model (ui-field facts "model"))
+  (define limits (ui-field facts "limits"))
+  (string-append (ui-field facts "provider") "/"
+    (ui-field model "name") ":" (ui-field model "effort")
+    (context-meter (ui-field facts "usage"))
+    (quota-meter limits "short" "5h")
+    (quota-meter limits "long" "7d")))

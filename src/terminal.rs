@@ -198,6 +198,21 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         let reader = snapshot.subscribe();
         let root = extensions.to_owned();
         async move {
+            if matches!(extension, Extension::Statusline) {
+                let name = extensions::file(extension);
+                let file = root.join(name);
+                let mut sources = crate::config::source(&file).await?;
+                if sources.is_empty() {
+                    let code = extensions::source(extension);
+                    let bundled = crate::config::embedded(code);
+                    sources.push(bundled);
+                }
+                return tokio::task::spawn_blocking(move || {
+                    extensions::connected_sources(&root, extension, reader, sources)
+                })
+                .await
+                .map_err(io::Error::other)?;
+            }
             tokio::task::spawn_blocking(move || extensions::connected(&root, extension, reader))
                 .await
                 .map_err(io::Error::other)?
@@ -227,7 +242,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         load(Extension::Prompt),
         load(Extension::ToolView),
         load(Extension::Responses),
-        load(Extension::Status),
+        load(Extension::Statusline),
         load(Extension::Theme),
     )?;
     let input = path(Extension::Facts);
@@ -500,15 +515,8 @@ async fn context_command(
     Some(hint)
 }
 
-fn status_args(model: &ui::Model, settings: &Settings) -> [String; 2] {
-    let provider = extensions::active(settings);
-    [provider.model.clone(), ui::phase(model).to_owned()]
-}
-
-fn status_line(views: &mut Views, model: &ui::Model) -> String {
-    let args = status_args(model, &views.settings);
-    let values = args.iter().map(String::as_str).collect::<Vec<_>>();
-    extensions::text(&mut views.status, &values)
+fn status_line(views: &mut Views) -> String {
+    extensions::text(&mut views.status, &[])
 }
 
 fn system_line(
@@ -539,7 +547,7 @@ fn system_line(
         (&views.responses, "Responses error"),
         (&views.theme, "Theme error"),
         (&views.tool_view, "Tool view error"),
-        (&views.status, "Status error"),
+        (&views.status, "Statusline error"),
         (&views.prompt, "Prompt error"),
     ] {
         if extensions::failed(renderer) {
@@ -649,7 +657,7 @@ fn view(
     let remaining = area.height.saturating_sub(height + 1 + activity_height);
     let reserved = spacing.activity.max(1);
     let gap = remaining.min(reserved);
-    let line = status_line(views, model);
+    let line = status_line(views);
     let footer = footer::styled(&line);
     let lines = footer.height();
     let available_rows = remaining.saturating_sub(gap);
@@ -703,7 +711,6 @@ fn view(
                     &colors,
                     &mut views.tool_view,
                     &mut views.interface,
-                    &mut views.status,
                 );
             }
         })
@@ -719,8 +726,6 @@ pub async fn input(
     turn: Option<&mut session::Turn<'_>>,
 ) -> Result<ui::Message<'static>, Error> {
     let prompt_args = [editor::draft(&screen.model.editor)];
-    let args = status_args(&screen.model, &screen.views.settings);
-    let status_args = args.iter().map(String::as_str).collect::<Vec<_>>();
     let deadline = screen.model.stop_until;
     let exit = screen.model.exit_until;
     let copied = screen.model.copied_until;
@@ -779,7 +784,7 @@ pub async fn input(
         () = extensions::changed(&mut screen.views.responses,&["sample", "80"]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.tool_view,&["compact"]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.theme,&[]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.status,&status_args) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.status,&[]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.prompt,&prompt_args) => return Ok(refresh),
         event = events.next() => event,
     };

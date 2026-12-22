@@ -63,10 +63,7 @@ async fn command_loop(resume: bool) {
         let commands = [
             ("/omit 1", "Omitted turn 1"),
             ("/sessions", "(1 turn)"),
-            (
-                "/clw",
-                "Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
-            ),
+            ("/clw", "codex/gpt-6.3-astra:medium"),
             ("/resume", " alpha"),
             ("/context", "Context: 0 of 1 turns active. Omitted: [1]"),
             ("/restore 1", "Restored turn 1"),
@@ -119,7 +116,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
                 );
             }
             if *command == "/restore 1" {
-                assert!(text.contains("Context: \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}"));
+                assert!(text.contains("codex/gpt-6.3-astra:medium"));
             }
             if *command == "/preview running" {
                 assert!(text.contains("Sample pipeline"));
@@ -282,8 +279,8 @@ pub async fn jobs() {
     let display = super::display(160, 36);
     let mut view = super::View { display, screen };
     super::draw(&mut view);
-    let status = root.join("status.scm");
-    fs::write(status, include_str!("../../examples/plan/status.scm"))
+    let status = root.join("statusline.scm");
+    fs::write(status, include_str!("../../examples/plan/statusline.scm"))
         .await
         .expect("personal status");
     reload(&mut view, "Process:").await;
@@ -392,7 +389,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     super::escape(view);
 }
 
-async fn reload(view: &mut super::View, expected: &str) -> String {
+pub async fn reload(view: &mut super::View, expected: &str) -> String {
     let next = async {
         let mut keys = futures_util::stream::pending();
         let mut execution = session::execution(false);

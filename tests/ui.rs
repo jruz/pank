@@ -4,6 +4,8 @@ mod drafts;
 mod interface;
 #[path = "utils/selection.rs"]
 mod selection;
+#[path = "utils/statusline.rs"]
+mod statusline;
 #[path = "utils/traffic.rs"]
 mod traffic;
 
@@ -102,6 +104,18 @@ fn update(view: &mut View, delta: chat::Update) {
     let event = session::Event::Update(delta);
     let message = ui::Message::Agent(event);
     terminal::update(&mut view.screen, message);
+}
+
+#[tokio::test]
+async fn statusline_layouts() {
+    let layouts = statusline::layouts();
+    Box::pin(layouts).await;
+}
+
+#[tokio::test]
+async fn standalone_statusline() {
+    let standalone = statusline::standalone();
+    Box::pin(standalone).await;
 }
 
 #[tokio::test]

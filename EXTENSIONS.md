@@ -35,7 +35,7 @@ Deleting the override restores the embedded implementation.
 | [preview](extensions/preview.scm)           | `render-preview`              | `/preview` or `chat_preview`           |
 | [prompt](extensions/prompt.scm)             | `render-prompt`               | Editor redraw                          |
 | [provider](extensions/provider.scm)         | `provider`, `model`, `effort` | Idle and before each turn              |
-| [status](extensions/status.scm)             | `render-dashboard`            | Footer redraw                          |
+| [statusline](extensions/statusline.scm)     | `render-statusline`           | Footer redraw                          |
 | [tools](extensions/tools.scm)               | `handle-tool`                 | Before each model tool call            |
 
 ### Project instructions
@@ -117,25 +117,21 @@ Keep the original draft in `render-prompt`'s return value.
 The editor places `▏` at the insertion point, moving a trailing `▏` if present.
 Neither the cursor nor soft wraps are sent.
 
-```scheme
-(render-dashboard model state effort path input cached completed total short short-reset long long-reset account)
-```
+- Use `pank eject statusline` to install a standalone replacement.
+- Edit `statusline.scm` to define a zero-argument `render-statusline`.
+- Read runtime facts through `ui-snapshot` and `ui-field`.
+- See [src/facts.rs](src/facts.rs) for named fields.
+- Read custom facts from the `extensions` field.
 
-All arguments are strings; an empty numeric field means unavailable.
-`state` is `idle` or `streaming`.
-`input` and `cached` reflect the last request of the last successful turn.
-
-`completed` and `total` count project plan checkboxes.
-`short` and `long` are reported **used** quota percentages for 5h and 7d, while the bars show **remaining** quota.
-Reset values are minutes from now.
-
-Return newline-separated rows with `[[accent]]`, `[[dim]]`, `[[success]]`, `[[warning]]`, `[[error]]` or `[[text]]` color tags.
-Older `render-footer` functions receive the first twelve arguments.
-For a compact footer, replace the whole file with:
+Return newline-separated rows with color tags such as `[[cyan]]` and `[[reset]]`.
+Keep formatting helpers in the replacement file.
+See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in dashboard.
 
 ```scheme
-(define (render-status model state)
-  (string-append model " | " state))
+(define (render-statusline)
+  (define facts (ui-snapshot))
+  (string-append (ui-field facts "provider") " | "
+    (ui-field (ui-field facts "session") "state")))
 ```
 
 ## Terminal reference

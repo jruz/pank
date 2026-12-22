@@ -146,7 +146,6 @@ pub fn render(
     colors: &Palette,
     renderer: &mut crate::extensions::Renderer,
     interface: &mut crate::extensions::Renderer,
-    status: &mut crate::extensions::Renderer,
 ) {
     if !open(history) {
         return;
@@ -171,18 +170,13 @@ pub fn render(
         };
         for worker in &history.workers {
             let tools = &worker.tools;
-            let mut row = serde_json::json!({
+            let row = serde_json::json!({
                 "label": "worker",
                 "mode": mode,
                 "arguments": worker.arguments,
                 "settlement": worker.settlement,
                 "result": worker.output,
             });
-            if let Err(error) = crate::extensions::worker_context(status, &mut row) {
-                let message = error.to_string();
-                let line = Line::from(message);
-                lines.push(line);
-            }
             let header = crate::extensions::tool_card(renderer, &row, colors, width);
             append_card(&mut lines, header);
             for entry in tools.entries.iter().rev().take(limit) {

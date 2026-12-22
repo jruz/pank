@@ -32,8 +32,15 @@
         ((equal? state "closed") "closed")
         (else (error "Unknown worker state" state))))
 
+(define (worker-context count)
+  (if (not count) ""
+      (let* ((used (/ (* 100 (string->number count)) 400000))
+             (remaining (exact (floor (+ 0.5 (max 0 (- 100 used))))))
+             (role (cond ((>= used 75) "error") ((>= used 50) "number") (else "string"))))
+        (ui-style role (string-append "  Context: " (number->string remaining) "% remaining")))))
+
 (define (worker-card event args result full)
-  (define context (ui-field event "context"))
+  (define context (worker-context (ui-field args "tokens")))
   (define settlement (ui-field event "settlement"))
   (define (failure field label)
     (let* ((value (and settlement (ui-field settlement field)))
@@ -42,7 +49,7 @@
   (ui-column
     (ui-row (ui-field args "id") " " (ui-style "accent" (ui-field args "role"))
       "  " (ui-field args "model") "  " (worker-state (ui-field args "state"))
-      (if context (ui-style (ui-field event "level") (string-append "  " context)) ""))
+      context)
     (if full
         (ui-column (ui-field args "message") result
           (failure "error" "Failed: ") (failure "save" "Save failed: ")

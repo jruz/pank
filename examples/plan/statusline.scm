@@ -1,4 +1,9 @@
-;; Pi-style footer. Each bar is ten cells; columns start at 0, 35, and 57.
+(define context-budget 400000)
+(define (context-level pct)
+  (cond ((not pct) "dim") ((>= pct 75) "error") ((>= pct 50) "warning") (else "success")))
+(define (nearest n) (exact (floor (+ n 0.5))))
+(define (percent part total) (if (= total 0) 0 (/ (* part 100) total)))
+
 (define (paint role value)
   (define palette (list (list "accent" "cyan") (list "success" "green") (list "warning" "yellow") (list "error" "red") (list "dim" "darkgray")))
   (string-append "[[" (cadr (assoc role palette)) "]]" value "[[reset]]"))
@@ -33,30 +38,6 @@
     (string-append (muted label) (bar pct color)
       (if pct (string-append " " (share pct) " (" (duration reset) ")") ""))))
 
-(define (window-usage limits key label)
-  (define window (ui-field limits key))
-  (define used (and window (ui-field window "used")))
-  (if used (string-append (muted label) (share (string->number used))) ""))
-
-(define (status-hint facts)
-  (if (equal? (ui-field facts "status") "pending") (muted "  Status: pending") ""))
-
-(define (render-dashboard)
-  (define facts (ui-snapshot))
-  (define provider (ui-field facts "provider"))
-  (define model (ui-field facts "model"))
-  (define input (ui-field (ui-field facts "usage") "input"))
-  (define context (and input (percent (string->number input) context-budget)))
-  (define limits (ui-field facts "limits"))
-  (string-append provider "/" (ui-field model "name") ":" (ui-field model "effort")
-    (if (member provider '("codex" "openai"))
-        (string-append (muted "  Context: ") (bar context (context-level context))
-          (if context (string-append " " (share context)) "")
-          (window-usage limits "short" "  5h: ")
-          (window-usage limits "long" "  7d: "))
-        "")
-    (status-hint facts)))
-
 (define (usage-rows facts)
   (define (field group name) (ui-field (ui-field facts group) name))
   (define (limit window key)
@@ -73,7 +54,7 @@
          (context (and count (percent count context-budget)))
          (cache (and count hits (percent hits count)))
          (level (context-level context))
-         (name (if (equal? model "gpt-6.3-astra") (string-append "gpt-6.3-" (paint "error" "astra")) model)))
+         (name model))
     (string-append
       (meter "Context: " context level (detail context count))
       (muted "Model: ") name (spaces (- 15 (string-length model))) (quota-line "5h: " "short") "\n"
@@ -89,3 +70,18 @@
   (string-append
     (muted "Account: ") (paint "accent" account) (spaces (- 26 (string-length account))) (muted "Process:")
     (if (= processes 0) "" (string-append " " (number->string processes)))))
+
+(define (render-statusline)
+  (define facts (ui-snapshot))
+  (define plan (ui-field (ui-field facts "extensions") "plan"))
+  (define ready (and plan (equal? (ui-field plan "state") "ready")))
+  (define completed (and ready (ui-field plan "completed")))
+  (define total (and ready (ui-field plan "total")))
+  (define pct (and ready (percent (string->number completed) (string->number total))))
+  (define details (if ready (string-append (share pct) " (" completed "/" total ")") "not-available"))
+  (define path (ui-field (ui-field facts "session") "path"))
+  (string-append
+    (usage-rows facts)
+    (meter "PLAN.md: " pct "accent" details)
+    (muted (pad "Hooks:" 22)) (muted "Path: ") path "\n"
+    (account-row facts)))

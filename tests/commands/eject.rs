@@ -17,7 +17,7 @@ async fn copies_bundled_sources_without_overwriting_edits() {
     let home = std::env::temp_dir().join(format!("pank-eject-{}", std::process::id()));
     fs::create_dir(&home).await.expect("isolated home");
     let config = home.join(".config/pank");
-    for name in ["prompt", "instructions", "config", "tools", "status"] {
+    for name in ["prompt", "instructions", "config", "tools", "statusline"] {
         let output = eject(&home, name).await;
         assert!(output.status.success(), "{output:?}");
         let file = format!("{name}.scm");

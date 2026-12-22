@@ -116,10 +116,10 @@ try {
     set finish "result=\$?; stty -g > '$home/after'"
     exec tmux send-keys -t $pane "($launch --continue; $finish; echo standalone-exited:\$result)" Enter
     screen "No saved conversation in this project. Starting fresh."
-    set idle [screen "codex/gpt-6.3-astra:medium  Context: ──────────"]
+    set idle [screen "codex/gpt-6.3-astra:medium"]
     if {[regexp {5h:|7d:|Cache:|Process:} $idle]} {error "Unexpected status fields: $idle"}
-    exec tmux send-keys -t $pane /context Enter
     screen "Status error: Cannot access authentication credentials"
+    exec tmux send-keys -t $pane /context Enter
     set before [screen "Context: 0 of 0 turns active"]
     exec tmux send-keys -t $pane C-c
     set confirmation [screen "Press Ctrl-C again to exit"]
@@ -137,6 +137,23 @@ try {
         puts $file $code
         close $file
     }
+    local statusline {(define (render-statusline)
+        (set-extension-state! "standalone")
+        (string-append "Personal: " (ui-field (ui-field (ui-snapshot) "model") "name")))}
+    screen "Personal: gpt-6.3-astra"
+    local statusline {(define (render-statusline) (string-append "State: " (extension-state)))}
+    screen "State: standalone"
+    file delete $directory/statusline.scm
+    screen "codex/gpt-6.3-astra:medium"
+    exec env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR HOME=$home $home/pank eject statusline
+    set ejected [open $directory/statusline.scm]
+    set ejectedCode [read $ejected]
+    close $ejected
+    set ejectedCode [string map [list "(define (render-statusline)" "(define (ejected-statusline)"] $ejectedCode]
+    local statusline "$ejectedCode\n(define (render-statusline) (string-append \"Ejected: \" (ejected-statusline)))"
+    screen "Ejected: codex/gpt-6.3-astra:medium"
+    file delete $directory/statusline.scm
+    screen "codex/gpt-6.3-astra:medium"
     local label {(provide label) (define label "module:")}
     local prompt {(require "label.scm")
         (define (render-prompt draft)
@@ -316,6 +333,15 @@ try {
     exec tmux send-keys -t $pane "PANK_SCENARIO=$argv $fixture terminal_chat --nocapture --test-threads=1" Enter
     if {$argv ne "presets"} {screen "codex/gpt-6.3-astra:medium"}
     if {$argv eq "presets"} {
+    extension statusline {(define (render-statusline)
+        (define facts (ui-snapshot))
+        (define model (ui-field facts "model"))
+        (define (window key label)
+          (define limits (ui-field (ui-field facts "limits") key))
+          (if limits (string-append label (number->string (exact (round (string->number (ui-field limits "used"))))) "%") ""))
+        (string-append (ui-field facts "provider") "/" (ui-field model "name") ":" (ui-field model "effort")
+          (window "short" "  5h: ") (window "long" "  7d: ")
+          (if (equal? (ui-field facts "status") "pending") "  Status: pending" "")))}
     screen "codex/gpt-6.1-sol:medium"
     screen "Status: pending"
     set start [clock milliseconds]
@@ -349,8 +375,27 @@ try {
     screen "first complete"
     screen "second complete"
     binding C-p "codex/gpt-6.3-astra:medium"
+    file delete $home/extensions/statusline.scm
+    screen "5h: ━━━━────── 40%"
+    binding C-p "codex/gpt-6.1-terra:high"
+    binding C-p "codex/gpt-6.1-sol:medium"
+    file copy examples/plan/statusline.scm $home/extensions/statusline.scm
+    screen "Model: gpt-6.1-sol"
+    screen "Thinking: medium"
+    screen "5h: ━━━━────── 40%"
+    binding C-p "Model: gpt-6.3-astra"
+    screen "first complete"
+    screen "second complete"
     exec tmux send-keys -t $pane third Enter
     screen "third complete"
+    screen "Cache:   ━━━─────── 25% (50k)"
+    set dashboard [screen "7d: ━━━━━━━━━─ 90%"]
+    puts $dashboard
+    set dashboardColors [exec tmux capture-pane -ept $pane]
+    if {![regexp {(33|38;5;3)[^m]*m━━━━━} $dashboardColors]} {error "Missing dashboard warning color: $dashboardColors"}
+    if {![regexp {(36|38;5;6)[^m]*m━━━━━━━━━} $dashboardColors]} {error "Missing cyan healthy bar: $dashboardColors"}
+    file delete $home/extensions/statusline.scm
+    screen "codex/gpt-6.3-astra:medium"
     models {(define models '("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high"))
         (require-builtin steel/time)
         (time/sleep-ms 1600)}
@@ -421,7 +466,7 @@ try {
     if {[string first "notice steering" $restarted] < 0 || [string first "result-b" $restarted] >= 0} {error "Incorrect notice replay: $restarted"}
     set states {idle working idle clear idle working done clear}
     } elseif {$argv eq "interrupt"} {
-    extension status {(define (render-dashboard)
+    extension statusline {(define (render-statusline)
         (define facts (ui-snapshot))
         (string-append "changed: " (ui-field (ui-field facts "session") "state")
                        " tokens=" (or (ui-field (ui-field facts "usage") "input") "")))}
@@ -470,7 +515,7 @@ try {
     exec tmux send-keys -t $pane first
     screen "repo: first"
     models {(define models (quote ("openai/test-model:low")))}
-    screen "openai/test-model:low  Context:"
+    screen "openai/test-model:low"
     models {(define models (quote ("invalid")))}
     screen "Provider error:"
     exec tmux send-keys -t $pane Enter
@@ -548,10 +593,13 @@ try {
     exec tmux send-keys -t $pane C-a C-k
     exec tmux send-keys -t $pane frst Left Left Left Left Right i End
     screen "repo: first"
-    extension status {(define (render-status model state) (string-append "bar: " state " / " model))}
+    extension statusline {(define (render-statusline)
+        (define facts (ui-snapshot))
+        (string-append "bar: " (ui-field (ui-field facts "session") "state")
+                       " / " (ui-field (ui-field facts "model") "name")))}
     screen "bar: idle / gpt-"
-    extension status {(define (render-status model state) 42)}
-    screen "Status error"
+    extension statusline {(define (render-statusline) 42)}
+    screen "Statusline error"
     screen "bar: idle"
     screen "repo: first"
     extension prompt {(define (render-prompt draft) (string-append "live: " draft))}
@@ -571,9 +619,8 @@ try {
     statuses {idle working done}
     file delete $home/extensions/prompt.scm
     screen "│    "
-    file delete $home/extensions/status.scm
-    screen "Context:"
-    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━───── 50%  5h: 25%  7d: 10%"]
+    file delete $home/extensions/statusline.scm
+    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━───── 50%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 200000, cached 50000, written --"
     exec tmux send-keys -t $pane /usage Enter
@@ -583,11 +630,11 @@ try {
     screen "deadline verified"
     exec tmux send-keys -t $pane "/tools 1" Enter C-o
     puts [screen "Command timed out after 1s"]
-    binding Escape "Context:"
+    binding Escape "codex/gpt-6.3-astra:medium"
     set states {idle working done working done clear}
     } elseif {$argv eq "input"} {
     screen " alpha"
-    extension status {(define (render-status model state) (string-append "new: " state))}
+    extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "new: " state))}
     screen "new: idle"
     extension lifecycle {(define (on-event event detail)
         (if (equal? event "agent_start") (let loop () (loop)) #f))}
@@ -600,7 +647,7 @@ try {
     screen waiting
     file delete $home/extensions/lifecycle.scm
     screen "new: streaming"
-    extension status {(define (render-status model state) (string-append "changed: " state))}
+    extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}
     screen "changed: streaming"
     extension prompt {(define (render-prompt draft) (string-append "updated: " draft))}
     screen "updated:"
@@ -756,7 +803,7 @@ try {
     set states {idle working idle working done working done working done clear}
     } else {
     screen " alpha"
-    extension status {(define (render-status model state) (string-append "changed: " state))}
+    extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}
     screen "changed: idle"
     exec tmux send-keys -t $pane /help Enter
     set help [screen "Sessions: /new"]
@@ -888,7 +935,7 @@ try {
     puts $delivered
     exec tmux send-keys -t $pane Escape
     file delete $home/extensions/handoff.scm $home/extensions/interface.scm $home/extensions/lifecycle.scm
-    foreach name {facts status} {
+    foreach name {facts statusline} {
         file copy -force examples/plan/$name.scm $home/extensions/$name.scm
     }
     screen "PLAN.md: ────────── not-available"
@@ -938,15 +985,15 @@ try {
     puts [screen "Cache:   ────────── MISS"]
     set colors [exec tmux capture-pane -ept $pane]
     if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red"}
-    file delete $home/extensions/status.scm
-    set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━───── 50%  7d: 10%"]
+    file delete $home/extensions/statusline.scm
+    set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━───── 50%  7d: ━━━━━━━━━─ 90%"]
     if {[string first "5h:" $weekly] >= 0} {error "Unexpected five-hour quota"}
     puts $weekly
     exec tmux send-keys -t $pane "/job 1" Enter
     puts [screen "\nserver-ready"]
     exec tmux send-keys -t $pane "/stop-job 1" Enter
     screen "Job 1 \[stopping\]"
-    extension status {(define (render-status model state) (string-append "changed: " state))}
+    extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}
     exec tmux send-keys -t $pane "/resume $original" Enter
     screen "unrelated answer"
     screen "user summary"
@@ -959,7 +1006,7 @@ try {
     screen "Config error"
     extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents '(((name "incomplete") (tools ()) (load-agents-md #f))))}
     absent "Config error"
-    extension status {(define (render-status model state) (string-append "changed: " state))}
+    extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}
     screen "changed: idle"
     exec tmux send-keys -t $pane /workers Enter
     screen "Missing or invalid subagent field: system-prompt"
