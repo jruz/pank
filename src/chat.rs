@@ -1,10 +1,13 @@
-use crate::provider;
 use crate::{
     auth,
     context::{self, Conversation},
+    events::{self, Emitter},
     hooks, jobs,
-    provider::{Backend, Provider},
+    modules::Extension,
+    provider::{self, Backend, Provider},
     runtime::{self, Event, Runtime},
+    shell,
+    steering::{self, Steering},
     tools::{self, Capability},
 };
 use eventsource_stream::Eventsource as _;
@@ -16,10 +19,14 @@ use tokio::sync::mpsc;
 pub enum Error {
     #[error(transparent)]
     Auth(#[from] auth::Error),
+    #[error("Cancelled by an extension")]
+    Cancelled,
     #[error("Subagent request failed: {0}")]
     Delegation(#[from] mpsc::error::SendError<runtime::Action>),
     #[error("Subagent response failed: {0}")]
     DelegationReply(#[from] tokio::sync::oneshot::error::RecvError),
+    #[error(transparent)]
+    Events(#[from] events::Error),
     #[error("{0}; {1}")]
     ExecutionShutdown(Box<Self>, jobs::ShutdownError),
     #[error("Codex stopped: {0}")]
@@ -32,6 +39,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("Set OPENAI_API_KEY to use the OpenAI API provider")]
     Key,
+    #[error("usage.scm: {0}")]
+    Limit(&'static str),
     #[error(transparent)]
     Receiver(#[from] mpsc::error::SendError<Update>),
     #[error("stop.scm: {0}")]
@@ -66,10 +75,8 @@ pub struct Reply {
     pub text: String,
 }
 
-#[derive(Clone)]
-pub struct Steering(tokio::sync::watch::Sender<std::collections::VecDeque<String>>);
-
 pub struct Turn<'session> {
+    pub context: Option<u32>,
     pub delegation: Option<runtime::Delegation>,
     pub handlers: Option<&'session std::path::Path>,
     pub progress: Option<tokio::sync::watch::Sender<Metrics>>,
@@ -125,7 +132,7 @@ enum Status {
 }
 
 #[derive(serde::Deserialize)]
-struct Extension {
+struct Entry {
     data: serde_json::Value,
     namespace: String,
 }
@@ -134,36 +141,9 @@ struct Extension {
 struct Outcome {
     content: String,
     details: Option<String>,
-    entries: Vec<Extension>,
+    entries: Vec<Entry>,
     status: Status,
 }
-#[must_use]
-pub fn steering() -> Steering {
-    let messages = std::collections::VecDeque::new();
-    let queue = tokio::sync::watch::Sender::new(messages);
-    Steering(queue)
-}
-
-pub fn steer(queue: &Steering, message: String) {
-    queue.0.send_modify(|messages| messages.push_back(message));
-}
-
-#[must_use]
-pub fn waiting(queue: &Steering) -> usize {
-    queue.0.borrow().len()
-}
-
-#[must_use]
-pub fn queued(queue: &Steering) -> std::collections::VecDeque<String> {
-    queue.0.borrow().clone()
-}
-
-#[must_use]
-pub fn take_steering(queue: &Steering) -> std::collections::VecDeque<String> {
-    let empty = std::collections::VecDeque::new();
-    queue.0.send_replace(empty)
-}
-
 #[must_use]
 pub fn cache_report(metrics: &Metrics) -> String {
     if metrics.cache.is_empty() {
@@ -265,14 +245,11 @@ async fn reminder(
     };
     let amount = count.to_string();
     let args = [amount.as_str()];
-    let message = if let Some(path) = handlers {
-        let source = path.with_file_name("stop.scm");
-        hooks::invoke(&source, hooks::STOP, "on-stop", &args)
-            .await
-            .map_err(Error::Reminder)?
-    } else {
-        hooks::bundled_stop(&args).await.map_err(Error::Reminder)?
-    };
+    let file = handlers.map(|path| path.with_file_name("stop.scm"));
+    let path = file.as_deref();
+    let message = hooks::policy(path, Extension::Stop, "on-stop", &args)
+        .await
+        .map_err(Error::Reminder)?;
     let note = message.map(|content| serde_json::json!({"role":"developer","content":content}));
     Ok(note)
 }
@@ -470,8 +447,7 @@ pub async fn usage_report(
     let args = [summary.as_str(), &count, &requests];
     let file = handlers.map(|path| path.with_file_name("usage.scm"));
     let path = file.as_deref();
-    let source = include_str!("../extensions/usage.scm");
-    match hooks::policy(path, source, "usage-report", &args).await {
+    match hooks::policy(path, Extension::Usage, "usage-report", &args).await {
         Ok(Some(report)) => report,
         other => format!("usage.scm: {other:?}"),
     }
@@ -483,7 +459,9 @@ pub async fn preview(directory: Option<&std::path::Path>, state: &str) -> String
     };
     let path = directory.join("preview.scm");
     let args = [state];
-    match hooks::invoke(&path, hooks::PREVIEW, "render-preview", &args).await {
+    let file = path.as_path();
+    let source = Some(file);
+    match hooks::policy(source, Extension::Preview, "render-preview", &args).await {
         Ok(Some(card)) => card,
         Ok(None) => "Choose pending, running, failure or monitoring-error".to_owned(),
         Err(reason) => format!("preview.scm: {reason}"),
@@ -515,31 +493,48 @@ fn tool_update(result: &Outcome) -> Update {
     }
 }
 
+async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
+    let name = call.name.clone();
+    let arguments = call.arguments.clone();
+    let failure = match events::call(emitter, name, arguments).await {
+        Ok(Ok(text)) => return outcome(text, true),
+        Ok(Err(reason)) => reason,
+        Err(error) => error.to_string(),
+    };
+    outcome(format!("Tool failed: {failure}"), false)
+}
+
 async fn native_tool(
+    emitter: &Emitter,
     action: Option<&Capability>,
-    arguments: &str,
+    call: &Invocation,
     handlers: Option<&std::path::Path>,
 ) -> Outcome {
+    let arguments = call.arguments.as_str();
     let result = match action {
         Some(Capability::Read) => tools::execute("read", arguments).await,
         Some(Capability::Write) => tools::execute("write", arguments).await,
         Some(Capability::Shell) => {
             let file = handlers.map(|path| path.with_file_name("agent.scm"));
             let path = file.as_deref();
-            match tools::shell_result(path, arguments).await {
+            match shell::run(path, arguments).await {
                 Ok((text, success)) => return outcome(text, success),
-                Err(error) => Err(error),
+                Err(error) => {
+                    let failure = tools::Error::Shell(error);
+                    Err(failure)
+                }
             }
         }
         Some(Capability::Edit) => tools::execute("edit", arguments).await,
         Some(Capability::Codemode) => tools::execute("codemode", arguments).await,
+        Some(Capability::Extension) => return extension_tool(emitter, call).await,
         _ => Err(tools::Error::Registry),
     };
     match result {
         Ok(text) => outcome(text, true),
         Err(error) => {
             let mut failure = outcome(format!("Tool failed: {error}"), false);
-            if matches!(error, tools::Error::Cancelled) {
+            if matches!(error, tools::Error::Shell(shell::Error::Cancelled)) {
                 failure.status = Status::Cancelled;
             }
             failure
@@ -576,7 +571,7 @@ async fn override_tool(
     let entries = crate::sessions::namespaces(input)?;
     let args = [call.name.as_str(), call.arguments.as_str(), &entries];
     let mut result: Outcome =
-        match hooks::policy(handlers, hooks::TOOLS, "invoke-session-tool", &args).await {
+        match hooks::policy(handlers, Extension::Tools, "invoke-session-tool", &args).await {
             Ok(None) => return Ok(None),
             Ok(Some(raw)) => serde_json::from_str(&raw)?,
             Err(error) => outcome(format!("Tool failed: tools.scm: {error}"), false),
@@ -658,7 +653,8 @@ async fn run(
         let name = call.name.clone();
         let label = Update::Tool(name);
         output.send(label).await?;
-        native_tool(action, &call.arguments, handlers).await
+        let emitter = jobs::emitter(registry);
+        native_tool(emitter, action, &call, handlers).await
     };
     let finished = tool_update(&result);
 
@@ -680,8 +676,9 @@ pub async fn send(
     output: &mpsc::Sender<Update>,
 ) -> Result<Metrics, Error> {
     let registry = jobs::Registry::default();
-    let steering = steering();
+    let steering = Steering::default();
     let turn = Turn {
+        context: None,
         delegation: None,
         worker_tools: None,
         handlers: None,
@@ -709,6 +706,8 @@ pub async fn send(
 async fn context_stop(
     directory: Option<&std::path::Path>,
     metrics: &Metrics,
+    added: &[serde_json::Value],
+    context: Option<u32>,
 ) -> Result<bool, Error> {
     let Some(usage) = &metrics.usage else {
         return Ok(false);
@@ -716,16 +715,22 @@ async fn context_stop(
     let file = directory.map(|root| root.join("usage.scm"));
     let path = file.as_deref();
     let tokens = usage.input_tokens.to_string();
-    let action = hooks::policy(
-        path,
-        include_str!("../extensions/usage.scm"),
-        "worker-limit",
-        &[&tokens],
-    )
-    .await
-    .map_err(Error::Reminder)?;
+    let bytes = added
+        .iter()
+        .map(|item| item.to_string().len())
+        .sum::<usize>()
+        .to_string();
+    let window = match context {
+        Some(size) => size.to_string(),
+        None => String::new(),
+    };
+    let args = [tokens.as_str(), &bytes, &window];
+    let action = hooks::policy(path, Extension::Usage, "worker-limit", &args)
+        .await
+        .map_err(Error::Limit)?;
     Ok(action.as_deref() == Some("stop"))
 }
+
 async fn report_accepted(
     progress: Option<&tokio::sync::watch::Sender<Metrics>>,
     output: &mpsc::Sender<Update>,
@@ -737,19 +742,24 @@ async fn report_accepted(
 }
 
 async fn deliver_steering(
+    emitter: &Emitter,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
     queue: &Steering,
 ) -> Result<(), Error> {
     let permit = output.reserve().await?;
-    queue.0.send_modify(|messages| {
-        if let Some(message) = messages.pop_front() {
-            let user = serde_json::json!({"role":"user","content":message});
-            input.history.push(user);
-            let event = Update::Steered(message);
-            permit.send(event);
-        }
+    let mut delivered = None;
+    steering::pop(queue, |message| {
+        let user = serde_json::json!({"role":"user","content":message});
+        input.history.push(user);
+        let text = message.clone();
+        delivered = Some(text);
+        let event = Update::Steered(message);
+        permit.send(event);
     });
+    if let Some(text) = delivered {
+        announce(emitter, "user", text);
+    }
     Ok(())
 }
 
@@ -811,16 +821,10 @@ async fn job_messages(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<usize, Error> {
-    let mut queued = steering.0.subscribe();
-    let ready = async {
-        queued
-            .wait_for(|messages| !messages.is_empty())
-            .await
-            .map(drop)
-    };
     tokio::select! {
-        Ok(()) = ready => {
-            deliver_steering(input, output, steering).await?;
+        () = steering::ready(steering) => {
+            let emitter = jobs::emitter(registry);
+            deliver_steering(emitter, input, output, steering).await?;
             Ok(1)
         }
         () = jobs::wait_for_delivery(registry) => {
@@ -842,6 +846,7 @@ fn completion_notice(
     Ok(None)
 }
 async fn scheduled(
+    emitter: &Emitter,
     runtime: &mut Runtime,
     calls: &mut std::collections::VecDeque<Invocation>,
     waiting: usize,
@@ -856,7 +861,7 @@ async fn scheduled(
         runtime::Schedule::First => calls.pop_front(),
         runtime::Schedule::Last => calls.pop_back(),
         runtime::Schedule::Steer if waiting > 0 => {
-            deliver_steering(input, output, steering).await?;
+            deliver_steering(emitter, input, output, steering).await?;
             return Ok(None);
         }
         runtime::Schedule::Steer => None,
@@ -911,7 +916,146 @@ fn record_round(
     Ok(calls)
 }
 
+fn announce(emitter: &Emitter, role: &'static str, text: String) {
+    if !text.is_empty() {
+        let message = events::Event::Message { role, text };
+        events::emit(emitter, &message);
+    }
+}
+
+fn announce_submission(emitter: &Emitter, input: &Conversation) {
+    let mut submitted = input
+        .history
+        .iter()
+        .rev()
+        .take_while(|item| item.get("role").and_then(serde_json::Value::as_str) == Some("user"))
+        .filter_map(|item| item.get("content").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>();
+    submitted.reverse();
+    for text in submitted {
+        let message = text.to_owned();
+        announce(emitter, "user", message);
+    }
+}
+
+async fn execute(
+    runtime: &mut Runtime,
+    call: Invocation,
+    handlers: Option<&std::path::Path>,
+    registry: &jobs::Registry,
+    metrics: &Metrics,
+    input: &mut Conversation,
+    output: &mpsc::Sender<Update>,
+) -> Result<(), Error> {
+    let emitter = jobs::emitter(registry);
+    let id = call.call_id.clone();
+    let tool = call.name.clone();
+    let arguments = match serde_json::from_str(&call.arguments) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            tracing::debug!(%error);
+            call.arguments.as_str().into()
+        }
+    };
+    let started = events::Event::ToolStart {
+        arguments,
+        call: id.clone(),
+        tool: tool.clone(),
+    };
+    events::emit(emitter, &started);
+    let clock = std::time::Instant::now();
+    let (result, content) = run(runtime, call, handlers, registry, metrics, input, output).await?;
+    let duration = clock.elapsed().as_millis();
+    let args = vec![
+        serde_json::to_string(&id)?,
+        serde_json::to_string(&content.content)?,
+        duration.to_string(),
+        serde_json::to_string(&content.status)?,
+        serde_json::to_string(&content.details)?,
+    ];
+    let record = runtime::adapter(runtime, "session-result", args)?;
+    let index = input.history.len();
+    input.journal.records.insert(index, record);
+    input.history.push(result);
+    crate::sessions::flush(input, false).await?;
+    let ended = events::Event::ToolEnd {
+        call: id,
+        output: content.content,
+        status: serde_json::to_value(&content.status)?,
+        tool,
+    };
+    events::emit(emitter, &ended);
+    Ok(())
+}
+
+async fn run_calls(
+    runtime: &mut Runtime,
+    invocations: Vec<Invocation>,
+    handlers: Option<&std::path::Path>,
+    registry: &jobs::Registry,
+    (metrics, steering): (&Metrics, &Steering),
+    input: &mut Conversation,
+    output: &mpsc::Sender<Update>,
+) -> Result<usize, Error> {
+    let emitter = jobs::emitter(registry);
+    let mut calls = std::collections::VecDeque::from(invocations);
+    let mut messages = 0;
+    let mut pending = None;
+    loop {
+        let waiting = if let Some(remaining) = pending {
+            remaining
+        } else {
+            events::settle(emitter).await?;
+            steering::waiting(steering)
+        };
+        if calls.is_empty() && waiting == 0 {
+            return Ok(messages);
+        }
+        let next = scheduled(
+            emitter, runtime, &mut calls, waiting, steering, input, output,
+        );
+        let Some(call) = next.await? else {
+            messages += 1;
+            pending = Some(waiting - 1);
+            continue;
+        };
+        execute(runtime, call, handlers, registry, metrics, input, output).await?;
+        pending = None;
+    }
+}
+
+const fn interruption(error: &Error) -> events::Outcome {
+    if matches!(error, Error::Cancelled) {
+        return events::Outcome::Cancelled;
+    }
+    events::Outcome::Error
+}
+
 pub async fn run_turn(
+    client: &reqwest::Client,
+    local_port: Option<u16>,
+    provider: &Provider,
+    input: &mut Conversation,
+    output: &mpsc::Sender<Update>,
+    turn: Turn<'_>,
+) -> Result<Reply, Error> {
+    let emitter = jobs::emitter(turn.registry);
+    events::select_model(emitter, provider);
+    let running = events::begin_turn(emitter);
+    announce_submission(emitter, input);
+    let result = tokio::select! {
+        result = converse(client, local_port, provider, input, output, turn) => result,
+        () = events::cancelled(emitter) => Err(Error::Cancelled),
+    };
+    let outcome = match &result {
+        Ok(_) => events::Outcome::Done,
+        Err(error) => interruption(error),
+    };
+    events::end_turn(running, outcome);
+    result
+}
+
+async fn converse(
     client: &reqwest::Client,
     local_port: Option<u16>,
     provider: &Provider,
@@ -924,7 +1068,11 @@ pub async fn run_turn(
     let registry = turn.registry;
     let mut metrics = Metrics::default();
     let directory = handlers.and_then(std::path::Path::parent);
+    let emitter = jobs::emitter(registry);
+    events::settle(emitter).await?;
     let runtime = &mut runtime::runtime(directory).await?;
+    let extensions = events::tools(emitter).await?;
+    runtime::extend(runtime, extensions)?;
     match (turn.worker_tools, turn.delegation) {
         (Some(names), _) => runtime::restrict(runtime, names)?,
         (None, Some(channel)) => runtime::delegate(runtime, channel)?,
@@ -958,6 +1106,8 @@ pub async fn run_turn(
         let streamed = input.history.get(start..end).ok_or(Error::Interrupted)?;
         let reply_text = round_text(&items, streamed, output, worker).await?;
         let calls = record_round(runtime, input, provider, &metrics, start, items, worker)?;
+        let spoken = reply_text.clone();
+        announce(emitter, "assistant", spoken);
         if let Some((through, _)) = notices {
             jobs::acknowledge(registry, through).await;
         }
@@ -968,41 +1118,11 @@ pub async fn run_turn(
             crate::sessions::flush(input, false).await?;
         }
         let count = calls.len();
-        let mut calls = std::collections::VecDeque::from(calls);
-        let mut messages = 0;
-        let mut pending = None;
-        loop {
-            let waiting = *pending.get_or_insert_with(|| waiting(&steering));
-            if calls.is_empty() && waiting == 0 {
-                break;
-            }
-            let Some(call) =
-                scheduled(runtime, &mut calls, waiting, &steering, input, output).await?
-            else {
-                messages += 1;
-                pending = Some(waiting - 1);
-                continue;
-            };
-            let started = std::time::Instant::now();
-            let id = call.call_id.clone();
-            let (result, content) =
-                run(runtime, call, handlers, registry, &metrics, input, output).await?;
-            let duration = started.elapsed().as_millis();
-            let args = vec![
-                serde_json::to_string(&id)?,
-                serde_json::to_string(&content.content)?,
-                duration.to_string(),
-                serde_json::to_string(&content.status)?,
-                serde_json::to_string(&content.details)?,
-            ];
-            let record = runtime::adapter(runtime, "session-result", args)?;
-            let index = input.history.len();
-            input.journal.records.insert(index, record);
-            input.history.push(result);
-            crate::sessions::flush(input, false).await?;
-            pending = None;
-        }
-        if worker && context_stop(directory, &metrics).await? {
+        let context = (&metrics, &steering);
+        let mut messages =
+            run_calls(runtime, calls, handlers, registry, context, input, output).await?;
+        let added = input.history.get(start..).ok_or(Error::Interrupted)?;
+        if worker && context_stop(directory, &metrics, added, turn.context).await? {
             metrics.context_stop = true;
             break reply_text;
         }

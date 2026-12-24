@@ -79,7 +79,7 @@ async fn paths() {
     fs::write("large", vec![b'x'; 0x0001_0001]).expect("large fixture");
     assert!(matches!(
         call("read", serde_json::json!({"path":"large"})).await,
-        Err(tools::Error::OutputLimit)
+        Err(tools::Error::Output(_))
     ));
     call("read", serde_json::json!({"path":"message","extra":true}))
         .await
@@ -117,7 +117,7 @@ async fn commands() {
     assert_eq!(cwd.get("stdout"), Some(&serde_json::json!(expected)));
     let outside = shell(r#"cat "$HOME/prompt.scm""#).await;
     assert_eq!(outside.get("stdout"), Some(&serde_json::json!("changed")));
-    assert!(matches!(call("shell", serde_json::json!({"command":"while :; do printf xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done"})).await, Err(tools::Error::OutputLimit)));
+    assert!(matches!(call("shell", serde_json::json!({"command":"while :; do printf xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done"})).await, Err(tools::Error::Shell(pank::shell::Error::Output(_)))));
 }
 
 async fn cancellation() {

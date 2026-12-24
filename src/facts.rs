@@ -1,6 +1,12 @@
-use crate::{chat, config, hooks, provider, ui};
+use crate::{
+    config::Script,
+    hooks,
+    modules::{self, Extension},
+    provider, ui,
+    watch::{self as files, Changes},
+};
 use serde_json::Value;
-use std::{io, path, time};
+use std::{collections, future, io, path, time};
 use tokio::sync::watch;
 
 #[derive(Debug, thiserror::Error)]
@@ -11,70 +17,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("{0}")]
     Script(&'static str),
-}
-
-#[derive(Default)]
-pub struct Measurements {
-    pub input: Option<u32>,
-    pub quotas: Vec<Quota>,
-    pub requests: Vec<Usage>,
-}
-
-#[derive(serde::Serialize)]
-pub struct Usage {
-    cached: Option<u32>,
-    input: u32,
-    model: String,
-    provider: &'static str,
-}
-
-#[derive(serde::Serialize)]
-pub struct Quota {
-    account: &'static str,
-    long: Option<chat::Window>,
-    provider: &'static str,
-    short: Option<chat::Window>,
-}
-
-pub fn measure(data: &mut Measurements, owner: &provider::Provider, metrics: &chat::Metrics) {
-    let provider = provider::identifier(owner);
-    if let Some(usage) = &metrics.usage {
-        data.input = Some(usage.input_tokens);
-        data.requests
-            .retain(|entry| entry.provider != provider || entry.model != owner.model);
-        data.requests.push(Usage {
-            provider,
-            model: owner.model.clone(),
-            input: usage.input_tokens,
-            cached: usage
-                .input_tokens_details
-                .as_ref()
-                .and_then(|details| details.cached_tokens),
-        });
-    }
-    if metrics.five_hour.is_none() && metrics.weekly.is_none() {
-        return;
-    }
-    let account = provider::label(owner);
-    let existing = data
-        .quotas
-        .iter_mut()
-        .find(|quota| quota.provider == provider && quota.account == account);
-    if let Some(quota) = existing {
-        if metrics.five_hour.is_some() {
-            quota.short.clone_from(&metrics.five_hour);
-        }
-        if metrics.weekly.is_some() {
-            quota.long.clone_from(&metrics.weekly);
-        }
-        return;
-    }
-    data.quotas.push(Quota {
-        provider,
-        account,
-        short: metrics.five_hour.clone(),
-        long: metrics.weekly.clone(),
-    });
+    #[error(transparent)]
+    Watch(#[from] files::Error),
 }
 
 pub fn snapshot(model: &ui::Model, provider: &provider::Provider, context: Option<u32>) -> Value {
@@ -125,22 +69,28 @@ async fn read(file: &path::Path) -> io::Result<String> {
     Ok(text)
 }
 
-pub async fn collect(source: &path::Path) -> Result<Value, Error> {
-    let scripts = config::source(source).await?;
-    let mut data = serde_json::Map::new();
-    if scripts.is_empty() {
-        let empty = Value::Object(data);
+async fn sources(
+    scripts: Vec<Script>,
+) -> Result<collections::BTreeMap<String, path::PathBuf>, Error> {
+    if !modules::customized(&scripts) {
+        let empty = collections::BTreeMap::new();
         return Ok(empty);
     }
-    let definitions = scripts.clone();
     let missing = Error::Script("Expected fact sources");
-    let sources = hooks::invoke_source(definitions, "fact-sources", &[])
+    let inputs = hooks::invoke(scripts, "fact-sources", &[])
         .await
         .map_err(Error::Script)?
         .ok_or(missing)?;
-    let inputs: std::collections::BTreeMap<String, String> = serde_json::from_str(&sources)?;
-    for (name, input) in inputs {
-        let file = path::Path::new(&input);
+    let files = serde_json::from_str(&inputs)?;
+    Ok(files)
+}
+
+async fn collect(
+    scripts: &[Script],
+    inputs: &collections::BTreeMap<String, path::PathBuf>,
+) -> Result<Value, Error> {
+    let mut data = serde_json::Map::new();
+    for (name, file) in inputs {
         let (state, text) = match read(file).await {
             Ok(text) => ("ready", text),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -153,44 +103,77 @@ pub async fn collect(source: &path::Path) -> Result<Value, Error> {
             }
         };
         let args = [name.as_str(), state, text.as_str()];
-        let publisher = scripts.clone();
-        let result = hooks::invoke_source(publisher, "publish-facts", &args)
+        let publisher = scripts.to_vec();
+        let result = hooks::invoke(publisher, "publish-facts", &args)
             .await
             .map_err(Error::Script)?;
         if let Some(raw) = result {
             let value = serde_json::from_str(&raw)?;
-            data.insert(name, value);
+            let key = name.clone();
+            data.insert(key, value);
         }
     }
     let value = Value::Object(data);
     Ok(value)
 }
 
-pub fn subscribe(file: path::PathBuf) -> watch::Receiver<Value> {
+fn publish(sender: &watch::Sender<Value>, result: Result<Value, Error>) {
+    let next = match result {
+        Ok(data) => data,
+        Err(error) => {
+            tracing::error!(%error);
+            serde_json::json!({})
+        }
+    };
+    sender.send_if_modified(|current| {
+        if *current == next {
+            return false;
+        }
+        *current = next;
+        true
+    });
+}
+
+async fn follow(scripts: &[Script], sender: &watch::Sender<Value>) -> Result<(), Error> {
+    let definitions = scripts.to_vec();
+    let inputs = sources(definitions).await?;
+    let paths = inputs.values().cloned().collect::<Vec<_>>();
+    let mut updates = files::files(&paths)?;
+    while !sender.is_closed() {
+        files::changed(&mut updates).await;
+        let result = collect(scripts, &inputs).await;
+        publish(sender, result);
+    }
+    Ok(())
+}
+
+async fn observe(directory: &path::Path, sender: &watch::Sender<Value>) {
+    let result = match modules::scripts(Extension::Facts, directory).await {
+        Ok(scripts) => follow(&scripts, sender).await,
+        Err(error) => {
+            let failure = Error::Io(error);
+            Err(failure)
+        }
+    };
+    if let Err(error) = result {
+        let failure = Err(error);
+        publish(sender, failure);
+        future::pending::<()>().await;
+    }
+}
+
+pub fn subscribe(directory: path::PathBuf, changes: &Changes) -> watch::Receiver<Value> {
     let empty = serde_json::json!({});
     let (sender, receiver) = watch::channel(empty);
+    let mut updates = changes.clone();
     tokio::spawn(async move {
+        updates.mark_unchanged();
         loop {
-            let result = tokio::select! {
+            tokio::select! {
                 () = sender.closed() => return,
-                result = collect(&file) => result,
-            };
-            let next = match result {
-                Ok(data) => data,
-                Err(error) => {
-                    tracing::error!(%error);
-                    serde_json::json!({})
-                }
-            };
-            sender.send_if_modified(|current| {
-                if *current == next {
-                    return false;
-                }
-                *current = next;
-                true
-            });
-            let period = time::Duration::from_secs(2);
-            tokio::time::sleep(period).await;
+                () = files::changed(&mut updates) => {}
+                () = observe(&directory, &sender) => {}
+            }
         }
     });
     receiver

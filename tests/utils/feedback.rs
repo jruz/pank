@@ -92,7 +92,7 @@ pub async fn startup() {
         assert!(recovered.contains("codex/"), "{recovered}");
         assert!(recovered.contains("Layout error: "), "{recovered}");
         assert!(recovered.contains(cause), "{recovered}");
-        let bundled = pank::extensions::source(pank::extensions::Extension::Layout);
+        let bundled = pank::modules::source(pank::modules::Extension::Layout);
         let repaired = bundled.replace("messages-rows 1 #t", "messages-rows 3 #t");
         fs::write(&layout, repaired).await.expect("repaired layout");
         repair(&mut view).await;

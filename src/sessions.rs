@@ -1,4 +1,5 @@
 use crate::context::{self, Conversation};
+use crate::journal::{self, Pending, Stamp, Target};
 use crate::runtime;
 use serde_json::{Value, json};
 use std::{
@@ -9,70 +10,15 @@ use std::{
     time,
 };
 
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("Session changed; resume before appending")]
-    Conflict,
-    #[error("Session checkpoint already exists: {0}")]
-    Exists(String),
-    #[error("Invalid session id")]
-    InvalidId,
-    #[error("Invalid session metadata")]
-    InvalidSession,
-    #[error(transparent)]
-    Io(#[from] io::Error),
-    #[error(transparent)]
-    Join(#[from] tokio::task::JoinError),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-    #[error("No saved conversation in this project")]
-    NotFound,
-    #[error(transparent)]
-    Offset(#[from] std::num::TryFromIntError),
-    #[error(transparent)]
-    Random(#[from] getrandom::Error),
-    #[error(transparent)]
-    Runtime(#[from] runtime::Error),
-    #[error(transparent)]
-    Time(#[from] time::SystemTimeError),
-}
+pub type Error = journal::Error;
+pub type Journal = journal::Journal;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Target {
-    pub id: String,
-    pub project: String,
-    pub root: PathBuf,
-}
-#[derive(Debug, Default)]
-pub struct Journal {
-    pub events: Vec<Value>,
-    pub extensions: Vec<Value>,
-    pub length: usize,
-    pub pending: Option<Pending>,
-    pub records: collections::BTreeMap<usize, Value>,
-    pub requests: Vec<Value>,
-    pub revision: Option<String>,
-    pub source: Option<String>,
-    pub stamp: Option<Stamp>,
-    pub target: Option<Target>,
-    pub tip: Option<String>,
-}
 #[derive(Default)]
 struct Log {
     end: u64,
     entries: collections::HashMap<String, Value>,
     head: Option<String>,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Stamp(u64, u64, u64, i64, i64);
-
-#[derive(Debug)]
-pub struct Pending {
-    events: usize,
-    length: usize,
-    task: tokio::task::JoinHandle<Result<(String, Stamp), Error>>,
-}
-
 struct Batch {
     create: bool,
     entries: Vec<Value>,

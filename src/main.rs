@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::Parser as _;
 use commands::version;
-use pank::{extensions, terminal};
+use pank::{modules, terminal};
 use utils::output::Output;
 
 #[derive(Debug, clap::Parser)]
@@ -68,7 +68,7 @@ enum Command {
     #[command(about = "Copy a bundled extension into your configuration without overwriting edits")]
     Eject {
         #[arg(value_enum)]
-        extension: extensions::Extension,
+        extension: modules::Extension,
     },
     #[command(about = "Show version and build metadata")]
     Version,
@@ -84,7 +84,7 @@ fn run(command: Command) -> Output {
 async fn configure(args: &mut Arguments) -> std::io::Result<()> {
     let mut files = std::collections::BTreeMap::new();
     for path in &args.extension {
-        let name = extensions::explicit(path)?;
+        let name = modules::explicit(path)?;
         let metadata = tokio::fs::metadata(path).await.map_err(|error| {
             let message = format!("{}: {error}", path.display());
             std::io::Error::other(message)

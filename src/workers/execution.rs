@@ -1,5 +1,8 @@
-use super::pool;
-use crate::{chat, instructions, jobs, sessions};
+use super::model;
+use crate::{
+    chat, instructions, jobs, sessions,
+    steering::{self, Steering},
+};
 use std::sync;
 use tokio::{
     runtime,
@@ -7,31 +10,31 @@ use tokio::{
     task,
 };
 
-async fn prepare(session: &mut pool::Session) -> Result<(), pool::Error> {
+async fn prepare(session: &mut model::Session) -> Result<(), model::Error> {
     sessions::flush(&mut session.history, false).await?;
-    if matches!(session.preparation, pool::Preparation::Assigned) {
+    if matches!(session.preparation, model::Preparation::Assigned) {
         let snapshot =
             instructions::load(&session.role.profile, &session.launch.instructions).await?;
         session.history.instructions = snapshot;
-        session.preparation = pool::Preparation::Prepared;
+        session.preparation = model::Preparation::Prepared;
     }
     Ok(())
 }
 
 async fn execute(
-    mut session: Box<pool::Session>,
+    mut session: Box<model::Session>,
     registry: jobs::Registry,
     sender: mpsc::Sender<chat::Update>,
     progress: watch::Sender<chat::Metrics>,
-    steering: chat::Steering,
-) -> pool::Completion {
+    steering: Steering,
+) -> model::Completion {
     if let Err(error) = prepare(&mut session).await {
-        let (result, save) = if let pool::Error::Save(failure) = error {
-            (Err(pool::Error::NotStarted), Err(failure))
+        let (result, save) = if let model::Error::Save(failure) = error {
+            (Err(model::Error::NotStarted), Err(failure))
         } else {
             (Err(error), Ok(()))
         };
-        return pool::Completion {
+        return model::Completion {
             cleanup: Ok(()),
             registry,
             session,
@@ -45,6 +48,7 @@ async fn execute(
     let updates = progress.clone();
     let turn = chat::Turn {
         delegation: None,
+        context: role.context,
         worker_tools: Some(&role.tools),
         handlers: Some(&launch.handlers),
         progress: Some(updates),
@@ -82,7 +86,7 @@ async fn execute(
         Ok(()) => sessions::flush(history, false).await,
         Err(error) => Err(error),
     };
-    pool::Completion {
+    model::Completion {
         cleanup,
         registry,
         result,
@@ -94,7 +98,7 @@ async fn execute(
 async fn run_request(
     request: impl Future<Output = Result<chat::Reply, chat::Error>>,
     sender: &mpsc::Sender<chat::Update>,
-) -> Result<chat::Reply, pool::Error> {
+) -> Result<chat::Reply, model::Error> {
     let metrics = tokio::select! {
         value = request => value,
         () = sender.closed() => Err(chat::Error::Interrupted),
@@ -103,14 +107,14 @@ async fn run_request(
 }
 
 pub fn begin(
-    tasks: &mut task::JoinSet<pool::Completion>,
-    mut session: Box<pool::Session>,
+    tasks: &mut task::JoinSet<model::Completion>,
+    mut session: Box<model::Session>,
     registry: &jobs::Registry,
-    pending: &chat::Steering,
-) -> pool::State {
-    let queued = chat::take_steering(pending)
+    pending: &Steering,
+) -> model::State {
+    let queued = steering::take(pending)
         .into_iter()
-        .map(|message| pool::user(&message));
+        .map(|message| model::user(&message));
     session.history.history.extend(queued);
     let steering = pending.clone();
     let (events, updates) = mpsc::channel(32);
@@ -120,10 +124,28 @@ pub fn begin(
     let task = execute(session, registry, events, progress, steering);
     let runtime = runtime::Handle::current();
     let task = tasks.spawn_on(task, &runtime);
-    let running = pool::Running {
+    let running = model::Running {
         progress: metrics,
         task,
         updates,
     };
-    pool::State::Running(running)
+    model::State::Running(running)
+}
+
+pub fn resume(
+    tasks: &mut task::JoinSet<model::Completion>,
+    mut worker: model::Worker,
+) -> model::Worker {
+    if let model::State::Settled(model::Finished {
+        destination:
+            model::Destination::Ready(session)
+            | model::Destination::Failed(session)
+            | model::Destination::SaveFailed(session),
+        ..
+    }) = worker.state
+    {
+        worker.output.clear();
+        worker.state = begin(tasks, session, &worker.registry, &worker.pending);
+    }
+    worker
 }

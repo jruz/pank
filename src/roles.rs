@@ -6,6 +6,7 @@ pub type Roles = collections::BTreeMap<String, Role>;
 
 #[derive(Clone)]
 pub struct Role {
+    pub context: Option<u32>,
     pub profile: instructions::Profile,
     pub provider: provider::Provider,
     pub tools: collections::BTreeSet<String>,
@@ -117,13 +118,17 @@ fn decode(entry: &rvals::SteelVal) -> Result<(String, Definition), Error> {
     Ok((name, definition))
 }
 
-fn build(
+fn build<Window>(
     Definition {
         model,
         profile,
         tools,
     }: Definition,
-) -> Result<Role, Error> {
+    window: &mut Window,
+) -> Result<Role, Error>
+where
+    Window: FnMut(&provider::Provider) -> Result<Option<u32>, Error>,
+{
     let provider = match provider::preset(&model) {
         Ok(settings) => settings,
         Err(reason) => {
@@ -132,6 +137,7 @@ fn build(
         }
     };
     let role = Role {
+        context: window(&provider)?,
         profile,
         provider,
         tools,
@@ -139,7 +145,10 @@ fn build(
     Ok(role)
 }
 
-pub fn parse(value: &rvals::SteelVal) -> Result<Roles, Error> {
+pub fn parse<Window>(value: &rvals::SteelVal, mut window: Window) -> Result<Roles, Error>
+where
+    Window: FnMut(&provider::Provider) -> Result<Option<u32>, Error>,
+{
     let rvals::SteelVal::ListV(entries) = value else {
         return Err(Error::Shape);
     };
@@ -150,7 +159,7 @@ pub fn parse(value: &rvals::SteelVal) -> Result<Roles, Error> {
             let error = Error::Duplicate(name);
             return Err(error);
         }
-        let role = build(definition)?;
+        let role = build(definition, &mut window)?;
         roles.insert(name, role);
     }
     Ok(roles)

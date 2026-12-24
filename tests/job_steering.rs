@@ -1,4 +1,4 @@
-use pank::{chat, context::Conversation, provider};
+use pank::{chat, context::Conversation, provider, steering};
 use tokio::{
     io::{self, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _},
     net,
@@ -45,12 +45,13 @@ async fn steering_reaches_provider_before_job_completion() {
     let started = pank::jobs::dispatch(&registry, file, "tool", "{}").await;
     assert_eq!(started, "started");
     let tools = std::collections::BTreeSet::new();
-    let steering = chat::steering();
+    let steering = steering::Steering::default();
     let sender = steering.clone();
     let initial = chat::Metrics::default();
     let (progress, mut rounds) = tokio::sync::watch::channel(initial);
     let turn = chat::Turn {
         delegation: None,
+        context: None,
         worker_tools: Some(&tools),
         registry: &registry,
         steering,
@@ -77,7 +78,7 @@ async fn steering_reaches_provider_before_job_completion() {
         drop(socket);
         rounds.changed().await.expect("first round");
         let message = String::from("redirect");
-        chat::steer(&sender, message);
+        steering::push(&sender, message);
         let (_, body, _) = capture(&server).await;
         body
     };

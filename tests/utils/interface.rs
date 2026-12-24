@@ -305,14 +305,6 @@ pub async fn jobs() {
         .await
         .expect("personal status");
     reload(&mut view, "Process:").await;
-    let lifecycle = root.join("lifecycle.scm");
-    fs::write(
-        &lifecycle,
-        r#"(define (on-event event detail) (string-append "hook: " event " " detail))"#,
-    )
-    .await
-    .expect("hook");
-    terminal::lifecycle(&mut view.screen, "agent_start", "").await;
     let empty = Vec::new();
     activity(&mut view, 1, 1, 2, empty);
     let draft = super::paste("draft");
@@ -336,22 +328,17 @@ pub async fn jobs() {
         let finished = chat::Update::Finished(format!("Job {id} [running]: {command}"));
         super::update(&mut view, finished);
     }
-    terminal::lifecycle(&mut view.screen, "agent_end", "done").await;
     for detail in [
         "Job 1 [exit status: 0]",
         "Batch 3 complete: Job 3 [exit status: 1]",
     ] {
-        terminal::lifecycle(&mut view.screen, "job_complete", detail).await;
+        let text = detail.to_owned();
+        let notice = ui::Message::ToolNotice(text);
+        terminal::update(&mut view.screen, notice);
     }
     let log = super::draw(&mut view);
     assert!(log.contains("Process: 3"));
-    assert!(log.contains("hook: agent_start") && log.contains("hook: agent_end done"));
     job_cards(&mut view, &root).await;
-    fs::write(&lifecycle, "(define (on-event event detail) 42)")
-        .await
-        .expect("bad hook");
-    terminal::lifecycle(&mut view.screen, "agent_start", "").await;
-    assert!(super::draw(&mut view).contains("lifecycle.scm: expected"));
     fs::remove_dir_all(root).await.expect("cleanup");
 }
 
@@ -360,7 +347,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
         let tools = super::shortcut(view, key);
         for text in [
             "Tools \u{b7} Main",
-            "hook: job_complete Job 1 [exit status: 0]",
+            "Job 1 [exit status: 0]",
             "Batch 3 complete: Job 3 [exit status: 1]",
             "sleep 0.3; exit 1",
             "Job 3  exit status: 1",

@@ -1,0 +1,143 @@
+use crate::{bounded, hooks, modules::Extension};
+use std::{io, path, process};
+use tokio::{io::AsyncReadExt as _, sync::oneshot};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Arguments(#[from] serde_json::Error),
+    #[error("Shell cancelled")]
+    Cancelled,
+    #[error(transparent)]
+    Integer(#[from] std::num::TryFromIntError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Output(#[from] bounded::Error),
+    #[error("Shell did not provide a process ID or output pipe")]
+    Process,
+    #[error(transparent)]
+    Signal(#[from] nix::errno::Errno),
+    #[error(transparent)]
+    Task(#[from] tokio::task::JoinError),
+    #[error("Command timed out after {0}s")]
+    Timeout(u64),
+    #[error("Invalid agent.scm command-timeout")]
+    TimeoutPolicy,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shell {
+    command: String,
+    #[serde(default, deserialize_with = "explicit_timeout")]
+    timeout: Option<u64>,
+}
+
+async fn capture(reader: impl tokio::io::AsyncRead + Unpin) -> Result<String, Error> {
+    let mut bytes = Vec::new();
+    reader
+        .take(bounded::LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    let text = bounded::text(&bytes)?;
+    Ok(text)
+}
+
+pub fn launch(script: &str) -> io::Result<tokio::process::Child> {
+    let mut command = tokio::process::Command::new("/bin/sh");
+    let stdin = process::Stdio::null();
+    let stdout = process::Stdio::piped();
+    let stderr = process::Stdio::piped();
+    command
+        .args(["-c", script])
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(stderr)
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+}
+
+pub async fn supervise<T, Read>(
+    mut child: tokio::process::Child,
+    cancelled: oneshot::Receiver<()>,
+    timeout: u64,
+    read: Read,
+) -> Result<(T, process::ExitStatus), Error>
+where
+    Read: AsyncFnOnce(tokio::process::ChildStdout, tokio::process::ChildStderr) -> Result<T, Error>,
+{
+    let id = child.id().ok_or(Error::Process)?;
+    let raw = i32::try_from(id)?;
+    let group = nix::unistd::Pid::from_raw(raw);
+    let stdout = child.stdout.take().ok_or(Error::Process)?;
+    let stderr = child.stderr.take().ok_or(Error::Process)?;
+    let result = {
+        let completion = async {
+            tokio::try_join!(read(stdout, stderr), async {
+                Ok::<_, Error>(child.wait().await?)
+            })
+        };
+        let duration = std::time::Duration::from_secs(timeout);
+        tokio::select! {
+            result = completion => result,
+            _result = cancelled => Err(Error::Cancelled),
+            () = tokio::time::sleep(duration), if timeout != 0 => Err(Error::Timeout(timeout)),
+        }
+    };
+    match nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL) {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+        Err(error) => {
+            let failure = Error::Signal(error);
+            return Err(failure);
+        }
+    }
+    child.wait().await?;
+    result
+}
+
+pub fn explicit_timeout<'de, D>(input: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let seconds = serde::Deserialize::deserialize(input)?;
+    let supplied = Some(seconds);
+    Ok(supplied)
+}
+
+pub async fn command_timeout(
+    file: Option<&path::Path>,
+    seconds: Option<u64>,
+) -> Result<u64, Error> {
+    if let Some(timeout) = seconds {
+        return Ok(timeout);
+    }
+    let Ok(Some(value)) = hooks::policy(file, Extension::Agent, "command-timeout", &[]).await
+    else {
+        return Err(Error::TimeoutPolicy);
+    };
+    let configured = serde_json::from_str(&value)?;
+    Ok(configured)
+}
+
+pub async fn text(file: Option<&path::Path>, raw: &str) -> Result<String, Error> {
+    let (text, _) = run(file, raw).await?;
+    Ok(text)
+}
+
+pub async fn run(file: Option<&path::Path>, raw: &str) -> Result<(String, bool), Error> {
+    let arguments: Shell = serde_json::from_str(raw)?;
+    let timeout = command_timeout(file, arguments.timeout).await?;
+    let child = launch(&arguments.command)?;
+    let (cancel, cancelled) = oneshot::channel();
+    let worker = supervise(child, cancelled, timeout, async |stdout, stderr| {
+        tokio::try_join!(capture(stdout), capture(stderr))
+    });
+    let task = tokio::spawn(worker);
+    let ((stdout, stderr), status) = task.await??;
+    drop(cancel);
+    let message = serde_json::json!({"status":status.code(),"stdout":stdout,"stderr":stderr});
+    let output = message.to_string();
+    Ok((output, status.success()))
+}

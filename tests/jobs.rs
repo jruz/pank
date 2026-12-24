@@ -1,4 +1,4 @@
-use pank::jobs;
+use pank::{events, jobs};
 use std::time::Duration;
 
 #[tokio::test]
@@ -158,8 +158,10 @@ async fn bounded_output_and_explicit_stop() {
 #[tokio::test]
 async fn process_keeps_worker_server_after_release() {
     let main = jobs::Registry::default();
-    let worker = jobs::worker(&main, "worker");
-    let other = jobs::worker(&main, "other");
+    let emitter = events::Emitter::default();
+    let rival = events::Emitter::default();
+    let worker = jobs::worker(&main, "worker", emitter);
+    let other = jobs::worker(&main, "other", rival);
     let command = r#"{"action":"start","command":"printf ready; sleep 60","timeout":0,"notify_on_exit":true}"#;
     let started = jobs::dispatch(&worker, None, "tool", command).await;
     assert!(started.starts_with("Job 1 [running]"));

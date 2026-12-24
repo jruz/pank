@@ -1,8 +1,10 @@
 use crate::Arguments;
 use pank::{chat, config, context::Conversation, instructions, sessions};
 use pank::{
-    extensions::{self, Extension},
-    orchestration, roles, session,
+    events::Notice,
+    extensions, host,
+    modules::{self, Extension},
+    orchestration, roles, session, watch,
 };
 use std::{
     io::{self, IsTerminal as _, Read as _, Write as _},
@@ -32,6 +34,8 @@ pub enum Error {
     Session(#[from] session::Error),
     #[error(transparent)]
     Sessions(#[from] sessions::Error),
+    #[error(transparent)]
+    Watch(#[from] watch::Error),
 }
 
 fn prompt(input: Option<String>) -> Result<String, Error> {
@@ -80,13 +84,27 @@ async fn answer(
     let provider = extensions::active(&settings);
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
-    let tools = extensions::file(Extension::Tools);
-    let policy_file = extensions::file(Extension::Instructions);
+    let tools = modules::file(Extension::Tools);
+    let policy_file = modules::file(Extension::Instructions);
     let handlers = dir.join(tools);
     let instructions = dir.join(policy_file);
     let parent = orchestration::parent(roles, &client, port, &handlers, &instructions)?;
     let response = session::answer(state, &provider, &parent, message).await?;
     Ok(response)
+}
+
+fn report(notices: &mut host::Notices) -> io::Result<()> {
+    let mut errors = io::stderr().lock();
+    loop {
+        match notices.try_recv() {
+            Ok(Notice::Feedback(text) | Notice::Tool(text)) => writeln!(errors, "{text}")?,
+            Err(error) => {
+                tracing::trace!(%error);
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
@@ -110,15 +128,20 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
         None => config::project()?,
     };
     let mut conversation = history(&root, &project, args.continue_session).await?;
-    let mut settings = extensions::renderer(&dir, Extension::Config)?;
+    let changes = watch::extensions(&dir)?;
+    let mut settings = extensions::connected(&dir, Extension::Config, &changes)?;
     extensions::initialize(&mut settings).await?;
     let profile = extensions::profile(&settings)?;
-    let name = extensions::file(Extension::Instructions);
+    let name = modules::file(Extension::Instructions);
     let policy = dir.join(name);
     conversation.instructions = instructions::load(&profile, &policy).await?;
     let mut state = session::new(root, project, conversation)?;
-    let roles = extensions::roles(&settings)?;
-    let (text, metrics) = answer(&mut state, &dir, args.local_port, roles, message).await?;
+    let roles = extensions::roles(&mut settings)?;
+    let (bus, mut notices) = host::start(&dir, &changes);
+    session::connect(&mut state, bus);
+    let response = answer(&mut state, &dir, args.local_port, roles, message).await;
+    report(&mut notices)?;
+    let (text, metrics) = response?;
     let id = state.id;
     let mut output = io::stdout().lock();
     if args.json {

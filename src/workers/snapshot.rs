@@ -1,16 +1,16 @@
-use super::pool;
+use super::model;
 use crate::jobs;
 use crate::tool_log;
 use std::sync;
-pub fn running_tools(pool: &pool::Pool) -> usize {
+pub fn running_tools(pool: &model::Pool) -> usize {
     pool.entries
         .values()
-        .filter(|worker| matches!(worker.state, pool::State::Running(_)))
+        .filter(|worker| matches!(worker.state, model::State::Running(_)))
         .map(|worker| worker.tools.running)
         .sum()
 }
 
-pub async fn refresh_jobs(pool: &mut pool::Pool) {
+pub async fn refresh_jobs(pool: &mut model::Pool) {
     for worker in pool.entries.values_mut() {
         let snapshot = jobs::snapshot(&worker.registry).await;
         let outcomes = jobs::outcomes(&snapshot);
@@ -21,17 +21,17 @@ pub async fn refresh_jobs(pool: &mut pool::Pool) {
     }
 }
 
-pub fn view(pool: &pool::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
+pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
     pool.entries.iter().map(|(id, worker)| {
         let model = &worker.model;
         let tokens = match &worker.state {
-            pool::State::Running(running) => running.progress.borrow().usage.as_ref().map(|usage|usage.input_tokens).or(worker.tokens),
-            pool::State::Settled(_) => worker.tokens,
+            model::State::Running(running) => running.progress.borrow().usage.as_ref().map(|usage|usage.input_tokens).or(worker.tokens),
+            model::State::Settled(_) => worker.tokens,
         };
         let (state, settlement) = match &worker.state {
-            pool::State::Running(running) if running.updates.is_closed() => (serde_json::json!("settling"), None),
-            pool::State::Running(_) => (serde_json::json!("running"), None),
-            pool::State::Settled(finished) => (serde_json::json!(finished.destination), Some(&*finished.settlement)),
+            model::State::Running(running) if running.updates.is_closed() => (serde_json::json!("settling"), None),
+            model::State::Running(_) => (serde_json::json!("running"), None),
+            model::State::Settled(finished) => (serde_json::json!(finished.destination), Some(&*finished.settlement)),
         };
         let arguments = serde_json::json!({"id":id,"role":worker.name,"model":model,"tokens":tokens,"state":state,"message":worker.assignment});
         tool_log::Snapshot {

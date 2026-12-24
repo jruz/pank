@@ -1,0 +1,10 @@
+(define (action-notice text) (list "notice" text))
+(define (action-tool-notice text) (list "tool-notice" text))
+(define (action-steer text) (list "steer" text))
+(define (action-cancel) (list "cancel"))
+(define (register-tool name description parameters handler)
+  (register-tool-definition name
+    (string-append "{\"type\":\"function\",\"name\":" (json-string name)
+                   ",\"description\":" (json-string description)
+                   ",\"strict\":false,\"parameters\":" parameters "}")
+    handler))

@@ -1,7 +1,6 @@
 (define (interface event)
   (cond
     ((equal? event "job_complete") "tools")
-    ((member event (list "agent_start" "agent_end")) "chat")
     ((equal? event "internal-role") "developer")
     ((equal? event "worker-tool-limit") "10")
     ((equal? event "border") "Rounded")

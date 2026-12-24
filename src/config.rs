@@ -17,7 +17,7 @@ pub enum Script {
 pub struct Sources {
     pub config: Option<path::PathBuf>,
     pub discover: bool,
-    pub files: BTreeMap<&'static str, Vec<path::PathBuf>>,
+    pub files: BTreeMap<String, Vec<path::PathBuf>>,
 }
 
 #[must_use]
@@ -70,6 +70,68 @@ pub fn configure(sources: Sources) -> io::Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+pub fn selected() -> io::Result<Vec<path::PathBuf>> {
+    let mut paths = Vec::new();
+    let sources = SOURCES.get();
+    if let Some(file) = sources.and_then(|selected| selected.config.as_ref()) {
+        let config = path::absolute(file)?;
+        paths.push(config);
+    } else {
+        let root = directory().map_err(io::Error::other)?;
+        let config = root.join("config.scm");
+        paths.push(config);
+    }
+    for file in sources
+        .into_iter()
+        .flat_map(|selected| selected.files.values().flatten())
+    {
+        let explicit = path::absolute(file)?;
+        paths.push(explicit);
+    }
+    Ok(paths)
+}
+
+pub async fn names(directory: &path::Path) -> io::Result<std::collections::BTreeSet<String>> {
+    let sources = SOURCES.get();
+    let mut names = sources
+        .into_iter()
+        .flat_map(|selected| selected.files.keys().cloned())
+        .collect::<std::collections::BTreeSet<_>>();
+    if sources.is_some_and(|selected| !selected.discover)
+        || !tokio::fs::try_exists(directory).await?
+    {
+        return Ok(names);
+    }
+    let mut entries = tokio::fs::read_dir(directory).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name().into_string().map_err(|name| {
+            let reason = format!("Non-UTF8 extension name: {}", name.display());
+            io::Error::other(reason)
+        })?;
+        if path::Path::new(&name)
+            .extension()
+            .is_some_and(|kind| kind == "scm")
+        {
+            names.insert(name);
+        }
+    }
+    Ok(names)
+}
+
+fn calls_host(source: &str) -> bool {
+    source
+        .split('(')
+        .filter_map(|form| form.split_whitespace().next())
+        .any(|name| matches!(name, "on" | "register-tool"))
+}
+
+#[must_use]
+pub fn registers(scripts: &[Script]) -> bool {
+    scripts
+        .iter()
+        .any(|script| matches!(script, Script::Local(_, text) if calls_host(text)))
 }
 
 #[must_use]

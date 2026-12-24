@@ -1,6 +1,5 @@
-use super::pool;
-use crate::hooks;
-use crate::orchestration;
+use super::{execution, model};
+use crate::{hooks, modules::Extension, outcome, steering};
 use std::{collections, path, sync};
 
 #[derive(serde::Serialize)]
@@ -11,12 +10,12 @@ enum Failure {
     Task(String),
 }
 
-async fn failure(id: usize, failure: Failure) -> Result<Option<String>, pool::Error> {
+async fn failure(id: usize, failure: Failure) -> Result<Option<String>, model::Error> {
     let event = serde_json::json!({"id":id,"failure":failure});
     let raw = serde_json::to_string(&event)?;
-    hooks::policy(None, crate::runtime::AGENT, "worker-failure", &[&raw])
+    hooks::policy(None, Extension::Agent, "worker-failure", &[&raw])
         .await
-        .map_err(pool::Error::Notification)
+        .map_err(model::Error::Notification)
 }
 
 pub async fn reject(
@@ -24,7 +23,7 @@ pub async fn reject(
     policy: &path::Path,
     pending: &mut collections::VecDeque<String>,
     notices: &mut collections::VecDeque<String>,
-) -> Result<(), pool::Error> {
+) -> Result<(), model::Error> {
     let label = id.to_string();
     let file = Some(policy);
     while !pending.is_empty() {
@@ -40,7 +39,7 @@ pub async fn reject(
         let messages = pending.range(..count).collect::<Vec<_>>();
         let raw = serde_json::to_string(&messages)?;
         let args = [label.as_str(), raw.as_str()];
-        match hooks::policy(file, crate::runtime::AGENT, "worker-shutdown", &args).await {
+        match hooks::policy(file, Extension::Agent, "worker-shutdown", &args).await {
             Ok(notice) => notices.extend(notice),
             Err(reason) => {
                 let error = Failure::Shutdown(reason);
@@ -54,10 +53,10 @@ pub async fn reject(
     Ok(())
 }
 
-pub fn complete(pool: &mut pool::Pool, done: pool::Completion) -> Result<(), pool::Error> {
+pub fn complete(pool: &mut model::Pool, done: model::Completion) -> Result<(), model::Error> {
     let id = done.session.id;
     let reported = if let Some(mut worker) = pool.entries.remove(&id) {
-        pool::drain(&mut worker);
+        model::drain(&mut worker);
         worker.tokens = done.session.history.last_input_tokens.or(worker.tokens);
         let event = settle(&worker, &done);
         let resuming = event.resuming;
@@ -84,18 +83,18 @@ pub fn complete(pool: &mut pool::Pool, done: pool::Completion) -> Result<(), poo
         });
         pool.policies.push(delivery);
         let destination = match (&done.result, &done.save, &done.cleanup) {
-            (Ok(reply), _, _) if reply.metrics.context_stop => pool::Destination::ContextStop,
-            (_, Err(_), _) => pool::Destination::SaveFailed(done.session),
-            (Err(_), _, _) | (_, _, Err(_)) => pool::Destination::Failed(done.session),
-            (Ok(_), Ok(()), Ok(())) => pool::Destination::Ready(done.session),
+            (Ok(reply), _, _) if reply.metrics.context_stop => model::Destination::ContextStop,
+            (_, Err(_), _) => model::Destination::SaveFailed(done.session),
+            (Err(_), _, _) | (_, _, Err(_)) => model::Destination::Failed(done.session),
+            (Ok(_), Ok(()), Ok(())) => model::Destination::Ready(done.session),
         };
-        let finished = pool::Finished {
+        let finished = model::Finished {
             destination,
             settlement,
         };
-        worker.state = pool::State::Settled(finished);
+        worker.state = model::State::Settled(finished);
         if resuming {
-            worker = pool::resume(&mut pool.tasks, worker);
+            worker = execution::resume(&mut pool.tasks, worker);
         }
         pool.entries.insert(id, worker);
         true
@@ -106,24 +105,23 @@ pub fn complete(pool: &mut pool::Pool, done: pool::Completion) -> Result<(), poo
         Ok(())
     } else {
         let execution = match done.result {
-            Ok(_) | Err(pool::Error::NotStarted) => Ok(()),
+            Ok(_) | Err(model::Error::NotStarted) => Ok(()),
             Err(error) => Err(error),
         };
-        let saved = orchestration::finish(execution, done.save, pool::Error::Multiple);
-        orchestration::finish(saved, done.cleanup, pool::Error::Multiple)
+        let saved = outcome::finish(execution, done.save, model::Error::Multiple);
+        outcome::finish(saved, done.cleanup, model::Error::Multiple)
     }
 }
 
 async fn notify(
     file: path::PathBuf,
-    settlement: sync::Arc<pool::Settlement>,
+    settlement: sync::Arc<model::Settlement>,
     output: String,
-) -> Result<Option<String>, pool::Error> {
+) -> Result<Option<String>, model::Error> {
     let event = serde_json::json!({"settlement":settlement.as_ref(),"output":output});
     let raw = serde_json::to_string(&event)?;
     let source: Option<&path::Path> = Some(&file);
-    let notice = match hooks::policy(source, crate::runtime::AGENT, "worker-notice", &[&raw]).await
-    {
+    let notice = match hooks::policy(source, Extension::Agent, "worker-notice", &[&raw]).await {
         Ok(notice) => notice,
         Err(reason) => {
             let error = Failure::Notice(reason);
@@ -133,11 +131,11 @@ async fn notify(
     Ok(notice)
 }
 
-fn settle(worker: &pool::Worker, done: &pool::Completion) -> pool::Settlement {
-    let resuming = matches!(worker.lifecycle, pool::Lifecycle::Active)
+fn settle(worker: &model::Worker, done: &model::Completion) -> model::Settlement {
+    let resuming = matches!(worker.lifecycle, model::Lifecycle::Active)
         && matches!((&done.save, &done.cleanup), (Ok(()), Ok(())))
         && !matches!(&done.result, Ok(reply) if reply.metrics.context_stop)
-        && crate::chat::waiting(&worker.pending) > 0;
+        && steering::waiting(&worker.pending) > 0;
     let mut rejected = Vec::new();
     let outcome = match &done.result {
         Ok(reply) if reply.metrics.context_stop => {
@@ -154,17 +152,17 @@ fn settle(worker: &pool::Worker, done: &pool::Completion) -> pool::Settlement {
                 .map(str::to_owned)
                 .collect();
             rejected.reverse();
-            let pending = crate::chat::take_steering(&worker.pending);
+            let pending = steering::take(&worker.pending);
             rejected.extend(pending);
-            pool::Outcome::ContextStop
+            model::Outcome::ContextStop
         }
-        Ok(_) => pool::Outcome::Completed,
+        Ok(_) => model::Outcome::Completed,
         Err(error) => {
             let message = error.to_string();
-            pool::Outcome::Failed(message)
+            model::Outcome::Failed(message)
         }
     };
-    pool::Settlement {
+    model::Settlement {
         id: done.session.id,
         role: worker.name.clone(),
         outcome,
@@ -175,15 +173,15 @@ fn settle(worker: &pool::Worker, done: &pool::Completion) -> pool::Settlement {
     }
 }
 
-fn report<E>(result: &Result<(), E>) -> pool::Report
+fn report<E>(result: &Result<(), E>) -> model::Report
 where
     E: std::error::Error,
 {
     match result {
-        Ok(()) => pool::Report::Succeeded(()),
+        Ok(()) => model::Report::Succeeded(()),
         Err(error) => {
             let message = error.to_string();
-            pool::Report::Failed(message)
+            model::Report::Failed(message)
         }
     }
 }

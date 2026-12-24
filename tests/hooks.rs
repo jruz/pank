@@ -1,9 +1,11 @@
-use pank::hooks;
+use pank::{hooks, modules::Extension};
 
 #[tokio::test]
 async fn handlers_reload_and_fail_closed() {
     let file = std::env::temp_dir().join(format!("pank-hook-{}.scm", std::process::id()));
-    let invoke = || hooks::invoke(&file, hooks::TOOLS, "handle-tool", &["read", "{}"]);
+    let path = file.as_path();
+    let source = Some(path);
+    let invoke = || hooks::policy(source, Extension::Tools, "handle-tool", &["read", "{}"]);
     assert_eq!(invoke().await.expect("embedded handler"), None);
     tokio::fs::write(
         &file,
@@ -25,5 +27,5 @@ async fn handlers_reload_and_fail_closed() {
     .await
     .expect("loop");
     assert_eq!(invoke().await, Err("extension timed out"));
-    tokio::fs::remove_file(file).await.expect("cleanup");
+    tokio::fs::remove_file(&file).await.expect("cleanup");
 }

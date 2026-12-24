@@ -1,51 +1,21 @@
-use crate::config::{Script, embedded, evaluate};
+use crate::config::{self, Script, evaluate};
+use crate::modules::{self, Extension};
 use crate::provider::{self, Provider};
-use std::{io, path, time::Duration};
-use steel::steel_vm::register_fn::RegisterFn as _;
+use crate::watch::{self, Changes};
+use std::{io, path};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
-use tokio::time;
-
-const CODEX_LEVELS: &str = include_str!("../extensions/providers/codex.scm");
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum Extension {
-    Activityline,
-    Adapter,
-    Agent,
-    Block,
-    Builtins,
-    Commands,
-    Config,
-    Conversation,
-    Facts,
-    Handoff,
-    Input,
-    Instructions,
-    Interface,
-    Keybindings,
-    Layout,
-    Lifecycle,
-    Messages,
-    Models,
-    Mouse,
-    Preview,
-    Statusline,
-    Stop,
-    Theme,
-    ToolView,
-    Tools,
-}
 
 pub struct Renderer {
     active: Engine,
+    changes: Changes,
+    directory: path::PathBuf,
     extension: Extension,
     failure: Option<String>,
     fallback: Option<Engine>,
     observed: Result<Vec<Script>, String>,
     path: path::PathBuf,
     pending: Option<tokio::task::JoinHandle<io::Result<Engine>>>,
-    poll: time::Interval,
-    snapshot: tokio::sync::watch::Receiver<SteelVal>,
+    revision: Option<u64>,
 }
 
 pub struct Layout {
@@ -69,7 +39,6 @@ pub struct Settings {
     error: Option<SelectionIssue>,
     initialized: bool,
     observed: Vec<Script>,
-    path: path::PathBuf,
     pending: Option<tokio::task::JoinHandle<io::Result<Option<Selection>>>>,
     policy: Engine,
     preparation_revision: usize,
@@ -93,15 +62,18 @@ pub struct Prepared {
     sources: Vec<Script>,
 }
 
-pub fn roles(renderer: &Renderer) -> Result<crate::roles::Roles, crate::roles::Error> {
-    let value = renderer
-        .active
-        .extract_value("subagents")
-        .map_err(|error| {
+pub fn roles(renderer: &mut Renderer) -> Result<crate::roles::Roles, crate::roles::Error> {
+    let engine = &mut renderer.active;
+    let value = engine.extract_value("subagents").map_err(|error| {
+        let reason = error.to_string();
+        crate::roles::Error::Config(reason)
+    })?;
+    crate::roles::parse(&value, |provider| {
+        context_window(engine, provider).map_err(|error| {
             let reason = error.to_string();
             crate::roles::Error::Config(reason)
-        })?;
-    crate::roles::parse(&value)
+        })
+    })
 }
 
 fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
@@ -129,16 +101,15 @@ pub fn profile(config: &Renderer) -> io::Result<crate::instructions::Profile> {
 pub fn initialization(
     config: &Renderer,
 ) -> futures_util::future::BoxFuture<'static, io::Result<Option<Prepared>>> {
-    let path = config.path.clone();
-    let snapshot = config.snapshot.clone();
+    let directory = config.directory.clone();
     let extension = config.extension;
     Box::pin(async move {
-        let code = crate::config::source(&path).await?;
-        if code.is_empty() {
+        let code = modules::scripts(extension, &directory).await?;
+        if !modules::customized(&code) {
             return Ok(None);
         }
         tokio::task::spawn_blocking(move || {
-            let mut active = compile(&code, &snapshot, extension)?;
+            let mut active = compile(&code)?;
             render(Extension::Config, &mut active, &[])?;
             let prepared = Prepared {
                 engine: active,
@@ -217,96 +188,14 @@ pub fn error(settings: &Settings) -> Option<&str> {
     }
 }
 
-fn compile(
-    sources: &[Script],
-    snapshot: &tokio::sync::watch::Receiver<SteelVal>,
-    extension: Extension,
-) -> io::Result<Engine> {
+fn compile(scripts: &[Script]) -> io::Result<Engine> {
     let mut engine = Engine::new();
-    crate::capabilities::render::register(&mut engine);
-    let facts = snapshot.clone();
-    engine.register_fn("ui-measurements", move || facts.borrow().clone());
-    let api = include_str!("capabilities/ui.scm");
-    let entries = Vec::<SteelVal>::new().into_iter().collect();
-    let empty = SteelVal::ListV(entries);
-    engine.register_value("subagents", empty);
-    let api = embedded(api);
-    evaluate(&mut engine, api)?;
-    let measurements = embedded(include_str!("../extensions/measurements.scm"));
-    evaluate(&mut engine, measurements)?;
-    if matches!(extension, Extension::Config) {
-        let declarations = embedded(CODEX_LEVELS);
-        evaluate(&mut engine, declarations)?;
-        let models = source(Extension::Models);
-        let policy = embedded(models);
-        evaluate(&mut engine, policy)?;
-        let code = source(Extension::Config);
-        let bundled = embedded(code);
-        evaluate(&mut engine, bundled)?;
-    }
-    for script in sources {
+    crate::capabilities::api::prepare(&mut engine)?;
+    for script in scripts {
         let source = script.clone();
         evaluate(&mut engine, source)?;
     }
     Ok(engine)
-}
-
-pub fn explicit(path: &path::Path) -> io::Result<&'static str> {
-    use clap::ValueEnum as _;
-    let invalid = || {
-        let message = format!(
-            "Expected a named Scheme extension such as theme.scm: {}",
-            path.display()
-        );
-        io::Error::other(message)
-    };
-    let name = path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .ok_or_else(invalid)?;
-    Extension::value_variants()
-        .iter()
-        .filter(|item| !matches!(item, Extension::Config))
-        .map(|item| file(*item))
-        .filter(|candidate| {
-            name == *candidate
-                || name
-                    .strip_suffix(candidate)
-                    .is_some_and(|prefix| prefix.ends_with('-'))
-        })
-        .max_by_key(|candidate| candidate.len())
-        .ok_or_else(invalid)
-}
-
-#[must_use]
-pub fn file(extension: Extension) -> &'static str {
-    match extension {
-        Extension::Activityline => "activityline.scm",
-        Extension::Block => "block.scm",
-        Extension::Messages => "messages.scm",
-        Extension::Keybindings => "keybindings.scm",
-        Extension::Builtins => "builtins.scm",
-        Extension::Adapter => "adapter.scm",
-        Extension::Agent => "agent.scm",
-        Extension::Commands => "commands.scm",
-        Extension::Config => "config.scm",
-        Extension::Facts => "facts.scm",
-        Extension::Handoff => "handoff.scm",
-        Extension::Instructions => "instructions.scm",
-        Extension::Interface => "interface.scm",
-        Extension::Layout => "layout.scm",
-        Extension::Lifecycle => "lifecycle.scm",
-        Extension::Models => "models.scm",
-        Extension::Mouse => "mouse.scm",
-        Extension::Preview => "preview.scm",
-        Extension::Input => "input.scm",
-        Extension::Conversation => "conversation.scm",
-        Extension::Statusline => "statusline.scm",
-        Extension::Stop => "stop.scm",
-        Extension::Theme => "theme.scm",
-        Extension::ToolView => "tool-view.scm",
-        Extension::Tools => "tools.scm",
-    }
 }
 
 fn spinner(engine: &Engine) -> io::Result<String> {
@@ -324,16 +213,17 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         Extension::Config => return spinner(engine),
         Extension::Adapter
         | Extension::Agent
+        | Extension::Codex
         | Extension::Commands
         | Extension::Facts
         | Extension::Handoff
         | Extension::Instructions
-        | Extension::Lifecycle
         | Extension::Models
         | Extension::Preview
         | Extension::Stop
-        | Extension::Tools => {
-            let reason = format!("{} does not render", file(extension));
+        | Extension::Tools
+        | Extension::Usage => {
+            let reason = format!("{} does not render", modules::file(extension));
             let error = io::Error::other(reason);
             return Err(error);
         }
@@ -400,13 +290,14 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
             crate::selection::style(input).map_err(io::Error::other)?;
         }
         _ if input.is_empty() => {
-            let reason = format!("{}: expected nonempty text", file(extension));
+            let reason = format!("{}: expected nonempty text", modules::file(extension));
             let error = io::Error::other(reason);
             return Err(error);
         }
         Extension::Adapter
         | Extension::Agent
         | Extension::Builtins
+        | Extension::Codex
         | Extension::Commands
         | Extension::Config
         | Extension::Facts
@@ -414,44 +305,33 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::Instructions
         | Extension::Interface
         | Extension::Models
-        | Extension::Lifecycle
         | Extension::Preview
         | Extension::Input
         | Extension::Stop
         | Extension::ToolView
-        | Extension::Tools => {}
+        | Extension::Tools
+        | Extension::Usage => {}
     }
     Ok(())
 }
 
-#[must_use]
-pub fn source(extension: Extension) -> &'static str {
-    match extension {
-        Extension::Activityline => include_str!("../extensions/activityline.scm"),
-        Extension::Messages => include_str!("../extensions/messages.scm"),
-        Extension::Block => "(define (render-block) \"\")",
-        Extension::Keybindings => include_str!("../extensions/keybindings.scm"),
-        Extension::Builtins => include_str!("../extensions/builtins.scm"),
-        Extension::Adapter => crate::runtime::ADAPTER,
-        Extension::Agent => crate::runtime::AGENT,
-        Extension::Commands => include_str!("../extensions/commands.scm"),
-        Extension::Config => include_str!("../extensions/config.scm"),
-        Extension::Facts => include_str!("../extensions/facts.scm"),
-        Extension::Handoff => include_str!("../extensions/handoff.scm"),
-        Extension::Instructions => crate::instructions::BUNDLED,
-        Extension::Interface => include_str!("../extensions/interface.scm"),
-        Extension::Layout => include_str!("../extensions/layout.scm"),
-        Extension::Lifecycle => include_str!("../extensions/lifecycle.scm"),
-        Extension::Models => include_str!("../extensions/models.scm"),
-        Extension::Mouse => include_str!("../extensions/mouse.scm"),
-        Extension::Preview => crate::hooks::PREVIEW,
-        Extension::Input => include_str!("../extensions/input.scm"),
-        Extension::Conversation => include_str!("../extensions/conversation.scm"),
-        Extension::Statusline => include_str!("../extensions/statusline.scm"),
-        Extension::Stop => crate::hooks::STOP,
-        Extension::Theme => include_str!("../extensions/theme.scm"),
-        Extension::ToolView => include_str!("../extensions/tool-view.scm"),
-        Extension::Tools => crate::hooks::TOOLS,
+async fn observe(renderer: &Renderer) -> Result<Vec<Script>, String> {
+    let extension = renderer.extension;
+    if !matches!(extension, Extension::Block) {
+        return modules::scripts(extension, &renderer.directory)
+            .await
+            .map_err(|error| source_failure(&renderer.path, &error));
+    }
+    match config::source(&renderer.path).await {
+        Ok(scripts) if scripts.is_empty() => {
+            let file = renderer.path.display();
+            Err(format!("Missing renderer: {file}"))
+        }
+        Ok(scripts) => Ok(scripts),
+        Err(error) => {
+            let reason = source_failure(&renderer.path, &error);
+            Err(reason)
+        }
     }
 }
 
@@ -480,33 +360,9 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
             }
             return;
         }
-        renderer.poll.tick().await;
-        let observed = match crate::config::source(&renderer.path).await {
-            Ok(scripts) if scripts.is_empty() && matches!(renderer.extension, Extension::Block) => {
-                let file = renderer.path.display();
-                let reason = format!("Missing renderer: {file}");
-                Err(reason)
-            }
-            Ok(mut scripts) => {
-                if scripts.is_empty() {
-                    let bundled = source(renderer.extension);
-                    let embedded = embedded(bundled);
-                    scripts.push(embedded);
-                }
-                if matches!(renderer.extension, Extension::Builtins)
-                    && matches!(scripts.first(), Some(Script::Local(..)))
-                {
-                    let base = source(renderer.extension);
-                    let bundled = embedded(base);
-                    scripts.insert(0, bundled);
-                }
-                Ok(scripts)
-            }
-            Err(error) => {
-                let reason = source_failure(&renderer.path, &error);
-                Err(reason)
-            }
-        };
+        let revision = watch::after(&mut renderer.changes, renderer.revision).await;
+        let observed = observe(renderer).await;
+        renderer.revision = Some(revision);
         if observed == renderer.observed {
             continue;
         }
@@ -520,11 +376,10 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
             }
         };
         let scripts = code.clone();
-        let snapshot = renderer.snapshot.clone();
         let extension = renderer.extension;
         let arguments = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
         let task = tokio::task::spawn_blocking(move || {
-            let mut candidate = compile(&scripts, &snapshot, extension)?;
+            let mut candidate = compile(&scripts)?;
             let values = arguments.iter().map(String::as_str).collect::<Vec<_>>();
             if matches!(extension, Extension::Layout) {
                 layout_value(&mut candidate)?;
@@ -542,18 +397,17 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
 }
 
 pub fn renderer(directory: &path::Path, extension: Extension) -> io::Result<Renderer> {
-    let empty = SteelVal::BoolV(false);
-    let (_, snapshot) = tokio::sync::watch::channel(empty);
-    connected(directory, extension, snapshot)
+    let changes = watch::extensions(directory).map_err(io::Error::other)?;
+    connected(directory, extension, &changes)
 }
 
 pub fn connected(
     directory: &path::Path,
     extension: Extension,
-    snapshot: tokio::sync::watch::Receiver<SteelVal>,
+    changes: &Changes,
 ) -> io::Result<Renderer> {
-    let text = vec![embedded(source(extension))];
-    connected_sources(directory, extension, snapshot, text)
+    let scripts = modules::bundled(extension);
+    connected_sources(directory, extension, changes, scripts)
 }
 
 fn source_failure(file: &path::Path, error: &io::Error) -> String {
@@ -563,28 +417,28 @@ fn source_failure(file: &path::Path, error: &io::Error) -> String {
 pub fn replacement(
     directory: &path::Path,
     extension: Extension,
-    snapshot: tokio::sync::watch::Receiver<SteelVal>,
+    changes: &Changes,
     sources: io::Result<Vec<Script>>,
 ) -> io::Result<Renderer> {
     let (reason, observed) = match sources {
-        Ok(scripts) if scripts.is_empty() => return connected(directory, extension, snapshot),
+        Ok(scripts) if !modules::customized(&scripts) => {
+            return connected(directory, extension, changes);
+        }
         Ok(scripts) => {
-            let reader = snapshot.clone();
             let candidate = scripts.clone();
-            match connected_sources(directory, extension, reader, candidate) {
+            match connected_sources(directory, extension, changes, candidate) {
                 Ok(renderer) => return Ok(renderer),
                 Err(error) => (error.to_string(), Ok(scripts)),
             }
         }
         Err(error) => {
-            let name = file(extension);
-            let path = directory.join(name);
+            let path = modules::location(extension, directory)?;
             let reason = source_failure(&path, &error);
             (reason.clone(), Err(reason))
         }
     };
     tracing::warn!(%reason);
-    let bundled = connected(directory, extension, snapshot)?;
+    let bundled = connected(directory, extension, changes)?;
     Ok(Renderer {
         failure: Some(reason),
         observed,
@@ -595,29 +449,21 @@ pub fn replacement(
 fn connected_sources(
     directory: &path::Path,
     extension: Extension,
-    snapshot: tokio::sync::watch::Receiver<SteelVal>,
-    text: Vec<Script>,
+    changes: &Changes,
+    scripts: Vec<Script>,
 ) -> io::Result<Renderer> {
-    let delay = Duration::from_millis(250);
-    let mut poll = time::interval(delay);
-    poll.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let active = compile(&text, &snapshot, extension)?;
-    let name = file(extension);
-    let root = if matches!(extension, Extension::Config) {
-        crate::config::directory().map_err(io::Error::other)?
-    } else {
-        directory.to_owned()
-    };
+    let active = compile(&scripts)?;
     Ok(Renderer {
         active,
+        changes: changes.clone(),
+        directory: directory.to_owned(),
         extension,
         failure: None,
         fallback: None,
-        observed: Ok(text),
-        path: root.join(name),
+        observed: Ok(scripts),
+        path: modules::location(extension, directory)?,
         pending: None,
-        poll,
-        snapshot,
+        revision: None,
     })
 }
 
@@ -695,16 +541,12 @@ pub fn layout(renderer: &mut Renderer) -> io::Result<Layout> {
 }
 
 pub fn custom(layout: &Renderer, name: &str) -> io::Result<BlockRenderer> {
-    let root = layout
-        .path
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing extension directory"))?
-        .to_owned();
+    let root = layout.directory.clone();
     let file = format!("{name}.scm");
     let path = root.join(file);
-    let snapshot = layout.snapshot.clone();
+    let changes = layout.changes.clone();
     let pending = tokio::task::spawn_blocking(move || {
-        let mut renderer = connected(&root, Extension::Block, snapshot)?;
+        let mut renderer = connected(&root, Extension::Block, &changes)?;
         renderer.path = path;
         Ok(renderer)
     });
@@ -773,11 +615,10 @@ where
             Err(error) => tracing::warn!(%error),
         }
     }
-    let code = source(renderer.extension);
-    let bundled = [embedded(code)];
-    let mut embedded = compile(&bundled, &renderer.snapshot, renderer.extension)?;
-    let value = evaluate(&mut embedded)?;
-    renderer.active = embedded;
+    let scripts = modules::bundled(renderer.extension);
+    let mut bundled = compile(&scripts)?;
+    let value = evaluate(&mut bundled)?;
+    renderer.active = bundled;
     Ok(value)
 }
 
@@ -860,11 +701,7 @@ fn selected(
 }
 
 fn model_policy(sources: &[Script]) -> io::Result<(Engine, Vec<Provider>)> {
-    let mut engine = Engine::new();
-    for script in sources {
-        let code = script.clone();
-        evaluate(&mut engine, code)?;
-    }
+    let mut engine = compile(sources)?;
     let Ok(SteelVal::ListV(models)) = engine.extract_value("models") else {
         let error = io::Error::other(
             "config.scm: models must be a nonempty list of provider/model:level strings",
@@ -967,16 +804,10 @@ pub fn settings() -> io::Result<Settings> {
 }
 
 pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
-    let declarations = embedded(CODEX_LEVELS);
-    let models = source(Extension::Models);
-    let models = embedded(models);
-    let bundled = source(Extension::Config);
-    let bundled = embedded(bundled);
-    let sources = vec![declarations, models, bundled];
+    let sources = modules::bundled(Extension::Config);
     let (mut policy, presets) = model_policy(&sources)?;
     let preset = selected(&mut policy, &presets, None)?;
     let context = context_window(&mut policy, &preset)?;
-    let root = crate::config::directory().map_err(io::Error::other)?;
     Ok(Settings {
         context,
         directory: directory.to_owned(),
@@ -987,7 +818,6 @@ pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
         policy,
         error: None,
         observed: sources,
-        path: root.join("config.scm"),
         preparation_revision: 0,
         pending: None,
         revision: 0,
@@ -1003,31 +833,12 @@ pub fn start_refresh(settings: &mut Settings) {
     if settings.pending.is_some() {
         return;
     }
-    let path = settings.path.clone();
     let directory = settings.directory.clone();
     let observed = settings.observed.clone();
     let current = settings.initialized.then(|| settings.preset.clone());
     let thinking = settings.thinking.clone();
     let task = tokio::spawn(async move {
-        let root = &directory;
-        let mut candidate = vec![embedded(CODEX_LEVELS)];
-        let provider_file = root.join("providers/codex.scm");
-        let declarations = crate::config::source(&provider_file).await?;
-        let providers = crate::config::overrides(declarations, CODEX_LEVELS);
-        candidate.extend(providers);
-        let models = source(Extension::Models);
-        let bundled_models = embedded(models);
-        candidate.push(bundled_models);
-        let file = root.join("models.scm");
-        let policy = crate::config::source(&file).await?;
-        let overrides = crate::config::overrides(policy, models);
-        candidate.extend(overrides);
-        let bundled = source(Extension::Config);
-        let config = embedded(bundled);
-        candidate.push(config);
-        let scripts = crate::config::source(&path).await?;
-        let configured = crate::config::overrides(scripts, bundled);
-        candidate.extend(configured);
+        let candidate = modules::scripts(Extension::Config, &directory).await?;
         if candidate == observed {
             return Ok(None);
         }

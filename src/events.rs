@@ -1,0 +1,299 @@
+use crate::{
+    provider,
+    steering::{self, Steering},
+};
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot, watch};
+
+const NAMES: [&str; 10] = [
+    "session_start",
+    "session_end",
+    "turn_start",
+    "turn_end",
+    "message",
+    "tool_start",
+    "tool_end",
+    "model_change",
+    "job_start",
+    "job_end",
+];
+
+#[derive(Debug, thiserror::Error)]
+#[error("Extension host stopped: {0}")]
+pub struct Error(String);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Cancelled,
+    Done,
+    Error,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "name", rename_all = "snake_case")]
+pub enum Event {
+    JobEnd {
+        id: u64,
+        notice: Option<String>,
+        outcome: String,
+    },
+    JobStart {
+        command: String,
+        id: u64,
+    },
+    Message {
+        role: &'static str,
+        text: String,
+    },
+    ModelChange {
+        model: String,
+        provider: &'static str,
+        thinking: String,
+    },
+    SessionEnd,
+    SessionStart,
+    ToolEnd {
+        call: String,
+        output: String,
+        status: Value,
+        tool: String,
+    },
+    ToolStart {
+        arguments: Value,
+        call: String,
+        tool: String,
+    },
+    TurnEnd {
+        outcome: Outcome,
+    },
+    TurnStart,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum Notice {
+    Feedback(String),
+    Tool(String),
+}
+
+pub enum Action {
+    Cancel,
+    Notice(Notice),
+    Steer(String),
+}
+
+pub struct Delivery {
+    pub name: String,
+    pub payload: Value,
+    pub source: Emitter,
+    pub turn: u64,
+}
+
+pub enum Command {
+    Call {
+        arguments: String,
+        name: String,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    Event(Box<Delivery>),
+    Settle(oneshot::Sender<()>),
+    Tools(oneshot::Sender<Vec<(String, Value)>>),
+}
+
+#[derive(Clone)]
+pub struct Bus {
+    pub commands: mpsc::UnboundedSender<Command>,
+    pub notices: mpsc::UnboundedSender<Notice>,
+}
+
+#[derive(Clone, Default)]
+pub struct Emitter {
+    agent: String,
+    bus: Option<Bus>,
+    cancelled: watch::Sender<Option<u64>>,
+    model: watch::Sender<Option<provider::Provider>>,
+    session: String,
+    steering: Steering,
+    turn: watch::Sender<u64>,
+}
+
+pub struct Progress {
+    emitter: Emitter,
+    outcome: Outcome,
+}
+
+pub type Turn = scopeguard::ScopeGuard<Progress, fn(Progress)>;
+
+#[must_use]
+pub fn known(name: &str) -> bool {
+    NAMES.contains(&name)
+}
+
+#[must_use]
+pub fn emitter(bus: Option<Bus>, agent: String, session: String, steering: Steering) -> Emitter {
+    Emitter {
+        agent,
+        bus,
+        session,
+        steering,
+        ..Emitter::default()
+    }
+}
+
+#[must_use]
+pub fn bus(emitter: &Emitter) -> Option<Bus> {
+    emitter.bus.clone()
+}
+
+fn payload(emitter: &Emitter, event: &Event) -> serde_json::Result<(String, Value)> {
+    let mut data = serde_json::to_value(event)?;
+    let name = data
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| serde::ser::Error::custom("missing event name"))?;
+    for (key, text) in [("agent", &emitter.agent), ("session", &emitter.session)] {
+        if let Some(fields) = data.as_object_mut() {
+            let field = key.to_owned();
+            let value = text.as_str().into();
+            fields.insert(field, value);
+        }
+    }
+    Ok((name, data))
+}
+
+pub fn emit(emitter: &Emitter, event: &Event) {
+    let Some(bus) = &emitter.bus else {
+        return;
+    };
+    let (name, data) = match payload(emitter, event) {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            tracing::error!(%error);
+            return;
+        }
+    };
+    let delivery = Box::new(Delivery {
+        name,
+        payload: data,
+        source: emitter.clone(),
+        turn: *emitter.turn.borrow(),
+    });
+    let command = Command::Event(delivery);
+    if let Err(error) = bus.commands.send(command) {
+        tracing::error!(%error);
+    }
+}
+
+pub fn select_model(emitter: &Emitter, provider: &provider::Provider) {
+    let changed = emitter.model.send_if_modified(|current| {
+        if current.as_ref() == Some(provider) {
+            return false;
+        }
+        let next = provider.clone();
+        *current = Some(next);
+        true
+    });
+    if changed {
+        let event = Event::ModelChange {
+            provider: provider::identifier(provider),
+            model: provider.model.clone(),
+            thinking: provider::thinking_text(&provider.effort).to_owned(),
+        };
+        emit(emitter, &event);
+    }
+}
+
+fn conclude(progress: Progress) {
+    let Progress { emitter, outcome } = progress;
+    emit(&emitter, &Event::TurnEnd { outcome });
+}
+
+pub fn begin_turn(emitter: &Emitter) -> Turn {
+    emitter.turn.send_modify(|current| *current += 1);
+    emit(emitter, &Event::TurnStart);
+    let progress = Progress {
+        emitter: emitter.clone(),
+        outcome: Outcome::Cancelled,
+    };
+    scopeguard::guard(progress, conclude)
+}
+
+pub fn end_turn(mut turn: Turn, outcome: Outcome) {
+    turn.outcome = outcome;
+}
+
+pub async fn cancelled(emitter: &Emitter) {
+    let turn = *emitter.turn.borrow();
+    let mut requests = emitter.cancelled.subscribe();
+    if let Err(error) = requests.wait_for(|request| *request == Some(turn)).await {
+        tracing::error!(%error);
+    }
+}
+
+pub fn apply(delivery: &Delivery, action: Action) {
+    let source = &delivery.source;
+    match action {
+        Action::Cancel => {
+            let turn = Some(delivery.turn);
+            source.cancelled.send_replace(turn);
+        }
+        Action::Notice(notice) => {
+            if let Some(bus) = &source.bus {
+                notify(bus, notice);
+            }
+        }
+        Action::Steer(message) => steering::push(&source.steering, message),
+    }
+}
+
+pub fn notify(bus: &Bus, notice: Notice) {
+    if let Err(error) = bus.notices.send(notice) {
+        tracing::error!(%error);
+    }
+}
+
+fn stopped(error: impl std::fmt::Display) -> Error {
+    let reason = error.to_string();
+    Error(reason)
+}
+
+async fn ask<T>(
+    emitter: &Emitter,
+    command: impl FnOnce(oneshot::Sender<T>) -> Command,
+) -> Result<Option<T>, Error> {
+    let Some(bus) = &emitter.bus else {
+        return Ok(None);
+    };
+    let (sender, reply) = oneshot::channel();
+    let request = command(sender);
+    bus.commands.send(request).map_err(stopped)?;
+    let answer = reply.await.map_err(stopped)?;
+    let received = Some(answer);
+    Ok(received)
+}
+
+pub async fn settle(emitter: &Emitter) -> Result<(), Error> {
+    ask(emitter, Command::Settle).await?;
+    Ok(())
+}
+
+pub async fn tools(emitter: &Emitter) -> Result<Vec<(String, Value)>, Error> {
+    let registered = ask(emitter, Command::Tools).await?;
+    let definitions = registered.into_iter().flatten().collect();
+    Ok(definitions)
+}
+
+pub async fn call(
+    emitter: &Emitter,
+    name: String,
+    arguments: String,
+) -> Result<Result<String, String>, Error> {
+    let answer = ask(emitter, |reply| Command::Call {
+        arguments,
+        name,
+        reply,
+    })
+    .await?;
+    answer.ok_or_else(|| stopped("not connected"))
+}

@@ -346,7 +346,7 @@ pub async fn hidden() {
     let event = pank::session::Event::Update(delta);
     let message = ui::Message::Agent(event);
     terminal::update(&mut view.screen, message);
-    let bundled = pank::extensions::source(pank::extensions::Extension::Layout);
+    let bundled = pank::modules::source(pank::modules::Extension::Layout);
     fs::write(layout, bundled).await.expect("visible layout");
     for (name, _, _) in cases {
         let marker = format!("fresh-{name}");

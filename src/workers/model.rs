@@ -1,0 +1,195 @@
+use crate::{chat, context, instructions, jobs, roles, sessions, steering::Steering, tool_log};
+use futures_util::stream;
+use std::{collections, path, sync, time};
+use tokio::{
+    sync::{mpsc, watch},
+    task,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Worker job cleanup failed: {0}")]
+    Cleanup(#[from] jobs::ShutdownError),
+    #[error(transparent)]
+    Clock(#[from] time::SystemTimeError),
+    #[error("Worker execution failed: {0}")]
+    Execution(#[from] chat::Error),
+    #[error(transparent)]
+    Instructions(#[from] instructions::Error),
+    #[error(transparent)]
+    Join(#[from] task::JoinError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("Expected a nonempty message up to {0} characters")]
+    Message(usize),
+    #[error("Subagent {0} is unavailable")]
+    Missing(usize),
+    #[error("{0}; {1}")]
+    Multiple(Box<Self>, Box<Self>),
+    #[error("Worker request not started")]
+    NotStarted,
+    #[error("agent.scm: worker-failure: {0}")]
+    Notification(&'static str),
+    #[error("A worker requires a selected session")]
+    Owner,
+    #[error("Unknown subagent role: {0}")]
+    Role(String),
+    #[error(transparent)]
+    Save(#[from] sessions::Error),
+}
+
+#[derive(Clone)]
+pub struct Launch {
+    pub client: reqwest::Client,
+    pub handlers: path::PathBuf,
+    pub instructions: path::PathBuf,
+    pub port: Option<u16>,
+    pub root: path::PathBuf,
+}
+
+#[derive(Clone)]
+pub struct SessionId(pub String);
+
+#[derive(Default)]
+pub struct Pool {
+    pub entries: collections::BTreeMap<usize, Worker>,
+    pub jobs: jobs::Registry,
+    pub last_id: usize,
+    pub notices: collections::VecDeque<String>,
+    pub owner: Option<SessionId>,
+    pub policies: stream::FuturesUnordered<Notification>,
+    pub retired: Vec<(usize, path::PathBuf, collections::VecDeque<String>)>,
+    pub tasks: task::JoinSet<Completion>,
+}
+
+pub enum State {
+    Running(Running),
+    Settled(Finished),
+}
+
+pub struct Finished {
+    pub destination: Destination,
+    pub settlement: sync::Arc<Settlement>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Destination {
+    ContextStop,
+    Failed(#[serde(skip)] Box<Session>),
+    Ready(#[serde(skip)] Box<Session>),
+    SaveFailed(#[serde(skip)] Box<Session>),
+}
+
+pub struct Running {
+    pub progress: watch::Receiver<chat::Metrics>,
+    pub task: task::AbortHandle,
+    pub updates: mpsc::Receiver<chat::Update>,
+}
+
+pub enum Preparation {
+    Assigned,
+    Prepared,
+}
+
+pub struct Session {
+    pub history: context::Conversation,
+    pub id: usize,
+    pub launch: Launch,
+    pub preparation: Preparation,
+    pub role: roles::Role,
+}
+
+pub enum Lifecycle {
+    Active,
+    Retiring,
+}
+
+pub struct Worker {
+    pub assignment: String,
+    pub lifecycle: Lifecycle,
+    pub model: String,
+    pub name: String,
+    pub output: String,
+    pub pending: Steering,
+    pub policy: path::PathBuf,
+    pub registry: jobs::Registry,
+    pub state: State,
+    pub tokens: Option<u32>,
+    pub tools: sync::Arc<tool_log::History>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "outcome", content = "error", rename_all = "snake_case")]
+pub enum Outcome {
+    Completed,
+    ContextStop,
+    Failed(String),
+}
+
+#[derive(serde::Serialize)]
+pub enum Report {
+    #[serde(rename = "Err")]
+    Failed(String),
+    #[serde(rename = "Ok")]
+    Succeeded(()),
+}
+
+#[derive(serde::Serialize)]
+pub struct Settlement {
+    pub cleanup: Report,
+    pub id: usize,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+    pub rejected: Vec<String>,
+    pub resuming: bool,
+    pub role: String,
+    pub save: Report,
+}
+
+pub type Notification =
+    std::pin::Pin<Box<dyn Future<Output = Result<Option<String>, Error>> + Send + Sync>>;
+
+pub struct Completion {
+    pub cleanup: Result<(), jobs::ShutdownError>,
+    pub registry: jobs::Registry,
+    pub result: Result<chat::Reply, Error>,
+    pub save: Result<(), sessions::Error>,
+    pub session: Box<Session>,
+}
+
+pub fn user(message: &str) -> serde_json::Value {
+    serde_json::json!({"role":"user","content":message})
+}
+
+pub fn drain(worker: &mut Worker) {
+    let State::Running(running) = &mut worker.state else {
+        return;
+    };
+    let Worker { tools, output, .. } = worker;
+    for _ in 0..running.updates.len() {
+        let update = match running.updates.try_recv() {
+            Ok(event) => event,
+            Err(error) => {
+                tracing::debug!(%error);
+                break;
+            }
+        };
+        apply(tools, output, update);
+    }
+}
+
+pub fn apply(tools: &mut sync::Arc<tool_log::History>, output: &mut String, update: chat::Update) {
+    let tools = sync::Arc::make_mut(tools);
+    match update {
+        chat::Update::Accepted => {}
+        chat::Update::Started { arguments, name } => tool_log::start(tools, name, arguments),
+        chat::Update::Failed(value) => tool_log::fail(tools, value),
+        chat::Update::Finished(value) => tool_log::finish(tools, value),
+        chat::Update::Text(value) => output.push_str(&value),
+        chat::Update::Tool(value) => tool_log::label(tools, value),
+        chat::Update::Steered(_) => {
+            output.clear();
+        }
+    }
+}

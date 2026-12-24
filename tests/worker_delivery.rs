@@ -1,4 +1,4 @@
-use pank::{chat, context, jobs, provider};
+use pank::{chat, context, jobs, provider, steering};
 use std::fmt::Write as _;
 use tokio::{
     io::{self, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _},
@@ -33,13 +33,14 @@ async fn worker(
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
     let tools = std::collections::BTreeSet::new();
-    let steering = chat::steering();
+    let steering = steering::Steering::default();
     let turn = chat::Turn {
         delegation: None,
         handlers: None,
         progress: None,
         registry,
         steering,
+        context: None,
         worker_tools: Some(&tools),
     };
     let (sender, mut updates) = mpsc::channel(8);

@@ -1,10 +1,12 @@
+use crate::{
+    capabilities::api,
+    config,
+    modules::{self, Extension},
+    tools,
+};
 use serde::Deserialize as _;
 use serde_json::Value;
-use steel::steel_vm::register_fn::RegisterFn as _;
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
-
-pub const ADAPTER: &str = include_str!("../extensions/adapter.scm");
-pub const AGENT: &str = include_str!("../extensions/agent.scm");
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -98,7 +100,7 @@ pub struct Runtime {
     adapter: Engine,
     agent: Engine,
     delegation: Option<(String, Requests)>,
-    tools: crate::tools::Registry,
+    tools: tools::Registry,
 }
 #[must_use]
 pub fn channel<'runtime>(runtime: &'runtime Runtime, name: &str) -> Option<&'runtime Requests> {
@@ -126,6 +128,21 @@ pub fn restrict(
             .and_then(Value::as_str)
             .is_some_and(|name| names.contains(name))
     });
+    Ok(())
+}
+
+pub fn extend(runtime: &mut Runtime, tools: Vec<(String, Value)>) -> Result<(), Error> {
+    let invalid = Error::Action("tool-registry");
+    let registry = &mut runtime.tools;
+    let definitions = registry.definitions.as_array_mut().ok_or(invalid)?;
+    for (name, definition) in tools {
+        definitions.retain(|schema| {
+            let existing = schema.get("name").and_then(Value::as_str);
+            existing.is_none_or(|known| known != name)
+        });
+        definitions.push(definition);
+        registry.actions.insert(name, tools::Capability::Extension);
+    }
     Ok(())
 }
 
@@ -158,27 +175,20 @@ pub fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Err
 pub fn capability<'runtime>(
     runtime: &'runtime Runtime,
     name: &str,
-) -> Option<&'runtime crate::tools::Capability> {
+) -> Option<&'runtime tools::Capability> {
     runtime.tools.actions.get(name)
 }
 
-async fn load(
-    directory: Option<&std::path::Path>,
-    name: &'static str,
-    bundled: &'static str,
-) -> Result<Engine, Error> {
-    let mut scripts = vec![crate::config::embedded(bundled)];
-    if let Some(root) = directory {
-        let path = root.join(name);
-        let sources = crate::config::source(&path).await?;
-        let overrides = crate::config::overrides(sources, bundled);
-        scripts.extend(overrides);
-    }
+async fn load(directory: Option<&std::path::Path>, extension: Extension) -> Result<Engine, Error> {
+    let name = modules::file(extension);
+    let path = directory.map(|root| root.join(name));
+    let file = path.as_deref();
+    let scripts = modules::module(extension, file).await?;
     tokio::task::spawn_blocking(move || {
         let mut engine = Engine::new();
-        register_json(&mut engine);
+        api::prepare(&mut engine)?;
         for script in scripts {
-            let Ok(()) = crate::config::evaluate(&mut engine, script) else {
+            let Ok(()) = config::evaluate(&mut engine, script) else {
                 let failure = Error::Compile(name);
                 return Err(failure);
             };
@@ -189,78 +199,16 @@ async fn load(
 }
 
 pub async fn adapter_policy(directory: Option<&std::path::Path>) -> Result<Adapter, Error> {
-    let engine = load(directory, "adapter.scm", ADAPTER).await?;
+    let engine = load(directory, Extension::Adapter).await?;
     Ok(Adapter { engine })
 }
 
-pub fn register_json(engine: &mut Engine) {
-    engine.register_fn("json-fields?", |raw: String, fields: String| {
-        let mut names = fields
-            .split_whitespace()
-            .collect::<std::collections::BTreeSet<_>>();
-        let Ok(Value::Object(_)) = serde_json::from_str(&raw) else {
-            return false;
-        };
-        let mut rest = raw.trim();
-        while !names.is_empty() {
-            let Some(entry) = rest.strip_prefix(['{', ',']) else {
-                return false;
-            };
-            let mut keys = serde_json::Deserializer::from_str(entry).into_iter::<String>();
-            let Some(Ok(key)) = keys.next() else {
-                return false;
-            };
-            let name = key.as_str();
-            if !names.remove(name) {
-                return false;
-            }
-            let offset = keys.byte_offset();
-            let Some(after_key) = entry.get(offset..) else {
-                return false;
-            };
-            let Some(value) = after_key.trim_start().strip_prefix(':') else {
-                return false;
-            };
-            let mut values =
-                serde_json::Deserializer::from_str(value).into_iter::<serde::de::IgnoredAny>();
-            let Some(Ok(_)) = values.next() else {
-                return false;
-            };
-            let value_end = values.byte_offset();
-            let Some(after_value) = value.get(value_end..) else {
-                return false;
-            };
-            rest = after_value.trim_start();
-        }
-        rest == "}"
-    });
-    engine.register_fn("json-string", |text: String| {
-        Value::String(text).to_string()
-    });
-    engine.register_fn("json-text", |raw: String| {
-        serde_json::from_str::<String>(&raw).map_err(|error| error.to_string())
-    });
-    engine.register_fn(
-        "json-at",
-        |json: String, path: String| match serde_json::from_str::<Value>(&json) {
-            Ok(parsed) => parsed
-                .pointer(&path)
-                .map_or(Value::Null, Value::clone)
-                .to_string(),
-            Err(error) => {
-                tracing::error!(%error);
-                error.to_string()
-            }
-        },
-    );
-}
-
 pub async fn runtime(directory: Option<&std::path::Path>) -> Result<Runtime, Error> {
-    let adapter = load(directory, "adapter.scm", ADAPTER).await?;
-    let agent = load(directory, "agent.scm", AGENT).await?;
+    let adapter = load(directory, Extension::Adapter).await?;
+    let agent = load(directory, Extension::Agent).await?;
     let path = directory.map(|root| root.join("tools.scm"));
     let file = path.as_deref();
-    let tools = crate::tools::registry(file).await.map_err(|error| {
+    let tools = tools::registry(file).await.map_err(|error| {
         tracing::error!(%error);
         Error::Action("tool-registry")
     })?;

@@ -1,2 +1,2 @@
 [ignore.by-rule]
-no-spawn = ["src/tools.rs"]
+no-spawn = ["src/shell.rs"]

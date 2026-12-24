@@ -116,6 +116,7 @@ def test-forbidden-known-cross-layer-references []: nothing -> nothing {
         'src/utils/log.rs:1: utils cannot call commands::run'
         'src/utils/log.rs:1: utils cannot call core::sync'
         'src/utils/log.rs:1: utils cannot call libs::git'
+        'dependency cycle: commands/run -> libs/git -> commands/run'
     ]
 }
 
@@ -135,6 +136,28 @@ def test-main-forbidden-core-and-libs []: nothing -> nothing {
 def test-missing-optional-layers-and-entrypoint []: nothing -> nothing {
     check-fixture [
         {path: core/sync.rs, content: 'crate::libs::git(); crate::utils::log();'}
+    ] | assert-clean
+}
+
+def test-dependency-cycle []: nothing -> nothing {
+    let result = (check-fixture [
+        {path: chat.rs, content: 'use crate::{jobs::{self, Registry}, provider};'}
+        {path: jobs.rs, content: 'use crate::workers::pool;'}
+        {path: provider.rs, content: 'fn preset() {}'}
+        {path: workers/mod.rs, content: 'mod model; mod pool;'}
+        {path: workers/model.rs, content: 'fn start() { crate::chat::send(); }'}
+        {path: workers/pool.rs, content: 'use super::model;'}
+    ])
+    assert-violations $result [
+        'dependency cycle: chat -> jobs -> workers/pool -> workers/model -> chat'
+    ]
+}
+
+def test-shared-dependency []: nothing -> nothing {
+    check-fixture [
+        {path: chat.rs, content: 'use crate::{jobs, provider};'}
+        {path: jobs.rs, content: 'use crate::provider;'}
+        {path: provider.rs, content: '// crate::chat is the caller'}
     ] | assert-clean
 }
 

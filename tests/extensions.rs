@@ -1,0 +1,367 @@
+use pank::terminal;
+use std::{env, path, process::Output, time::Duration};
+use tokio::{
+    fs,
+    io::{self, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _},
+    net, process,
+};
+
+const CONFIG: &str = r#"(define models '("codex/gpt-6.3-astra:medium"))
+(define spinner #f)
+(define system-prompt "Main fixture")
+(define load-agents-md #f)
+(define subagents
+  '(((name "builder") (load-agents-md #f) (model "codex/gpt-6.3-astra:medium")
+     (system-prompt "Build fixture") (tools ("read" "shout")))))"#;
+
+const SHOUT: &str = r#"(register-tool "shout" "Repeat text loudly"
+  "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}"
+  (lambda (arguments) (string-append (string->upper (ui-field arguments "text")) "!")))"#;
+
+const SESSION: [&str; 9] = [
+    "session_start",
+    "model_change",
+    "turn_start",
+    "message user",
+    "tool_start",
+    "tool_end",
+    "message assistant",
+    "turn_end done",
+    "session_end",
+];
+
+struct Fixture {
+    root: path::PathBuf,
+    server: net::TcpListener,
+}
+
+fn trace(file: &path::Path) -> String {
+    format!(
+        r#"(define out (open-output-file "{}"))
+(define (record event)
+  (define detail (or (ui-field event "role") (ui-field event "outcome")))
+  (display (string-append (ui-field event "agent") " " (ui-field event "name")
+                          (if detail (string-append " " detail) "") "\n") out)
+  (flush-output-port out)
+  #f)
+(for-each (lambda (name) (on name record))
+  '("session_start" "session_end" "turn_start" "turn_end" "message"
+    "tool_start" "tool_end" "model_change" "job_start" "job_end"))"#,
+        file.display()
+    )
+}
+
+fn sequence(log: &str, agent: &str) -> Vec<String> {
+    let prefix = format!("{agent} ");
+    log.lines()
+        .filter_map(|line| line.strip_prefix(&prefix))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn expected() -> Vec<String> {
+    SESSION.into_iter().map(str::to_owned).collect()
+}
+
+async fn fixture(name: &str, extensions: &[(&str, &str)]) -> Fixture {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let id = std::process::id();
+    let root = env::temp_dir().join(format!("pank-extensions-{name}-{id}"));
+    fs::create_dir_all(&root).await.expect("directory");
+    for (file, source) in extensions.iter().chain(&[("config.scm", CONFIG)]) {
+        let path = root.join(file);
+        fs::write(path, source).await.expect("extension");
+    }
+    Fixture { root, server }
+}
+
+fn port(fixture: &Fixture) -> String {
+    let address = fixture.server.local_addr().expect("address");
+    address.port().to_string()
+}
+
+async fn capture(server: &net::TcpListener) -> (net::TcpStream, serde_json::Value) {
+    loop {
+        let (socket, _) = server.accept().await.expect("request");
+        let mut reader = io::BufReader::new(socket);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut headers).await.expect("headers"), 0);
+        }
+        let Some(length) = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+        else {
+            let missing = b"HTTP/1.1 404 Missing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let mut status = reader.into_inner();
+            status.write_all(missing).await.expect("status");
+            continue;
+        };
+        let size = length.parse::<usize>().expect("bytes");
+        let mut body = vec![0; size];
+        reader.read_exact(&mut body).await.expect("body");
+        let request = serde_json::from_slice(&body).expect("request JSON");
+        return (reader.into_inner(), request);
+    }
+}
+
+async fn respond(mut socket: net::TcpStream, output: &[serde_json::Value], tokens: u32) {
+    let done = serde_json::json!({"type":"response.completed","response":{
+        "output":output,"usage":{"input_tokens":tokens}}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {done}\n\n"
+    );
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("response");
+}
+
+fn call(name: &str, id: &str, arguments: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"type":"function_call","name":name,"call_id":id,"arguments":arguments.to_string()})
+}
+
+fn reply(text: &str) -> serde_json::Value {
+    serde_json::json!({"role":"assistant","content":text})
+}
+
+fn last(request: &serde_json::Value) -> String {
+    let input = request.get("input").and_then(serde_json::Value::as_array);
+    input.expect("input").last().expect("message").to_string()
+}
+
+async fn serve(server: &net::TcpListener) {
+    loop {
+        let (socket, request) = capture(server).await;
+        let message = last(&request);
+        let output = if message.contains("delegate") {
+            let arguments =
+                serde_json::json!({"action":"spawn","role":"builder","message":"hello"});
+            call("subagents", "spawn", &arguments)
+        } else if message.contains("hello") {
+            let arguments = serde_json::json!({"text":"loud"});
+            call("shout", "shout", &arguments)
+        } else if message.contains("Queued 1") {
+            reply("waiting")
+        } else {
+            assert!(
+                message.contains("LOUD!") || message.contains("Subagent 1"),
+                "{message}"
+            );
+            reply("finished")
+        };
+        respond(socket, &[output], 100).await;
+    }
+}
+
+async fn headless(fixture: &Fixture, prompt: &str) -> Output {
+    let port = port(fixture);
+    process::Command::new(env!("CARGO_BIN_EXE_pank"))
+        .kill_on_drop(true)
+        .env("HOME", &fixture.root)
+        .env("PANK_CONFIG_DIR", &fixture.root)
+        .env_remove("PANK_EXTENSIONS_DIR")
+        .current_dir(&fixture.root)
+        .args(["--local-port", &port, "-p", prompt])
+        .output()
+        .await
+        .expect("process")
+}
+
+async fn terminal(fixture: &Fixture) -> Output {
+    let program = env::current_exe().expect("test binary");
+    let port = port(fixture);
+    process::Command::new(program)
+        .kill_on_drop(true)
+        .env("HOME", &fixture.root)
+        .env("PANK_CONFIG_DIR", &fixture.root)
+        .env("PANK_TERMINAL_PORT", port)
+        .env_remove("HC_TERMINAL_ID")
+        .current_dir(&fixture.root)
+        .args(["--exact", "terminal_session", "--nocapture"])
+        .output()
+        .await
+        .expect("terminal")
+}
+
+async fn bounded<T>(server: impl Future<Output = ()>, task: impl Future<Output = T>) -> T {
+    let limit = Duration::from_secs(30);
+    let run = async {
+        tokio::select! {
+            result = task => result,
+            () = server => panic!("server stopped"),
+        }
+    };
+    tokio::time::timeout(limit, run).await.expect("deadline")
+}
+
+fn success(output: &Output) {
+    let errors = String::from_utf8_lossy(&output.stderr);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}{errors}");
+}
+
+#[tokio::test]
+async fn terminal_session() {
+    let Some(port) = pank::config::variable("PANK_TERMINAL_PORT") else {
+        return;
+    };
+    let (keys, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut stream = futures_util::stream::poll_fn(|cx| receiver.poll_recv(cx));
+    let send = |event| {
+        let input = Ok(event);
+        keys.send(input).expect("input");
+    };
+    let press = |code, modifiers| {
+        let key = crossterm::event::KeyEvent::new(code, modifiers);
+        crossterm::event::Event::Key(key)
+    };
+    let message = "hello".to_owned();
+    let paste = crossterm::event::Event::Paste(message);
+    let enter = press(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    send(paste);
+    send(enter);
+    let backend = ratatui::backend::TestBackend::new(120, 30);
+    let mut display = ratatui::Terminal::new(backend).expect("display");
+    let mut exiting = false;
+    let mut render = |screen: &mut terminal::Screen, loading: bool| {
+        terminal::draw(&mut display, screen, loading)?;
+        let text = display.backend().to_string();
+        if !exiting && text.contains("finished") && !text.contains("Working") {
+            exiting = true;
+            for _ in 0_u8..2 {
+                let key = crossterm::event::KeyCode::Char('c');
+                let exit = press(key, crossterm::event::KeyModifiers::CONTROL);
+                send(exit);
+            }
+        }
+        Ok(())
+    };
+    let text = port.to_str().expect("port text");
+    let number = text.parse().expect("port");
+    let local = Some(number);
+    let task = terminal::drive(&mut stream, &mut render, local, None, false);
+    Box::pin(task).await.expect("terminal");
+}
+
+#[tokio::test]
+async fn sessions_emit_matching_events_and_run_registered_tools() {
+    let log = env::temp_dir().join(format!("pank-trace-{}", std::process::id()));
+    let source = trace(&log);
+    let fixture = fixture("trace", &[("trace.scm", &source), ("shout.scm", SHOUT)]).await;
+    let server = serve(&fixture.server);
+    let run = async {
+        let output = headless(&fixture, "hello").await;
+        success(&output);
+        let main = fs::read_to_string(&log).await.expect("headless trace");
+        assert_eq!(sequence(&main, "main"), expected(), "{main}");
+        let delegated = headless(&fixture, "delegate").await;
+        success(&delegated);
+        let worker = fs::read_to_string(&log).await.expect("worker trace");
+        assert_eq!(sequence(&worker, "builder"), expected(), "{worker}");
+        let interaction = terminal(&fixture).await;
+        success(&interaction);
+        let interactive = fs::read_to_string(&log).await.expect("terminal trace");
+        assert_eq!(sequence(&interactive, "main"), expected(), "{interactive}");
+    };
+    bounded(server, run).await;
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+    fs::remove_file(log).await.expect("cleanup trace");
+}
+
+#[tokio::test]
+async fn handlers_run_independently_and_steer_the_session() {
+    let fixture = fixture(
+        "steer",
+        &[
+            ("a-broken.scm", r#"(on "message" (lambda (event) (error "broken handler")))"#),
+            (
+                "b-steer.scm",
+                r#"(on "message" (lambda (event)
+                  (if (equal? (ui-field event "text") "hello") (action-steer "change course") #f)))"#,
+            ),
+            (
+                "c-notice.scm",
+                r#"(on "message" (lambda (event) (action-notice (string-append "heard " (ui-field event "text")))))"#,
+            ),
+        ],
+    )
+    .await;
+    let provider = async {
+        let (first, _) = capture(&fixture.server).await;
+        respond(first, &[reply("first")], 100).await;
+        let (second, request) = capture(&fixture.server).await;
+        assert!(last(&request).contains("change course"));
+        respond(second, &[reply("second")], 100).await;
+        std::future::pending::<()>().await;
+    };
+    let process = headless(&fixture, "hello");
+    let output = bounded(provider, process).await;
+    success(&output);
+    let notices = String::from_utf8_lossy(&output.stderr);
+    for text in [
+        "a-broken.scm: message:",
+        "broken handler",
+        "heard hello",
+        "heard change course",
+        "heard second",
+    ] {
+        assert!(notices.contains(text), "{text}: {notices}");
+    }
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn handlers_cancel_the_running_turn() {
+    let source = r#"(on "tool_start" (lambda (event) (action-cancel)))
+      (on "turn_end" (lambda (event) (action-notice (string-append "ended " (ui-field event "outcome")))))"#;
+    let fixture = fixture("cancel", &[("cancel.scm", source)]).await;
+    let provider = async {
+        let (first, _) = capture(&fixture.server).await;
+        let arguments = serde_json::json!({"command":"sleep 20"});
+        respond(first, &[call("shell", "sleep", &arguments)], 100).await;
+        std::future::pending::<()>().await;
+    };
+    let process = headless(&fixture, "hello");
+    let output = bounded(provider, process).await;
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{errors}");
+    assert!(errors.contains("Cancelled by an extension"), "{errors}");
+    assert!(errors.contains("ended cancelled"), "{errors}");
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn worker_stops_within_its_context_window() {
+    let fixture = fixture("window", &[("shout.scm", SHOUT)]).await;
+    let file = fixture.root.join("large.txt");
+    let large = "x".repeat(60_000);
+    fs::write(&file, large).await.expect("file");
+    let provider = async {
+        loop {
+            let (socket, request) = capture(&fixture.server).await;
+            let message = last(&request);
+            assert!(!message.contains("xxxx"), "worker exceeded its window");
+            if message.contains("delegate") {
+                let arguments =
+                    serde_json::json!({"action":"spawn","role":"builder","message":"inspect"});
+                respond(socket, &[call("subagents", "spawn", &arguments)], 100).await;
+            } else if message.contains("inspect") {
+                let arguments = serde_json::json!({"path":file});
+                let first = call("read", "first", &arguments);
+                let second = call("read", "second", &arguments);
+                respond(socket, &[first, second], 190_000).await;
+            } else if message.contains("Subagent 1") {
+                assert!(message.contains("context stop"), "{message}");
+                respond(socket, &[reply("stopped")], 100).await;
+            } else {
+                respond(socket, &[reply("waiting")], 100).await;
+            }
+        }
+    };
+    let process = headless(&fixture, "delegate");
+    let output = bounded(provider, process).await;
+    success(&output);
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}

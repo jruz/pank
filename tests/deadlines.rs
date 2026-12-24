@@ -1,4 +1,4 @@
-use pank::{jobs, tools};
+use pank::{jobs, shell, tools};
 use std::time::Duration;
 use tokio::time;
 
@@ -11,7 +11,10 @@ async fn shell_bounds_inherited_pipes_and_kills_the_group() {
     let shell = tools::execute("shell", &arguments);
     let limit = Duration::from_secs(3);
     let result = time::timeout(limit, shell).await.expect("deadline");
-    assert!(matches!(result, Err(tools::Error::Timeout(1))));
+    assert!(matches!(
+        result,
+        Err(tools::Error::Shell(shell::Error::Timeout(1)))
+    ));
     let grace = Duration::from_secs(1);
     time::sleep(grace).await;
     assert!(!marker.try_exists().expect("marker"));
@@ -37,13 +40,13 @@ async fn configured_deadline_and_overrides() {
         assert!(launched.contains("[running]"), "{launched}");
     }
     let check = async {
-        let stalled = tools::shell(file, r#"{"command":"sleep 30"}"#);
-        let unlimited = tools::shell(
+        let stalled = shell::text(file, r#"{"command":"sleep 30"}"#);
+        let unlimited = shell::text(
             file,
             r#"{"command":"sleep 1.5; printf success","timeout":0}"#,
         );
         let (failure, success) = tokio::join!(stalled, unlimited);
-        assert!(matches!(failure, Err(tools::Error::Timeout(1))));
+        assert!(matches!(failure, Err(shell::Error::Timeout(1))));
         assert!(success.expect("unlimited").contains("success"));
         let notices: usize = 3;
         for _notice in 0..notices {

@@ -1,10 +1,12 @@
-use crate::{config, runtime};
-use crate::{roles, workers::pool as workers};
+use crate::{
+    config, roles, runtime,
+    workers::{model, pool as workers},
+};
 use std::{env, path};
 use tokio::sync::mpsc;
 
 pub struct Parent {
-    pub launch: workers::Launch,
+    pub launch: model::Launch,
     pub roles: roles::Roles,
 }
 
@@ -20,31 +22,7 @@ pub enum Error {
     #[error("Parent dropped the delegation reply")]
     Disconnected,
     #[error(transparent)]
-    Worker(#[from] workers::Error),
-}
-
-pub fn finish<T, E, F>(
-    result: Result<T, E>,
-    cleanup: Result<(), F>,
-    combine: fn(Box<E>, Box<E>) -> E,
-) -> Result<T, E>
-where
-    F: Into<E>,
-{
-    match (result, cleanup) {
-        (outcome, Ok(())) => outcome,
-        (Ok(_), Err(error)) => {
-            let failure = error.into();
-            Err(failure)
-        }
-        (Err(first), Err(second)) => {
-            let original = Box::new(first);
-            let error = second.into();
-            let later = Box::new(error);
-            let both = combine(original, later);
-            Err(both)
-        }
-    }
+    Worker(#[from] model::Error),
 }
 
 pub fn parent(
@@ -54,7 +32,7 @@ pub fn parent(
     handlers: &path::Path,
     instructions: &path::Path,
 ) -> Result<Parent, Error> {
-    let launch = workers::Launch {
+    let launch = model::Launch {
         client: client.clone(),
         port,
         handlers: handlers.to_owned(),
@@ -91,7 +69,7 @@ pub fn turn(parent: &Parent) -> Turn {
 
 pub fn dispatch(
     parent: &Parent,
-    pool: &mut workers::Pool,
+    pool: &mut model::Pool,
     (raw, limit, reply): runtime::Action,
 ) -> Result<(), Error> {
     let response = workers::dispatch(pool, &parent.launch, &parent.roles, &raw, limit)

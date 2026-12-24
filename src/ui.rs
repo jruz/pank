@@ -17,7 +17,7 @@ pub struct Model {
     pub exit_until: Option<clock::Instant>,
     pub facts: serde_json::Value,
     pub feedback: feedback::Feedback,
-    pub measurements: crate::facts::Measurements,
+    pub measurements: crate::measurements::Measurements,
     pub metrics: chat::Metrics,
     pub native_mouse: bool,
     pub path: String,
@@ -118,7 +118,7 @@ pub fn init(cwd: &path::Path) -> Model {
         exit_until: None,
         feedback: feedback::Feedback::default(),
         facts: serde_json::json!({}),
-        measurements: crate::facts::Measurements::default(),
+        measurements: crate::measurements::Measurements::default(),
         metrics: chat::Metrics::default(),
         path: cwd.display().to_string(),
         native_mouse: false,
@@ -221,7 +221,7 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
 
 fn record_request(model: &mut Model, metrics: chat::Metrics) {
     if let Some(owner) = &model.requesting {
-        crate::facts::measure(&mut model.measurements, owner, &metrics);
+        crate::measurements::measure(&mut model.measurements, owner, &metrics);
     }
     if model.request_revision == model.provider_revision {
         model.metrics = metrics;
@@ -275,7 +275,7 @@ fn status(model: &mut Model, result: Result<chat::Metrics, String>) {
     match result {
         Ok(metrics) => {
             if let Some(owner) = model.refreshing.take() {
-                crate::facts::measure(&mut model.measurements, &owner, &metrics);
+                crate::measurements::measure(&mut model.measurements, &owner, &metrics);
             }
             model.status = if metrics.five_hour.is_some() || metrics.weekly.is_some() {
                 Status::Ready

@@ -1,14 +1,17 @@
 use crate::utils::output::Output;
-use pank::extensions::{self, Extension};
+use pank::modules::{self, Extension};
 use std::{fs, io, io::Write as _, path};
 
 fn save(extension: Extension) -> io::Result<path::PathBuf> {
     let directory = pank::config::directory().map_err(io::Error::other)?;
-    fs::create_dir_all(&directory)?;
-    let name = extensions::file(extension);
+    let name = modules::file(extension);
     let path = directory.join(name);
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing extension directory"))?;
+    fs::create_dir_all(parent)?;
     let mut file = fs::File::create_new(&path)?;
-    let bytes = extensions::source(extension).as_bytes();
+    let bytes = modules::source(extension).as_bytes();
     file.write_all(bytes)?;
     Ok(path)
 }

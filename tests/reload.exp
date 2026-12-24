@@ -614,10 +614,12 @@ try {
         (string-append "changed: " (ui-field (ui-field facts "session") "state")
                        " tokens=" (or (ui-field (ui-field facts "usage") "input") "")))}
     screen "changed: idle tokens="
-    extension lifecycle {(define (on-event event detail) 42)}
+    extension hook {(on "turn_start" (lambda (event) 42))}
+    after 500
     exec tmux send-keys -t $pane hang Enter
-    screen "lifecycle.scm: expected"
-    extension lifecycle {(define (on-event event detail) (string-append event ": " detail))}
+    screen "hook.scm: turn_start: Expected"
+    extension hook {(on "turn_end" (lambda (event)
+        (action-notice (string-append "turn_end: " (ui-field event "outcome")))))}
     screen "changed: streaming tokens=123456"
     exec tmux send-keys -t $pane "/tools 1" Enter
     screen "Tools · Main"
@@ -630,7 +632,7 @@ try {
         after 10
     }
     exec tmux send-keys -t $pane Escape
-    screen "agent_end: cancelled"
+    screen "turn_end: cancelled"
     screen "changed: idle"
     exec tmux send-keys -t $pane follow Enter
     screen "partial-parent"
@@ -642,7 +644,7 @@ try {
     exec tmux send-keys -t $pane "failure steering" Enter draft
     screen "│ draft "
     close [open $home/failure-steered w]
-    screen "agent_end: error"
+    screen "turn_end: error"
     screen "failed submission\n  Not delivered: HTTP status client error (400"
     screen "failure steering\n"
     screen "│ draft "
@@ -779,16 +781,25 @@ try {
     screen " alpha"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "new: " state))}
     screen "new: idle"
-    extension lifecycle {(define (on-event event detail)
-        (if (equal? event "agent_start") (let loop () (loop)) #f))}
+    extension commands {(define (handle-command command) (if (equal? command "/slow") (let loop () (loop)) #f))}
+    set start [clock milliseconds]
+    exec tmux send-keys -t $pane /slow Enter next
+    screen "│ next "
+    if {[clock milliseconds] - $start >= 1500} {error "Input waited for a slow alias"}
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace
+    screen "commands.scm: extension timed out"
+    file delete $home/extensions/commands.scm
+    extension hook {(on "turn_start" (lambda (event) (let loop () (loop))))}
+    after 500
     set start [clock milliseconds]
     exec tmux send-keys -t $pane stall Enter next
     screen " stall\n"
     screen "│ next "
-    if {[clock milliseconds] - $start >= 1500} {error "Input waited for the start hook"}
+    if {[clock milliseconds] - $start >= 1500} {error "Input waited for a slow handler"}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace
     screen waiting
-    file delete $home/extensions/lifecycle.scm
+    screen "hook.scm: turn_start: extension timed out"
+    file delete $home/extensions/hook.scm
     screen "new: streaming"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}
     screen "changed: streaming"
@@ -1078,8 +1089,8 @@ try {
     screen "│ pending "
     close [open $home/summary-steered w]
     puts [screen "Handoff cancelled by steering. Session unchanged."]
-    extension lifecycle {(define (on-event event detail)
-        (if (equal? event "job_complete") (string-append "Delivered " detail) #f))}
+    extension hook {(on "job_end" (lambda (event)
+        (action-tool-notice (string-append "Delivered " (ui-field event "notice")))))}
     extension agent {(define (job-command route args) (job-launch-with-timeout "[\"while ! test -f ../release-job; do sleep 0.05; done\"]" "single" "20"))}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
     screen "Job 2 \[running\]"
@@ -1094,6 +1105,9 @@ try {
             (begin (time/sleep-ms 1400) (string-append "Previous session: " detail "\n"))
             (string-append "Feedback: " detail "\n")))}
     extension handoff {(define (agent-action kind text) 42)}
+    exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
+    puts [screen "Delivered Job 2"]
+    exec tmux send-keys -t $pane Escape
     set start [clock milliseconds]
     close [open $home/job-completed w]
     for {set i 0} {$i < 1000 && ![file exists $home/summary-checkpoint-locked]} {incr i} {after 10}
@@ -1129,11 +1143,11 @@ try {
     puts $manual
     puts [screen "Feedback: handoff.scm: expected #f or a string"]
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
-    set delivered [screen "Delivered Job 2"]
-    if {[regexp -all {Delivered Job 2} $delivered] != 1} {error "Duplicate job notice: $delivered"}
+    set delivered [screen "Job 2 \[exit status: 0\]"]
+    if {[regexp -all {Job 2 \[exit status: 0\]} $delivered] != 1} {error "Duplicate job notice: $delivered"}
     puts $delivered
     exec tmux send-keys -t $pane Escape
-    file delete $home/extensions/handoff.scm $home/extensions/interface.scm $home/extensions/lifecycle.scm
+    file delete $home/extensions/handoff.scm $home/extensions/interface.scm $home/extensions/hook.scm
     foreach name {facts statusline} {
         file copy -force examples/plan/$name.scm $home/extensions/$name.scm
     }

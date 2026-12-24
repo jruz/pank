@@ -7,7 +7,7 @@ mod recovery;
 use pank::{
     chat,
     context::{self, Conversation},
-    provider,
+    provider, steering,
 };
 use tokio::{
     io::{self, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _},
@@ -1012,12 +1012,12 @@ async fn live_policy() {
     .await
     .expect("adapter");
     let registry = pank::jobs::Registry::default();
-    let steering = chat::steering();
-    let sender = steering.clone();
+    let steering = steering::Steering::default();
     let first = "first".to_owned();
-    chat::steer(&sender, first);
+    steering::push(&steering, first);
     let turn = chat::Turn {
         delegation: None,
+        context: None,
         worker_tools: None,
         registry: &registry,
         steering,
@@ -1160,9 +1160,10 @@ async fn delegation_channel_errors_are_distinct() {
         let (sender, mut actions) = mpsc::channel(1);
         let roles = vec!["builder".to_owned()];
         let delegation = pank::runtime::Delegation { roles, sender };
-        let steering = chat::steering();
+        let steering = steering::Steering::default();
         let turn = chat::Turn {
             delegation: Some(delegation),
+            context: None,
             worker_tools: None,
             handlers: None,
             progress: None,
@@ -1806,7 +1807,8 @@ fn write_sources(home: &std::path::Path) {
     )
     .expect("agent");
     let original = home.join("original-agent.scm");
-    std::fs::write(original, pank::runtime::AGENT).expect("original");
+    let bundled = pank::modules::source(pank::modules::Extension::Agent);
+    std::fs::write(original, bundled).expect("original");
 }
 
 #[tokio::test]

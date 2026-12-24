@@ -1,11 +1,10 @@
-use crate::hooks;
+use crate::{hooks, modules::Extension};
 use std::{
     io,
     path::{Path, PathBuf},
 };
 use tokio::{fs, io::AsyncReadExt as _};
 
-pub const BUNDLED: &str = include_str!("../extensions/instructions.scm");
 const LIMIT: usize = 0x0001_0000;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -120,7 +119,8 @@ pub async fn discover(
     policy: &Path,
 ) -> Result<Snapshot, Error> {
     let absent = Error::Policy("expected an order string");
-    let order = hooks::invoke(policy, BUNDLED, "instruction-order", &[])
+    let file = Some(policy);
+    let order = hooks::policy(file, Extension::Instructions, "instruction-order", &[])
         .await
         .map_err(Error::Policy)?
         .ok_or(absent)?;

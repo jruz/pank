@@ -1,7 +1,10 @@
-use crate::{chat, context, jobs, provider, runtime, sessions};
 use crate::{
-    orchestration, tool_log,
-    workers::{pool as workers, snapshot},
+    chat, context,
+    events::{self, Bus},
+    jobs, orchestration, outcome, provider, runtime, sessions,
+    steering::{self, Steering},
+    tool_log,
+    workers::{model, pool as workers, snapshot},
 };
 use futures_util::future;
 use std::{collections, path, time};
@@ -13,6 +16,8 @@ pub enum Error {
     Chat(#[from] chat::Error),
     #[error(transparent)]
     Cleanup(#[from] jobs::ShutdownError),
+    #[error(transparent)]
+    Events(#[from] events::Error),
     #[error("{0}; cleanup also failed: {1}")]
     Multiple(Box<Self>, Box<Self>),
     #[error(transparent)]
@@ -24,7 +29,7 @@ pub enum Error {
     #[error(transparent)]
     Time(#[from] time::SystemTimeError),
     #[error(transparent)]
-    Worker(#[from] workers::Error),
+    Worker(#[from] model::Error),
 }
 
 enum NoticeState {
@@ -35,8 +40,8 @@ enum NoticeState {
 
 pub struct Execution {
     notices: NoticeState,
-    steering: chat::Steering,
-    workers: workers::Pool,
+    steering: Steering,
+    workers: model::Pool,
 }
 
 pub struct Session {
@@ -74,7 +79,7 @@ type Request<'turn> = future::BoxFuture<'turn, Result<chat::Reply, chat::Error>>
 pub struct Channels {
     pub delegation: Option<runtime::Delegation>,
     pub progress: watch::Sender<chat::Metrics>,
-    pub steering: chat::Steering,
+    pub steering: Steering,
     pub updates: mpsc::Sender<chat::Update>,
 }
 
@@ -83,7 +88,7 @@ pub struct Turn<'turn> {
     parent: &'turn orchestration::Parent,
     progress: watch::Receiver<chat::Metrics>,
     request: Request<'turn>,
-    steering: chat::Steering,
+    steering: Steering,
     updates: mpsc::Receiver<chat::Update>,
 }
 
@@ -108,8 +113,8 @@ fn notice_state(pending: bool) -> NoticeState {
 pub fn execution(wake: bool) -> Execution {
     Execution {
         notices: notice_state(wake),
-        steering: chat::steering(),
-        workers: workers::Pool::default(),
+        steering: Steering::default(),
+        workers: model::Pool::default(),
     }
 }
 
@@ -151,13 +156,37 @@ pub fn new(
     Ok(session)
 }
 
+fn identify(execution: &mut Execution, bus: Option<Bus>, id: &str) {
+    let agent = "main".to_owned();
+    let session = id.to_owned();
+    let queue = execution.steering.clone();
+    let emitter = events::emitter(bus, agent, session, queue);
+    execution.workers.jobs = jobs::main(&execution.workers.jobs, emitter);
+}
+
+fn emit(execution: &Execution, event: &events::Event) {
+    let emitter = jobs::emitter(&execution.workers.jobs);
+    events::emit(emitter, event);
+}
+
+pub fn connect(session: &mut Session, bus: Bus) {
+    let connected = Some(bus);
+    identify(&mut session.execution, connected, &session.id);
+    emit(&session.execution, &events::Event::SessionStart);
+}
+
+pub fn select_model(execution: &Execution, provider: &provider::Provider) {
+    let emitter = jobs::emitter(&execution.workers.jobs);
+    events::select_model(emitter, provider);
+}
+
 pub async fn activate(session: &mut Session) -> Result<(), Error> {
     let key = session
         .conversation
         .cache_key
         .get_or_insert_with(|| format!("pank-{}", session.id));
     if key.trim().is_empty() {
-        let invalid = Error::Worker(workers::Error::Owner);
+        let invalid = Error::Worker(model::Error::Owner);
         return Err(invalid);
     }
     workers::select(&mut session.execution.workers, &session.id).await?;
@@ -246,6 +275,9 @@ pub async fn replace(
         conversation,
         execution,
     };
+    let emitter = jobs::emitter(&session.execution.workers.jobs);
+    let bus = events::bus(emitter);
+    identify(&mut replacement.execution, bus, &replacement.id);
     activate(&mut replacement).await?;
     if matches!(transition, Transition::Handoff) {
         let source = session.id.clone();
@@ -254,6 +286,8 @@ pub async fn replace(
         mark_saved(&mut replacement.conversation, &replacement.id);
     }
     delivery(&replacement.execution, transition).await;
+    emit(&session.execution, &events::Event::SessionEnd);
+    emit(&replacement.execution, &events::Event::SessionStart);
     *session = replacement;
     Ok(())
 }
@@ -302,7 +336,7 @@ pub fn retain(session: &mut Session, message: &str) {
 }
 
 pub fn settle(session: &mut Session, checkpoint: Option<Checkpoint>, completed: bool) {
-    for message in chat::take_steering(&session.execution.steering) {
+    for message in steering::take(&session.execution.steering) {
         retain(session, &message);
     }
     let conversation = &mut session.conversation;
@@ -335,7 +369,7 @@ pub fn settle(session: &mut Session, checkpoint: Option<Checkpoint>, completed: 
 pub async fn finish_workers(session: &mut Session) -> Result<(), Error> {
     let cleanup = workers::shutdown(&mut session.execution.workers).await;
     let saved = capture(session).await;
-    orchestration::finish(saved, cleanup, Error::Multiple)?;
+    outcome::finish(saved, cleanup, Error::Multiple)?;
     if matches!(session.execution.notices, NoticeState::Idle)
         && !session.conversation.pending_notices.is_empty()
     {
@@ -345,9 +379,13 @@ pub async fn finish_workers(session: &mut Session) -> Result<(), Error> {
 }
 
 pub async fn shutdown(session: &mut Session) -> Result<(), Error> {
-    let outcome = finish_workers(session).await;
+    let finished = finish_workers(session).await;
     let shutdown = jobs::shutdown(&session.execution.workers.jobs).await;
-    orchestration::finish(outcome, shutdown, Error::Multiple)?;
+    let stopped = outcome::finish(finished, shutdown, Error::Multiple);
+    emit(&session.execution, &events::Event::SessionEnd);
+    let emitter = jobs::emitter(&session.execution.workers.jobs);
+    let settled = events::settle(emitter).await;
+    outcome::finish(stopped, settled, Error::Multiple)?;
     Ok(())
 }
 
@@ -370,6 +408,7 @@ pub fn start<'turn>(
         let port = launch.port;
         let turn = chat::Turn {
             delegation,
+            context: None,
             worker_tools: None,
             handlers: Some(&launch.handlers),
             progress: Some(report),
@@ -417,7 +456,7 @@ where
 }
 
 pub fn steer(turn: &Turn<'_>, message: String) {
-    chat::steer(&turn.steering, message);
+    steering::push(&turn.steering, message);
 }
 
 pub fn drain_ready<F>(turn: &mut Turn<'_>, mut emit: F)
@@ -441,7 +480,7 @@ where
     while let Some(update) = turn.updates.recv().await {
         emit(update);
     }
-    for message in chat::queued(&turn.steering) {
+    for message in steering::queued(&turn.steering) {
         let event = chat::Update::Steered(message);
         emit(event);
     }
@@ -459,7 +498,7 @@ pub async fn poll(
     Ok(event)
 }
 
-async fn advance(active: Option<&mut Turn<'_>>, pool: &mut workers::Pool) -> Result<Event, Error> {
+async fn advance(active: Option<&mut Turn<'_>>, pool: &mut model::Pool) -> Result<Event, Error> {
     let Some(turn) = active else {
         workers::advance(pool).await?;
         return Ok(Event::WorkersChanged);
@@ -467,7 +506,7 @@ async fn advance(active: Option<&mut Turn<'_>>, pool: &mut workers::Pool) -> Res
     next(turn, pool).await
 }
 
-async fn next(turn: &mut Turn<'_>, pool: &mut workers::Pool) -> Result<Event, Error> {
+async fn next(turn: &mut Turn<'_>, pool: &mut model::Pool) -> Result<Event, Error> {
     let event = tokio::select! {
         Some(action) = turn.actions.recv() => {
             orchestration::dispatch(turn.parent, pool, action)?;
@@ -560,9 +599,9 @@ pub async fn answer(
     message: String,
 ) -> Result<(String, chat::Metrics), Error> {
     activate(session).await?;
-    let outcome = drive(session, provider, parent, message).await;
+    let response = drive(session, provider, parent, message).await;
     let cleanup = shutdown(session).await;
-    orchestration::finish(outcome, cleanup, Error::Multiple)
+    outcome::finish(response, cleanup, Error::Multiple)
 }
 
 async fn drive(
@@ -581,7 +620,7 @@ async fn drive(
             |_| true,
         )
         .await;
-        let response = orchestration::finish(result, saved, Error::Persistence)?;
+        let response = outcome::finish(result, saved, Error::Persistence)?;
         while !capture(session).await? {
             let pool = &mut session.execution.workers;
             if workers::running(pool) == 0 {

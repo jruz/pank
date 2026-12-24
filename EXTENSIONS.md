@@ -24,6 +24,9 @@ Run `pank eject status` to copy a bundled file into `~/.config/pank/` without ov
 Replace `status` with any module below, or use `--extensions-dir DIR` to watch another directory.
 Deleting the override restores the embedded implementation.
 
+Pank evaluates the embedded file first, then your override, for every module.
+Define only what you want to change.
+
 | Module                                      | Entry point                          | When evaluated                         |
 | ------------------------------------------- | ------------------------------------ | -------------------------------------- |
 | [commands](extensions/commands.scm)         | `handle-command`                     | Submitted slash command                |
@@ -38,7 +41,7 @@ Deleting the override restores the embedded implementation.
 | [layout](extensions/layout.scm)             | `layout`, `layout-blocks`            | Terminal redraw                        |
 | [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
 | [input](extensions/input.scm)               | `render-prompt`                      | Editor redraw                          |
-| [provider](extensions/provider.scm)         | `provider`, `model`, `effort`        | Idle and before each turn              |
+| [models](extensions/models.scm)             | `select-model`                       | Startup and extension changes          |
 | [statusline](extensions/statusline.scm)     | `render-statusline`                  | Footer redraw                          |
 | [tools](extensions/tools.scm)               | `handle-tool`                        | Before each model tool call            |
 
@@ -91,12 +94,71 @@ Invalid overrides return an error to the model instead of running the native too
 
 This is not a write protection mechanism: other tools, including shell and background, can still change files.
 
+### Events
+
+Add any `.scm` file to the extension directory to load it.
+A bundled module's override can use the same functions.
+
+```scheme
+(on "tool_end"
+  (lambda (event)
+    (if (equal? (ui-field event "status") "error")
+        (action-steer "Explain the failure before continuing.")
+        #f)))
+```
+
+- Call `on` with an event name and a function of one argument.
+- Read event fields with `ui-field`.
+- Every event has `name`, `agent` and `session`.
+- `agent` is `main` or the subagent's role.
+
+| Event           | Fields                                       |
+| --------------- | -------------------------------------------- |
+| `session_start` |                                              |
+| `session_end`   |                                              |
+| `turn_start`    |                                              |
+| `turn_end`      | `outcome`: `done`, `error` or `cancelled`    |
+| `message`       | `role`: `user` or `assistant`, `text`        |
+| `tool_start`    | `tool`, `call`, `arguments`                  |
+| `tool_end`      | `tool`, `call`, `output`, `status`           |
+| `model_change`  | `provider`, `model`, `thinking`              |
+| `job_start`     | `id`, `command`                              |
+| `job_end`       | `id`, `outcome`, `notice` (`#f` when silent) |
+
+Return `#f`, one action or a list of actions.
+
+| Action                      | Effect                                        |
+| --------------------------- | --------------------------------------------- |
+| `(action-notice text)`      | Show text in the messages block               |
+| `(action-tool-notice text)` | Show text in the tool views                   |
+| `(action-steer text)`       | Send a user message to the session that fired |
+| `(action-cancel)`           | Cancel the turn that fired                    |
+
+- Handlers run in file name order, then in the order they were registered.
+- Each file keeps its own state until it is edited.
+- A handler stops after two seconds.
+- A failed handler shows its file and event while the others still run.
+- A turn waits for its handlers before the next model request.
+- Steering from `turn_end` reaches the next turn.
+- A cancelled tool emits no `tool_end`.
+- With `-p`, notices go to stderr.
+
+### Registered tools
+
+```scheme
+(register-tool "shout" "Repeat text loudly"
+  "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}"
+  (lambda (arguments) (string-append (string->upper (ui-field arguments "text")) "!")))
+```
+
+- Pass the name, description, JSON schema and handler.
+- Return text of at most 65,536 bytes within two seconds.
+- List the name in a subagent role's `tools` to offer it there.
+
 ### Provider and cache
 
 ```scheme
-(define provider "codex")
-(define model "gpt-6.3-astra")
-(define effort "medium")
+(define models '("codex/gpt-6.3-astra:medium"))
 ```
 
 `codex` uses the existing ChatGPT login.
@@ -113,7 +175,7 @@ Changing tools, reasoning effort, model or earlier turns can break prefix reuse.
 
 ### Rendering
 
-Renderers are checked every 250 ms, including during replies.
+File change events reload renderers, including during replies.
 An invalid edit keeps the previous renderer and shows the error with its cause.
 
 An invalid layout at startup falls back to the bundled layout until the file is fixed.
@@ -194,6 +256,9 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 `usage_status` lets the agent inspect the calling request and previous rounds of the current turn.
 Cached reads are a subset of input, not additional usage; `--` means unavailable.
 Remaining space uses a 400,000-token display budget, not a provider guarantee.
+
+Subagents stop at 75% of the smaller of that budget and their model's context window.
+Change this with `worker-limit` in [usage.scm](extensions/usage.scm).
 
 The main agent can also request a handoff by replying with exactly `/handoff`.
 Pank saves the full transcript before sending the summary alone in a fresh session.

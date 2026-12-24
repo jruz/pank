@@ -1,12 +1,20 @@
 //! A per-Pank registry, shared by the UI and all tool rounds, never serialized.
-use crate::{hooks, runtime, tools};
+use crate::{
+    events::{self, Emitter, Event},
+    hooks,
+    modules::Extension,
+    shell,
+};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
 };
-use tokio::sync::{Mutex, Notify, oneshot};
+use tokio::{
+    io::AsyncReadExt as _,
+    sync::{Mutex, Notify, oneshot},
+};
 
 const LIMIT: usize = 8;
 const RETAIN: usize = 32;
@@ -32,6 +40,7 @@ enum NotificationTarget {
 
 #[derive(Default)]
 pub struct Scope {
+    events: Emitter,
     owner: Owner,
     shared: Arc<Mutex<Jobs>>,
 }
@@ -76,6 +85,7 @@ struct Group {
 struct Job {
     cancel: Option<oneshot::Sender<()>>,
     command: String,
+    events: Emitter,
     group: Arc<Group>,
     id: u64,
     outcome: String,
@@ -99,7 +109,7 @@ enum Action {
 struct Launch {
     commands: Vec<String>,
     mode: String,
-    #[serde(default, deserialize_with = "tools::explicit_timeout")]
+    #[serde(default, deserialize_with = "shell::explicit_timeout")]
     timeout: Option<u64>,
 }
 
@@ -118,7 +128,7 @@ pub enum Error {
     #[error("agent.scm: {0}")]
     Policy(&'static str),
     #[error(transparent)]
-    Tool(#[from] tools::Error),
+    Shell(#[from] shell::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -130,14 +140,30 @@ pub enum ShutdownError {
 }
 
 #[must_use]
-pub fn worker(parent: &Registry, key: &str) -> Registry {
+pub fn worker(parent: &Registry, key: &str, events: Emitter) -> Registry {
     let name = key.to_owned();
     let id = WorkerId(name);
     let scope = Scope {
+        events,
         owner: Owner::Worker(id),
         shared: Arc::clone(&parent.shared),
     };
     Arc::new(scope)
+}
+
+#[must_use]
+pub fn main(jobs: &Registry, events: Emitter) -> Registry {
+    let scope = Scope {
+        events,
+        owner: Owner::Main,
+        shared: Arc::clone(&jobs.shared),
+    };
+    Arc::new(scope)
+}
+
+#[must_use]
+pub fn emitter(registry: &Registry) -> &Emitter {
+    &registry.events
 }
 
 async fn policy(
@@ -146,7 +172,7 @@ async fn policy(
     args: &[&str],
 ) -> Result<String, Error> {
     let missing = Error::Policy(function);
-    hooks::policy(file, runtime::AGENT, function, args)
+    hooks::policy(file, Extension::Agent, function, args)
         .await
         .map_err(Error::Policy)?
         .ok_or(missing)
@@ -163,6 +189,62 @@ pub async fn append(registry: &Registry, id: u64, bytes: &[u8]) {
         let excess = job.tail.len().saturating_sub(TAIL);
         job.tail.drain(..excess);
     }
+}
+
+async fn drain_tail(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    registry: &Registry,
+    id: u64,
+) -> std::io::Result<()> {
+    let mut bytes = [0_u8; 4096];
+    loop {
+        let size = reader.read(&mut bytes).await?;
+        if size == 0 {
+            break;
+        }
+        if let Some(chunk) = bytes.get(..size) {
+            append(registry, id, chunk).await;
+        }
+    }
+    Ok(())
+}
+
+fn background_failure(error: &shell::Error) -> String {
+    if matches!(error, shell::Error::Cancelled) {
+        return "stopped".to_owned();
+    }
+    if matches!(error, shell::Error::Timeout(_)) {
+        return error.to_string();
+    }
+    format!("failed: {error}")
+}
+
+fn background(
+    registry: &Registry,
+    id: u64,
+    script: &str,
+    timeout: u64,
+    stopped: oneshot::Receiver<()>,
+) -> Result<(), shell::Error> {
+    let child = shell::launch(script)?;
+    let registry = Arc::clone(registry);
+    let worker = tokio::spawn(async move {
+        let result = shell::supervise(child, stopped, timeout, async |stdout, stderr| {
+            tokio::try_join!(
+                drain_tail(stdout, &registry, id),
+                drain_tail(stderr, &registry, id)
+            )?;
+            Ok(())
+        })
+        .await;
+        let outcome = match result {
+            Ok(((), status)) => status.to_string(),
+            Err(error) => background_failure(&error),
+        };
+        finish(&registry, id, outcome).await;
+    });
+    drop(worker);
+    Ok(())
 }
 
 async fn completion(
@@ -213,6 +295,19 @@ pub async fn finish(registry: &Registry, id: u64, outcome: String) {
     let mut job = jobs.running.remove(index);
     job.cancel = None;
     job.outcome = outcome;
+    let notice = match &result {
+        Ok(delivery) => delivery.ui.clone(),
+        Err(error) => {
+            tracing::debug!(%error);
+            None
+        }
+    };
+    let finished = Event::JobEnd {
+        id,
+        notice,
+        outcome: job.outcome.clone(),
+    };
+    events::emit(&job.events, &finished);
     let target = job.target.clone();
     jobs.completed.push_front(job);
     jobs.completed.truncate(RETAIN);
@@ -525,7 +620,7 @@ async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Resu
         Action::Launch(request) => {
             let declared = policy(file, "job-requires-delivery", &[&request.mode]).await?;
             let delivery = serde_json::from_str(&declared)?;
-            let timeout = tools::command_timeout(file, request.timeout).await?;
+            let timeout = shell::command_timeout(file, request.timeout).await?;
             let mut jobs = registry.shared.lock().await;
             launch(registry, &mut jobs, file, request, delivery, timeout)
         }
@@ -568,12 +663,18 @@ fn launch(
         jobs.next += 1;
         let id = jobs.next;
         let (cancel, stopped) = oneshot::channel();
-        if let Err(error) = tools::background(registry, id, &command, timeout, stopped) {
+        if let Err(error) = background(registry, id, &command, timeout, stopped) {
             rows.push(json!({"error":error.to_string()}));
             continue;
         }
+        let started = Event::JobStart {
+            command: command.clone(),
+            id,
+        };
+        events::emit(&registry.events, &started);
         let recipient = registry.owner.clone();
         let job = Job {
+            events: registry.events.clone(),
             group: Arc::clone(&group),
             id,
             command,

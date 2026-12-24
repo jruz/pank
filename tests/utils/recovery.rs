@@ -65,11 +65,11 @@ async fn setup(port: u16, case: Case) -> Core {
     };
     pank::config::configure(sources).expect("sources");
     let mut settings =
-        extensions::renderer(&directory, extensions::Extension::Config).expect("settings");
+        extensions::renderer(&directory, pank::modules::Extension::Config).expect("settings");
     extensions::initialize(&mut settings)
         .await
         .expect("initialize");
-    let definitions = extensions::roles(&settings).expect("roles");
+    let definitions = extensions::roles(&mut settings).expect("roles");
     let client = reqwest::Client::new();
     let local = Some(port);
     let parent = orchestration::parent(definitions, &client, local, &handlers, &instructions)

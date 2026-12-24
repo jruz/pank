@@ -1,16 +1,21 @@
-use crate::capabilities::{blocks, layout};
+use crate::capabilities::{api, blocks, layout};
+use crate::events::{Bus, Notice};
+use crate::host::{self, Notices};
 use crate::modal;
+use crate::modules::{self, Extension};
 use crate::orchestration;
+use crate::outcome;
 use crate::session;
 use crate::ui;
+use crate::watch::{self, Changes};
 use crate::{
     chat, config,
     context::{self, Conversation},
-    instructions, sessions,
+    hooks, instructions, sessions,
 };
 use crate::{
     editor::{self, Action, Binding},
-    extensions::{self, Extension, Renderer, Settings},
+    extensions::{self, Renderer, Settings},
     footer,
     herdr::{self, Reporter, State},
     theme,
@@ -109,6 +114,11 @@ enum Selection {
     Send(Request),
 }
 
+enum Alias {
+    Draft(String),
+    Notice(String),
+}
+
 enum Outcome {
     End(ui::TurnOutcome),
     Exit,
@@ -142,6 +152,8 @@ struct Views {
     bindings: Renderer,
     blocks: Vec<(String, extensions::BlockRenderer)>,
     builtins: Renderer,
+    bus: Bus,
+    changes: Changes,
     commands: std::path::PathBuf,
     config: Renderer,
     config_loading: bool,
@@ -154,12 +166,12 @@ struct Views {
     layout: Renderer,
     messages: Renderer,
     mouse: Renderer,
+    notices: Notices,
     prompt: Renderer,
     refresh: tokio::time::Interval,
     reporter: Reporter,
     responses: Renderer,
     settings: Settings,
-    snapshot: tokio::sync::watch::Sender<steel::rvals::SteelVal>,
     status: Renderer,
     status_context: Option<(reqwest::Client, Option<u16>)>,
     status_provider: Option<crate::provider::Provider>,
@@ -221,21 +233,20 @@ fn restore(screen: &mut Screen, draft: String) {
 async fn load_renderer(
     directory: &std::path::Path,
     extension: Extension,
-    reader: tokio::sync::watch::Receiver<steel::rvals::SteelVal>,
+    changes: &Changes,
     replacement: bool,
 ) -> io::Result<Renderer> {
     let root = directory.to_owned();
+    let updates = changes.clone();
     if replacement && matches!(extension, Extension::Statusline | Extension::Layout) {
-        let name = extensions::file(extension);
-        let file = root.join(name);
-        let sources = config::source(&file).await;
+        let sources = modules::scripts(extension, directory).await;
         return tokio::task::spawn_blocking(move || {
-            extensions::replacement(&root, extension, reader, sources)
+            extensions::replacement(&root, extension, &updates, sources)
         })
         .await
         .map_err(io::Error::other)?;
     }
-    tokio::task::spawn_blocking(move || extensions::connected(&root, extension, reader))
+    tokio::task::spawn_blocking(move || extensions::connected(&root, extension, &updates))
         .await
         .map_err(io::Error::other)?
 }
@@ -267,9 +278,9 @@ fn is_visible(views: &Views, extension: Extension) -> bool {
 
 async fn initial_layout(
     directory: &std::path::Path,
-    reader: tokio::sync::watch::Receiver<steel::rvals::SteelVal>,
+    changes: &Changes,
 ) -> io::Result<(Renderer, extensions::Layout)> {
-    let mut renderer = load_renderer(directory, Extension::Layout, reader, true).await?;
+    let mut renderer = load_renderer(directory, Extension::Layout, changes, true).await?;
     tokio::task::spawn_blocking(move || {
         let prepared = extensions::layout(&mut renderer)?;
         Ok((renderer, prepared))
@@ -281,7 +292,7 @@ async fn initial_layout(
 pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
     let cwd = std::env::current_dir()?;
     let path = |extension| {
-        let name = extensions::file(extension);
+        let name = modules::file(extension);
         extensions.join(name)
     };
     let interval = Duration::from_secs(2);
@@ -290,16 +301,15 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
     let provider = extensions::active(&settings);
     let budget = extensions::model_context(&settings);
     let initial_facts = crate::facts::snapshot(&model, &provider, budget);
-    let data = crate::capabilities::render::data(&initial_facts);
-    let (snapshot, _) = tokio::sync::watch::channel(data);
-    let initial_reader = snapshot.subscribe();
-    let (layout, initial_layout) = initial_layout(extensions, initial_reader).await?;
+    api::publish(&initial_facts);
+    let changes = watch::extensions(extensions).map_err(io::Error::other)?;
+    let (bus, notices) = host::start(extensions, &changes);
+    let (layout, initial_layout) = initial_layout(extensions, &changes).await?;
     let visible = visible_blocks(&initial_layout.blocks);
     let load = |extension| {
-        let reader = snapshot.subscribe();
         let replacement =
             !matches!(extension, Extension::Statusline) || visible.contains(&Extension::Statusline);
-        load_renderer(extensions, extension, reader, replacement)
+        load_renderer(extensions, extension, &changes, replacement)
     };
     let (
         activity,
@@ -328,11 +338,13 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         load(Extension::Statusline),
         load(Extension::Theme),
     )?;
-    let input = path(Extension::Facts);
-    let facts = crate::facts::subscribe(input);
+    let directory = extensions.to_owned();
+    let facts = crate::facts::subscribe(directory, &changes);
     let views = Views {
         facts,
-        snapshot,
+        bus,
+        changes,
+        notices,
         refresh: tokio::time::interval(interval),
         activity,
         messages,
@@ -450,8 +462,7 @@ fn load_instructions(
         let mut snapshot = instructions::load(&profile, &instructions_path).await?;
         let file = handoff.as_path();
         let path = Some(file);
-        let source = extensions::source(Extension::Handoff);
-        let policy = crate::hooks::policy(path, source, "handoff", &["instructions"]).await;
+        let policy = hooks::policy(path, Extension::Handoff, "handoff", &["instructions"]).await;
         let prompt = match policy {
             Ok(value) => value,
             Err(reason) => {
@@ -474,10 +485,9 @@ async fn feedback(
     let file = handlers.with_file_name("interface.scm");
     let file = file.as_path();
     let path = Some(file);
-    let source = extensions::source(Extension::Interface);
     let detail = detail.to_string();
     let args = [event, &detail];
-    match crate::hooks::policy(path, source, "feedback", &args).await {
+    match hooks::policy(path, Extension::Interface, "feedback", &args).await {
         Ok(Some(value)) => value,
         other => format!("interface.scm: {other:?}"),
     }
@@ -550,24 +560,23 @@ async fn instruction_command(
     Ok(true)
 }
 
-async fn command_alias(screen: &mut Screen, draft: String) -> Option<String> {
+async fn command_alias(commands: std::path::PathBuf, draft: String) -> Alias {
     let command = draft.trim();
     if !command.starts_with('/') || command.contains('\n') {
-        return Some(draft);
+        return Alias::Draft(draft);
     }
-    let source = extensions::source(Extension::Commands);
-    let commands = screen.views.commands.as_path();
-    let path = Some(commands);
     let args = [command];
-    let result = crate::hooks::policy(path, source, "handle-command", &args).await;
-    let notice = match result {
-        Ok(None) => return Some(draft),
-        Ok(Some(value)) if value.starts_with('/') => return Some(value),
-        Ok(Some(value)) => value,
-        Err(reason) => format!("commands.scm: {reason}"),
-    };
-    show_text(screen, &notice);
-    None
+    let file = commands.as_path();
+    let source = Some(file);
+    match hooks::policy(source, Extension::Commands, "handle-command", &args).await {
+        Ok(None) => Alias::Draft(draft),
+        Ok(Some(value)) if value.starts_with('/') => Alias::Draft(value),
+        Ok(Some(value)) => Alias::Notice(value),
+        Err(reason) => {
+            let notice = format!("commands.scm: {reason}");
+            Alias::Notice(notice)
+        }
+    }
 }
 
 async fn context_command(
@@ -953,8 +962,7 @@ fn view(
     let provider = extensions::active(&views.settings);
     let budget = extensions::model_context(&views.settings);
     let facts = crate::facts::snapshot(model, &provider, budget);
-    let value = crate::capabilities::render::data(&facts);
-    views.snapshot.send_replace(value);
+    api::publish(&facts);
     let prepared = prepare_layout(views)?;
     let spacing = prepared.spacing;
     let palette = extensions::text(&mut views.theme, &[]);
@@ -1093,9 +1101,14 @@ pub async fn input(
             return Ok(ui::Message::Status(result));
         },
         _tick = screen.views.refresh.tick() => {
-            if screen.model.state != State::Working {
-                reload_provider(screen);
-            }
+            return Ok(refresh);
+        },
+        () = watch::changed(&mut screen.views.changes), if screen.model.state != State::Working && !extensions::loading(&screen.views.settings) => {
+            reload_provider(screen);
+            return Ok(refresh);
+        },
+        Some(notice) = screen.views.notices.recv() => {
+            report_notice(screen, notice);
             return Ok(refresh);
         },
         () = extensions::changed(&mut screen.views.config,&[]), if !screen.views.config_loading => {
@@ -1232,72 +1245,27 @@ fn provider_ready(screen: &Screen) -> bool {
         && extensions::error(&screen.views.settings).is_none()
 }
 
-pub async fn lifecycle(screen: &mut Screen, event: &str, detail: &str) {
-    let extension = Extension::Lifecycle;
-    let file = extensions::file(extension);
-    let path = screen.views.handlers.with_file_name(file);
-    let source = extensions::source(extension);
-    let args = [event, detail];
-    let result = crate::hooks::invoke(&path, source, "on-event", &args).await;
-    report_hook(screen, event, detail, result);
-}
-
-fn report_hook(
-    screen: &mut Screen,
-    event: &str,
-    detail: &str,
-    result: Result<Option<String>, &'static str>,
-) {
-    let file = extensions::file(Extension::Lifecycle);
-    let destination = extensions::text(&mut screen.views.interface, &[event]);
-    let target: Destination = match clap::ValueEnum::from_str(&destination, false) {
-        Ok(target) => target,
-        Err(reason) => {
-            show_text(screen, &reason);
-            return;
+fn report_notice(screen: &mut Screen, notice: Notice) {
+    match notice {
+        Notice::Feedback(text) => {
+            let line = format!("\n{text}\n");
+            show_text(screen, &line);
         }
-    };
-    let line = match result {
-        Ok(None) => return,
-        Ok(Some(text)) if matches!(target, Destination::Tools) => {
+        Notice::Tool(text) => {
             let tool = ui::Message::ToolNotice(text);
             ui::update(&mut screen.model, tool);
-            return;
         }
-        Ok(Some(text)) => format!("\n{text}\n"),
-        Err(error) => format!("\n{file}: {error} ({event}: {detail})\n"),
-    };
-    show_text(screen, &line);
+    }
 }
 
-async fn reply(
-    terminal: &mut Render<'_>,
-    screen: &mut Screen,
-    events: &mut Input<'_>,
-    state: &mut session::Session,
-    client: &reqwest::Client,
-    port: Option<u16>,
-) -> Result<ui::TurnOutcome, Error> {
-    let result = run_turn(
-        terminal,
-        screen,
-        events,
-        (&mut state.conversation, &mut state.execution),
-        client,
-        port,
-    )
-    .await;
-    let outcome = match &result {
-        Err(error) => {
-            tracing::error!(%error);
-            "error"
-        }
-        Ok(ui::TurnOutcome::Failed) => "error",
-        Ok(ui::TurnOutcome::Cancelled) => "cancelled",
-        Ok(ui::TurnOutcome::Completed(_)) => "done",
+fn report_job(screen: &mut Screen, text: String) {
+    let destination = extensions::text(&mut screen.views.interface, &["job_complete"]);
+    let notice = match clap::ValueEnum::from_str(&destination, false) {
+        Ok(Destination::Tools) => Notice::Tool(text),
+        Ok(Destination::Chat) => Notice::Feedback(text),
+        Err(reason) => Notice::Feedback(reason),
     };
-    lifecycle(screen, "agent_end", outcome).await;
-    result
+    report_notice(screen, notice);
 }
 
 fn setup_workers(
@@ -1305,7 +1273,7 @@ fn setup_workers(
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<Option<orchestration::Parent>, Error> {
-    let roles = match extensions::roles(&screen.views.config) {
+    let roles = match extensions::roles(&mut screen.views.config) {
         Ok(value) => value,
         Err(error) => {
             let message = format!("config.scm: {error}");
@@ -1341,7 +1309,7 @@ async fn run_turn(
     screen.flow = Flow::Idle;
     let begin = ui::Message::Begin(&provider);
     ui::update(&mut screen.model, begin);
-    let result = begin_turn(terminal, screen, events, &mut turn, execution).await;
+    let result = present(terminal, screen, events, &mut turn, execution).await;
     session::close(turn, |delta| {
         let event = if let chat::Update::Steered(message) = delta {
             ui::Message::Retain(message)
@@ -1353,37 +1321,6 @@ async fn run_turn(
     })
     .await;
     result
-}
-
-async fn begin_turn(
-    terminal: &mut Render<'_>,
-    screen: &mut Screen,
-    events: &mut Input<'_>,
-    turn: &mut session::Turn<'_>,
-    execution: &mut session::Execution,
-) -> Result<ui::TurnOutcome, Error> {
-    let event = "agent_start";
-    let file = extensions::file(Extension::Lifecycle);
-    let path = screen.views.handlers.with_file_name(file);
-    let source = extensions::source(Extension::Lifecycle);
-    let args = [event, ""];
-    let hook = crate::hooks::invoke(&path, source, "on-event", &args);
-    tokio::pin!(hook);
-    loop {
-        paint(terminal, screen, execution)?;
-        let message = tokio::select! {
-            result = &mut hook => {
-                report_hook(screen, event, "", result);
-                break;
-            }
-            input = events.next() => translate(screen, input.ok_or(Error::Disconnected)??)?,
-        };
-        let active = Some(&mut *turn);
-        if let Outcome::End(completed) = effect(screen, execution, active, message).await? {
-            return Ok(completed);
-        }
-    }
-    present(terminal, screen, events, turn, execution).await
 }
 
 async fn workflow(
@@ -1400,8 +1337,7 @@ async fn workflow(
     let file = screen.views.handoff.clone();
     let file = file.as_path();
     let path = Some(file);
-    let source = extensions::source(Extension::Handoff);
-    let policy = crate::hooks::policy(path, source, "session-workflow", &args);
+    let policy = hooks::policy(path, Extension::Handoff, "session-workflow", &args);
     let result = responsive(terminal, events, screen, &mut state.execution, policy).await?;
     if matches!(screen.flow, Flow::Exit) {
         return Ok(None);
@@ -1632,8 +1568,7 @@ async fn prepare_summary(
     let ids = session::running_jobs(&state.execution).await;
     let jobs = format!("{ids:?}");
     let path = Some(file);
-    let source = extensions::source(Extension::Handoff);
-    let result = crate::hooks::policy(path, source, "summary-prompt", &[&jobs]).await;
+    let result = hooks::policy(path, Extension::Handoff, "summary-prompt", &[&jobs]).await;
     let error = match result {
         Ok(Some(prompt)) if !prompt.trim().is_empty() => {
             let request = Request::Summarize(prompt);
@@ -1849,11 +1784,18 @@ async fn handle_draft(
     events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
-    draft: String,
+    submitted: String,
     terminal: &mut Render<'_>,
 ) -> Result<Option<Request>, Error> {
-    let Some(draft) = command_alias(screen, draft).await else {
-        return Ok(None);
+    let commands = screen.views.commands.clone();
+    let alias = command_alias(commands, submitted);
+    let draft = match responsive(terminal, events, screen, &mut state.execution, alias).await? {
+        _ if matches!(screen.flow, Flow::Exit) => return Ok(None),
+        Alias::Draft(expanded) => expanded,
+        Alias::Notice(notice) => {
+            show_text(screen, &notice);
+            return Ok(None);
+        }
     };
     let (route, args) = route_message(screen, &draft);
     let command: Command = clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
@@ -1868,14 +1810,9 @@ async fn handle_draft(
         return Ok(None);
     }
     let arguments = args.to_owned();
-    session_action(
-        events,
-        terminal,
-        (draft, command, arguments, route),
-        screen,
-        state,
-    )
-    .await
+    let message = (draft, command, arguments, route);
+    let task = session_action(events, terminal, message, screen, state);
+    Box::pin(task).await
 }
 
 #[tracing::instrument]
@@ -1914,9 +1851,9 @@ pub async fn run(
         event::DisableBracketedPaste
     );
     let restore = ratatui::try_restore();
-    let outcome = orchestration::finish(result, clear, Error::Multiple);
-    let commands = orchestration::finish(outcome, cleanup, Error::Multiple);
-    if let Some(id) = orchestration::finish(commands, restore, Error::Multiple)? {
+    let outcome = outcome::finish(result, clear, Error::Multiple);
+    let commands = outcome::finish(outcome, cleanup, Error::Multiple);
+    if let Some(id) = outcome::finish(commands, restore, Error::Multiple)? {
         writeln!(io::stdout(), "Session ID: {id}")?;
     }
     Ok(())
@@ -2040,7 +1977,11 @@ async fn effect(
         ui::Effect::SelectModel(action) => {
             let name = editor::selection_name(&action);
             match extensions::select(&mut screen.views.settings, name) {
-                Ok(true) => selection_changed(screen),
+                Ok(true) => {
+                    let provider = extensions::active(&screen.views.settings);
+                    session::select_model(execution, &provider);
+                    selection_changed(screen);
+                }
                 Ok(false) => {}
                 Err(error) => {
                     let reason = error.to_string();
@@ -2071,16 +2012,12 @@ async fn effect(
             session::stop_workers(execution);
             Outcome::Refresh
         }
-        ui::Effect::Dispatch(action) => dispatch(screen, turn, action).await,
+        ui::Effect::Dispatch(action) => dispatch(screen, turn, action),
     };
     Ok(outcome)
 }
 
-async fn dispatch(
-    screen: &mut Screen,
-    turn: Option<&mut session::Turn<'_>>,
-    action: Action,
-) -> Outcome {
+fn dispatch(screen: &mut Screen, turn: Option<&mut session::Turn<'_>>, action: Action) -> Outcome {
     match action {
         Action::Exit if turn.is_none() => return Outcome::Exit,
         Action::Cancel | Action::Exit => {
@@ -2103,7 +2040,7 @@ async fn dispatch(
                 restore(screen, message);
             }
         }
-        Action::Job(notice) => lifecycle(screen, "job_complete", &notice).await,
+        Action::Job(notice) => report_job(screen, notice),
         Action::Refresh => {}
     }
     Outcome::Refresh
@@ -2318,9 +2255,9 @@ async fn after_reply(
     let task: AgentAction = Box::pin(async move {
         let file = file.as_path();
         let path = Some(file);
-        let source = extensions::source(Extension::Handoff);
         let content = text.trim();
-        let result = crate::hooks::policy(path, source, "agent-action", &[kind, content]).await;
+        let result =
+            hooks::policy(path, Extension::Handoff, "agent-action", &[kind, content]).await;
         agent_action(result)
     });
     screen.flow = Flow::Deciding(task);
@@ -2409,7 +2346,8 @@ async fn select_request(
         Some(Submission::Prepared(request)) => Some(request),
         Some(Submission::Handoff) => summary_request(terminal, events, screen, state).await?,
         Some(Submission::Draft(draft)) => {
-            handle_draft(events, screen, state, draft, terminal).await?
+            let task = handle_draft(events, screen, state, draft, terminal);
+            Box::pin(task).await?
         }
     };
     let selection = match request {
@@ -2444,6 +2382,8 @@ pub async fn drive(
     )
     .await?;
     let mut state = session::new(root, project, conversation)?;
+    let bus = screen.views.bus.clone();
+    session::connect(&mut state, bus);
     let result = async {
         while !matches!(screen.flow, Flow::Exit) {
             if !matches!(screen.flow, Flow::Continuation(_)) {
@@ -2457,7 +2397,8 @@ pub async fn drive(
             };
             let draft = display_request(&mut screen, &request);
             let checkpoint = session::submit(&mut state, draft);
-            let result = reply(terminal, &mut screen, events, &mut state, &client, port).await;
+            let work = (&mut state.conversation, &mut state.execution);
+            let result = run_turn(terminal, &mut screen, events, work, &client, port).await;
             let finished = matches!(&result, Ok(ui::TurnOutcome::Completed(_)));
             let pending = sessions::complete(&mut state.conversation);
             responsive(terminal, events, &mut screen, &mut state.execution, pending).await??;
@@ -2510,6 +2451,6 @@ pub async fn drive(
     .await;
     session::delivery(&state.execution, session::Transition::Switch).await;
     let cleanup = session::shutdown(&mut state).await;
-    orchestration::finish(result, cleanup, Error::Multiple)?;
+    outcome::finish(result, cleanup, Error::Multiple)?;
     Ok(state.conversation.saved_id)
 }
