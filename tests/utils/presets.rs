@@ -1,4 +1,4 @@
-use super::{io, net, respond, wait_for_terminal};
+use super::{io, net, wait_for_terminal};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 
 async fn status(mut socket: net::TcpStream, index: usize) {
@@ -38,6 +38,17 @@ async fn status(mut socket: net::TcpStream, index: usize) {
     let root = std::path::PathBuf::from(home);
     let file = root.join(marker);
     tokio::fs::write(file, "").await.expect("status marker");
+}
+
+async fn respond(mut socket: net::TcpStream, text: &str, input: u32, cached: Option<u32>) {
+    let completed = serde_json::json!({"type":"response.completed","response":{
+        "usage":{"input_tokens":input,"input_tokens_details":{"cached_tokens":cached}},
+        "output":[{"role":"assistant","content":text}]}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
+    );
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("preset response");
 }
 
 pub async fn fixture(server: &net::TcpListener) {
@@ -85,21 +96,27 @@ pub async fn fixture(server: &net::TcpListener) {
             let response = async move {
                 wait_for_terminal("finish-first").await;
                 let socket = reader.into_inner();
-                respond(socket, "first complete").await;
+                let cached = Some(50_000);
+                respond(socket, "first complete", 200_000, cached).await;
             };
             let task = tokio::spawn(response);
             tasks.push(task);
         } else {
             let socket = reader.into_inner();
-            let text = if requests == 1 {
-                "second complete"
-            } else {
-                "third complete"
+            let text = match requests {
+                1 => "second complete",
+                2 => "third complete",
+                _ => "fourth complete",
             };
-            respond(socket, text).await;
+            let (input, cached) = match requests {
+                1 => (100_000, Some(0)),
+                2 => (136_000, Some(34_000)),
+                _ => (68_000, None),
+            };
+            respond(socket, text, input, cached).await;
         }
         requests += 1;
-        if requests == 3 {
+        if requests == 4 {
             for task in tasks {
                 task.await.expect("preset response task");
             }
@@ -111,8 +128,9 @@ pub async fn fixture(server: &net::TcpListener) {
 fn verify_request(body: &serde_json::Value, index: usize) {
     let presets = [
         ("gpt-6.1-sol", "medium"),
-        ("gpt-6.1-terra", "high"),
-        ("gpt-6.3-astra", "medium"),
+        ("gpt-6.1-terra", "xhigh"),
+        ("gpt-6.3-astra", "persistent"),
+        ("gpt-6.3-astra", "experimental"),
     ];
     let (model, effort) = presets.get(index).expect("expected model request");
     assert_eq!(body.get("model").expect("model"), model);

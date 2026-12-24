@@ -19,7 +19,7 @@ pub async fn fetch(
 ) -> Result<chat::Metrics, Error> {
     let root = Some(directory);
     let mut runtime = runtime::adapter_policy(root).await?;
-    let backend = provider::label(provider).to_ascii_lowercase();
+    let backend = provider::identifier(provider).to_owned();
     let endpoint: Option<String> = runtime::query(&mut runtime, "status-source", vec![backend])?;
     let Some(endpoint) = endpoint else {
         let metrics = chat::Metrics::default();

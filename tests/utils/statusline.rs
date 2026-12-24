@@ -23,6 +23,9 @@ fn metrics(input: u32, cached: u32, short: Option<f64>, long: Option<f64>) -> ch
 
 fn report(view: &mut super::View, metrics: chat::Metrics) -> String {
     terminal::update(&mut view.screen, ui::Message::Reset);
+    let provider = pank::provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
+    let owner = ui::Message::Begin(&provider);
+    terminal::update(&mut view.screen, owner);
     let progress = pank::session::Event::Progress(metrics);
     let event = ui::Message::Agent(progress);
     terminal::update(&mut view.screen, event);
@@ -70,7 +73,7 @@ pub async fn layouts() {
         .find(|line| line.contains("codex/"))
         .expect("footer");
     assert!(
-        footer.contains("Context: \u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 25%  5h: \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 41%  7d: \u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 10%"),
+        footer.contains("Context: \u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 37%  5h: \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 41%  7d: \u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 10%"),
         "{bundled}"
     );
     color(
@@ -80,7 +83,7 @@ pub async fn layouts() {
     );
     let weekly_metrics = metrics(200_000, 50_000, None, warning);
     let weekly = report(&mut view, weekly_metrics);
-    assert!(!weekly.contains("5h:"));
+    assert!(weekly.contains("5h:"));
     assert!(weekly.contains(
         "7d: \u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 40%"
     ));
@@ -97,7 +100,7 @@ pub async fn layouts() {
     let personal_metrics = metrics(100_000, 50_000, short, long);
     let personal = report(&mut view, personal_metrics);
     for value in [
-        "Context: \u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 25% (100k)",
+        "Context: \u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 37% (100k)",
         "Cache:   \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 50% (50k)",
         "5h: \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 41%",
         "7d: \u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 10%",

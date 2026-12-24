@@ -5,11 +5,11 @@
     "[[darkgray]]" (make-string (- 10 filled) #\─) "[[reset]] "
     (number->string (exact (round pct))) "%"))
 
-(define (context-meter usage)
-  (define context-budget 400000)
+(define (context-meter usage model)
+  (define context-budget (ui-field model "context"))
   (define input (ui-field usage "input"))
-  (if input
-      (let ((pct (/ (* 100 (string->number input)) context-budget)))
+  (if (and input context-budget)
+      (let ((pct (/ (* 100 (string->number input)) (string->number context-budget))))
         (meter "Context" pct (cond ((>= pct 75) "red") ((>= pct 50) "yellow") (else "cyan"))))
       ""))
 
@@ -27,6 +27,6 @@
   (define limits (ui-field facts "limits"))
   (string-append (ui-field facts "provider") "/"
     (ui-field model "name") ":" (ui-field model "effort")
-    (context-meter (ui-field facts "usage"))
+    (context-meter (ui-field facts "usage") model)
     (quota-meter limits "short" "5h")
     (quota-meter limits "long" "7d")))

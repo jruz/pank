@@ -260,7 +260,7 @@ async fn workers(core: &mut Core, port: u16) {
     fs::write(file, original).await.expect("restore");
     extensions::refresh(&mut settings).await;
     assert!(extensions::error(&settings).is_none());
-    core.provider = extensions::active(&settings).clone();
+    core.provider = extensions::active(&settings);
     signal("draft-submitted").await;
     let retry = Some("draft-recovery");
     exchange(core, retry, Outcome::Done).await;

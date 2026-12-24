@@ -95,7 +95,7 @@ pub struct Details {
     pub cached_tokens: Option<u32>,
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Window {
     #[serde(rename = "window_minutes")]
     pub minutes: u32,

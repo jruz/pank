@@ -70,7 +70,7 @@ async fn answer(
     roles: roles::Roles,
     message: String,
 ) -> Result<(String, chat::Metrics), Error> {
-    let mut settings = extensions::settings()?;
+    let mut settings = extensions::settings_in(dir)?;
     extensions::refresh(&mut settings).await;
     if let Some(reason) = extensions::error(&settings) {
         let description = reason.to_owned();
@@ -85,7 +85,7 @@ async fn answer(
     let handlers = dir.join(tools);
     let instructions = dir.join(policy_file);
     let parent = orchestration::parent(roles, &client, port, &handlers, &instructions)?;
-    let response = session::answer(state, provider, &parent, message).await?;
+    let response = session::answer(state, &provider, &parent, message).await?;
     Ok(response)
 }
 

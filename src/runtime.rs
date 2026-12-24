@@ -315,7 +315,8 @@ pub fn body(
     key: Option<&str>,
 ) -> Result<Value, Error> {
     let model = serde_json::to_string(&provider.model)?;
-    let effort = serde_json::to_string(&provider.effort)?;
+    let level = crate::provider::thinking_text(&provider.effort);
+    let effort = serde_json::to_string(level)?;
     let prompt = serde_json::to_string(instructions)?;
     let definitions = runtime.tools.definitions.to_string();
     let cache = serde_json::to_string(&key)?;

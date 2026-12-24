@@ -161,7 +161,8 @@ async fn streaming_navigation() {
     assert!(
         matches!(submission,ui::Effect::Dispatch(editor::Action::Submit(text)) if text=="submit")
     );
-    let begin = ui::Message::Begin;
+    let provider = pank::provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
+    let begin = ui::Message::Begin(&provider);
     terminal::update(&mut view.screen, begin);
     let steering = submit(&mut view, "steer");
     assert!(matches!(steering,ui::Effect::Dispatch(editor::Action::Steer(text)) if text=="steer"));

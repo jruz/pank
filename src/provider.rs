@@ -1,3 +1,6 @@
+const CODEX: &str = "codex";
+const OPENAI: &str = "openai";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {
     Codex,
@@ -17,8 +20,37 @@ pub enum Error {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Provider {
     pub backend: Backend,
-    pub effort: String,
+    pub effort: ThinkingLevel,
     pub model: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ThinkingLevel(String);
+
+#[must_use]
+pub fn thinking_text(level: &ThinkingLevel) -> &str {
+    &level.0
+}
+
+pub fn thinking(value: &str) -> Result<ThinkingLevel, Error> {
+    if value.is_empty()
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+    {
+        return Err(Error::Effort);
+    }
+    let value = value.to_owned();
+    let level = ThinkingLevel(value);
+    Ok(level)
+}
+
+#[must_use]
+pub fn identifier(provider: &Provider) -> &'static str {
+    match provider.backend {
+        Backend::Codex => CODEX,
+        Backend::OpenAi => OPENAI,
+    }
 }
 
 #[must_use]
@@ -39,22 +71,16 @@ pub fn preset(value: &str) -> Result<Provider, Error> {
         return Err(Error::Preset);
     }
     let model = model.to_owned();
-    let effort = effort.to_owned();
     settings(provider, model, effort)
 }
 
-fn settings(provider: &str, model: String, effort: String) -> Result<Provider, Error> {
+fn settings(provider: &str, model: String, effort: &str) -> Result<Provider, Error> {
     let backend = match provider {
-        "codex" => Backend::Codex,
-        "openai" => Backend::OpenAi,
+        CODEX => Backend::Codex,
+        OPENAI => Backend::OpenAi,
         _ => return Err(Error::Backend),
     };
-    if !matches!(
-        effort.as_str(),
-        "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
-    ) {
-        return Err(Error::Effort);
-    }
+    let effort = thinking(effort)?;
     Ok(Provider {
         backend,
         effort,

@@ -94,7 +94,8 @@ pub async fn interruptions() {
     let modifiers = event::KeyModifiers::NONE;
     mouse(&mut view, down, 0, y, modifiers);
     mouse(&mut view, drag, 80, y + 1, modifiers);
-    let begin = ui::Message::Begin;
+    let provider = pank::provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
+    let begin = ui::Message::Begin(&provider);
     terminal::update(&mut view.screen, begin);
     let started = super::draw(&mut view);
     assert!(started.contains("Working"));

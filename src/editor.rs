@@ -11,6 +11,13 @@ pub enum Action {
     Steer(String),
     Submit(String),
 }
+pub enum Shortcut {
+    Key { binding: Binding, consume: bool },
+    SelectModel(SelectionAction),
+}
+
+pub struct SelectionAction(String);
+
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Binding {
     Backspace,
@@ -19,7 +26,6 @@ pub enum Binding {
     Chat,
     Compact,
     ConfirmExit,
-    CycleModel,
     Delete,
     DeleteLineEnd,
     DeleteLineStart,
@@ -75,16 +81,32 @@ struct Cell<'text> {
 }
 
 #[must_use]
+pub fn selection_name(action: &SelectionAction) -> &str {
+    &action.0
+}
+
+#[must_use]
 pub fn draft(editor: &Editor) -> &str {
     &editor.text
 }
 
-pub fn binding(name: &str) -> Result<Binding, String> {
-    let action = match name.strip_prefix("consume:") {
-        Some(value) => value,
-        None => name,
+pub fn binding(name: &str) -> Result<Shortcut, String> {
+    let (action, consume) = match name.strip_prefix("consume:") {
+        Some(value) => (value, true),
+        None => (name, false),
     };
-    clap::ValueEnum::from_str(action, false)
+    if let Some(command) = action.strip_prefix("select-model:") {
+        if command.trim().is_empty() {
+            let error = String::from("Missing model selection action");
+            return Err(error);
+        }
+        let command = command.to_owned();
+        let selection = SelectionAction(command);
+        let shortcut = Shortcut::SelectModel(selection);
+        return Ok(shortcut);
+    }
+    let binding = clap::ValueEnum::from_str(action, false)?;
+    Ok(Shortcut::Key { binding, consume })
 }
 
 pub fn take(editor: &mut Editor) -> String {
@@ -140,8 +162,7 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
             let end = next(editor);
             editor.text.replace_range(editor.cursor..end, "");
         }
-        Binding::CycleModel
-        | Binding::Bottom
+        Binding::Bottom
         | Binding::Cancel
         | Binding::Chat
         | Binding::Compact

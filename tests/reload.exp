@@ -179,13 +179,14 @@ try {
     set source [open tests/fixtures/checkpoint.json]
     set history [read $source]
     close $source
-    puts $checkpoint [format {{"project":"%s/fixture","history":%s,"omitted":[1]}} $home $history]
+    puts $checkpoint [format {{"project":"%s/fixture","last_input_tokens":136000,"history":%s,"omitted":[1]}} $home $history]
     close $checkpoint
     set start [file size $home/terminal.log]
     exec tmux send-keys -t $pane "($launch -c; $finish; echo continued-exited:\$result)" Enter
     screen "• test"
     screen "│ testing"
     screen "something checkpoint marker"
+    screen "Context: ━━━━━───── 50%"
     puts [screen "fresh state"]
     file delete $directory/prompt.scm
     set log [open $home/terminal.log rb]
@@ -341,6 +342,8 @@ try {
           (if limits (string-append label (number->string (exact (round (string->number (ui-field limits "used"))))) "%") ""))
         (string-append (ui-field facts "provider") "/" (ui-field model "name") ":" (ui-field model "effort")
           (window "short" "  5h: ") (window "long" "  7d: ")
+          (let ((input (ui-field (ui-field facts "usage") "input")))
+            (if input (string-append " Input: " input) ""))
           (if (equal? (ui-field facts "status") "pending") "  Status: pending" "")))}
     screen "codex/gpt-6.1-sol:medium"
     screen "Status: pending"
@@ -356,14 +359,21 @@ try {
     exec tmux send-keys -t $pane Enter draft
     screen "│ draft "
     statuses {idle working}
+    set quotaRequests [llength [glob -nocomplain $home/status-*-started]]
+    binding BTab "codex/gpt-6.1-sol:high"
+    screen "5h: 25%"
+    after 300
+    if {[llength [glob -nocomplain $home/status-*-started]] != $quotaRequests} {error "Effort change fetched quota"}
+    screen "│ draft "
     binding C-p "codex/gpt-6.3-astra:medium"
     marker status-1-started
     binding C-p "codex/gpt-6.1-terra:high"
+    binding BTab "codex/gpt-6.1-terra:xhigh"
     screen "5h: 60%"
     close [open $home/stale-status w]
     marker status-1-sent
     after 100
-    set selected [screen "codex/gpt-6.1-terra:high"]
+    set selected [screen "codex/gpt-6.1-terra:xhigh"]
     if {[string first "5h: 99%" $selected] >= 0} {error "Stale status replaced current preset"}
     screen "│ draft "
     close [open $home/finish-first w]
@@ -371,7 +381,9 @@ try {
     screen "5h: 60%"
     exec tmux send-keys -t $pane Enter
     screen "second complete"
+    screen "Input: 100000"
     binding C-p "codex/gpt-6.1-sol:medium"
+    screen "Input: 100000"
     screen "first complete"
     screen "second complete"
     binding C-p "codex/gpt-6.3-astra:medium"
@@ -383,19 +395,77 @@ try {
     screen "Model: gpt-6.1-sol"
     screen "Thinking: medium"
     screen "5h: ━━━━────── 40%"
+    screen "Context: ━━──────── 20% (100k)"
+    screen "Cache:   ━━━─────── 25% (50k)"
+    binding C-p "Model: gpt-6.3-astra"
+    screen "Context: ━━━━────── 37% (100k)"
+    absent "25% (50k)"
+    binding C-p "Model: gpt-6.1-terra"
+    screen "MISS"
+    binding C-p "Model: gpt-6.1-sol"
+    screen "Cache:   ━━━─────── 25% (50k)"
     binding C-p "Model: gpt-6.3-astra"
     screen "first complete"
     screen "second complete"
+    foreach level {high xhigh max ultra persistent} {
+        binding BTab "Thinking: $level"
+    }
     exec tmux send-keys -t $pane third Enter
     screen "third complete"
-    screen "Cache:   ━━━─────── 25% (50k)"
+    screen "Cache:   ━━━─────── 25% (34k)"
     set dashboard [screen "7d: ━━━━━━━━━─ 90%"]
     puts $dashboard
     set dashboardColors [exec tmux capture-pane -ept $pane]
     if {![regexp {(33|38;5;3)[^m]*m━━━━━} $dashboardColors]} {error "Missing dashboard warning color: $dashboardColors"}
     if {![regexp {(36|38;5;6)[^m]*m━━━━━━━━━} $dashboardColors]} {error "Missing cyan healthy bar: $dashboardColors"}
     file delete $home/extensions/statusline.scm
-    screen "codex/gpt-6.3-astra:medium"
+    screen "codex/gpt-6.3-astra:persistent"
+    set quotaRequests [llength [glob -nocomplain $home/status-*-started]]
+    file mkdir $home/extensions/providers
+    extension providers/codex {(set! codex-thinking-levels
+        (cons '("gpt-6.3-astra" "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-thinking-levels))
+        (set! codex-context-windows (cons '("gpt-6.3-astra" . 136000) codex-context-windows))}
+    extension models {(define original-selection apply-model-action)
+        (set! apply-model-action (lambda (action presets configured override)
+          (original-selection (if (equal? action "custom") "thinking" action) presets configured override)))}
+    set keyFile [open extensions/keybindings.scm]
+    set customBindings [read $keyFile]
+    close $keyFile
+    extension keybindings [string map [list {(equal? key "p")} {(equal? key "l")} {select-model:preset} {select-model:custom}] $customBindings]
+    after 2300
+    binding C-l "codex/gpt-6.3-astra:experimental"
+    screen "Context: ━━━━━━━━━━ 100%"
+    screen "5h: ━━━━────── 40%"
+    file delete $home/extensions/providers/codex.scm
+    screen "invalid reasoning effort experimental"
+    screen "codex/gpt-6.3-astra:experimental"
+    extension providers/codex {(set! codex-thinking-levels
+        (cons '("gpt-6.3-astra" "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-thinking-levels))}
+    absent "Provider error:"
+    exec tmux send-keys -t $pane fourth Enter
+    screen "fourth complete"
+    file copy examples/plan/statusline.scm $home/extensions/statusline.scm
+    screen "Context: ━━━─────── 25% (68k)"
+    absent "MISS"
+    absent "25% (34k)"
+    file delete $home/extensions/statusline.scm
+    after 300
+    if {[llength [glob -nocomplain $home/status-*-started]] != $quotaRequests} {error "Custom effort change fetched quota"}
+    file delete $home/extensions/keybindings.scm $home/extensions/models.scm
+    after 2300
+    exec tmux send-keys -t $pane Left
+    after 100
+    binding BTab "codex/gpt-6.3-astra:low"
+    foreach level {medium high xhigh max ultra persistent experimental} {
+        binding BTab "codex/gpt-6.3-astra:$level"
+    }
+    file delete $home/extensions/providers/codex.scm
+    puts [screen "invalid reasoning effort experimental"]
+    binding C-p "codex/gpt-6.1-terra:high"
+    absent "Provider error:"
+    puts [screen "codex/gpt-6.1-terra:high"]
+    binding C-p "codex/gpt-6.1-sol:medium"
+    binding C-p "codex/gpt-6.3-astra:medium"
     models {(define models '("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high"))
         (require-builtin steel/time)
         (time/sleep-ms 1600)}
@@ -405,8 +475,9 @@ try {
     screen "│ responsive "
     if {[clock milliseconds] - $start > 800} {error "Typing blocked during config evaluation"}
     binding C-p "codex/gpt-6.1-terra:high"
+    binding BTab "codex/gpt-6.1-terra:xhigh"
     after 3600
-    puts [screen "codex/gpt-6.1-terra:high"]
+    puts [screen "codex/gpt-6.1-terra:xhigh"]
     screen "│ responsive "
     binding C-p "codex/gpt-6.1-sol:medium"
     binding C-p "codex/gpt-6.3-astra:medium"
@@ -425,6 +496,9 @@ try {
         {(define models (quote (42)))} {models must contain preset strings}
         {(define models (quote ("broken")))} {expected provider/model:level}
         {(define models (quote ("codex/model:wrong")))} {invalid reasoning effort}
+        {(define models (quote ("codex/gpt-6.3-astra:minimal")))} {invalid reasoning effort}
+        {(define models (quote ("codex/gpt-reserve:ultra")))} {invalid reasoning effort}
+        {(define models '("codex/gpt-6.3-astra:medium")) (define subagents '(((name "bad") (system-prompt "worker") (model "codex/gpt-reserve:ultra") (load-agents-md #f) (tools ()))))} {invalid reasoning effort}
         {(define models (quote ("unknown/model:medium")))} {provider must be codex or openai}
     } {
         models $invalid
@@ -436,7 +510,36 @@ try {
     models {(define models (quote ("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high")))}
     absent "Provider error:"
     puts [screen "codex/gpt-6.3-astra:medium"]
-    set states {idle working done working done working done clear}
+    models {(define models '("codex/gpt-reserve:max" "codex/gpt-6.3-astra:persistent" "codex/undeclared:medium"))}
+    screen "codex/gpt-reserve:max"
+    binding BTab "codex/gpt-reserve:low"
+    binding C-p "codex/gpt-6.3-astra:persistent"
+    binding BTab "codex/gpt-6.3-astra:low"
+    binding C-p "codex/undeclared:medium"
+    binding BTab "Thinking level cycling unavailable for codex/undeclared"
+    screen "codex/undeclared:medium"
+    binding C-p "codex/gpt-reserve:max"
+    binding BTab "codex/gpt-reserve:low"
+    models {(define models '("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high"))}
+    screen "codex/gpt-6.1-sol:medium"
+    models {(define models '("openai/gpt-6.1-sol:medium"))}
+    screen "openai/gpt-6.1-sol:medium"
+    absent "5h:"
+    absent "7d:"
+    absent "Context:"
+    models {(define models '("codex/gpt-6.1-sol:medium"))}
+    screen "codex/gpt-6.1-sol:medium"
+    screen "Context: ━━──────── 14%"
+    screen "5h: ━━━━────── 40%"
+    extension providers/codex {(set! codex-context-windows (cons '("gpt-6.1-sol" . 0) codex-context-windows))}
+    screen "invalid model context window 0"
+    file delete $home/extensions/providers/codex.scm
+    absent "Provider error:"
+    puts [screen "Context: ━━──────── 14%"]
+    exec tmux send-keys -t $pane C-u /new Enter
+    absent "Context:"
+    screen "5h: ━━━━────── 40%"
+    set states {idle working done working done working done working done idle clear}
     } elseif {$argv eq "notice"} {
     screen "notice ready"
     exec tmux send-keys -t $pane "notice steering" Enter saved
@@ -620,7 +723,7 @@ try {
     file delete $home/extensions/prompt.scm
     screen "│    "
     file delete $home/extensions/statusline.scm
-    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━───── 50%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
+    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 200000, cached 50000, written --"
     exec tmux send-keys -t $pane /usage Enter
@@ -986,8 +1089,8 @@ try {
     set colors [exec tmux capture-pane -ept $pane]
     if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red"}
     file delete $home/extensions/statusline.scm
-    set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━───── 50%  7d: ━━━━━━━━━─ 90%"]
-    if {[string first "5h:" $weekly] >= 0} {error "Unexpected five-hour quota"}
+    set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
+    if {[string first "5h:" $weekly] < 0} {error "Lost same-account five-hour quota"}
     puts $weekly
     exec tmux send-keys -t $pane "/job 1" Enter
     puts [screen "\nserver-ready"]

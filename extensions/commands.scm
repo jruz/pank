@@ -13,6 +13,7 @@
        "Scroll: mouse wheel or PgUp/PgDn  Ctrl+Home oldest  Ctrl+End latest\n"
        "Mouse: Drag selects and copies. Wheel scrolls. Shift+drag selects natively. Alt+M toggles capture.\n"
        "Tools: Alt+O toggle  Ctrl+1 main  Ctrl+2 subagents  Ctrl+O output  /tools 0|1|2  Esc close\n"
+       "Model: Ctrl+P next preset  Shift+Tab next supported thinking level\n"
        "Edit: Ctrl+A/E line start/end  Alt+B/F word left/right  Ctrl+W and Alt+D delete a word  Ctrl+U/K delete to line start/end  Ctrl+Y paste\n"
        "Enter sends or steers. Shift+Enter or Ctrl+J adds a line. Esc cancels. Esc twice stops background jobs. Press twice while idle to exit."))
     (else #f)))

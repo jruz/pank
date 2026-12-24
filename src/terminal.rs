@@ -265,7 +265,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         mouse,
         prompt,
         tool_view,
-        settings: extensions::settings()?,
+        settings: extensions::settings_in(extensions)?,
         reporter: Reporter::default(),
         responses,
         status,
@@ -287,17 +287,32 @@ fn reload_provider(screen: &mut Screen) {
     extensions::start_refresh(&mut screen.views.settings);
 }
 
+fn selection_changed(screen: &mut Screen) {
+    let next = extensions::active(&screen.views.settings);
+    if screen
+        .views
+        .status_provider
+        .as_ref()
+        .is_some_and(|previous| previous.backend == next.backend && previous.model == next.model)
+    {
+        return;
+    }
+    ui::update(&mut screen.model, ui::Message::ProviderChanged);
+    refresh_status(screen);
+}
+
 fn refresh_status(screen: &mut Screen) {
     let Some((client, port)) = &screen.views.status_context else {
         return;
     };
     let client = client.clone();
     let local_port = *port;
-    let provider = extensions::active(&screen.views.settings).clone();
+    let provider = extensions::active(&screen.views.settings);
+    let owner = ui::Message::StatusPending(&provider);
+    ui::update(&mut screen.model, owner);
     let status_provider = provider.clone();
     screen.views.status_provider = Some(status_provider);
     let directory = screen.views.handlers.with_file_name("");
-    ui::update(&mut screen.model, ui::Message::StatusPending);
     let request = Box::pin(async move {
         match crate::status::fetch(&client, local_port, &provider, &directory).await {
             Ok(metrics) => Ok(metrics),
@@ -620,7 +635,8 @@ fn view(
 ) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size().map_err(io::Error::other)?;
     let provider = extensions::active(&views.settings);
-    let facts = crate::facts::snapshot(model, provider);
+    let budget = extensions::model_context(&views.settings);
+    let facts = crate::facts::snapshot(model, &provider, budget);
     let value = crate::capabilities::render::data(&facts);
     views.snapshot.send_replace(value);
     let rendered = extensions::text(&mut views.prompt, &[editor::draft(&model.editor)]);
@@ -748,9 +764,9 @@ pub async fn input(
         },
         changed = extensions::refresh(&mut screen.views.settings), if extensions::loading(&screen.views.settings) => {
             if changed {
-                ui::update(&mut screen.model, ui::Message::ProviderChanged);
+                selection_changed(screen);
             }
-            if changed || screen.views.status_provider.is_none() {
+            if screen.views.status_provider.is_none() {
                 refresh_status(screen);
             }
             return Ok(refresh);
@@ -832,24 +848,26 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<
         armed,
     ];
     let request = extensions::text(&mut screen.views.bindings, &args);
-    let action = editor::binding(&request).map_err(io::Error::other)?;
+    let shortcut = editor::binding(&request).map_err(io::Error::other)?;
     if matches!(
-        action,
-        Binding::Cancel
-            | Binding::Interrupt
-            | Binding::StopJobs
-            | Binding::StopWorkers
-            | Binding::ConfirmExit
-            | Binding::Exit
+        shortcut,
+        editor::Shortcut::Key {
+            binding: Binding::Cancel
+                | Binding::Interrupt
+                | Binding::StopJobs
+                | Binding::StopWorkers
+                | Binding::ConfirmExit
+                | Binding::Exit,
+            ..
+        }
     ) && key.kind != event::KeyEventKind::Press
     {
         return Ok(ui::Message::Refresh);
     }
     let pressed = ui::Key {
-        binding: action,
-        consume: request.starts_with("consume:"),
         name,
         now,
+        shortcut,
     };
     let message = ui::Message::Key(pressed);
     Ok(message)
@@ -1006,7 +1024,8 @@ async fn run_turn(
     };
     let mut turn = session::start(&parent, &provider, request, execution);
     screen.flow = Flow::Idle;
-    ui::update(&mut screen.model, ui::Message::Begin);
+    let begin = ui::Message::Begin(&provider);
+    ui::update(&mut screen.model, begin);
     let result = begin_turn(terminal, screen, events, &mut turn, execution).await;
     session::close(turn, |delta| {
         let event = if let chat::Update::Steered(message) = delta {
@@ -1368,6 +1387,8 @@ fn replay_session(
     screen: &mut Screen,
     conversation: &Conversation,
 ) -> Result<(), Error> {
+    let tokens = ui::Message::InputTokens(conversation.last_input_tokens);
+    ui::update(&mut screen.model, tokens);
     let history = &conversation.history;
     let start = history
         .iter()
@@ -1688,10 +1709,15 @@ async fn effect(
     message: ui::Message<'_>,
 ) -> Result<Outcome, Error> {
     let outcome = match ui::update(&mut screen.model, message) {
-        ui::Effect::CycleModel => {
-            if extensions::cycle(&mut screen.views.settings) {
-                ui::update(&mut screen.model, ui::Message::ProviderChanged);
-                refresh_status(screen);
+        ui::Effect::SelectModel(action) => {
+            let name = editor::selection_name(&action);
+            match extensions::select(&mut screen.views.settings, name) {
+                Ok(true) => selection_changed(screen),
+                Ok(false) => {}
+                Err(error) => {
+                    let reason = error.to_string();
+                    show_text(screen, &reason);
+                }
             }
             Outcome::Refresh
         }

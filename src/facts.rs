@@ -1,4 +1,4 @@
-use crate::{config, hooks, provider, ui};
+use crate::{chat, config, hooks, provider, ui};
 use serde_json::Value;
 use std::{io, path, time};
 use tokio::sync::watch;
@@ -13,29 +13,82 @@ pub enum Error {
     Script(&'static str),
 }
 
-pub fn snapshot(model: &ui::Model, provider: &provider::Provider) -> Value {
-    let metrics = &model.metrics;
-    let usage = metrics.usage.as_ref();
-    let cached = usage
-        .and_then(|data| data.input_tokens_details.as_ref())
-        .and_then(|details| details.cached_tokens);
-    let clock = time::SystemTime::now().duration_since(time::UNIX_EPOCH);
-    let minutes = |reset: Option<u64>| match &clock {
+#[derive(Default)]
+pub struct Measurements {
+    pub input: Option<u32>,
+    pub quotas: Vec<Quota>,
+    pub requests: Vec<Usage>,
+}
+
+#[derive(serde::Serialize)]
+pub struct Usage {
+    cached: Option<u32>,
+    input: u32,
+    model: String,
+    provider: &'static str,
+}
+
+#[derive(serde::Serialize)]
+pub struct Quota {
+    account: &'static str,
+    long: Option<chat::Window>,
+    provider: &'static str,
+    short: Option<chat::Window>,
+}
+
+pub fn measure(data: &mut Measurements, owner: &provider::Provider, metrics: &chat::Metrics) {
+    let provider = provider::identifier(owner);
+    if let Some(usage) = &metrics.usage {
+        data.input = Some(usage.input_tokens);
+        data.requests
+            .retain(|entry| entry.provider != provider || entry.model != owner.model);
+        data.requests.push(Usage {
+            provider,
+            model: owner.model.clone(),
+            input: usage.input_tokens,
+            cached: usage
+                .input_tokens_details
+                .as_ref()
+                .and_then(|details| details.cached_tokens),
+        });
+    }
+    if metrics.five_hour.is_none() && metrics.weekly.is_none() {
+        return;
+    }
+    let account = provider::label(owner);
+    let existing = data
+        .quotas
+        .iter_mut()
+        .find(|quota| quota.provider == provider && quota.account == account);
+    if let Some(quota) = existing {
+        if metrics.five_hour.is_some() {
+            quota.short.clone_from(&metrics.five_hour);
+        }
+        if metrics.weekly.is_some() {
+            quota.long.clone_from(&metrics.weekly);
+        }
+        return;
+    }
+    data.quotas.push(Quota {
+        provider,
+        account,
+        short: metrics.five_hour.clone(),
+        long: metrics.weekly.clone(),
+    });
+}
+
+pub fn snapshot(model: &ui::Model, provider: &provider::Provider, context: Option<u32>) -> Value {
+    let data = &model.measurements;
+    let clock = match time::SystemTime::now().duration_since(time::UNIX_EPOCH) {
         Ok(now) => {
             let seconds = now.as_secs();
-            reset.map(|epoch| epoch.saturating_sub(seconds).div_ceil(60))
+            Some(seconds)
         }
         Err(error) => {
             tracing::warn!(%error);
             None
         }
     };
-    let limits = [&metrics.five_hour, &metrics.weekly].map(|window| {
-        window.as_ref().map(|limit| {
-        serde_json::json!({"used":limit.used_percent,"minutes":minutes(limit.reset_at)})
-    })
-    });
-    let [short, long] = limits;
     serde_json::json!({
         "status": match &model.status {
             ui::Status::Pending => "pending",
@@ -43,12 +96,12 @@ pub fn snapshot(model: &ui::Model, provider: &provider::Provider) -> Value {
             ui::Status::Ready => "ready",
             ui::Status::Failed(_) => "failed",
         },
-        "model": {"name":provider.model,"effort":provider.effort},
-        "provider":provider::label(provider).to_ascii_lowercase(),
+        "model": {"name":provider.model,"effort":crate::provider::thinking_text(&provider.effort),"context":context},
+        "provider":provider::identifier(provider),
         "account":provider::label(provider),
         "session":{"state":ui::phase(model),"path":model.path},
-        "usage":{"input":usage.map(|data| data.input_tokens),"cached":cached},
-        "limits":{"short":short,"long":long},
+        "measurements":{"input":data.input,"requests":data.requests,"quotas":data.quotas},
+        "time":clock,
         "main":{"jobs":model.processes,"tools":model.transcript.tools.log.running},
         "workers":{"active":model.agents,"jobs":model.worker_jobs,"tools":model.worker_tools},
         "extensions":model.facts

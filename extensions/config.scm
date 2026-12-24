@@ -1,10 +1,4 @@
 (define models '("codex/gpt-6.3-astra:medium"))
-(define (select-model presets current advance)
-  (define remaining (member current presets))
-  (cond
-    ((not advance) (if remaining current (car presets)))
-    ((and remaining (pair? (cdr remaining))) (cadr remaining))
-    (else (car presets))))
 (define spinner #f)
 (define system-prompt "You are Pank, a coding assistant. Work in the current project.")
 (define load-agents-md #t)

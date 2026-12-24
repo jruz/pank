@@ -5,6 +5,8 @@ use steel::steel_vm::register_fn::RegisterFn as _;
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 use tokio::time;
 
+const CODEX_LEVELS: &str = include_str!("../extensions/providers/codex.scm");
+
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum Extension {
     Activity,
@@ -20,6 +22,7 @@ pub enum Extension {
     Keybindings,
     Layout,
     Lifecycle,
+    Models,
     Mouse,
     Preview,
     Prompt,
@@ -43,21 +46,34 @@ pub struct Renderer {
     snapshot: tokio::sync::watch::Receiver<SteelVal>,
 }
 
+enum SelectionIssue {
+    Configuration(String),
+    Override(String),
+}
+
 pub struct Settings {
-    active: Provider,
-    error: Option<String>,
+    context: Option<u32>,
+    directory: path::PathBuf,
+    error: Option<SelectionIssue>,
     initialized: bool,
     observed: Vec<Script>,
     path: path::PathBuf,
     pending: Option<tokio::task::JoinHandle<io::Result<Option<Selection>>>>,
     policy: Engine,
     preparation_revision: usize,
+    preset: Provider,
+    presets: Vec<Provider>,
     revision: usize,
+    thinking: Option<provider::ThinkingLevel>,
 }
 
 struct Selection {
     active: Provider,
+    context: Option<u32>,
+    issue: Option<SelectionIssue>,
     prepared: Prepared,
+    presets: Vec<Provider>,
+    thinking: Option<provider::ThinkingLevel>,
 }
 
 pub struct Prepared {
@@ -146,12 +162,51 @@ pub fn failed(renderer: &Renderer) -> bool {
     renderer.failed
 }
 #[must_use]
-pub fn active(settings: &Settings) -> &Provider {
-    &settings.active
+pub fn active(settings: &Settings) -> Provider {
+    let mut provider = settings.preset.clone();
+    if let Some(level) = &settings.thinking {
+        provider.effort = level.clone();
+    }
+    provider
 }
+
+#[must_use]
+pub fn model_context(settings: &Settings) -> Option<u32> {
+    settings.context
+}
+
+fn context_window(policy: &mut Engine, provider: &Provider) -> io::Result<Option<u32>> {
+    let args = [provider::identifier(provider), provider.model.as_str()]
+        .into_iter()
+        .map(|text| {
+            let value = text.to_owned().into();
+            SteelVal::StringV(value)
+        })
+        .collect();
+    let result = policy
+        .call_function_by_name_with_args("model-context", args)
+        .map_err(io::Error::other)?;
+    if result == SteelVal::BoolV(false) {
+        return Ok(None);
+    }
+    let SteelVal::StringV(value) = result else {
+        let error = io::Error::other("model-context must return a token count or #f");
+        return Err(error);
+    };
+    let count = value.parse::<std::num::NonZeroU32>().map_err(|error| {
+        let reason = format!("invalid model context window {value}: {error}");
+        io::Error::other(reason)
+    })?;
+    let size = count.get();
+    let context = Some(size);
+    Ok(context)
+}
+
 #[must_use]
 pub fn error(settings: &Settings) -> Option<&str> {
-    settings.error.as_deref()
+    match settings.error.as_ref()? {
+        SelectionIssue::Configuration(reason) | SelectionIssue::Override(reason) => Some(reason),
+    }
 }
 
 fn compile(
@@ -162,14 +217,21 @@ fn compile(
     let mut engine = Engine::new();
     crate::capabilities::render::register(&mut engine);
     let facts = snapshot.clone();
-    engine.register_fn("ui-snapshot", move || facts.borrow().clone());
+    engine.register_fn("ui-measurements", move || facts.borrow().clone());
     let api = include_str!("capabilities/ui.scm");
     let entries = Vec::<SteelVal>::new().into_iter().collect();
     let empty = SteelVal::ListV(entries);
     engine.register_value("subagents", empty);
     let api = embedded(api);
     evaluate(&mut engine, api)?;
+    let measurements = embedded(include_str!("../extensions/measurements.scm"));
+    evaluate(&mut engine, measurements)?;
     if matches!(extension, Extension::Config) {
+        let declarations = embedded(CODEX_LEVELS);
+        evaluate(&mut engine, declarations)?;
+        let models = source(Extension::Models);
+        let policy = embedded(models);
+        evaluate(&mut engine, policy)?;
         let code = source(Extension::Config);
         let bundled = embedded(code);
         evaluate(&mut engine, bundled)?;
@@ -224,6 +286,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Interface => "interface.scm",
         Extension::Layout => "layout.scm",
         Extension::Lifecycle => "lifecycle.scm",
+        Extension::Models => "models.scm",
         Extension::Mouse => "mouse.scm",
         Extension::Preview => "preview.scm",
         Extension::Prompt => "prompt.scm",
@@ -258,6 +321,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         | Extension::Handoff
         | Extension::Instructions
         | Extension::Lifecycle
+        | Extension::Models
         | Extension::Preview
         | Extension::Stop
         | Extension::Tools => {
@@ -335,6 +399,7 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> Option<String> 
         | Extension::Handoff
         | Extension::Instructions
         | Extension::Interface
+        | Extension::Models
         | Extension::Lifecycle
         | Extension::Preview
         | Extension::Prompt
@@ -363,6 +428,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Interface => include_str!("../extensions/interface.scm"),
         Extension::Layout => include_str!("../extensions/layout.scm"),
         Extension::Lifecycle => include_str!("../extensions/lifecycle.scm"),
+        Extension::Models => include_str!("../extensions/models.scm"),
         Extension::Mouse => include_str!("../extensions/mouse.scm"),
         Extension::Preview => crate::hooks::PREVIEW,
         Extension::Prompt => include_str!("../extensions/prompt.scm"),
@@ -547,35 +613,71 @@ pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
     value
 }
 
-fn selected(
-    policy: &mut Engine,
-    current: Option<&Provider>,
-    advance: bool,
-) -> io::Result<Provider> {
-    let name = match current {
-        Some(current) => {
-            let backend = provider::label(current).to_ascii_lowercase();
-            format!("{backend}/{}:{}", current.model, current.effort)
-        }
-        None => String::new(),
-    };
-    let models = policy.extract_value("models").map_err(io::Error::other)?;
-    let args = vec![
-        models,
-        SteelVal::StringV(name.into()),
-        SteelVal::BoolV(advance),
+fn provider_value(provider: &Provider) -> SteelVal {
+    let fields = [
+        provider::identifier(provider).to_owned(),
+        provider.model.clone(),
+        provider::thinking_text(&provider.effort).to_owned(),
     ];
-    let result = policy
-        .call_function_by_name_with_args("select-model", args)
-        .map_err(|error| io::Error::other(format!("config.scm: select-model failed: {error}")))?;
-    let SteelVal::StringV(value) = result else {
-        let error = io::Error::other("config.scm: select-model must return a preset");
-        return Err(error);
-    };
-    provider::preset(&value).map_err(io::Error::other)
+    let values = fields
+        .into_iter()
+        .map(|text| {
+            let value = text.into();
+            SteelVal::StringV(value)
+        })
+        .collect();
+    SteelVal::ListV(values)
 }
 
-fn model_policy(sources: &[Script]) -> io::Result<Engine> {
+fn preset_values(presets: &[Provider]) -> SteelVal {
+    let values = presets.iter().map(provider_value).collect();
+    SteelVal::ListV(values)
+}
+
+fn selection_value(presets: &[Provider], value: &SteelVal) -> io::Result<Provider> {
+    presets
+        .iter()
+        .find(|preset| provider_value(preset) == *value)
+        .cloned()
+        .ok_or_else(|| io::Error::other("models.scm: selection must be a configured preset"))
+}
+
+fn validate_level(
+    policy: &mut Engine,
+    provider: &Provider,
+    level: &provider::ThinkingLevel,
+) -> io::Result<()> {
+    let args = vec![
+        SteelVal::StringV(provider::identifier(provider).into()),
+        SteelVal::StringV(provider.model.clone().into()),
+        SteelVal::StringV(provider::thinking_text(level).into()),
+    ];
+    policy
+        .call_function_by_name_with_args("validate-thinking", args)
+        .map_err(io::Error::other)?;
+    Ok(())
+}
+
+fn selected(
+    policy: &mut Engine,
+    presets: &[Provider],
+    current: Option<&Provider>,
+) -> io::Result<Provider> {
+    let value = match current {
+        Some(current) => provider_value(current),
+        None => SteelVal::BoolV(false),
+    };
+    let args = vec![preset_values(presets), value, SteelVal::BoolV(false)];
+    let result = policy
+        .call_function_by_name_with_args("select-model", args)
+        .map_err(|error| {
+            let reason = format!("config.scm: select-model failed: {error}");
+            io::Error::other(reason)
+        })?;
+    selection_value(presets, &result)
+}
+
+fn model_policy(sources: &[Script]) -> io::Result<(Engine, Vec<Provider>)> {
     let mut engine = Engine::new();
     for script in sources {
         let code = script.clone();
@@ -591,47 +693,114 @@ fn model_policy(sources: &[Script]) -> io::Result<Engine> {
         let error = io::Error::other("config.scm: models must not be empty");
         return Err(error);
     }
+    let mut presets = Vec::new();
     for value in models.iter() {
         let SteelVal::StringV(preset) = value else {
             let error = io::Error::other("config.scm: models must contain preset strings");
             return Err(error);
         };
-        if let Err(reason) = provider::preset(preset) {
-            let message = format!("config.scm: invalid preset {preset:?}: {reason}");
-            let error = io::Error::other(message);
-            return Err(error);
-        }
+        let provider = provider::preset(preset).map_err(io::Error::other)?;
+        validate_level(&mut engine, &provider, &provider.effort)?;
+        presets.push(provider);
     }
-    Ok(engine)
+    let subagents = engine
+        .extract_value("subagents")
+        .map_err(io::Error::other)?;
+    let subagent_presets = engine
+        .call_function_by_name_with_args("subagent-models", vec![subagents])
+        .map_err(io::Error::other)?;
+    let SteelVal::ListV(workers) = subagent_presets else {
+        let error = io::Error::other("models.scm: subagent-models must return preset strings");
+        return Err(error);
+    };
+    for value in workers.iter() {
+        let SteelVal::StringV(preset) = value else {
+            let error = io::Error::other("config.scm: subagent model must be a preset string");
+            return Err(error);
+        };
+        let provider = provider::preset(preset).map_err(io::Error::other)?;
+        validate_level(&mut engine, &provider, &provider.effort)?;
+    }
+    Ok((engine, presets))
 }
 
-pub fn cycle(settings: &mut Settings) -> bool {
-    let current = Some(&settings.active);
-    match selected(&mut settings.policy, current, true) {
-        Ok(next) if settings.error.is_none() => {
-            let changed = next != settings.active;
-            settings.active = next;
-            if changed {
-                settings.revision += 1;
-            }
-            changed
-        }
-        Ok(_) => false,
-        Err(error) => {
-            let reason = error.to_string();
-            settings.error = Some(reason);
-            false
-        }
+pub fn select(settings: &mut Settings, action: &str) -> io::Result<bool> {
+    if let Some(SelectionIssue::Configuration(reason)) = &settings.error {
+        let reason = reason.clone();
+        let error = io::Error::other(reason);
+        return Err(error);
     }
+    let override_value = match &settings.thinking {
+        Some(level) => {
+            let text = provider::thinking_text(level).into();
+            SteelVal::StringV(text)
+        }
+        None => SteelVal::BoolV(false),
+    };
+    let args = vec![
+        SteelVal::StringV(action.into()),
+        preset_values(&settings.presets),
+        provider_value(&settings.preset),
+        override_value,
+    ];
+    let value = settings
+        .policy
+        .call_function_by_name_with_args("apply-model-action", args)
+        .map_err(io::Error::other)?;
+    let SteelVal::ListV(values) = value else {
+        let error = io::Error::other("models.scm: expected (configured-preset thinking-override)");
+        return Err(error);
+    };
+    let mut fields = values.iter();
+    let (Some(configured), Some(thinking), None) = (fields.next(), fields.next(), fields.next())
+    else {
+        let error = io::Error::other("models.scm: expected (configured-preset thinking-override)");
+        return Err(error);
+    };
+    let configured = selection_value(&settings.presets, configured)?;
+    let thinking = if thinking == &SteelVal::BoolV(false) {
+        None
+    } else {
+        let SteelVal::StringV(level) = thinking else {
+            let error = io::Error::other("models.scm: expected a thinking level or #f");
+            return Err(error);
+        };
+        let level = provider::thinking(level).map_err(io::Error::other)?;
+        validate_level(&mut settings.policy, &configured, &level)?;
+        Some(level)
+    };
+    let context = context_window(&mut settings.policy, &configured)?;
+    let before = active(settings);
+    settings.context = context;
+    settings.preset = configured;
+    settings.thinking = thinking;
+    settings.error = None;
+    settings.revision += 1;
+    Ok(before != active(settings))
 }
 
 pub fn settings() -> io::Result<Settings> {
-    let sources = vec![embedded(source(Extension::Config))];
-    let mut policy = model_policy(&sources)?;
-    let active = selected(&mut policy, None, false)?;
+    let root = crate::config::directory().map_err(io::Error::other)?;
+    settings_in(&root)
+}
+
+pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
+    let declarations = embedded(CODEX_LEVELS);
+    let models = source(Extension::Models);
+    let models = embedded(models);
+    let bundled = source(Extension::Config);
+    let bundled = embedded(bundled);
+    let sources = vec![declarations, models, bundled];
+    let (mut policy, presets) = model_policy(&sources)?;
+    let preset = selected(&mut policy, &presets, None)?;
+    let context = context_window(&mut policy, &preset)?;
     let root = crate::config::directory().map_err(io::Error::other)?;
     Ok(Settings {
-        active,
+        context,
+        directory: directory.to_owned(),
+        preset,
+        thinking: None,
+        presets,
         initialized: false,
         policy,
         error: None,
@@ -653,26 +822,66 @@ pub fn start_refresh(settings: &mut Settings) {
         return;
     }
     let path = settings.path.clone();
+    let directory = settings.directory.clone();
     let observed = settings.observed.clone();
-    let current = settings.initialized.then(|| settings.active.clone());
+    let current = settings.initialized.then(|| settings.preset.clone());
+    let thinking = settings.thinking.clone();
     let task = tokio::spawn(async move {
-        let bundled = source(Extension::Config);
-        let mut candidate = vec![embedded(bundled)];
-        let scripts = crate::config::source(&path).await?;
-        let overrides = crate::config::overrides(scripts, bundled);
+        let root = &directory;
+        let mut candidate = vec![embedded(CODEX_LEVELS)];
+        let provider_file = root.join("providers/codex.scm");
+        let declarations = crate::config::source(&provider_file).await?;
+        let providers = crate::config::overrides(declarations, CODEX_LEVELS);
+        candidate.extend(providers);
+        let models = source(Extension::Models);
+        let bundled_models = embedded(models);
+        candidate.push(bundled_models);
+        let file = root.join("models.scm");
+        let policy = crate::config::source(&file).await?;
+        let overrides = crate::config::overrides(policy, models);
         candidate.extend(overrides);
+        let bundled = source(Extension::Config);
+        let config = embedded(bundled);
+        candidate.push(config);
+        let scripts = crate::config::source(&path).await?;
+        let configured = crate::config::overrides(scripts, bundled);
+        candidate.extend(configured);
         if candidate == observed {
             return Ok(None);
         }
         tokio::task::spawn_blocking(move || {
-            let mut engine = model_policy(&candidate)?;
+            let (mut engine, presets) = model_policy(&candidate)?;
             let previous = current.as_ref();
-            let active = selected(&mut engine, previous, false)?;
+            let active = selected(&mut engine, &presets, previous)?;
+            let context = context_window(&mut engine, &active)?;
+            let thinking = if current.as_ref() == Some(&active) {
+                thinking
+            } else {
+                None
+            };
+            let issue = match &thinking {
+                Some(level) => match validate_level(&mut engine, &active, level) {
+                    Ok(()) => None,
+                    Err(error) => {
+                        let reason = format!("{error} — select another level or preset");
+                        let issue = SelectionIssue::Override(reason);
+                        Some(issue)
+                    }
+                },
+                None => None,
+            };
             let prepared = Prepared {
                 engine,
                 sources: candidate,
             };
-            let selection = Selection { active, prepared };
+            let selection = Selection {
+                active,
+                context,
+                issue,
+                prepared,
+                presets,
+                thinking,
+            };
             let ready = Some(selection);
             Ok(ready)
         })
@@ -689,8 +898,8 @@ pub async fn refresh(settings: &mut Settings) -> bool {
         Some(task) => match task.await {
             Ok(result) => result,
             Err(error) => {
-                let failure = io::Error::other(error);
-                Err(failure)
+                let error = io::Error::other(error);
+                Err(error)
             }
         },
         None => return false,
@@ -702,13 +911,16 @@ pub async fn refresh(settings: &mut Settings) -> bool {
     }
     match outcome {
         Ok(Some(selection)) => {
+            let before = active(settings);
             settings.observed = selection.prepared.sources;
-            settings.error = None;
+            settings.context = selection.context;
+            settings.error = selection.issue;
             settings.initialized = true;
             settings.policy = selection.prepared.engine;
-            let different = settings.active != selection.active;
-            settings.active = selection.active;
-            different
+            settings.preset = selection.active;
+            settings.thinking = selection.thinking;
+            settings.presets = selection.presets;
+            before != active(settings)
         }
         Ok(None) => {
             settings.initialized = true;
@@ -717,7 +929,8 @@ pub async fn refresh(settings: &mut Settings) -> bool {
         Err(error) => {
             settings.observed.clear();
             let reason = error.to_string();
-            settings.error = Some(reason);
+            let issue = SelectionIssue::Configuration(reason);
+            settings.error = Some(issue);
             false
         }
     }
