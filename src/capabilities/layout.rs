@@ -14,8 +14,7 @@ use std::borrow::Cow;
 pub struct Labels {
     pub error: ratatui::style::Color,
     pub failed: String,
-    pub queued: String,
-    pub sending: String,
+    pub pending: ratatui::style::Modifier,
 }
 
 fn surface_padding(area: Rect, horizontal: u16, vertical: u16) -> Padding {
@@ -59,20 +58,16 @@ fn user(
     area: Rect,
 ) -> (Paragraph<'static>, u16) {
     let padding = 2;
-    let (label, color) = match delivery {
+    let failure = match delivery {
         Delivery::Failed(reason) => {
             let text = labels.failed.replace("%reason%", reason);
-            (Some(text), labels.error)
+            Some(text)
         }
-        Delivery::Queued => {
-            let text = labels.queued.clone();
-            (Some(text), colors.muted)
-        }
-        Delivery::Sending => {
-            let text = labels.sending.clone();
-            (Some(text), colors.muted)
-        }
-        Delivery::Sent => (None, colors.muted),
+        Delivery::Queued | Delivery::Sending | Delivery::Sent => None,
+    };
+    let modifier = match delivery {
+        Delivery::Queued | Delivery::Sending => labels.pending,
+        Delivery::Failed(_) | Delivery::Sent => ratatui::style::Modifier::empty(),
     };
     let margin = padding * 2;
     let inner = area.width.saturating_sub(margin);
@@ -84,17 +79,18 @@ fn user(
             vec![notice.into()]
         }
     };
-    let status = label.map(|text| ratatui::text::Line::from(text).fg(color));
-    let labelled = status.is_some();
+    let status = failure.map(|text| ratatui::text::Line::from(text).fg(labels.error));
+    let failed = status.is_some();
     lines.extend(status);
     let mut inset = surface_padding(area, padding, 1);
-    if labelled {
+    if failed {
         inset.bottom = 0;
     }
     let panel = Block::default().padding(inset).bg(colors.code);
     let body = Paragraph::new(lines)
         .fg(colors.text)
         .bg(colors.code)
+        .add_modifier(modifier)
         .block(panel);
     (body, padding)
 }
@@ -174,7 +170,7 @@ pub fn render(
     scroll.page = page;
     let end = view.rows.len() + view.queued.len();
     let (anchor, limit) = match scroll.position {
-        Some(offset) => (scroll.anchor, page + offset + 1),
+        Some(offset) => (scroll.anchor, page + offset + scroll.down + 1),
         None => (end, 0),
     };
     let window_start = anchor.saturating_sub(page + scroll.up);
@@ -217,20 +213,45 @@ pub fn render(
         Some(offset) => (origin + offset).min(bottom),
         None => bottom,
     };
-    let top = position.saturating_sub(scroll.up);
+    let raised = scroll.up > 0;
+    let moved = raised || scroll.down > 0;
+    let top = position
+        .saturating_sub(scroll.up)
+        .saturating_add(scroll.down)
+        .min(bottom);
     scroll.up = 0;
-    scroll.position = None;
-    if top < bottom {
-        let mut before = 0;
-        for (index, (line, count, _)) in blocks.iter().enumerate() {
-            if line + count > top {
-                scroll.anchor = window_start + index;
-                scroll.position = Some(top - before);
-                break;
-            }
-            before = line + count;
+    scroll.down = 0;
+    if moved {
+        let anchored = top < bottom || (raised && bottom == 0);
+        let located = anchored.then(|| locate(&blocks, top)).flatten();
+        scroll.position = located.map(|(_, offset)| offset);
+        if let Some((index, _)) = located {
+            scroll.anchor = window_start + index;
         }
     }
+    paint_blocks(frame, area, blocks, top, page);
+}
+
+fn locate(blocks: &[(usize, usize, Paragraph<'_>)], top: usize) -> Option<(usize, usize)> {
+    let index = blocks
+        .iter()
+        .position(|(start, count, _)| start + count > top)?;
+    let before = blocks
+        .iter()
+        .take(index)
+        .next_back()
+        .map_or(0, |(start, count, _)| start + count);
+    let anchor = (index, top - before);
+    Some(anchor)
+}
+
+fn paint_blocks(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    blocks: Vec<(usize, usize, Paragraph<'_>)>,
+    top: usize,
+    page: usize,
+) {
     for (start, count, block) in blocks {
         if start >= top + page {
             break;
@@ -278,35 +299,95 @@ pub fn prompt(
     body.block(block)
 }
 
-pub fn regions(area: Rect, order: &str, sizes: [u16; 4]) -> std::io::Result<[Rect; 5]> {
-    use ratatui::layout::{Constraint, Layout};
-    let names = ["conversation", "gap", "activity", "prompt", "footer"];
-    let slots = order.split_whitespace().collect::<Vec<_>>();
-    let mut positions = Vec::new();
-    for name in names {
-        let missing = std::io::Error::other("Invalid interface row order");
-        let index = slots.iter().position(|item| *item == name).ok_or(missing)?;
-        positions.push(index);
+pub fn wrapped<'content, Content>(content: Content) -> Paragraph<'content>
+where
+    Content: Into<ratatui::text::Text<'content>>,
+{
+    Paragraph::new(content).wrap(Wrap { trim: false })
+}
+
+pub fn messages(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    (body, rows): (Paragraph<'static>, u16),
+    offset: u16,
+    overflow: &str,
+    colors: &Palette,
+) -> crate::feedback::Viewport {
+    if rows <= area.height {
+        frame.render_widget(body, area);
+        return crate::feedback::Viewport {
+            area,
+            ..crate::feedback::Viewport::default()
+        };
     }
-    let constraints = slots.iter().map(|name| match *name {
-        "conversation" => Constraint::Fill(1),
-        "gap" => Constraint::Length(sizes[0]),
-        "activity" => Constraint::Length(sizes[1]),
-        "prompt" => Constraint::Length(sizes[2]),
-        "footer" => Constraint::Length(sizes[3]),
-        _ => Constraint::Length(0),
-    });
-    let sections = Layout::vertical(constraints).split(area);
-    let mut regions = Vec::new();
-    for index in positions {
-        let missing = std::io::Error::other("Missing interface region");
-        let region = sections.get(index).ok_or(missing)?;
-        regions.push(*region);
+    let footer = u16::from(area.height > 1);
+    let page = area.height - footer;
+    let limit = rows - page;
+    let offset = offset.min(limit);
+    let above = offset.to_string();
+    let below = (limit - offset).to_string();
+    let hint = overflow
+        .replace("%above%", &above)
+        .replace("%below%", &below);
+    let content = Rect::new(area.x, area.y, area.width, page);
+    let status = Rect::new(area.x, area.y + page, area.width, footer);
+    let visible = body.scroll((offset, 0));
+    let indicator = Paragraph::new(hint).fg(colors.muted);
+    frame.render_widget(visible, content);
+    frame.render_widget(indicator, status);
+    crate::feedback::Viewport {
+        area,
+        limit,
+        offset,
     }
-    regions.try_into().map_err(|invalid: Vec<Rect>| {
-        let reason = format!("Invalid regions: {invalid:?}");
-        std::io::Error::other(reason)
-    })
+}
+
+fn reserved((block, height): (&crate::capabilities::blocks::Block, u16)) -> u16 {
+    use crate::capabilities::blocks::{Body, Height};
+    match block.body {
+        _ if !block.visible => 0,
+        Body::Conversation | Body::Sized(_, Height::Fill) => block.gap,
+        Body::Sized(_, Height::Auto) if height > 0 => block.gap.saturating_add(height),
+        Body::Sized(_, Height::Auto | Height::Limit(_)) => 0,
+    }
+}
+
+pub fn regions(area: Rect, items: &[(&crate::capabilities::blocks::Block, u16)]) -> Vec<Rect> {
+    use crate::capabilities::blocks::{Body, Height};
+    use ratatui::layout as geometry;
+    let fixed = items
+        .iter()
+        .copied()
+        .map(reserved)
+        .fold(0, u16::saturating_add);
+    let mut spare = area.height.saturating_sub(fixed);
+    let mut constraints = Vec::new();
+    for (block, height) in items {
+        let size = match block.body {
+            _ if !block.visible => geometry::Constraint::Length(0),
+            Body::Conversation | Body::Sized(_, Height::Fill) => geometry::Constraint::Fill(1),
+            Body::Sized(_, Height::Auto) => geometry::Constraint::Length(*height),
+            Body::Sized(_, Height::Limit(limit)) => {
+                let room = spare.saturating_sub(block.gap);
+                let rows = limit.get().min(*height).min(room);
+                if rows > 0 {
+                    spare -= block.gap + rows;
+                }
+                geometry::Constraint::Length(rows)
+            }
+        };
+        let collapsed = size == geometry::Constraint::Length(0);
+        let gap = if collapsed { 0 } else { block.gap };
+        constraints.extend([geometry::Constraint::Length(gap), size]);
+    }
+    geometry::Layout::vertical(constraints)
+        .split(area)
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .copied()
+        .collect()
 }
 
 pub fn paint<W>(frame: &mut Frame<'_>, area: Rect, widget: W)

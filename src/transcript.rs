@@ -6,6 +6,7 @@ use serde_json::Value;
 #[derive(Clone, Copy, Default)]
 pub struct Scroll {
     pub anchor: usize,
+    pub down: usize,
     pub page: usize,
     pub position: Option<usize>,
     pub up: usize,
@@ -55,20 +56,6 @@ pub fn append(view: &mut Transcript, row: Update) {
         Update::Tool(value) => crate::tool_log::label(&mut view.tools.log, value),
         Update::Failed(value) => crate::tool_log::fail(&mut view.tools.log, value),
         Update::Finished(value) => crate::tool_log::finish(&mut view.tools.log, value),
-    }
-}
-
-pub fn newline(view: &mut Transcript) {
-    text(view, "\n");
-}
-
-pub fn text(view: &mut Transcript, value: &str) {
-    if let Some(Row::Notice(last)) = view.rows.last_mut() {
-        last.push_str(value);
-    } else {
-        let owned = value.to_owned();
-        let notice = Row::Notice(owned);
-        view.rows.push(notice);
     }
 }
 
@@ -163,12 +150,12 @@ pub fn scroll(view: &mut Transcript, binding: Binding, mouse: Option<MouseEventK
     let page = state.page.saturating_sub(1).max(1);
     let down = match (binding, mouse) {
         (_, Some(MouseEventKind::ScrollUp)) => {
-            state.up = 3;
+            state.up += 3;
             return true;
         }
         (_, Some(MouseEventKind::ScrollDown)) => 3,
         (Binding::PageUp, _) => {
-            state.up = page;
+            state.up += page;
             return true;
         }
         (Binding::Bottom, _) => {
@@ -183,8 +170,6 @@ pub fn scroll(view: &mut Transcript, binding: Binding, mouse: Option<MouseEventK
         (Binding::PageDown, _) => page,
         _ => return false,
     };
-    if let Some(position) = &mut state.position {
-        *position = position.saturating_add(down);
-    }
+    state.down += down;
     true
 }

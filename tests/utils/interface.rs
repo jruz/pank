@@ -94,13 +94,26 @@ async fn command_loop(resume: bool) {
     run_commands(&commands, false).await;
 }
 
+fn append_response(screen: &mut terminal::Screen, text: &str) {
+    let value = text.to_owned();
+    let update = chat::Update::Text(value);
+    let event = session::Event::Update(update);
+    let message = ui::Message::Agent(event);
+    terminal::update(screen, message);
+}
+
 async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     let (keys, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut stream = futures_util::stream::poll_fn(|cx| receiver.poll_recv(cx));
     let mut submitted = false;
     let mut display = super::display(160, 36);
     let mut verified: usize = 0;
-    let mut advance = |text: &str| {
+    let mut initialized = false;
+    let mut joined = "feedback-continuity".to_owned();
+    let mut advance = |text: &str, screen: &mut terminal::Screen| {
+        if !resume {
+            assert!(text.contains(&joined), "{text}");
+        }
         if verified == commands.len() {
             return;
         }
@@ -121,6 +134,10 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
             if *command == "/preview running" {
                 assert!(text.contains("Sample pipeline"));
             }
+            if !resume {
+                append_response(screen, "-next");
+                joined.push_str("-next");
+            }
             verified += 1;
         }
         let send = |key| {
@@ -140,11 +157,15 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
             }
         }
     };
-    let mut render = |screen: &mut terminal::Screen, loading| {
+    let mut render = |screen: &mut terminal::Screen, loading: bool| {
+        if !resume && !loading && !initialized {
+            append_response(screen, "feedback-continuity");
+            initialized = true;
+        }
         terminal::draw(&mut display, screen, loading)?;
         if !loading {
             let text = super::frame(&display);
-            advance(&text);
+            advance(&text, screen);
         }
         Ok(())
     };
@@ -390,6 +411,13 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
 }
 
 pub async fn reload(view: &mut super::View, expected: &str) -> String {
+    settle(view, |text| {
+        text.contains(expected) && !text.contains("Press Esc again")
+    })
+    .await
+}
+
+pub async fn settle(view: &mut super::View, ready: impl Fn(&str) -> bool + Send + Sync) -> String {
     let next = async {
         let mut keys = futures_util::stream::pending();
         let mut execution = session::execution(false);
@@ -399,12 +427,12 @@ pub async fn reload(view: &mut super::View, expected: &str) -> String {
                 .expect("UI input");
             terminal::update(&mut view.screen, message);
             let text = super::draw(view);
-            if text.contains(expected) && !text.contains("Press Esc again") {
+            if ready(&text) {
                 return text;
             }
         }
     };
     tokio::time::timeout(COMMAND_TIMEOUT, next)
         .await
-        .expect(expected)
+        .expect("renderer did not settle")
 }

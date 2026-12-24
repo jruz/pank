@@ -1,0 +1,359 @@
+use pank::{terminal, ui};
+use tokio::fs;
+
+fn row(frame: &str, marker: &str) -> usize {
+    frame
+        .lines()
+        .position(|line| line.contains(marker))
+        .expect(marker)
+}
+
+pub async fn compose() {
+    let process = std::process::id();
+    let name = format!("pank-blocks-{process}");
+    let root = std::env::temp_dir().join(name);
+    fs::create_dir(&root).await.expect("extension directory");
+    let screen = terminal::new_screen(&root).await.expect("screen");
+    let display = super::display(100, 30);
+    let mut view = super::View { display, screen };
+    let text = "transcript-marker".to_owned();
+    let transcript = pank::chat::Update::Text(text);
+    super::update(&mut view, transcript);
+    let feedback = ui::Message::Feedback("feedback-marker");
+    terminal::update(&mut view.screen, feedback);
+    let paste = super::paste("draft-marker");
+    super::input(&mut view, paste);
+    let activity = root.join("activityline.scm");
+    fs::write(
+        activity,
+        "(define (render-activityline state frame processes agents) \"cyan activity-marker\")",
+    )
+    .await
+    .expect("activity renderer");
+    let ordered = super::interface::reload(&mut view, "activity-marker").await;
+    let order = [
+        "transcript-marker",
+        "feedback-marker",
+        "activity-marker",
+        "draft-marker",
+        "codex/",
+    ];
+    let positions = order.map(|marker| row(&ordered, marker));
+    assert!(
+        positions
+            .windows(2)
+            .all(|pair| matches!(pair, [before, after] if before < after)),
+        "{ordered}"
+    );
+    let source = r#"(define (layout) "1 1 0")
+        (define (layout-blocks) (list
+          (list "statusline" "auto" 0 #t)
+          (list "conversation" "fill" 0 #t)
+          (list "custom" "auto" 1 #t)
+          (list "messages" "auto" 1 #t)
+          (list "activityline" "auto" 4 #f)
+          (list "hidden" "auto" 7 #f)
+          (list "empty" "auto" 7 #t)
+          (list "input" "auto" 0 #t)))"#;
+    let custom = root.join("custom.scm");
+    fs::write(
+        &custom,
+        "(define (render-block) \"cyan custom-first\\ncyan custom-second\")",
+    )
+    .await
+    .expect("custom renderer");
+    let empty = root.join("empty.scm");
+    fs::write(empty, "(define (render-block) \"\")")
+        .await
+        .expect("empty renderer");
+    let hidden = root.join("hidden.scm");
+    fs::write(hidden, "(error \"hidden block evaluated\")")
+        .await
+        .expect("hidden renderer");
+    let layout = root.join("layout.scm");
+    fs::write(layout, source).await.expect("layout renderer");
+    let rearranged = super::interface::reload(&mut view, "custom-second").await;
+    assert_eq!(row(&rearranged, "codex/"), 0, "{rearranged}");
+    assert!(!rearranged.contains("activity-marker"));
+    assert!(row(&rearranged, "transcript-marker") < row(&rearranged, "custom-first"));
+    assert_eq!(
+        row(&rearranged, "custom-second"),
+        row(&rearranged, "custom-first") + 1
+    );
+    assert_eq!(
+        row(&rearranged, "draft-marker"),
+        row(&rearranged, "feedback-marker") + 2,
+        "{rearranged}"
+    );
+    let clear = ui::Message::Feedback("");
+    terminal::update(&mut view.screen, clear);
+    let cleared = super::draw(&mut view);
+    assert_eq!(
+        row(&cleared, "draft-marker"),
+        row(&cleared, "custom-second") + 2,
+        "{cleared}"
+    );
+    fs::write(custom, "(define (render-block) \"cyan replaced-marker\")")
+        .await
+        .expect("replace custom renderer");
+    let replaced = super::interface::reload(&mut view, "replaced-marker").await;
+    assert!(!replaced.contains("custom-first"));
+    assert!(replaced.contains("draft-marker"));
+    assert!(!replaced.contains("Block error: hidden"), "{replaced}");
+    reset(&mut view);
+    fs::remove_dir_all(root).await.expect("cleanup");
+}
+
+fn reset(view: &mut super::View) {
+    let feedback = ui::Message::Feedback("reset-visible");
+    terminal::update(&mut view.screen, feedback);
+    let before = super::draw(view);
+    assert!(before.contains("reset-visible"), "{before}");
+    terminal::update(&mut view.screen, ui::Message::Reset);
+    let after = super::draw(view);
+    assert!(!after.contains("reset-visible"), "{after}");
+    assert!(!after.contains("transcript-marker"), "{after}");
+}
+
+pub async fn scroll() {
+    let mut view = super::view().await;
+    let messages: usize = 30;
+    for index in 0..messages {
+        let text = format!("history-{index:02}");
+        let message = ui::Message::User(&text);
+        terminal::update(&mut view.screen, message);
+    }
+    super::draw(&mut view);
+    view.display.backend_mut().resize(100, 14);
+    super::draw(&mut view);
+    let pages: usize = 30;
+    for _ in 0..pages {
+        let page = super::press(crossterm::event::KeyCode::PageUp);
+        super::input(&mut view, page);
+    }
+    let top = super::draw(&mut view);
+    assert!(top.contains("history-00"), "{top}");
+    view.display.backend_mut().resize(100, 200);
+    super::draw(&mut view);
+    view.display.backend_mut().resize(100, 14);
+    let restored = super::draw(&mut view);
+    assert!(restored.contains("history-00"), "{restored}");
+    let steps: usize = 3;
+    for _ in 0..steps {
+        let page = super::press(crossterm::event::KeyCode::PageDown);
+        super::input(&mut view, page);
+    }
+    let middle = super::draw(&mut view);
+    let anchor = middle
+        .lines()
+        .find(|line| line.contains("history-"))
+        .expect("middle anchor")
+        .trim()
+        .to_owned();
+    assert_ne!(anchor, "history-00");
+    view.display.backend_mut().resize(100, 200);
+    super::draw(&mut view);
+    view.display.backend_mut().resize(100, 14);
+    let resumed = super::draw(&mut view);
+    assert!(resumed.contains(&anchor), "{middle}\n{resumed}");
+}
+
+fn first_message(frame: &str) -> String {
+    frame
+        .lines()
+        .find(|line| line.contains("history-"))
+        .expect("visible history")
+        .trim()
+        .to_owned()
+}
+
+pub async fn anchored() {
+    let process = std::process::id();
+    let name = format!("pank-anchored-blocks-{process}");
+    let root = std::env::temp_dir().join(name);
+    fs::create_dir(&root).await.expect("extension directory");
+    let screen = terminal::new_screen(&root).await.expect("screen");
+    let display = super::display(100, 20);
+    let mut view = super::View { display, screen };
+    let messages: usize = 30;
+    for index in 0..messages {
+        let text = format!("history-{index:02}");
+        let message = ui::Message::User(&text);
+        terminal::update(&mut view.screen, message);
+    }
+    let paste = super::paste("anchored-draft");
+    super::input(&mut view, paste);
+    let page = super::press(crossterm::event::KeyCode::PageUp);
+    let anchored = super::input(&mut view, page).1;
+    let anchor = first_message(&anchored);
+    for height in [60, 9, 200, 45] {
+        view.display.backend_mut().resize(100, height);
+        super::draw(&mut view);
+    }
+    view.display.backend_mut().resize(100, 20);
+    let restored = super::draw(&mut view);
+    assert_eq!(restored, anchored);
+    let custom = root.join("custom.scm");
+    fs::write(custom, "(define (render-block) \"custom-marker\")")
+        .await
+        .expect("custom renderer");
+    let layout = root.join("layout.scm");
+    let source = r#"(define (layout) "1 1 0")
+        (define (layout-blocks) (list
+          (list "input" "auto" 0 #t)
+          (list "custom" "auto" 0 #t)
+          (list "conversation" "fill" 0 #t)
+          (list "messages" 4 1 #t)
+          (list "statusline" "auto" 0 #t)))"#;
+    fs::write(&layout, source).await.expect("reordered layout");
+    let reordered = super::interface::reload(&mut view, "custom-marker").await;
+    assert!(row(&reordered, "anchored-draft") < row(&reordered, "custom-marker"));
+    assert_eq!(first_message(&reordered), anchor, "{reordered}");
+    fs::remove_file(layout).await.expect("restore layout");
+    let bundled = super::interface::settle(&mut view, |text| !text.contains("custom-marker")).await;
+    assert_eq!(bundled, anchored);
+    fs::remove_dir_all(root).await.expect("cleanup");
+}
+
+pub async fn stateful() {
+    let process = std::process::id();
+    let name = format!("pank-stateful-blocks-{process}");
+    let root = std::env::temp_dir().join(name);
+    fs::create_dir(&root).await.expect("extension directory");
+    let screen = terminal::new_screen(&root).await.expect("screen");
+    let display = super::display(100, 30);
+    let mut view = super::View { display, screen };
+    let paste = super::paste("stateful-draft");
+    super::input(&mut view, paste);
+    let custom = root.join("custom.scm");
+    fs::write(&custom, "(define (render-block) \"counter-marker\")")
+        .await
+        .expect("custom renderer");
+    let layout = root.join("layout.scm");
+    let source = r#"(define calls 0)
+        (define (layout) "1 1 0")
+        (define (layout-blocks)
+          (set! calls (+ calls 1))
+          (list
+            (list "conversation" "fill" 0 #t)
+            (list "messages" "auto" 0 #t)
+            (list "custom" "auto" 0 #t)
+            (list "input" "auto" (modulo calls 2) #t)
+            (list "statusline" "auto" 0 #t)))"#;
+    fs::write(&layout, source).await.expect("stateful layout");
+    super::interface::reload(&mut view, "counter-marker").await;
+    let first = super::draw(&mut view);
+    let second = super::draw(&mut view);
+    let before = row(&first, "stateful-draft") - row(&first, "counter-marker");
+    let after = row(&second, "stateful-draft") - row(&second, "counter-marker");
+    assert_ne!(before, after, "{first}\n{second}");
+    let unsupported = r#"(define (layout) "1 1 0")
+        (define (layout-blocks) (list
+          (list "conversation" "auto" 0 #t)
+          (list "custom" "fill" 0 #t)
+          (list "messages" "auto" 0 #t)
+          (list "input" "auto" 0 #t)))"#;
+    fs::write(layout, unsupported)
+        .await
+        .expect("unsupported layout");
+    let rejected = super::interface::reload(&mut view, "Layout error").await;
+    assert!(rejected.contains("stateful-draft"), "{rejected}");
+    assert!(rejected.contains("counter-marker"), "{rejected}");
+    fs::write(
+        custom,
+        "(define (render-block) (error \"custom-sentinel-cause\"))",
+    )
+    .await
+    .expect("invalid custom renderer");
+    let failed = super::interface::reload(&mut view, "custom-sentinel-cause").await;
+    assert!(failed.contains("Block error: custom:"), "{failed}");
+    fs::remove_dir_all(root).await.expect("cleanup");
+}
+
+pub async fn hidden() {
+    let process = std::process::id();
+    let directory_name = format!("pank-hidden-blocks-{process}");
+    let root = std::env::temp_dir().join(directory_name);
+    fs::create_dir(&root).await.expect("extension directory");
+    let cases = [
+        (
+            "activityline",
+            "render-activityline state frame processes agents",
+            "cyan ",
+        ),
+        (
+            "conversation",
+            "render-response message width",
+            "transparent 0 0 plain\\n",
+        ),
+        ("input", "render-prompt draft", ""),
+        (
+            "messages",
+            "render-messages feedback hints errors",
+            "yellow ",
+        ),
+        ("statusline", "render-statusline", ""),
+    ];
+    for (name, _, _) in cases {
+        let file = format!("{name}.scm");
+        let path = root.join(file);
+        fs::write(
+            path,
+            "(set-extension-state! \"hidden-executed\") (error \"hidden renderer executed\")",
+        )
+        .await
+        .expect("hidden renderer");
+    }
+    let layout = root.join("layout.scm");
+    let source = r#"(define (layout) "1 1 0")
+        (define (layout-blocks) (list
+          (list "conversation" "fill" 0 #f)
+          (list "messages" "auto" 0 #f)
+          (list "activityline" "auto" 0 #f)
+          (list "input" "auto" 0 #f)
+          (list "statusline" "auto" 0 #f)
+          (list "probe" "fill" 0 #t)))"#;
+    fs::write(&layout, source).await.expect("hidden layout");
+    let probe = root.join("probe.scm");
+    fs::write(&probe, "(define (render-block) \"visible-probe-one\")")
+        .await
+        .expect("probe renderer");
+    let screen = terminal::new_screen(&root).await.expect("screen");
+    let display = super::display(100, 30);
+    let mut view = super::View { display, screen };
+    let paste = super::paste("hidden-draft");
+    super::input(&mut view, paste);
+    super::interface::reload(&mut view, "visible-probe-one").await;
+    fs::write(probe, "(define (render-block) \"visible-probe-two\")")
+        .await
+        .expect("updated probe renderer");
+    super::interface::reload(&mut view, "visible-probe-two").await;
+    for (name, signature, prefix) in cases {
+        let result = if name == "input" {
+            format!("(string-append draft \" fresh-{name}\")")
+        } else {
+            format!("\"{prefix}fresh-{name}\"")
+        };
+        let code = format!(
+            "(define ({signature}) (if (extension-state) \"{prefix}unexpected-{name}\" {result}))"
+        );
+        let file = format!("{name}.scm");
+        let path = root.join(file);
+        fs::write(path, code).await.expect("visible renderer");
+    }
+    let body = "body".to_owned();
+    let delta = pank::chat::Update::Text(body);
+    let event = pank::session::Event::Update(delta);
+    let message = ui::Message::Agent(event);
+    terminal::update(&mut view.screen, message);
+    let bundled = pank::extensions::source(pank::extensions::Extension::Layout);
+    fs::write(layout, bundled).await.expect("visible layout");
+    for (name, _, _) in cases {
+        let marker = format!("fresh-{name}");
+        super::interface::reload(&mut view, &marker).await;
+    }
+    let visible = super::draw(&mut view);
+    assert!(visible.contains("hidden-draft"), "{visible}");
+    assert!(!visible.contains("unexpected-"), "{visible}");
+    fs::remove_dir_all(root).await.expect("cleanup");
+}

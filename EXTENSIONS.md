@@ -24,19 +24,23 @@ Run `pank eject status` to copy a bundled file into `~/.config/pank/` without ov
 Replace `status` with any module below, or use `--extensions-dir DIR` to watch another directory.
 Deleting the override restores the embedded implementation.
 
-| Module                                      | Entry point                   | When evaluated                         |
-| ------------------------------------------- | ----------------------------- | -------------------------------------- |
-| [commands](extensions/commands.scm)         | `handle-command`              | Submitted slash command                |
-| [handoff](extensions/handoff.scm)           | `session-workflow`            | Session commands                       |
-| [handoff](extensions/handoff.scm)           | `handoff`                     | Instruction loading and summary text   |
-| [handoff](extensions/handoff.scm)           | `summary-prompt`              | After worker shutdown for handoff      |
-| [handoff](extensions/handoff.scm)           | `agent-action`                | Non-summary main replies               |
-| [instructions](extensions/instructions.scm) | `instruction-order`           | Startup, session changes and `/reload` |
-| [preview](extensions/preview.scm)           | `render-preview`              | `/preview` or `chat_preview`           |
-| [prompt](extensions/prompt.scm)             | `render-prompt`               | Editor redraw                          |
-| [provider](extensions/provider.scm)         | `provider`, `model`, `effort` | Idle and before each turn              |
-| [statusline](extensions/statusline.scm)     | `render-statusline`           | Footer redraw                          |
-| [tools](extensions/tools.scm)               | `handle-tool`                 | Before each model tool call            |
+| Module                                      | Entry point                          | When evaluated                         |
+| ------------------------------------------- | ------------------------------------ | -------------------------------------- |
+| [commands](extensions/commands.scm)         | `handle-command`                     | Submitted slash command                |
+| [handoff](extensions/handoff.scm)           | `session-workflow`                   | Session commands                       |
+| [handoff](extensions/handoff.scm)           | `handoff`                            | Instruction loading and summary text   |
+| [handoff](extensions/handoff.scm)           | `summary-prompt`                     | After worker shutdown for handoff      |
+| [handoff](extensions/handoff.scm)           | `agent-action`                       | Non-summary main replies               |
+| [instructions](extensions/instructions.scm) | `instruction-order`                  | Startup, session changes and `/reload` |
+| [preview](extensions/preview.scm)           | `render-preview`                     | `/preview` or `chat_preview`           |
+| [activityline](extensions/activityline.scm) | `render-activityline`                | Activity redraw                        |
+| [conversation](extensions/conversation.scm) | `render-response`, `render-markdown` | Conversation redraw                    |
+| [layout](extensions/layout.scm)             | `layout`, `layout-blocks`            | Terminal redraw                        |
+| [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
+| [input](extensions/input.scm)               | `render-prompt`                      | Editor redraw                          |
+| [provider](extensions/provider.scm)         | `provider`, `model`, `effort`        | Idle and before each turn              |
+| [statusline](extensions/statusline.scm)     | `render-statusline`                  | Footer redraw                          |
+| [tools](extensions/tools.scm)               | `handle-tool`                        | Before each model tool call            |
 
 ### Project instructions
 
@@ -110,8 +114,42 @@ Changing tools, reasoning effort, model or earlier turns can break prefix reuse.
 ### Rendering
 
 Renderers are checked every 250 ms, including during replies.
-An invalid edit keeps the previous renderer and shows an error.
-Use a nonempty string, keep redraws fast and avoid side effects.
+An invalid edit keeps the previous renderer and shows the error with its cause.
+
+An invalid layout at startup falls back to the bundled layout until the file is fixed.
+Return text, keep redraws fast and avoid side effects.
+
+### Layout blocks
+
+- Define block order in `layout-blocks` in [layout.scm](extensions/layout.scm).
+- Return each block as `(list name height gap visible)`.
+- Use string names to select the built-in blocks or a custom renderer.
+- Assign `"fill"` height to the conversation.
+- Keep exactly one visible `"fill"` block.
+- Use `"auto"` to measure a text block's wrapped content.
+- Use a positive integer to cap a block at that many rows.
+- Capped blocks shrink before `"auto"` blocks on short terminals.
+- Set `gap` to the number of rows before the block.
+- Set visibility with `#t` or `#f`.
+- Use `#f` to stop a block's renderer.
+- Empty and hidden blocks consume no rows or gaps.
+- Return three space-separated numbers from `layout`.
+- Set the first number to conversation spacing.
+- Set the second number to input padding.
+- Set the third number to panel margin.
+- Define `(render-messages feedback hints errors)` in [messages.scm](extensions/messages.scm).
+- Define `(render-activityline state frame processes agents)` in [activityline.scm](extensions/activityline.scm).
+- Accept string arguments in those text renderers.
+- Scroll oversized messages with Alt+PageUp, Alt+PageDown or the wheel over the block.
+- Set the overflow hint with the `messages-overflow` event in [interface.scm](extensions/interface.scm).
+- Set the undelivered message style with the `message-pending-style` event in [interface.scm](extensions/interface.scm).
+- Create `<name>.scm` with a zero-argument `render-block` for each custom block.
+- Return newline-separated text from custom renderers.
+- Prefix a custom row with a color name and a space to style it.
+- Read shared runtime facts through `ui-snapshot`.
+- Edit layout and block files while Pank runs to hot-reload them.
+
+### Input and statusline
 
 Keep the original draft in `render-prompt`'s return value.
 The editor places `▏` at the insertion point, moving a trailing `▏` if present.
@@ -166,6 +204,7 @@ Pank keeps eight running jobs, 32 recent completions and a 4 KiB combined tail p
 Jobs survive session switches but are stopped on normal exit; completion does not start a new model turn.
 
 In Herdr, OSC 7501 reports Pank's foreground state and clears on exit.
+It stays working while any subagent runs, then returns to the main agent's state.
 A batch of queued prompts stays working until the final turn settles.
 
 ## Verification

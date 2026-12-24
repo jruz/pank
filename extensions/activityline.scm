@@ -5,7 +5,7 @@
     (string-append row (if (equal? row "") "" "  │  ") n " "
       (if (equal? n "1") singular plural))))
 
-(define (render-activity state frame processes agents)
+(define (render-activityline state frame processes agents)
   (define working
     (cond
       ((equal? state "idle") "")

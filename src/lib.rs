@@ -7,6 +7,7 @@ pub mod edit;
 pub mod editor;
 pub mod extensions;
 mod facts;
+mod feedback;
 mod fixture;
 mod footer;
 mod herdr;

@@ -43,6 +43,8 @@
        (else "interrupt")))
     ((and ctrl (equal? key "Home")) "top")
     ((and ctrl (equal? key "End")) "bottom")
+    ((and meta (equal? key "PageUp")) "messages-up")
+    ((and meta (equal? key "PageDown")) "messages-down")
     ((equal? key "PageUp") "page-up")
     ((equal? key "PageDown") "page-down")
     ((and ctrl (equal? key "j")) "newline")

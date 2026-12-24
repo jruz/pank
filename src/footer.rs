@@ -1,6 +1,6 @@
 use ratatui::{style::Color, text};
 
-pub fn styled(source: &str) -> text::Text<'_> {
+pub fn styled(source: &str) -> text::Text<'static> {
     let mut result = text::Text::default();
     for row in source.lines() {
         let mut line = text::Line::default();
@@ -17,12 +17,14 @@ pub fn styled(source: &str) -> text::Text<'_> {
                     break;
                 }
             };
-            let span = text::Span::styled(before, color);
+            let value = before.to_owned();
+            let span = text::Span::styled(value, color);
             line.push_span(span);
             color = next;
             rest = tail;
         }
-        let span = text::Span::styled(rest, color);
+        let value = rest.to_owned();
+        let span = text::Span::styled(value, color);
         line.push_span(span);
         result.push_line(line);
     }

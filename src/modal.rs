@@ -86,6 +86,8 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         | Binding::Ignore
         | Binding::Insert
         | Binding::Left
+        | Binding::MessagesDown
+        | Binding::MessagesUp
         | Binding::Newline
         | Binding::Right
         | Binding::Steer

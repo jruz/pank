@@ -37,8 +37,9 @@ pub async fn copy() {
     let up = event::MouseEventKind::Up(left);
     let modifiers = event::KeyModifiers::NONE;
     mouse(&mut view, down, 2, y, modifiers);
-    let notice = ui::Message::Notice("streamed during selection");
-    terminal::update(&mut view.screen, notice);
+    let streamed = "streamed during selection".to_owned();
+    let notice = pank::chat::Update::Text(streamed);
+    super::update(&mut view, notice);
     mouse(&mut view, drag, 80, y + 1, modifiers);
     let (forward, copied) = mouse(&mut view, up, 80, y + 1, modifiers);
     assert!(matches!(forward, ui::Effect::Copy(text) if text == expected));
@@ -60,8 +61,9 @@ pub async fn copy() {
     mouse(&mut view, drag, 80, y + 1, modifiers);
     let (cancelled, _) = mouse(&mut view, up, 80, y + 1, shifted);
     assert!(matches!(cancelled, ui::Effect::None));
-    let late = ui::Message::Notice("streamed after cancel");
-    terminal::update(&mut view.screen, late);
+    let resumption = "streamed after cancel".to_owned();
+    let late = pank::chat::Update::Text(resumption);
+    super::update(&mut view, late);
     let resumed = super::draw(&mut view);
     assert!(resumed.contains("streamed after cancel"));
     let expired = ui::Message::CopyExpired;
@@ -108,8 +110,9 @@ pub async fn interruptions() {
     let toggle = super::key(letter, event::KeyModifiers::ALT);
     let (native, _) = super::input(&mut view, toggle);
     assert!(matches!(native, ui::Effect::Mouse(true)));
-    let notice = ui::Message::Notice("streamed after toggle");
-    terminal::update(&mut view.screen, notice);
+    let streamed = "streamed after toggle".to_owned();
+    let notice = pank::chat::Update::Text(streamed);
+    super::update(&mut view, notice);
     let resumed = super::draw(&mut view);
     assert!(resumed.contains("streamed after toggle"));
 }

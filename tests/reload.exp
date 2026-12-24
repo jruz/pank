@@ -13,7 +13,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         exit
     }
     exec nu --commands {
-        [startup reload provider presets input delegation notice interrupt] | par-each {|scenario|
+        [startup reload provider presets input delegation subagents notice interrupt] | par-each {|scenario|
             ^expect tests/reload.exp $scenario out>> /dev/stdout
         }
     } >@stdout 2>@stderr
@@ -25,7 +25,7 @@ if {$argv eq "performance"} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup reload provider presets input delegation notice interrupt}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup reload provider presets input delegation subagents notice interrupt}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/pank-test-XXXXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -89,6 +89,18 @@ proc binding {key expected} {
     exec tmux send-keys -t $pane $key
     screen $expected
 }
+proc slant {text expected} {
+    global pane
+    for {set i 0} {$i < 500} {incr i} {
+        set row [lsearch -glob [split [exec tmux capture-pane -pt $pane] "\n"] *$text*]
+        if {$row >= 0} {
+            set styled [exec tmux capture-pane -ept $pane -S $row -E $row]
+            if {[regexp {\x1b\[([0-9]+;)*3[;m]} $styled] == $expected} {return}
+        }
+        after 10
+    }
+    error "Expected italic $expected for $text"
+}
 proc statuses {expected} {
     global home
     for {set i 0} {$i < 1000} {incr i} {
@@ -126,9 +138,15 @@ try {
     exec tmux send-keys -t $pane C-c
     set confirmation [screen "Press Ctrl-C again to exit"]
     puts $confirmation
-    if {![regexp {\n Press Ctrl-C again to exit[^\n]*\n╭} $confirmation]} {error "Exit hint outside system row"}
+    set hintRow [lsearch -glob [split $confirmation "\n"] {*Press Ctrl-C*}]
+    set inputRow [lsearch -glob [split $confirmation "\n"] ╭*]
+    if {$hintRow < 0 || $hintRow >= $inputRow} {error "Exit hint outside messages block"}
     if {[string first "\n codex/" $confirmation] < 0} {error "Missing status padding"}
-    if {[string map {" Press Ctrl-C again to exit |" "" " Press Ctrl-C again to exit" ""} $confirmation] ne $before} {error "Exit hint shifted the layout"}
+    foreach marker {╭ codex/} {
+        set beforeRow [lsearch -glob [split $before "\n"] *$marker*]
+        set afterRow [lsearch -glob [split $confirmation "\n"] *$marker*]
+        if {$beforeRow != $afterRow} {error "Exit hint shifted $marker"}
+    }
     exec tmux send-keys -t $pane x
     screen "│ x "
     set directory $home/.config/pank
@@ -157,23 +175,23 @@ try {
     file delete $directory/statusline.scm
     screen "codex/gpt-6.3-astra:medium"
     local label {(provide label) (define label "module:")}
-    local prompt {(require "label.scm")
+    local input {(require "label.scm")
         (define (render-prompt draft)
           (set-extension-state! "saved")
           (string-append label draft))}
     screen "module:x"
-    local prompt {(define (render-prompt draft) (string-append "reload:" (extension-state)))}
+    local input {(define (render-prompt draft) (string-append "reload:" (extension-state)))}
     screen "reload:saved"
-    local prompt {(define (render-prompt draft) (reset-extension-state!) (if (extension-state) "unexpected" "cleared"))}
+    local input {(define (render-prompt draft) (reset-extension-state!) (if (extension-state) "unexpected" "cleared"))}
     screen "cleared"
-    local prompt {(define (render-prompt draft) (set-extension-state! "saved") "before restart")}
+    local input {(define (render-prompt draft) (set-extension-state! "saved") "before restart")}
     screen "before restart"
     exec tmux send-keys -t $pane C-c
     screen "Press Ctrl-C again to exit"
     exec tmux send-keys -t $pane C-c
     restored standalone
     absent "Session ID:"
-    local prompt {(define (render-prompt draft) (if (extension-state) "unexpected" "fresh state"))}
+    local input {(define (render-prompt draft) (if (extension-state) "unexpected" "fresh state"))}
     statuses {}
     set savedDir $home/.config/pank/sessions/rust
     file mkdir $savedDir
@@ -190,7 +208,7 @@ try {
     screen "something checkpoint marker"
     screen "Context: ━━━━━───── 50%"
     puts [screen "fresh state"]
-    file delete $directory/prompt.scm
+    file delete $directory/input.scm
     set log [open $home/terminal.log rb]
     set output [read $log]
     close $log
@@ -328,7 +346,7 @@ try {
         puts [exec tmux capture-pane -pt $pane]
         return
     }
-    if {$argv in {provider reload}} {extension prompt {(define (render-prompt draft) (string-append "repo: " draft))}}
+    if {$argv in {provider reload}} {extension input {(define (render-prompt draft) (string-append "repo: " draft))}}
     if {$argv eq "presets"} {
         extension adapter {(require-builtin steel/time) (time/sleep-ms 1600)}
         extension agent {(error "unrelated-agent-policy-evaluated")}
@@ -571,6 +589,25 @@ try {
     set restarted [screen "reviewed both"]
     if {[string first "notice steering" $restarted] < 0 || [string first "result-b" $restarted] >= 0} {error "Incorrect notice replay: $restarted"}
     set states {idle working idle clear idle working done clear}
+    } elseif {$argv eq "subagents"} {
+    extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
+    after 600
+    exec tmux send-keys -t $pane delegate Enter
+    screen "both delegated"
+    screen "\n 2 subagents"
+    statuses {idle working}
+    close [open $home/first-release w]
+    screen "one still running"
+    exec tmux send-keys -t $pane C-c
+    screen "cancelled"
+    puts [screen "\n 1 subagent\n"]
+    after 500
+    statuses {idle working}
+    close [open $home/second-release w]
+    puts [screen "both settled"]
+    absent "subagent\n"
+    statuses {idle working idle working done}
+    set states {idle working idle working done clear}
     } elseif {$argv eq "interrupt"} {
     extension statusline {(define (render-statusline)
         (define facts (ui-snapshot))
@@ -607,7 +644,7 @@ try {
     close [open $home/failure-steered w]
     screen "agent_end: error"
     screen "failed submission\n  Not delivered: HTTP status client error (400"
-    screen "failure steering\n  Queued"
+    screen "failure steering\n"
     screen "│ draft "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /new Enter /resume Enter
     statuses {idle working idle working idle working error idle}
@@ -632,11 +669,11 @@ try {
     } elseif {$argv eq "reload"} {
     screen "repo:"
 
-    extension activity {(define (render-activity state frame processes agents) "cyan Custom activity")}
+    extension activityline {(define (render-activityline state frame processes agents) "cyan Custom activity")}
     screen "Custom activity"
-    extension activity {(define (render-activity state frame processes agents) 42)}
-    screen "Activity error"
-    file delete $home/extensions/activity.scm
+    extension activityline {(define (render-activityline state frame processes agents) 42)}
+    screen "Activityline error"
+    file delete $home/extensions/activityline.scm
     set invalid {(define (on-input key control alt shift mode state draft character armed) 42)}
     extension keybindings $invalid
     screen "Keybindings error"
@@ -708,22 +745,22 @@ try {
     screen "Statusline error"
     screen "bar: idle"
     screen "repo: first"
-    extension prompt {(define (render-prompt draft) (string-append "live: " draft))}
+    extension input {(define (render-prompt draft) (string-append "live: " draft))}
     screen "live: first"
-    extension prompt {(define (render-prompt draft) 42)}
-    screen "Prompt error"
+    extension input {(define (render-prompt draft) 42)}
+    screen "Input error"
     screen "live: first"
     exec tmux send-keys -t $pane Enter
     screen "\n  first\n\n\n\n  alpha"
-    extension responses {(define (render-response message width) (string-append "transparent 0 0 plain\ncustom: " message))}
+    extension conversation {(define (render-response message width) (string-append "transparent 0 0 plain\ncustom: " message))}
     screen "custom: alpha"
-    extension responses {(define (render-response message width) "invalid")}
-    screen "Responses error"
+    extension conversation {(define (render-response message width) "invalid")}
+    screen "Conversation error"
     screen "custom: alpha"
-    file delete $home/extensions/responses.scm
+    file delete $home/extensions/conversation.scm
     screen "\n  alpha"
     statuses {idle working done}
-    file delete $home/extensions/prompt.scm
+    file delete $home/extensions/input.scm
     screen "│    "
     file delete $home/extensions/statusline.scm
     puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
@@ -755,9 +792,9 @@ try {
     screen "new: streaming"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}
     screen "changed: streaming"
-    extension prompt {(define (render-prompt draft) (string-append "updated: " draft))}
+    extension input {(define (render-prompt draft) (string-append "updated: " draft))}
     screen "updated:"
-    file delete $home/extensions/prompt.scm
+    file delete $home/extensions/input.scm
     screen "│    "
     screen waiting
     exec tmux send-keys -t $pane C-c
@@ -783,18 +820,22 @@ try {
     screen "│ line "
     exec tmux send-keys -t $pane Enter
     exec tmux send-keys -t $pane fourth Enter
-    screen "  fourth\n  Queued"
+    screen "  fourth\n"
+    slant fourth 1
+    absent "Queued"
     exec tmux send-keys -t $pane -l "dra👩‍💻ft"
     exec tmux send-keys -t $pane Left Left BSpace
     puts [screen "│ draft "]
     set x [exec tmux display-message -pt $pane {#{cursor_x}}]
     if {$x != 5} {error "Expected cursor on f, got $x"}
-    extension layout {(define (layout) "2 2 2 1")}
+    extension layout {(define (layout) "2 2 1") (define (layout-blocks) (list (list "conversation" "fill" 0 #t) (list "messages" "auto" 1 #t) (list "activityline" "auto" 2 #t) (list "input" "auto" 0 #t) (list "statusline" "auto" 0 #t)))}
     screen "│  draft "
     extension layout {(define (layout) "invalid")}
     screen "Layout error"
     screen "│  draft "
     file delete $home/extensions/layout.scm
+    screen "│ draft "
+    absent "Layout error"
     exec tmux resize-window -t $pane -x 120 -y 14
     exec tmux send-keys -t $pane PageUp PageUp PageUp PageUp PageUp PageUp
     screen " first"
@@ -860,6 +901,58 @@ try {
     exec tmux send-keys -t $pane -l "\033\[<64;5;5M"
     puts [screen "  line"]
     exec tmux send-keys -t $pane -l "\033\[<65;5;5M"
+    screen " delta"
+    exec tmux resize-window -t $pane -x 120 -y 40
+    extension messages {(define (render-messages feedback hints errors) "yellow block-message")}
+    extension activityline {(define (render-activityline state frame processes agents) "cyan block-activity")}
+    extension statusline {(define (render-statusline) "block-status")}
+    screen "block-message"
+    slant fourth 0
+    screen "block-activity"
+    set blocks [screen "block-status"]
+    set previous -1
+    foreach marker {delta block-message block-activity {│ draft } block-status} {
+        set index [lsearch -glob [split $blocks "\n"] *$marker*]
+        if {$index <= $previous} {error "Invalid block order for $marker: $blocks"}
+        set previous $index
+    }
+    exec tmux send-keys -t $pane PageUp PageUp PageUp PageUp
+    screen " first"
+    extension custom {(define (render-block) "cyan custom-one\ncyan custom-two")}
+    extension empty {(define (render-block) "")}
+    extension layout {(define (layout) "1 1 0")
+        (define (layout-blocks) (list
+          (list "statusline" "auto" 0 #t)
+          (list "conversation" "fill" 0 #t)
+          (list "custom" "auto" 1 #t)
+          (list "messages" "auto" 1 #f)
+          (list "activityline" "auto" 5 #f)
+          (list "empty" "auto" 7 #t)
+          (list "input" "auto" 0 #t)))}
+    set blocks [screen "custom-two"]
+    screen " first"
+    screen "│ draft "
+    absent "block-message"
+    absent "block-activity"
+    set rows [split $blocks "\n"]
+    if {[lsearch -glob $rows *block-status*] != 0} {error "Status block did not move"}
+    set customRow [lsearch -glob $rows *custom-two*]
+    set inputRow [lsearch -glob $rows {*│ draft *}]
+    if {$inputRow != $customRow + 2} {error "Empty blocks retained gaps: $blocks"}
+    puts $blocks
+    exec tmux resize-window -t $pane -x 70 -y 20
+    screen "╮"
+    puts [screen "custom-two"]
+    screen "│ draft "
+    extension custom {(define (render-block) "cyan custom-replaced")}
+    screen "custom-replaced"
+    extension statusline {(define (render-statusline) "")}
+    absent "block-status"
+    absent "Statusline error"
+    screen "│ draft "
+    foreach name {layout messages activityline statusline custom empty} {file delete $home/extensions/$name.scm}
+    screen "codex/gpt-6.3-astra:medium"
+    exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
     exec tmux resize-window -t $pane -x 240 -y 24
     screen "│ draft "
@@ -1047,7 +1140,7 @@ try {
     screen "PLAN.md: ────────── not-available"
     exec tmux send-keys -t $pane /help Enter
     screen "/continue  /handoff"
-    extension prompt {(define (render-prompt draft)
+    extension input {(define (render-prompt draft)
         (define plan (ui-field (ui-field (ui-snapshot) "extensions") "plan"))
         (string-append "progress: " (if plan (ui-field plan "state") "off") " " draft))}
     screen "progress: missing"
@@ -1070,7 +1163,7 @@ try {
     }
     file copy -force examples/plan/facts.scm $home/extensions/facts.scm
     screen "progress: ready"
-    file delete $home/extensions/prompt.scm
+    file delete $home/extensions/input.scm
     exec tmux send-keys -t $pane transfer Enter
     screen " Working"
     set file [open $home/settings.scm]
@@ -1096,7 +1189,7 @@ try {
     if {[string first "5h:" $weekly] < 0} {error "Lost same-account five-hour quota"}
     puts $weekly
     exec tmux send-keys -t $pane "/job 1" Enter
-    puts [screen "\nserver-ready"]
+    puts [screen "\n server-ready"]
     exec tmux send-keys -t $pane "/stop-job 1" Enter
     screen "Job 1 \[stopping\]"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}

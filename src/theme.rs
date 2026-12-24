@@ -21,7 +21,6 @@ pub struct Palette {
 }
 
 pub struct Spacing {
-    pub activity: u16,
     pub conversation: u16,
     pub input: u16,
     pub margin: u16,
@@ -41,15 +40,13 @@ pub enum Error {
 
 pub fn spacing(value: &str) -> Result<Spacing, Error> {
     let fields = value.split_whitespace().collect::<Vec<_>>();
-    let [conversation, activity, input, margin] = fields.as_slice() else {
+    let [conversation, input, margin] = fields.as_slice() else {
         return Err(Error::Layout);
     };
-    let activity = activity.parse::<u8>()?;
     let conversation = conversation.parse::<u8>()?;
     let input = input.parse::<u8>()?;
     let margin = margin.parse::<u8>()?;
     Ok(Spacing {
-        activity: u16::from(activity),
         conversation: u16::from(conversation),
         input: u16::from(input),
         margin: u16::from(margin),

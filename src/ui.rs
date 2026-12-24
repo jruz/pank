@@ -1,4 +1,4 @@
-use crate::{chat, editor, herdr, modal, session, tool_log, transcript};
+use crate::{chat, editor, feedback, herdr, modal, session, tool_log, transcript};
 use crossterm::event;
 use std::{path, time};
 use tokio::time as clock;
@@ -16,6 +16,7 @@ pub struct Model {
     pub editor: editor::Editor,
     pub exit_until: Option<clock::Instant>,
     pub facts: serde_json::Value,
+    pub feedback: feedback::Feedback,
     pub measurements: crate::facts::Measurements,
     pub metrics: chat::Metrics,
     pub native_mouse: bool,
@@ -43,6 +44,14 @@ pub struct Key {
     pub shortcut: editor::Shortcut,
 }
 
+pub struct Arrangement {
+    pub editor: editor::Geometry,
+    pub messages: feedback::Viewport,
+    pub scroll: transcript::Scroll,
+    pub surface: Option<ratatui::buffer::Buffer>,
+    pub tools: u16,
+}
+
 pub enum Message<'data> {
     Activity(session::Activity),
     Agent(session::Event),
@@ -53,17 +62,11 @@ pub enum Message<'data> {
     Dequeue(&'data str),
     ExitExpired,
     Facts(serde_json::Value),
+    Feedback(&'data str),
     InputTokens(Option<u32>),
     Key(Key),
-    Layout(
-        transcript::Scroll,
-        u16,
-        Option<ratatui::buffer::Buffer>,
-        editor::Geometry,
-    ),
-    Mouse(event::MouseEventKind),
-    Newline,
-    Notice(&'data str),
+    Layout(Arrangement),
+    Mouse(event::MouseEventKind, ratatui::layout::Position),
     Paste(String),
     ProviderChanged,
     Queue(&'data str),
@@ -113,6 +116,7 @@ pub fn init(cwd: &path::Path) -> Model {
         editor: editor::Editor::default(),
         copied_until: None,
         exit_until: None,
+        feedback: feedback::Feedback::default(),
         facts: serde_json::json!({}),
         measurements: crate::facts::Measurements::default(),
         metrics: chat::Metrics::default(),
@@ -140,6 +144,14 @@ pub fn phase(model: &Model) -> &'static str {
     }
 }
 
+#[must_use]
+pub fn reported(model: &Model) -> herdr::State {
+    if model.agents > 0 {
+        return herdr::State::Working;
+    }
+    model.state
+}
+
 fn key(model: &mut Model, pressed: Key) -> Effect {
     model.exit_until = None;
     model.stop_until = None;
@@ -159,6 +171,7 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
         if !model.stop_workers || model.agents > 0 {
             let deadline = pressed.now + time::Duration::from_secs(1);
             model.stop_until = Some(deadline);
+            feedback::reveal(&mut model.feedback);
         }
         if interrupt {
             return Effect::Dispatch(editor::Action::Cancel);
@@ -168,6 +181,7 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
     if matches!(action, editor::Binding::ConfirmExit) {
         let deadline = pressed.now + time::Duration::from_secs(2);
         model.exit_until = Some(deadline);
+        feedback::reveal(&mut model.feedback);
         return Effect::None;
     }
     if matches!(action, editor::Binding::Exit) {
@@ -179,6 +193,7 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
     if matches!(action, editor::Binding::ToggleMouse) {
         model.native_mouse = !model.native_mouse;
         crate::selection::cancel(&mut model.selection);
+        feedback::reveal(&mut model.feedback);
         return Effect::Mouse(model.native_mouse);
     }
     if matches!(action, editor::Binding::Steer) {
@@ -192,10 +207,15 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
         }
         return Effect::None;
     }
-    if transcript::scroll(&mut model.transcript, action, None) {
+    if feedback::scroll(&mut model.feedback, action)
+        || transcript::scroll(&mut model.transcript, action, None)
+    {
         return Effect::None;
     }
     let command = editor::handle(&mut model.editor, action, &pressed.name);
+    if matches!(command, editor::Action::Submit(_)) {
+        feedback::clear(&mut model.feedback);
+    }
     Effect::Dispatch(command)
 }
 
@@ -229,7 +249,7 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
             let reason = error.to_string();
             if !transcript::fail(&mut model.transcript, &reason) {
                 let notice = format!(" [error: {reason}]");
-                transcript::text(&mut model.transcript, &notice);
+                feedback::prepend(&mut model.feedback, &notice);
             }
             return Effect::End(TurnOutcome::Failed);
         }
@@ -247,6 +267,7 @@ fn select(
     };
     let deadline = clock::Instant::now() + time::Duration::from_secs(2);
     model.copied_until = Some(deadline);
+    feedback::reveal(&mut model.feedback);
     Effect::Copy(text)
 }
 
@@ -274,12 +295,35 @@ fn begin(model: &mut Model, provider: &crate::provider::Provider) {
 }
 
 fn reset(model: &mut Model) {
+    feedback::clear(&mut model.feedback);
     model.measurements.input = None;
     model.measurements.requests.clear();
     model.requesting = None;
     model.state = herdr::State::Idle;
     model.metrics = crate::chat::Metrics::default();
     transcript::reset(&mut model.transcript);
+}
+
+fn arrange(model: &mut Model, arrangement: Arrangement) {
+    editor::arrange(&mut model.editor, arrangement.editor);
+    if let Some(changed) = arrangement.surface {
+        crate::selection::replace(&mut model.selection, changed);
+    }
+    model.feedback.viewport = arrangement.messages;
+    model.transcript.scroll = arrangement.scroll;
+    model.transcript.tools.offset = arrangement.tools;
+}
+
+fn wheel(model: &mut Model, kind: event::MouseEventKind, point: ratatui::layout::Position) {
+    if modal::open(&model.transcript.tools) {
+        modal::wheel(&mut model.transcript.tools, kind);
+        return;
+    }
+    if feedback::wheel(&mut model.feedback, kind, point) {
+        return;
+    }
+    let direction = Some(kind);
+    transcript::scroll(&mut model.transcript, editor::Binding::Ignore, direction);
 }
 
 pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
@@ -301,7 +345,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             tool_log::finish(&mut model.transcript.tools.log, label);
             let reason = notice.trim();
             if !transcript::fail(&mut model.transcript, reason) {
-                transcript::text(&mut model.transcript, &notice);
+                feedback::prepend(&mut model.feedback, &notice);
             }
         }
         Message::Dequeue(text) => transcript::dequeue(&mut model.transcript, text),
@@ -315,7 +359,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         }
         Message::SendFailed(reason) => {
             if !transcript::fail(&mut model.transcript, &reason) {
-                transcript::text(&mut model.transcript, &reason);
+                feedback::prepend(&mut model.feedback, &reason);
             }
         }
         Message::Sending(message) => {
@@ -326,24 +370,9 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::ExitExpired => model.exit_until = None,
         Message::Key(pressed) => return key(model, pressed),
         Message::Select(action, point) => return select(model, action, point),
-        Message::Layout(scroll, offset, surface, geometry) => {
-            editor::arrange(&mut model.editor, geometry);
-            if let Some(changed) = surface {
-                crate::selection::replace(&mut model.selection, changed);
-            }
-            model.transcript.scroll = scroll;
-            model.transcript.tools.offset = offset;
-        }
-        Message::Mouse(kind) => {
-            if modal::open(&model.transcript.tools) {
-                modal::wheel(&mut model.transcript.tools, kind);
-            } else {
-                let wheel = Some(kind);
-                transcript::scroll(&mut model.transcript, editor::Binding::Ignore, wheel);
-            }
-        }
-        Message::Newline => transcript::newline(&mut model.transcript),
-        Message::Notice(text) => transcript::text(&mut model.transcript, text),
+        Message::Layout(arrangement) => arrange(model, arrangement),
+        Message::Mouse(kind, point) => wheel(model, kind, point),
+        Message::Feedback(text) => feedback::prepend(&mut model.feedback, text),
         Message::Paste(text) => {
             model.exit_until = None;
             let value = text.replace("\r\n", "\n").replace('\r', "\n");

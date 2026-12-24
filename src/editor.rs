@@ -40,6 +40,8 @@ pub enum Binding {
     Insert,
     Interrupt,
     Left,
+    MessagesDown,
+    MessagesUp,
     Newline,
     PageDown,
     PageUp,
@@ -173,6 +175,8 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::Exit
         | Binding::Full
         | Binding::Ignore
+        | Binding::MessagesDown
+        | Binding::MessagesUp
         | Binding::PageDown
         | Binding::PageUp
         | Binding::Steer

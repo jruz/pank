@@ -17,7 +17,17 @@ async fn copies_bundled_sources_without_overwriting_edits() {
     let home = std::env::temp_dir().join(format!("pank-eject-{}", std::process::id()));
     fs::create_dir(&home).await.expect("isolated home");
     let config = home.join(".config/pank");
-    for name in ["prompt", "instructions", "config", "tools", "statusline"] {
+    for name in [
+        "input",
+        "instructions",
+        "config",
+        "tools",
+        "statusline",
+        "layout",
+        "messages",
+        "activityline",
+        "conversation",
+    ] {
         let output = eject(&home, name).await;
         assert!(output.status.success(), "{output:?}");
         let file = format!("{name}.scm");
@@ -28,10 +38,10 @@ async fn copies_bundled_sources_without_overwriting_edits() {
             fs::read(copy).await.expect("installed")
         );
     }
-    let prompt = config.join("prompt.scm");
+    let prompt = config.join("input.scm");
     let custom = r#"(define (render-prompt draft) "personal")"#;
     fs::write(&prompt, custom).await.expect("edit");
-    let repeat = eject(&home, "prompt").await;
+    let repeat = eject(&home, "input").await;
     assert!(!repeat.status.success());
     assert_eq!(fs::read_to_string(prompt).await.expect("personal"), custom);
     fs::remove_dir_all(home).await.expect("cleanup");

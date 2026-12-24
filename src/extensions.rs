@@ -7,26 +7,28 @@ use tokio::time;
 
 const CODEX_LEVELS: &str = include_str!("../extensions/providers/codex.scm");
 
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Extension {
-    Activity,
+    Activityline,
     Adapter,
     Agent,
+    Block,
     Builtins,
     Commands,
     Config,
+    Conversation,
     Facts,
     Handoff,
+    Input,
     Instructions,
     Interface,
     Keybindings,
     Layout,
     Lifecycle,
+    Messages,
     Models,
     Mouse,
     Preview,
-    Prompt,
-    Responses,
     Statusline,
     Stop,
     Theme,
@@ -37,13 +39,23 @@ pub enum Extension {
 pub struct Renderer {
     active: Engine,
     extension: Extension,
-    failed: bool,
+    failure: Option<String>,
     fallback: Option<Engine>,
-    observed: Result<Vec<Script>, io::ErrorKind>,
+    observed: Result<Vec<Script>, String>,
     path: path::PathBuf,
     pending: Option<tokio::task::JoinHandle<io::Result<Engine>>>,
     poll: time::Interval,
     snapshot: tokio::sync::watch::Receiver<SteelVal>,
+}
+
+pub struct Layout {
+    pub blocks: Vec<crate::capabilities::blocks::Block>,
+    pub spacing: crate::theme::Spacing,
+}
+
+pub enum BlockRenderer {
+    Loading(tokio::task::JoinHandle<io::Result<Renderer>>),
+    Ready(Box<Renderer>),
 }
 
 enum SelectionIssue {
@@ -127,11 +139,7 @@ pub fn initialization(
         }
         tokio::task::spawn_blocking(move || {
             let mut active = compile(&code, &snapshot, extension)?;
-            read_profile(&active)?;
-            if render(Extension::Config, &mut active, &[]).is_none() {
-                let error = io::Error::other("config.scm: expected boolean spinner");
-                return Err(error);
-            }
+            render(Extension::Config, &mut active, &[])?;
             let prepared = Prepared {
                 engine: active,
                 sources: code,
@@ -158,8 +166,8 @@ pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
 }
 
 #[must_use]
-pub fn failed(renderer: &Renderer) -> bool {
-    renderer.failed
+pub fn failure(renderer: &Renderer) -> Option<&str> {
+    renderer.failure.as_deref()
 }
 #[must_use]
 pub fn active(settings: &Settings) -> Provider {
@@ -273,7 +281,9 @@ pub fn explicit(path: &path::Path) -> io::Result<&'static str> {
 #[must_use]
 pub fn file(extension: Extension) -> &'static str {
     match extension {
-        Extension::Activity => "activity.scm",
+        Extension::Activityline => "activityline.scm",
+        Extension::Block => "block.scm",
+        Extension::Messages => "messages.scm",
         Extension::Keybindings => "keybindings.scm",
         Extension::Builtins => "builtins.scm",
         Extension::Adapter => "adapter.scm",
@@ -289,8 +299,8 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Models => "models.scm",
         Extension::Mouse => "mouse.scm",
         Extension::Preview => "preview.scm",
-        Extension::Prompt => "prompt.scm",
-        Extension::Responses => "responses.scm",
+        Extension::Input => "input.scm",
+        Extension::Conversation => "conversation.scm",
         Extension::Statusline => "statusline.scm",
         Extension::Stop => "stop.scm",
         Extension::Theme => "theme.scm",
@@ -299,21 +309,19 @@ pub fn file(extension: Extension) -> &'static str {
     }
 }
 
-fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<String> {
+fn spinner(engine: &Engine) -> io::Result<String> {
+    read_profile(engine)?;
+    let Ok(SteelVal::BoolV(enabled)) = engine.extract_value("spinner") else {
+        let error = io::Error::other("config.scm: expected boolean spinner");
+        return Err(error);
+    };
+    let state = enabled.to_string();
+    Ok(state)
+}
+
+fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result<String> {
     let (function, args) = match extension {
-        Extension::Config => {
-            if let Err(error) = read_profile(engine) {
-                tracing::error!(%error);
-                return None;
-            }
-            return match engine.extract_value("spinner") {
-                Ok(SteelVal::BoolV(enabled)) => {
-                    let state = enabled.to_string();
-                    Some(state)
-                }
-                _ => None,
-            };
-        }
+        Extension::Config => return spinner(engine),
         Extension::Adapter
         | Extension::Agent
         | Extension::Commands
@@ -325,16 +333,20 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
         | Extension::Preview
         | Extension::Stop
         | Extension::Tools => {
-            return None;
+            let reason = format!("{} does not render", file(extension));
+            let error = io::Error::other(reason);
+            return Err(error);
         }
-        Extension::Activity => ("render-activity", args),
+        Extension::Activityline => ("render-activityline", args),
+        Extension::Messages => ("render-messages", args),
+        Extension::Block => ("render-block", &[][..]),
         Extension::Mouse => ("on-mouse", args),
         Extension::Keybindings => ("on-input", args),
         Extension::Builtins => ("route-command", args),
         Extension::Interface => ("interface", args),
         Extension::Layout => ("layout", args),
-        Extension::Prompt => ("render-prompt", args),
-        Extension::Responses => ("render-response", args),
+        Extension::Input => ("render-prompt", args),
+        Extension::Conversation => ("render-response", args),
         Extension::ToolView => ("tool-view", args),
         Extension::Theme => ("theme", args),
         Extension::Statusline => ("render-statusline", &[][..]),
@@ -347,49 +359,51 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> Option<St
             SteelVal::StringV(value)
         })
         .collect();
-    let result = engine.call_function_by_name_with_args(function, values);
-    let Ok(SteelVal::StringV(text)) = result else {
-        return None;
+    let result = engine
+        .call_function_by_name_with_args(function, values)
+        .map_err(io::Error::other)?;
+    let SteelVal::StringV(text) = result else {
+        let reason = format!("{function}: expected text");
+        let error = io::Error::other(reason);
+        return Err(error);
     };
-    let input = text.as_str();
-    validate(extension, args, input)
+    let output = text.to_string();
+    validate(extension, args, &output)?;
+    Ok(output)
 }
 
-fn validate(extension: Extension, args: &[&str], input: &str) -> Option<String> {
+fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> {
     match extension {
         Extension::Layout => {
-            let Ok(_spacing) = crate::theme::spacing(input) else {
-                return None;
-            };
+            crate::theme::spacing(input).map_err(io::Error::other)?;
         }
-        Extension::Responses => {
-            let Ok(_layout) = crate::theme::layout(input) else {
-                return None;
-            };
+        Extension::Conversation => {
+            crate::theme::layout(input).map_err(io::Error::other)?;
         }
         Extension::Theme => {
-            let Ok(_palette) = crate::theme::parse(input) else {
-                return None;
-            };
+            crate::theme::parse(input).map_err(io::Error::other)?;
         }
         Extension::Mouse => {
-            let Ok(_action) = crate::selection::action(input) else {
-                return None;
-            };
+            crate::selection::action(input).map_err(io::Error::other)?;
         }
         Extension::Keybindings => {
-            let Ok(_binding) = crate::editor::binding(input) else {
-                return None;
-            };
+            crate::editor::binding(input).map_err(io::Error::other)?;
         }
-        Extension::Activity => {}
+        Extension::Activityline
+        | Extension::Messages
+        | Extension::Block
+        | Extension::Statusline => {}
         Extension::Interface if args == ["loading"] => {}
-        Extension::Interface if args == ["selection-style"] => {
-            let Ok(_modifier) = crate::selection::style(input) else {
-                return None;
-            };
+        Extension::Interface
+            if args == ["selection-style"] || args == ["message-pending-style"] =>
+        {
+            crate::selection::style(input).map_err(io::Error::other)?;
         }
-        _ if input.is_empty() => return None,
+        _ if input.is_empty() => {
+            let reason = format!("{}: expected nonempty text", file(extension));
+            let error = io::Error::other(reason);
+            return Err(error);
+        }
         Extension::Adapter
         | Extension::Agent
         | Extension::Builtins
@@ -402,20 +416,20 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> Option<String> 
         | Extension::Models
         | Extension::Lifecycle
         | Extension::Preview
-        | Extension::Prompt
-        | Extension::Statusline
+        | Extension::Input
         | Extension::Stop
         | Extension::ToolView
         | Extension::Tools => {}
     }
-    let output = input.to_owned();
-    Some(output)
+    Ok(())
 }
 
 #[must_use]
 pub fn source(extension: Extension) -> &'static str {
     match extension {
-        Extension::Activity => include_str!("../extensions/activity.scm"),
+        Extension::Activityline => include_str!("../extensions/activityline.scm"),
+        Extension::Messages => include_str!("../extensions/messages.scm"),
+        Extension::Block => "(define (render-block) \"\")",
         Extension::Keybindings => include_str!("../extensions/keybindings.scm"),
         Extension::Builtins => include_str!("../extensions/builtins.scm"),
         Extension::Adapter => crate::runtime::ADAPTER,
@@ -431,8 +445,8 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Models => include_str!("../extensions/models.scm"),
         Extension::Mouse => include_str!("../extensions/mouse.scm"),
         Extension::Preview => crate::hooks::PREVIEW,
-        Extension::Prompt => include_str!("../extensions/prompt.scm"),
-        Extension::Responses => include_str!("../extensions/responses.scm"),
+        Extension::Input => include_str!("../extensions/input.scm"),
+        Extension::Conversation => include_str!("../extensions/conversation.scm"),
         Extension::Statusline => include_str!("../extensions/statusline.scm"),
         Extension::Stop => crate::hooks::STOP,
         Extension::Theme => include_str!("../extensions/theme.scm"),
@@ -452,19 +466,27 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
                 }
             };
             renderer.pending = None;
-            renderer.failed = true;
             match outcome {
                 Ok(candidate) => {
                     let previous = std::mem::replace(&mut renderer.active, candidate);
                     renderer.fallback = Some(previous);
-                    renderer.failed = false;
+                    renderer.failure = None;
                 }
-                Err(error) => tracing::warn!(%error),
+                Err(error) => {
+                    tracing::warn!(%error);
+                    let reason = error.to_string();
+                    renderer.failure = Some(reason);
+                }
             }
             return;
         }
         renderer.poll.tick().await;
         let observed = match crate::config::source(&renderer.path).await {
+            Ok(scripts) if scripts.is_empty() && matches!(renderer.extension, Extension::Block) => {
+                let file = renderer.path.display();
+                let reason = format!("Missing renderer: {file}");
+                Err(reason)
+            }
             Ok(mut scripts) => {
                 if scripts.is_empty() {
                     let bundled = source(renderer.extension);
@@ -481,17 +503,21 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
                 Ok(scripts)
             }
             Err(error) => {
-                let kind = error.kind();
-                Err(kind)
+                let reason = source_failure(&renderer.path, &error);
+                Err(reason)
             }
         };
         if observed == renderer.observed {
             continue;
         }
         renderer.observed = observed;
-        let Ok(code) = &renderer.observed else {
-            renderer.failed = true;
-            return;
+        let code = match &renderer.observed {
+            Ok(code) => code,
+            Err(reason) => {
+                let failure = reason.clone();
+                renderer.failure = Some(failure);
+                return;
+            }
         };
         let scripts = code.clone();
         let snapshot = renderer.snapshot.clone();
@@ -500,10 +526,15 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
         let task = tokio::task::spawn_blocking(move || {
             let mut candidate = compile(&scripts, &snapshot, extension)?;
             let values = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-            if render(extension, &mut candidate, &values).is_none() {
-                let error = io::Error::other("Invalid extension renderer");
-                return Err(error);
+            if matches!(extension, Extension::Layout) {
+                layout_value(&mut candidate)?;
+                return Ok(candidate);
             }
+            if matches!(extension, Extension::Block) {
+                block_value(&mut candidate)?;
+                return Ok(candidate);
+            }
+            render(extension, &mut candidate, &values)?;
             Ok(candidate)
         });
         renderer.pending = Some(task);
@@ -525,7 +556,43 @@ pub fn connected(
     connected_sources(directory, extension, snapshot, text)
 }
 
-pub fn connected_sources(
+fn source_failure(file: &path::Path, error: &io::Error) -> String {
+    format!("{}: {error}", file.display())
+}
+
+pub fn replacement(
+    directory: &path::Path,
+    extension: Extension,
+    snapshot: tokio::sync::watch::Receiver<SteelVal>,
+    sources: io::Result<Vec<Script>>,
+) -> io::Result<Renderer> {
+    let (reason, observed) = match sources {
+        Ok(scripts) if scripts.is_empty() => return connected(directory, extension, snapshot),
+        Ok(scripts) => {
+            let reader = snapshot.clone();
+            let candidate = scripts.clone();
+            match connected_sources(directory, extension, reader, candidate) {
+                Ok(renderer) => return Ok(renderer),
+                Err(error) => (error.to_string(), Ok(scripts)),
+            }
+        }
+        Err(error) => {
+            let name = file(extension);
+            let path = directory.join(name);
+            let reason = source_failure(&path, &error);
+            (reason.clone(), Err(reason))
+        }
+    };
+    tracing::warn!(%reason);
+    let bundled = connected(directory, extension, snapshot)?;
+    Ok(Renderer {
+        failure: Some(reason),
+        observed,
+        ..bundled
+    })
+}
+
+fn connected_sources(
     directory: &path::Path,
     extension: Extension,
     snapshot: tokio::sync::watch::Receiver<SteelVal>,
@@ -544,7 +611,7 @@ pub fn connected_sources(
     Ok(Renderer {
         active,
         extension,
-        failed: false,
+        failure: None,
         fallback: None,
         observed: Ok(text),
         path: root.join(name),
@@ -590,27 +657,142 @@ pub fn tool_card(
     crate::capabilities::render::draw(&result, colors, width).map_err(io::Error::other)
 }
 
-pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
-    if let Some(value) = render(renderer.extension, &mut renderer.active, args) {
-        return value;
+fn blocks_value(engine: &mut Engine) -> io::Result<Vec<crate::capabilities::blocks::Block>> {
+    let args = Vec::new();
+    let value = engine
+        .call_function_by_name_with_args("layout-blocks", args)
+        .map_err(io::Error::other)?;
+    crate::capabilities::blocks::parse(&value).map_err(io::Error::other)
+}
+
+fn string_value(engine: &mut Engine, function: &str) -> io::Result<String> {
+    let args = Vec::new();
+    let value = engine
+        .call_function_by_name_with_args(function, args)
+        .map_err(io::Error::other)?;
+    let SteelVal::StringV(source) = value else {
+        let reason = format!("{function}: expected text");
+        let error = io::Error::other(reason);
+        return Err(error);
+    };
+    let text = source.to_string();
+    Ok(text)
+}
+
+fn block_value(engine: &mut Engine) -> io::Result<String> {
+    string_value(engine, "render-block")
+}
+
+fn layout_value(engine: &mut Engine) -> io::Result<Layout> {
+    let source = string_value(engine, "layout")?;
+    let spacing = crate::theme::spacing(&source).map_err(io::Error::other)?;
+    let blocks = blocks_value(engine)?;
+    Ok(Layout { blocks, spacing })
+}
+
+pub fn layout(renderer: &mut Renderer) -> io::Result<Layout> {
+    recover(renderer, layout_value)
+}
+
+pub fn custom(layout: &Renderer, name: &str) -> io::Result<BlockRenderer> {
+    let root = layout
+        .path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing extension directory"))?
+        .to_owned();
+    let file = format!("{name}.scm");
+    let path = root.join(file);
+    let snapshot = layout.snapshot.clone();
+    let pending = tokio::task::spawn_blocking(move || {
+        let mut renderer = connected(&root, Extension::Block, snapshot)?;
+        renderer.path = path;
+        Ok(renderer)
+    });
+    let loading = BlockRenderer::Loading(pending);
+    Ok(loading)
+}
+
+pub fn block_text(renderer: &mut BlockRenderer) -> String {
+    match renderer {
+        BlockRenderer::Loading(_) => String::new(),
+        BlockRenderer::Ready(renderer) => text(renderer, &[]),
     }
-    renderer.failed = true;
-    if let Some(mut previous) = renderer.fallback.take()
-        && let Some(value) = render(renderer.extension, &mut previous, args)
-    {
-        renderer.active = previous;
-        return value;
+}
+
+#[must_use]
+pub fn block_error(renderer: &BlockRenderer) -> Option<&str> {
+    match renderer {
+        BlockRenderer::Loading(_) => None,
+        BlockRenderer::Ready(renderer) => failure(renderer),
+    }
+}
+
+async fn changed_block(renderer: &mut BlockRenderer) -> io::Result<()> {
+    match renderer {
+        BlockRenderer::Loading(task) => {
+            let loaded = task.await.map_err(io::Error::other)??;
+            let ready = Box::new(loaded);
+            *renderer = BlockRenderer::Ready(ready);
+        }
+        BlockRenderer::Ready(renderer) => changed(renderer, &[]).await,
+    }
+    Ok(())
+}
+
+pub async fn changed_blocks(renderers: &mut [(String, BlockRenderer)]) -> io::Result<()> {
+    use futures_util::StreamExt as _;
+    let changes = renderers.iter_mut().map(|(_, renderer)| {
+        let change = changed_block(renderer);
+        Box::pin(change)
+    });
+    let mut pending = futures_util::stream::FuturesUnordered::from_iter(changes);
+    match pending.next().await {
+        Some(outcome) => outcome,
+        None => std::future::pending().await,
+    }
+}
+
+fn recover<Output, Evaluate>(renderer: &mut Renderer, evaluate: Evaluate) -> io::Result<Output>
+where
+    Evaluate: Fn(&mut Engine) -> io::Result<Output>,
+{
+    match evaluate(&mut renderer.active) {
+        Ok(value) => return Ok(value),
+        Err(error) => {
+            tracing::warn!(%error);
+            let reason = error.to_string();
+            renderer.failure = Some(reason);
+        }
+    }
+    if let Some(mut previous) = renderer.fallback.take() {
+        match evaluate(&mut previous) {
+            Ok(value) => {
+                renderer.active = previous;
+                return Ok(value);
+            }
+            Err(error) => tracing::warn!(%error),
+        }
     }
     let code = source(renderer.extension);
     let bundled = [embedded(code)];
-    let Ok(mut embedded) = compile(&bundled, &renderer.snapshot, renderer.extension) else {
-        return "Invalid embedded renderer".to_owned();
-    };
-    let Some(value) = render(renderer.extension, &mut embedded, args) else {
-        return "Embedded renderer failed".to_owned();
-    };
+    let mut embedded = compile(&bundled, &renderer.snapshot, renderer.extension)?;
+    let value = evaluate(&mut embedded)?;
     renderer.active = embedded;
-    value
+    Ok(value)
+}
+
+pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
+    let extension = renderer.extension;
+    let evaluate = |engine: &mut Engine| render(extension, engine, args);
+    let outcome = if matches!(extension, Extension::Block) {
+        recover(renderer, block_value)
+    } else {
+        recover(renderer, evaluate)
+    };
+    match outcome {
+        Ok(value) => value,
+        Err(error) => error.to_string(),
+    }
 }
 
 fn provider_value(provider: &Provider) -> SteelVal {

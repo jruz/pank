@@ -1,5 +1,9 @@
+#[path = "utils/blocks.rs"]
+mod blocks;
 #[path = "utils/drafts.rs"]
 mod drafts;
+#[path = "utils/feedback.rs"]
+mod feedback;
 #[path = "utils/interface.rs"]
 mod interface;
 #[path = "utils/selection.rs"]
@@ -170,6 +174,42 @@ async fn streaming_navigation() {
     input(&mut view, draft);
     let navigation = traffic::run(view);
     Box::pin(navigation).await;
+}
+
+#[tokio::test]
+async fn scheme_blocks() {
+    let blocks = blocks::compose();
+    Box::pin(blocks).await;
+    let scrolling = blocks::scroll();
+    Box::pin(scrolling).await;
+    let stateful = blocks::stateful();
+    Box::pin(stateful).await;
+    let hidden = blocks::hidden();
+    Box::pin(hidden).await;
+}
+
+#[tokio::test]
+async fn scroll_anchors_survive_layout_changes() {
+    let anchored = blocks::anchored();
+    Box::pin(anchored).await;
+}
+
+#[tokio::test]
+async fn oversized_feedback() {
+    let oversized = feedback::oversized();
+    Box::pin(oversized).await;
+}
+
+#[tokio::test]
+async fn malformed_startup_layouts() {
+    let startup = feedback::startup();
+    Box::pin(startup).await;
+}
+
+#[tokio::test]
+async fn renderer_error_causes() {
+    let causes = feedback::causes();
+    Box::pin(causes).await;
 }
 
 #[tokio::test]

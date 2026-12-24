@@ -1,6 +1,25 @@
 use crossterm::event;
 use pank::{chat, editor, orchestration, roles, session, terminal, ui};
 
+fn italic(view: &super::View, text: &str) -> bool {
+    let buffer = view.display.backend().buffer();
+    let width = usize::from(buffer.area.width);
+    let row = buffer
+        .content()
+        .chunks(width)
+        .find(|row| {
+            let line = row
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>();
+            line.contains(text)
+        })
+        .expect(text);
+    row.iter()
+        .filter(|cell| !cell.symbol().trim().is_empty())
+        .all(|cell| cell.modifier.contains(ratatui::style::Modifier::ITALIC))
+}
+
 pub async fn delivery() {
     let mut view = super::view().await;
     let sending = ui::Message::Sending("first");
@@ -8,34 +27,27 @@ pub async fn delivery() {
     let queued = ui::Message::Queue("second");
     terminal::update(&mut view.screen, queued);
     let pending = super::draw(&mut view);
-    terminal::update(&mut view.screen, ui::Message::Reset);
-    let kept = super::draw(&mut view);
-    assert!(kept.contains("second") && kept.contains("Queued"));
-    let resent = ui::Message::Sending("first");
-    terminal::update(&mut view.screen, resent);
-    let first = pending.find("first").expect("sending message");
-    let label = pending.find("Sending").expect("sending state");
-    let second = pending.find("second").expect("queued message");
-    let waiting = pending.find("Queued").expect("queued state");
-    assert!(first < label && label < second && second < waiting);
+    assert!(italic(&view, "first") && italic(&view, "second"));
+    assert!(!pending.contains("Sending") && !pending.contains("Queued"));
     super::update(&mut view, chat::Update::Accepted);
-    let reply = "reply".to_owned();
-    let text = chat::Update::Text(reply);
-    super::update(&mut view, text);
     let accepted = super::draw(&mut view);
-    assert!(!accepted.contains("Sending") && accepted.contains("Queued"));
+    assert_eq!(accepted, pending);
+    assert!(!italic(&view, "first") && italic(&view, "second"));
+    terminal::update(&mut view.screen, ui::Message::Reset);
+    assert!(super::draw(&mut view).contains("second"));
+    assert!(italic(&view, "second"));
     let message = "second".to_owned();
     let steered = chat::Update::Steered(message);
     super::update(&mut view, steered);
     let taken = super::draw(&mut view);
-    assert!(taken.contains("Sending") && !taken.contains("Queued"));
     assert_eq!(taken.matches("second").count(), 1);
+    assert!(italic(&view, "second"));
     let reason = "connection refused".to_owned();
     let failed = ui::Message::SendFailed(reason);
     terminal::update(&mut view.screen, failed);
     let shown = super::draw(&mut view);
-    assert!(shown.contains("second") && !shown.contains("Sending"));
     assert!(shown.contains("Not delivered: connection refused"));
+    assert!(!italic(&view, "second"));
 }
 
 pub async fn accepted_failure() {

@@ -1,4 +1,4 @@
-use crate::capabilities::layout;
+use crate::capabilities::{blocks, layout};
 use crate::modal;
 use crate::orchestration;
 use crate::session;
@@ -140,6 +140,7 @@ pub struct Screen {
 struct Views {
     activity: Renderer,
     bindings: Renderer,
+    blocks: Vec<(String, extensions::BlockRenderer)>,
     builtins: Renderer,
     commands: std::path::PathBuf,
     config: Renderer,
@@ -147,9 +148,11 @@ struct Views {
     facts: tokio::sync::watch::Receiver<serde_json::Value>,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
+    initial_layout: Option<extensions::Layout>,
     instructions: std::path::PathBuf,
     interface: Renderer,
     layout: Renderer,
+    messages: Renderer,
     mouse: Renderer,
     prompt: Renderer,
     refresh: tokio::time::Interval,
@@ -163,6 +166,36 @@ struct Views {
     status_request: Option<futures_util::future::BoxFuture<'static, Result<chat::Metrics, String>>>,
     theme: Renderer,
     tool_view: Renderer,
+    visible: Vec<Extension>,
+}
+
+struct Draft {
+    cursor: ratatui::layout::Position,
+    geometry: editor::Geometry,
+    height: u16,
+    widget: ratatui::widgets::Paragraph<'static>,
+}
+
+enum Content {
+    Conversation,
+    Input,
+    Messages(Box<ratatui::widgets::Paragraph<'static>>),
+    Text {
+        inset: u16,
+        widget: Box<ratatui::widgets::Paragraph<'static>>,
+    },
+}
+
+struct PreparedBlock {
+    content: Content,
+    height: u16,
+    spec: blocks::Block,
+}
+
+struct PositionedBlock {
+    content: Content,
+    height: u16,
+    region: ratatui::layout::Rect,
 }
 
 pub fn update(screen: &mut Screen, message: ui::Message<'_>) -> ui::Effect {
@@ -170,7 +203,7 @@ pub fn update(screen: &mut Screen, message: ui::Message<'_>) -> ui::Effect {
 }
 
 fn show_text(screen: &mut Screen, text: &str) {
-    let notice = ui::Message::Notice(text);
+    let notice = ui::Message::Feedback(text);
     ui::update(&mut screen.model, notice);
 }
 
@@ -185,6 +218,66 @@ fn restore(screen: &mut Screen, draft: String) {
     ui::update(&mut screen.model, restore);
 }
 
+async fn load_renderer(
+    directory: &std::path::Path,
+    extension: Extension,
+    reader: tokio::sync::watch::Receiver<steel::rvals::SteelVal>,
+    replacement: bool,
+) -> io::Result<Renderer> {
+    let root = directory.to_owned();
+    if replacement && matches!(extension, Extension::Statusline | Extension::Layout) {
+        let name = extensions::file(extension);
+        let file = root.join(name);
+        let sources = config::source(&file).await;
+        return tokio::task::spawn_blocking(move || {
+            extensions::replacement(&root, extension, reader, sources)
+        })
+        .await
+        .map_err(io::Error::other)?;
+    }
+    tokio::task::spawn_blocking(move || extensions::connected(&root, extension, reader))
+        .await
+        .map_err(io::Error::other)?
+}
+
+fn block_extension(block: &blocks::Block) -> Extension {
+    match block.body {
+        blocks::Body::Conversation => Extension::Conversation,
+        blocks::Body::Sized(component, _) => match component {
+            blocks::Component::Activityline => Extension::Activityline,
+            blocks::Component::Custom => Extension::Block,
+            blocks::Component::Input => Extension::Input,
+            blocks::Component::Messages => Extension::Messages,
+            blocks::Component::Statusline => Extension::Statusline,
+        },
+    }
+}
+
+fn visible_blocks(specs: &[blocks::Block]) -> Vec<Extension> {
+    specs
+        .iter()
+        .filter(|block| block.visible)
+        .map(block_extension)
+        .collect()
+}
+
+fn is_visible(views: &Views, extension: Extension) -> bool {
+    views.visible.contains(&extension)
+}
+
+async fn initial_layout(
+    directory: &std::path::Path,
+    reader: tokio::sync::watch::Receiver<steel::rvals::SteelVal>,
+) -> io::Result<(Renderer, extensions::Layout)> {
+    let mut renderer = load_renderer(directory, Extension::Layout, reader, true).await?;
+    tokio::task::spawn_blocking(move || {
+        let prepared = extensions::layout(&mut renderer)?;
+        Ok((renderer, prepared))
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
     let cwd = std::env::current_dir()?;
     let path = |extension| {
@@ -192,39 +285,29 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         extensions.join(name)
     };
     let interval = Duration::from_secs(2);
-    let empty = steel::rvals::SteelVal::BoolV(false);
-    let (snapshot, _) = tokio::sync::watch::channel(empty);
+    let settings = extensions::settings_in(extensions)?;
+    let model = ui::init(&cwd);
+    let provider = extensions::active(&settings);
+    let budget = extensions::model_context(&settings);
+    let initial_facts = crate::facts::snapshot(&model, &provider, budget);
+    let data = crate::capabilities::render::data(&initial_facts);
+    let (snapshot, _) = tokio::sync::watch::channel(data);
+    let initial_reader = snapshot.subscribe();
+    let (layout, initial_layout) = initial_layout(extensions, initial_reader).await?;
+    let visible = visible_blocks(&initial_layout.blocks);
     let load = |extension| {
         let reader = snapshot.subscribe();
-        let root = extensions.to_owned();
-        async move {
-            if matches!(extension, Extension::Statusline) {
-                let name = extensions::file(extension);
-                let file = root.join(name);
-                let mut sources = crate::config::source(&file).await?;
-                if sources.is_empty() {
-                    let code = extensions::source(extension);
-                    let bundled = crate::config::embedded(code);
-                    sources.push(bundled);
-                }
-                return tokio::task::spawn_blocking(move || {
-                    extensions::connected_sources(&root, extension, reader, sources)
-                })
-                .await
-                .map_err(io::Error::other)?;
-            }
-            tokio::task::spawn_blocking(move || extensions::connected(&root, extension, reader))
-                .await
-                .map_err(io::Error::other)?
-        }
+        let replacement =
+            !matches!(extension, Extension::Statusline) || visible.contains(&Extension::Statusline);
+        load_renderer(extensions, extension, reader, replacement)
     };
     let (
         activity,
+        messages,
         bindings,
         interface,
         builtins,
         config,
-        layout,
         mouse,
         prompt,
         tool_view,
@@ -232,16 +315,16 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         status,
         theme,
     ) = tokio::try_join!(
-        load(Extension::Activity),
+        load(Extension::Activityline),
+        load(Extension::Messages),
         load(Extension::Keybindings),
         load(Extension::Interface),
         load(Extension::Builtins),
         load(Extension::Config),
-        load(Extension::Layout),
         load(Extension::Mouse),
-        load(Extension::Prompt),
+        load(Extension::Input),
         load(Extension::ToolView),
-        load(Extension::Responses),
+        load(Extension::Conversation),
         load(Extension::Statusline),
         load(Extension::Theme),
     )?;
@@ -252,11 +335,14 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         snapshot,
         refresh: tokio::time::interval(interval),
         activity,
+        messages,
+        blocks: Vec::new(),
         bindings,
         instructions: path(Extension::Instructions),
         interface,
         handlers: path(Extension::Tools),
         handoff: path(Extension::Handoff),
+        initial_layout: Some(initial_layout),
         builtins,
         commands: path(Extension::Commands),
         config,
@@ -265,7 +351,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         mouse,
         prompt,
         tool_view,
-        settings: extensions::settings_in(extensions)?,
+        settings,
         reporter: Reporter::default(),
         responses,
         status,
@@ -273,8 +359,8 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         status_provider: None,
         status_request: None,
         theme,
+        visible,
     };
-    let model = ui::init(&cwd);
     Ok(Screen {
         submissions: std::collections::VecDeque::new(),
         model,
@@ -335,6 +421,10 @@ fn activity(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<'st
     let agents = model.agents.to_string();
     let args = [ui::phase(model), &frame, &count, &agents];
     let rows = extensions::text(&mut views.activity, &args);
+    colored_rows(&rows)
+}
+
+fn colored_rows(rows: &str) -> Vec<ratatui::text::Line<'static>> {
     rows.lines()
         .map(|row| {
             if let Some((name, text)) = row.split_once(' ')
@@ -457,7 +547,6 @@ async fn instruction_command(
         | Command::StopJob
         | Command::Usage => return Ok(false),
     }
-    ui::update(&mut screen.model, ui::Message::Newline);
     Ok(true)
 }
 
@@ -478,7 +567,6 @@ async fn command_alias(screen: &mut Screen, draft: String) -> Option<String> {
         Err(reason) => format!("commands.scm: {reason}"),
     };
     show_text(screen, &notice);
-    ui::update(&mut screen.model, ui::Message::Newline);
     None
 }
 
@@ -534,10 +622,48 @@ fn status_line(views: &mut Views) -> String {
     extensions::text(&mut views.status, &[])
 }
 
-fn system_line(
-    views: &mut Views,
-    model: &ui::Model,
-) -> Result<ratatui::text::Line<'static>, Error> {
+fn renderer_errors(views: &Views) -> Vec<String> {
+    let blocks = [
+        (
+            Extension::Activityline,
+            &views.activity,
+            "Activityline error",
+        ),
+        (
+            Extension::Conversation,
+            &views.responses,
+            "Conversation error",
+        ),
+        (Extension::Input, &views.prompt, "Input error"),
+        (Extension::Messages, &views.messages, "Messages error"),
+        (Extension::Statusline, &views.status, "Statusline error"),
+    ];
+    let visible = blocks
+        .into_iter()
+        .filter(|(extension, _, _)| is_visible(views, *extension))
+        .map(|(_, renderer, label)| (renderer, label));
+    let handlers = [
+        (&views.builtins, "Builtins error"),
+        (&views.interface, "Interface error"),
+        (&views.mouse, "Mouse error"),
+        (&views.bindings, "Keybindings error"),
+        (&views.layout, "Layout error"),
+        (&views.config, "Config error"),
+        (&views.theme, "Theme error"),
+        (&views.tool_view, "Tool view error"),
+    ];
+    handlers
+        .into_iter()
+        .chain(visible)
+        .filter_map(|(renderer, label)| {
+            let reason = extensions::failure(renderer)?;
+            let diagnostic = format!("{label}: {reason}");
+            Some(diagnostic)
+        })
+        .collect()
+}
+
+fn system_line(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<'static>> {
     let mut hints = Vec::new();
     if model.exit_until.is_some() {
         let hint = extensions::text(&mut views.interface, &["exit"]);
@@ -551,25 +677,8 @@ fn system_line(
         let error = format!("Provider error: {reason}");
         errors.push(error);
     }
-    for (renderer, label) in [
-        (&views.activity, "Activity error"),
-        (&views.builtins, "Builtins error"),
-        (&views.interface, "Interface error"),
-        (&views.mouse, "Mouse error"),
-        (&views.bindings, "Keybindings error"),
-        (&views.layout, "Layout error"),
-        (&views.config, "Config error"),
-        (&views.responses, "Responses error"),
-        (&views.theme, "Theme error"),
-        (&views.tool_view, "Tool view error"),
-        (&views.status, "Statusline error"),
-        (&views.prompt, "Prompt error"),
-    ] {
-        if extensions::failed(renderer) {
-            let message = label.to_owned();
-            errors.push(message);
-        }
-    }
+    let diagnostics = renderer_errors(views);
+    errors.extend(diagnostics);
     if model.stop_until.is_some() && model.stop_workers {
         let active = model.agents;
         if active > 0 {
@@ -591,22 +700,19 @@ fn system_line(
         let hint = extensions::text(&mut views.interface, &["copied"]);
         hints.push(hint);
     }
-    let mut line = ratatui::text::Line::default();
-    for (messages, role) in [(hints, "hint-color"), (errors, "error-color")] {
-        if messages.is_empty() {
-            continue;
+    for (name, renderer) in &views.blocks {
+        if let Some(reason) = extensions::block_error(renderer) {
+            let error = format!("Block error: {name}: {reason}");
+            errors.push(error);
         }
-        let name = extensions::text(&mut views.interface, &[role]);
-        let color = name
-            .parse::<ratatui::style::Color>()
-            .map_err(io::Error::other)?;
-        let separator = if line.width() == 0 { " " } else { " | " };
-        let content = messages.join(" | ");
-        let text = format!("{separator}{content}");
-        let span = ratatui::text::Span::raw(text).fg(color);
-        line.push_span(span);
     }
-    Ok(line)
+    let hints = hints.join(" | ");
+    let errors = errors.join(" | ");
+    let rendered = extensions::text(
+        &mut views.messages,
+        &[&model.feedback.text, &hints, &errors],
+    );
+    colored_rows(&rendered)
 }
 
 fn delivery_labels(views: &mut Views) -> Result<layout::Labels, Error> {
@@ -615,33 +721,29 @@ fn delivery_labels(views: &mut Views) -> Result<layout::Labels, Error> {
     let labels = layout::Labels {
         error,
         failed: extensions::text(&mut views.interface, &["message-failed"]),
-        queued: extensions::text(&mut views.interface, &["message-queued"]),
-        sending: extensions::text(&mut views.interface, &["message-sending"]),
+        pending: interface_style(views, "message-pending-style")?,
     };
     Ok(labels)
 }
 
-fn selection_style(views: &mut Views) -> Result<ratatui::style::Modifier, Error> {
-    let name = extensions::text(&mut views.interface, &["selection-style"]);
+fn interface_style(views: &mut Views, event: &str) -> Result<ratatui::style::Modifier, Error> {
+    let name = extensions::text(&mut views.interface, &[event]);
     let modifier = crate::selection::style(&name)?;
     Ok(modifier)
 }
 
-fn view(
-    terminal: &mut ratatui::Terminal<impl ratatui::backend::Backend<Error: Send + Sync + 'static>>,
+fn draft(
     views: &mut Views,
     model: &ui::Model,
-    loading: bool,
-) -> Result<ui::Message<'static>, Error> {
-    let area = terminal.size().map_err(io::Error::other)?;
-    let provider = extensions::active(&views.settings);
-    let budget = extensions::model_context(&views.settings);
-    let facts = crate::facts::snapshot(model, &provider, budget);
-    let value = crate::capabilities::render::data(&facts);
-    views.snapshot.send_replace(value);
-    let rendered = extensions::text(&mut views.prompt, &[editor::draft(&model.editor)]);
-    let settings = extensions::text(&mut views.layout, &[]);
-    let spacing = theme::spacing(&settings)?;
+    area: ratatui::layout::Size,
+    spacing: &theme::Spacing,
+    colors: &theme::Palette,
+) -> Result<Draft, Error> {
+    let rendered = if is_visible(views, Extension::Input) {
+        extensions::text(&mut views.prompt, &[editor::draft(&model.editor)])
+    } else {
+        editor::draft(&model.editor).to_owned()
+    };
     let boxed = area.height >= 4 && area.width >= 4;
     let border = if boxed { 2 } else { 0 };
     let available = area.width.saturating_sub(border);
@@ -657,8 +759,6 @@ fn view(
     let height = total.saturating_add(border).min(limit);
     let editor_offset = u16::try_from(caret + 1)?.saturating_sub(height - border);
     let cursor_y = u16::try_from(caret)? - editor_offset + u16::from(boxed);
-    let palette = extensions::text(&mut views.theme, &[]);
-    let colors = theme::parse(&palette)?;
     let frame_border = if boxed {
         let style = extensions::text(&mut views.interface, &["border"]);
         let kind = style.parse().map_err(io::Error::other)?;
@@ -666,59 +766,264 @@ fn view(
     } else {
         None
     };
-    let prompt = layout::prompt(content, editor_offset, frame_border, &colors);
-    let activity = activity(views, model);
-    let count = activity.len();
-    let activity_height = u16::try_from(count)?;
-    let remaining = area.height.saturating_sub(height + 1 + activity_height);
-    let reserved = spacing.activity.max(1);
-    let gap = remaining.min(reserved);
-    let line = status_line(views);
-    let footer = footer::styled(&line);
-    let lines = footer.height();
-    let available_rows = remaining.saturating_sub(gap);
-    let footer_height = u16::try_from(lines)?.min(available_rows);
-    let order = extensions::text(&mut views.interface, &["rows"]);
+    let widget = layout::prompt(content, editor_offset, frame_border, colors);
+    let cursor = ratatui::layout::Position::new(cursor_x, cursor_y);
+    Ok(Draft {
+        cursor,
+        geometry,
+        height,
+        widget,
+    })
+}
+
+fn text_content<Text>(text: Text, inset: u16) -> Content
+where
+    Text: Into<ratatui::text::Text<'static>>,
+{
+    let body = layout::wrapped(text);
+    let widget = Box::new(body);
+    Content::Text { inset, widget }
+}
+
+fn component_content(
+    views: &mut Views,
+    model: &ui::Model,
+    component: blocks::Component,
+    name: &str,
+) -> Result<Content, Error> {
+    let content = match component {
+        blocks::Component::Input => Content::Input,
+        blocks::Component::Statusline => {
+            let source = status_line(views);
+            let text = footer::styled(&source);
+            text_content(text, 1)
+        }
+        blocks::Component::Messages => {
+            let rows = system_line(views, model);
+            let body = layout::wrapped(rows);
+            let widget = Box::new(body);
+            Content::Messages(widget)
+        }
+        blocks::Component::Activityline => {
+            let rows = activity(views, model);
+            text_content(rows, 0)
+        }
+        blocks::Component::Custom => {
+            let (_, renderer) = views
+                .blocks
+                .iter_mut()
+                .find(|(loaded, _)| loaded == name)
+                .ok_or_else(|| io::Error::other("Missing custom block"))?;
+            let source = extensions::block_text(renderer);
+            let rows = colored_rows(&source);
+            text_content(rows, 0)
+        }
+    };
+    Ok(content)
+}
+
+fn prepare_block(
+    views: &mut Views,
+    model: &ui::Model,
+    area: ratatui::layout::Size,
+    draft: &Draft,
+    spec: blocks::Block,
+) -> Result<PreparedBlock, Error> {
+    let content = match spec.body {
+        blocks::Body::Conversation => Content::Conversation,
+        blocks::Body::Sized(component, _) => {
+            component_content(views, model, component, &spec.name)?
+        }
+    };
+    let height = match &content {
+        Content::Conversation => 0,
+        Content::Input => draft.height,
+        Content::Messages(widget) => {
+            let rows = widget.line_count(area.width);
+            u16::try_from(rows)?
+        }
+        Content::Text { inset, widget } => {
+            let width = area.width.saturating_sub(*inset);
+            let rows = widget.line_count(width);
+            u16::try_from(rows)?
+        }
+    };
+    Ok(PreparedBlock {
+        content,
+        height,
+        spec,
+    })
+}
+
+fn prepare_blocks(
+    views: &mut Views,
+    model: &ui::Model,
+    area: ratatui::layout::Size,
+    draft: &Draft,
+    specs: Vec<blocks::Block>,
+) -> Result<Vec<PreparedBlock>, Error> {
+    specs
+        .into_iter()
+        .filter(|block| block.visible)
+        .map(|spec| prepare_block(views, model, area, draft, spec))
+        .collect()
+}
+
+fn position_blocks(
+    area: ratatui::layout::Size,
+    prepared: Vec<PreparedBlock>,
+) -> Vec<PositionedBlock> {
     let rect = ratatui::layout::Rect::new(0, 0, area.width, area.height);
-    let [body, system, above, editor, mut bar] =
-        layout::regions(rect, &order, [gap, activity_height, height, footer_height])?;
-    let modifier = selection_style(views)?;
+    let sizes = prepared
+        .iter()
+        .map(|block| (&block.spec, block.height))
+        .collect::<Vec<_>>();
+    let regions = layout::regions(rect, &sizes);
+    prepared
+        .into_iter()
+        .zip(regions)
+        .map(|(block, region)| PositionedBlock {
+            content: block.content,
+            height: block.height,
+            region,
+        })
+        .collect()
+}
+
+fn sync_blocks(views: &mut Views, specs: &[blocks::Block]) -> io::Result<()> {
+    views.blocks.retain(|(name, _)| {
+        specs
+            .iter()
+            .any(|block| block.visible && block.name == *name)
+    });
+    for spec in specs
+        .iter()
+        .filter(|block| block.visible && block_extension(block) == Extension::Block)
+    {
+        if views.blocks.iter().any(|(name, _)| *name == spec.name) {
+            continue;
+        }
+        let renderer = extensions::custom(&views.layout, &spec.name)?;
+        let name = spec.name.clone();
+        views.blocks.push((name, renderer));
+    }
+    Ok(())
+}
+
+fn prepare_layout(views: &mut Views) -> io::Result<extensions::Layout> {
+    let prepared = match views.initial_layout.take() {
+        Some(prepared) => prepared,
+        None => extensions::layout(&mut views.layout)?,
+    };
+    views.visible = visible_blocks(&prepared.blocks);
+    sync_blocks(views, &prepared.blocks)?;
+    Ok(prepared)
+}
+
+fn paint_input(
+    frame: &mut ratatui::Frame<'_>,
+    region: ratatui::layout::Rect,
+    draft: &Draft,
+    focused: bool,
+) {
+    layout::paint(frame, region, &draft.widget);
+    if focused && draft.cursor.x < region.width && draft.cursor.y < region.height {
+        frame.set_cursor_position((region.x + draft.cursor.x, region.y + draft.cursor.y));
+    }
+}
+
+fn paint_text(
+    frame: &mut ratatui::Frame<'_>,
+    region: ratatui::layout::Rect,
+    inset: u16,
+    widget: ratatui::widgets::Paragraph<'static>,
+) {
+    let width = region.width.saturating_sub(inset);
+    let pane = ratatui::layout::Rect::new(region.x + inset, region.y, width, region.height);
+    layout::paint(frame, pane, widget);
+}
+
+fn view(
+    terminal: &mut ratatui::Terminal<impl ratatui::backend::Backend<Error: Send + Sync + 'static>>,
+    views: &mut Views,
+    model: &ui::Model,
+    loading: bool,
+) -> Result<ui::Message<'static>, Error> {
+    let area = terminal.size().map_err(io::Error::other)?;
+    let provider = extensions::active(&views.settings);
+    let budget = extensions::model_context(&views.settings);
+    let facts = crate::facts::snapshot(model, &provider, budget);
+    let value = crate::capabilities::render::data(&facts);
+    views.snapshot.send_replace(value);
+    let prepared = prepare_layout(views)?;
+    let spacing = prepared.spacing;
+    let palette = extensions::text(&mut views.theme, &[]);
+    let colors = theme::parse(&palette)?;
+    let draft = draft(views, model, area, &spacing, &colors)?;
+    let blocks = prepare_blocks(views, model, area, &draft, prepared.blocks)?;
+    let composition = position_blocks(area, blocks);
+    let modifier = interface_style(views, "selection-style")?;
     let labels = delivery_labels(views)?;
-    let system_line = system_line(views, model)?;
-    bar.x += 1;
-    bar.width = bar.width.saturating_sub(1);
     let mut scroll = model.transcript.scroll;
     let mut offset = model.transcript.tools.offset;
     let mut surface = Ok(None);
+    let mut messages = crate::feedback::Viewport {
+        offset: model.feedback.viewport.offset,
+        ..crate::feedback::Viewport::default()
+    };
     terminal
         .draw(|frame| {
-            if loading {
-                let notice = extensions::text(&mut views.interface, &["loading"]);
-                let loading_line = ratatui::text::Line::from(notice).fg(colors.accent);
-                layout::paragraph(frame, body, loading_line);
-            } else {
-                crate::capabilities::layout::render(
-                    frame,
-                    body,
-                    &model.transcript,
-                    &mut scroll,
-                    &colors,
-                    (&mut views.responses, &labels),
-                    &spacing,
-                );
+            for block in composition {
+                let region = block.region;
+                if region.height == 0 {
+                    continue;
+                }
+                match block.content {
+                    Content::Conversation => {
+                        if loading {
+                            let notice = extensions::text(&mut views.interface, &["loading"]);
+                            let loading_line = ratatui::text::Line::from(notice).fg(colors.accent);
+                            layout::paragraph(frame, region, loading_line);
+                        } else {
+                            layout::render(
+                                frame,
+                                region,
+                                &model.transcript,
+                                &mut scroll,
+                                &colors,
+                                (&mut views.responses, &labels),
+                                &spacing,
+                            );
+                        }
+                        surface = crate::selection::capture(
+                            frame,
+                            region,
+                            &model.selection,
+                            modifier,
+                            loading,
+                        );
+                    }
+                    Content::Input => {
+                        let focused = !modal::open(&model.transcript.tools);
+                        paint_input(frame, region, &draft, focused);
+                    }
+                    Content::Messages(widget) => {
+                        let overflow =
+                            extensions::text(&mut views.interface, &["messages-overflow"]);
+                        messages = layout::messages(
+                            frame,
+                            region,
+                            (*widget, block.height),
+                            messages.offset,
+                            &overflow,
+                            &colors,
+                        );
+                    }
+                    Content::Text { inset, widget } => {
+                        paint_text(frame, region, inset, *widget);
+                    }
+                }
             }
-            surface = crate::selection::capture(frame, body, &model.selection, modifier, loading);
-            layout::paragraph(frame, system, system_line);
-            layout::paragraph(frame, above, activity);
-            layout::paint(frame, editor, prompt);
-            if cursor_x < editor.width
-                && cursor_y < editor.height
-                && !modal::open(&model.transcript.tools)
-            {
-                let position = (editor.x + cursor_x, editor.y + cursor_y);
-                frame.set_cursor_position(position);
-            }
-            layout::paragraph(frame, bar, footer);
             if !loading {
                 modal::render(
                     frame,
@@ -731,7 +1036,14 @@ fn view(
             }
         })
         .map_err(io::Error::other)?;
-    let layout = ui::Message::Layout(scroll, offset, surface?, geometry);
+    let arrangement = ui::Arrangement {
+        editor: draft.geometry,
+        messages,
+        scroll,
+        surface: surface?,
+        tools: offset,
+    };
+    let layout = ui::Message::Layout(arrangement);
     Ok(layout)
 }
 
@@ -791,17 +1103,22 @@ pub async fn input(
             let spinner = ui::Message::Spinner(enabled);
             return Ok(spinner);
         },
-        () = extensions::changed(&mut screen.views.activity,&["streaming","0","1","1"]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.messages,&["", "", ""]), if is_visible(&screen.views, Extension::Messages) => return Ok(refresh),
+        result = extensions::changed_blocks(&mut screen.views.blocks) => {
+            result?;
+            return Ok(refresh);
+        },
+        () = extensions::changed(&mut screen.views.activity,&["streaming","0","1","1"]), if is_visible(&screen.views, Extension::Activityline) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.builtins,&["probe", ""]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.mouse,&["press","left","false","false","false","chat","0","0"]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.interface,&["loading"]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.layout,&[]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.responses,&["sample", "80"]) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.tool_view,&["compact"]) => return Ok(refresh),
         () = extensions::changed(&mut screen.views.theme,&[]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.status,&[]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.prompt,&prompt_args) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.status,&[]), if is_visible(&screen.views, Extension::Statusline) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.prompt,&prompt_args), if is_visible(&screen.views, Extension::Input) => return Ok(refresh),
         event = events.next() => event,
     };
     let event = next.ok_or(Error::Disconnected)??;
@@ -888,13 +1205,11 @@ async fn local_action(
             let directory = screen.views.handlers.parent();
             let card = chat::preview(directory, arguments).await;
             show_text(screen, &card);
-            ui::update(&mut screen.model, ui::Message::Newline);
         }
         Command::Jobs | Command::Job | Command::StopJob => {
             let path = screen.views.handlers.with_file_name("agent.scm");
             let message = session::job_command(&state.execution, &path, route, arguments).await;
             show_text(screen, &message);
-            ui::update(&mut screen.model, ui::Message::Newline);
         }
         Command::Cache
         | Command::Workflow
@@ -1112,7 +1427,6 @@ async fn workflow(
     };
     if let Some(notice) = action.strip_prefix("notice ") {
         show_text(screen, notice);
-        ui::update(&mut screen.model, ui::Message::Newline);
         return Ok(None);
     }
     let Ok(step) = <SessionStep as clap::ValueEnum>::from_str(&action, false) else {
@@ -1172,7 +1486,6 @@ async fn session_action(
                 Err(error) => feedback(&screen.views.handlers, "sessions", &error).await,
             };
             show_text(screen, &notice);
-            ui::update(&mut screen.model, ui::Message::Newline);
         }
         SessionStep::Resume => {
             terminal(screen, true)?;
@@ -1513,7 +1826,6 @@ async fn handle_context(
     .await
     {
         show_text(screen, &notice);
-        ui::update(&mut screen.model, ui::Message::Newline);
         if previous != state.conversation.omitted {
             let saving = session::checkpoint(
                 &state.root,
@@ -1637,7 +1949,8 @@ fn mouse_message(
         | event::MouseEventKind::ScrollUp
         | event::MouseEventKind::ScrollLeft
         | event::MouseEventKind::ScrollRight => {
-            let message = ui::Message::Mouse(mouse.kind);
+            let point = ratatui::layout::Position::new(mouse.column, mouse.row);
+            let message = ui::Message::Mouse(mouse.kind, point);
             return Ok(message);
         }
     };
@@ -1704,12 +2017,16 @@ fn paint(
 ) -> Result<(), Error> {
     let mode = modal::mode(&screen.model.transcript.tools);
     let activity = session::activity(execution, mode == "compact", mode == "full");
-    if let Some(snapshot) = activity.now_or_never() {
+    let snapshot = activity.now_or_never();
+    let counted = snapshot.is_some();
+    if let Some(snapshot) = snapshot {
         let message = ui::Message::Activity(snapshot);
         ui::update(&mut screen.model, message);
     }
-    let state = screen.model.state;
-    herdr::publish(&mut screen.views.reporter, state)?;
+    let state = ui::reported(&screen.model);
+    if counted || state == State::Working {
+        herdr::publish(&mut screen.views.reporter, state)?;
+    }
     terminal(screen, false)
 }
 

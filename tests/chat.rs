@@ -298,6 +298,47 @@ async fn smoke_test(server: &net::TcpListener) {
     respond(continuation, "delegation complete").await;
 }
 
+async fn staggered_workers(server: &net::TcpListener) {
+    let (mut socket, _, _) = capture(server).await;
+    let calls = ["builder", "reviewer"].map(|role| {
+        let arguments = serde_json::json!({"action":"spawn","role":role,"message":role});
+        serde_json::json!({"type":"function_call","name":"subagents","call_id":role,"arguments":arguments.to_string()})
+    });
+    let completed = serde_json::json!({"type":"response.completed","response":{"output":calls}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
+    );
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("spawn workers");
+    let mut connections = std::collections::BTreeMap::new();
+    for _ in 0_u8..3 {
+        let (connection, body, _) = capture(server).await;
+        let model = body
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .expect("model")
+            .to_owned();
+        connections.insert(model, connection);
+    }
+    let builder = connections.remove("builder-model").expect("builder");
+    let reviewer = connections.remove("review-model").expect("reviewer");
+    let (_, parent) = connections.pop_first().expect("parent");
+    respond(parent, "both delegated").await;
+    wait_for_terminal("first-release").await;
+    respond(builder, "builder result").await;
+    let (mut notice, body, _) = capture(server).await;
+    let input = body.get("input").expect("first notice").to_string();
+    assert!(input.contains("builder result"));
+    notice.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"one still running\"}\n\n").await.expect("first notice");
+    assert_eq!(notice.read(&mut [0]).await.expect("cancel notice"), 0);
+    wait_for_terminal("second-release").await;
+    respond(reviewer, "reviewer result").await;
+    let (last, settled, _) = capture(server).await;
+    let history = settled.get("input").expect("second notice").to_string();
+    assert!(history.contains("reviewer result"));
+    respond(last, "both settled").await;
+}
+
 async fn workers(server: &net::TcpListener) {
     delegation(server, false).await;
     let mut children = Vec::new();
@@ -665,6 +706,10 @@ async fn fixture(server: &net::TcpListener, scenario: &str) {
         }
         assert!(!history.contains("discard this reply"));
         respond(socket, "reviewed both").await;
+        return;
+    }
+    if scenario == "subagents" {
+        staggered_workers(server).await;
         return;
     }
     if scenario == "delegation" {
