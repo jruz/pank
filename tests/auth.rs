@@ -90,30 +90,20 @@ async fn rotation(file: &path::Path, force: bool, expiry: u64, rotate: bool) {
         .redirect(policy)
         .build()
         .expect("client");
-    let ((), request) = tokio::join!(
+    let ((), refreshed) = tokio::join!(
         reply(&server, "200 OK", &body),
         authorize(&client, file, force, &endpoint)
     );
-    let request = request.expect("refresh").build().expect("request");
+    let headers = refreshed.expect("refresh");
     assert_eq!(
-        request.url().as_str(),
-        "https://chatgpt.com/backend-api/codex/responses"
-    );
-    assert_eq!(
-        request
-            .headers()
-            .get("ChatGPT-Account-Id")
-            .expect("account"),
+        headers.get("ChatGPT-Account-Id").expect("account"),
         "fresh-account"
     );
     assert_eq!(
-        request
-            .headers()
-            .get(reqwest::header::AUTHORIZATION)
-            .expect("bearer"),
+        headers.get(reqwest::header::AUTHORIZATION).expect("bearer"),
         &format!("Bearer {access}")
     );
-    assert!(!format!("{request:?}").contains(&access));
+    assert!(!format!("{headers:?}").contains(&access));
     let saved_bytes = tokio::fs::read(file).await.expect("saved");
     let saved: serde_json::Value = serde_json::from_slice(&saved_bytes).expect("json");
     assert_eq!(saved.get("access_token"), fresh.get("access_token"));
@@ -170,16 +160,11 @@ async fn fixture() {
         .no_proxy()
         .build()
         .expect("client");
-    let request = codex(&client, false)
+    let headers = chatgpt(&client, false)
         .await
-        .expect("unexpired credentials")
-        .build()
-        .expect("request");
+        .expect("unexpired credentials");
     assert_eq!(
-        request
-            .headers()
-            .get("ChatGPT-Account-Id")
-            .expect("account"),
+        headers.get("ChatGPT-Account-Id").expect("account"),
         "old-account"
     );
     assert_eq!(tokio::fs::read(&file).await.expect("unchanged"), before);
@@ -199,7 +184,7 @@ async fn fixture() {
     tokio::fs::write(&file, bytes)
         .await
         .expect("invalid account");
-    codex(&client, false)
+    chatgpt(&client, false)
         .await
         .expect_err("invalid account header");
 }
@@ -262,18 +247,13 @@ async fn cancelled_status_refresh(file: &path::Path) {
     let body = fresh.to_string();
     respond_refresh(server_connection, "200 OK", &body).await;
     let deadline = time::Duration::from_secs(3);
-    let request = tokio::time::timeout(deadline, model)
+    let headers = tokio::time::timeout(deadline, model)
         .await
         .expect("model proceeds after refresh")
         .expect("model task")
-        .expect("credentials")
-        .build()
-        .expect("model request");
+        .expect("credentials");
     assert_eq!(
-        request
-            .headers()
-            .get("ChatGPT-Account-Id")
-            .expect("account"),
+        headers.get("ChatGPT-Account-Id").expect("account"),
         "fresh-account"
     );
     let bytes = tokio::fs::read(file).await.expect("saved credentials");

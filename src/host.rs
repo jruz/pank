@@ -58,7 +58,12 @@ async fn discover(directory: &path::Path) -> io::Result<Sources> {
     for extension in Extension::value_variants() {
         if matches!(
             extension,
-            Extension::Block | Extension::Codex | Extension::Models
+            Extension::Adapter
+                | Extension::Block
+                | Extension::Codex
+                | Extension::Models
+                | Extension::Openai
+                | Extension::Providers
         ) {
             continue;
         }
@@ -75,7 +80,7 @@ async fn discover(directory: &path::Path) -> io::Result<Sources> {
             continue;
         }
         let file = directory.join(&name);
-        let scripts = config::source(&file).await;
+        let scripts = config::source(&file, &name).await;
         if scripts
             .as_ref()
             .is_ok_and(|loaded| !config::registers(loaded))

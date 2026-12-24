@@ -42,6 +42,7 @@ Define only what you want to change.
 | [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
 | [input](extensions/input.scm)               | `render-prompt`                      | Editor redraw                          |
 | [models](extensions/models.scm)             | `select-model`                       | Startup and extension changes          |
+| [providers](extensions/providers.scm)       | `register-provider`                  | Startup and extension changes          |
 | [statusline](extensions/statusline.scm)     | `render-statusline`                  | Footer redraw                          |
 | [tools](extensions/tools.scm)               | `handle-tool`                        | Before each model tool call            |
 
@@ -161,17 +162,65 @@ Return `#f`, one action or a list of actions.
 (define models '("codex/gpt-6.3-astra:medium"))
 ```
 
-`codex` uses the existing ChatGPT login.
-`openai` uses the public Responses API and `OPENAI_API_KEY`, billed separately.
-Choose a model and effort supported by that backend.
+- List presets as `provider/model:level` in cycle order in [config.scm](extensions/config.scm).
+- Use `codex` for the existing ChatGPT login.
+- Use `openai` for the public Responses API and `OPENAI_API_KEY`, billed separately.
+- Choose a model and level declared by that provider.
 
-Invalid edits pause sends until corrected.
+Unknown models, unsupported levels and other invalid edits pause sends until corrected.
 A turn and all its tool continuations use one provider; the next turn sends active history to the selected backend.
 Use `/new` first to start fresh.
 
-`--local-port` routes requests to a loopback test server without sending authentication.
+`--local-port` sends each endpoint's path to a loopback test server without authentication.
 The session cache key survives `/resume`, while `/new` generates a new one.
 Changing tools, reasoning effort, model or earlier turns can break prefix reuse.
+
+### Providers
+
+- Add `providers/<name>.scm` to the extension directory to define a provider.
+- Edit it while Pank runs to hot-reload it.
+- Call `register-provider` again to replace only the fields you pass.
+- Use `provider-fields` to copy another provider's definition.
+
+```scheme
+(register-provider "acme"
+  (append
+    (list
+      (cons 'label "Acme")
+      (cons 'endpoint "https://api.acme.example/v1/responses")
+      (cons 'authentication '("bearer" "ACME_API_KEY"))
+      (cons 'models '(("rocket" 200000 "low" "medium" "high"))))
+    (provider-fields "openai")))
+```
+
+Declare each model as its name, context window and thinking levels in cycle order.
+Use `#f` when the context window is unknown.
+
+| Field                | Value                                                                   |
+| -------------------- | ----------------------------------------------------------------------- |
+| `label`              | Display name                                                            |
+| `models`             | List of model declarations                                              |
+| `endpoint`           | Request URL                                                             |
+| `authentication`     | `("chatgpt")`, `("bearer" "ENV_NAME")` or `("none")`                    |
+| `headers`            | List of `(name value)`                                                  |
+| `session-headers`    | Header names that carry the session cache key                           |
+| `request-body`       | Function of model, effort, instructions, input, tools and cache as JSON |
+| `event-kind`         | Function from a stream event to its JSON kind                           |
+| `response-event`     | Function from a kind to an action and JSON pointer                      |
+| `normalize-complete` | Function from the final payload to `output` and `usage` JSON            |
+| `normalize-item`     | Function applied to each output item                                    |
+| `normalize-limits`   | Function applied to streamed quota limits                               |
+| `quota-headers`      | Lists of minutes, used percent and reset header names                   |
+| `quota-paths`        | JSON pointers to streamed quota windows                                 |
+| `quota-slot`         | Function from window minutes to `short`, `long` or `ignore`             |
+| `status-endpoint`    | Quota URL or `#f`                                                       |
+| `status-windows`     | Function from the quota response to window JSON                         |
+
+- Return `text`, `complete`, `limits`, `error`, `failed` or `ignore` from `response-event`.
+- Follow every action except `ignore` with a space and a JSON pointer.
+- Translate history from Responses items in `request-body`.
+- Return Responses items from `normalize-item`.
+- See [codex.scm](extensions/providers/codex.scm) for every field in use.
 
 ### Rendering
 

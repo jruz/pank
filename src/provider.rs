@@ -1,16 +1,5 @@
-const CODEX: &str = "codex";
-const OPENAI: &str = "openai";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Backend {
-    Codex,
-    OpenAi,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("provider must be codex or openai")]
-    Backend,
     #[error("invalid reasoning effort")]
     Effort,
     #[error("expected provider/model:level")]
@@ -19,9 +8,9 @@ pub enum Error {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Provider {
-    pub backend: Backend,
     pub effort: ThinkingLevel,
     pub model: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,45 +34,22 @@ pub fn thinking(value: &str) -> Result<ThinkingLevel, Error> {
     Ok(level)
 }
 
-#[must_use]
-pub fn identifier(provider: &Provider) -> &'static str {
-    match provider.backend {
-        Backend::Codex => CODEX,
-        Backend::OpenAi => OPENAI,
-    }
-}
-
-#[must_use]
-pub fn label(provider: &Provider) -> &'static str {
-    match provider.backend {
-        Backend::Codex => "Codex",
-        Backend::OpenAi => "OpenAI",
-    }
-}
-
 pub fn preset(value: &str) -> Result<Provider, Error> {
     let (provider, rest) = value.split_once('/').ok_or(Error::Preset)?;
-    let (model, effort) = rest.rsplit_once(':').ok_or(Error::Preset)?;
-    if model.is_empty()
-        || model
-            .contains(|ch: char| ch.is_whitespace() || ch.is_control() || ch == '/' || ch == ':')
-    {
+    let (model, level) = rest.rsplit_once(':').ok_or(Error::Preset)?;
+    let invalid = |text: &str| {
+        text.is_empty()
+            || text.contains(|ch: char| {
+                ch.is_whitespace() || ch.is_control() || ch == '/' || ch == ':'
+            })
+    };
+    if invalid(provider) || invalid(model) {
         return Err(Error::Preset);
     }
-    let model = model.to_owned();
-    settings(provider, model, effort)
-}
-
-fn settings(provider: &str, model: String, effort: &str) -> Result<Provider, Error> {
-    let backend = match provider {
-        CODEX => Backend::Codex,
-        OPENAI => Backend::OpenAi,
-        _ => return Err(Error::Backend),
-    };
-    let effort = thinking(effort)?;
+    let effort = thinking(level)?;
     Ok(Provider {
-        backend,
         effort,
-        model,
+        model: model.to_owned(),
+        name: provider.to_owned(),
     })
 }

@@ -63,7 +63,7 @@ pub async fn fixture(server: &net::TcpListener) {
             assert_ne!(reader.read_line(&mut headers).await.expect("headers"), 0);
         }
         assert!(!headers.to_lowercase().contains("authorization:"));
-        if headers.starts_with("GET /status ") {
+        if headers.starts_with("GET /backend-api/wham/usage ") {
             let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
             let root = std::path::PathBuf::from(home);
             let marker = format!("status-{statuses}-started");
@@ -78,7 +78,7 @@ pub async fn fixture(server: &net::TcpListener) {
             statuses += 1;
             continue;
         }
-        assert!(headers.starts_with("POST /codex/responses "));
+        assert!(headers.starts_with("POST /backend-api/codex/responses "));
         let length: usize = headers
             .lines()
             .find_map(|line| line.strip_prefix("content-length: "))

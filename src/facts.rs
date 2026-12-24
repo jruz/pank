@@ -1,6 +1,6 @@
 use crate::{
     config::Script,
-    hooks,
+    extensions, hooks,
     modules::{self, Extension},
     provider, ui,
     watch::{self as files, Changes},
@@ -21,7 +21,11 @@ pub enum Error {
     Watch(#[from] files::Error),
 }
 
-pub fn snapshot(model: &ui::Model, provider: &provider::Provider, context: Option<u32>) -> Value {
+pub fn snapshot(
+    model: &ui::Model,
+    provider: &provider::Provider,
+    details: &extensions::Details,
+) -> Value {
     let data = &model.measurements;
     let clock = match time::SystemTime::now().duration_since(time::UNIX_EPOCH) {
         Ok(now) => {
@@ -40,9 +44,9 @@ pub fn snapshot(model: &ui::Model, provider: &provider::Provider, context: Optio
             ui::Status::Ready => "ready",
             ui::Status::Failed(_) => "failed",
         },
-        "model": {"name":provider.model,"effort":crate::provider::thinking_text(&provider.effort),"context":context},
-        "provider":provider::identifier(provider),
-        "account":provider::label(provider),
+        "model": {"name":provider.model,"effort":crate::provider::thinking_text(&provider.effort),"context":details.context},
+        "provider":provider.name,
+        "account":details.label,
         "session":{"state":ui::phase(model),"path":model.path},
         "measurements":{"input":data.input,"requests":data.requests,"quotas":data.quotas},
         "time":clock,

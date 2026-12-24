@@ -631,7 +631,7 @@ async fn fail_after_tool(server: &net::TcpListener) {
 async fn configure(root: &std::path::Path, scenario: &Scenario) {
     let share = root.join(".local/share");
     tokio::fs::create_dir_all(share).await.expect("directory");
-    let config = r#"(define spinner #f) (define load-agents-md #f) (define system-prompt "Main fixture") (define subagents '(((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read")))))"#;
+    let config = r#"(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define load-agents-md #f) (define system-prompt "Main fixture") (define subagents '(((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read")))))"#;
     let config = match scenario {
         Scenario::Jobs => config.replace("\"read\"", "\"background\""),
         Scenario::Limit => {

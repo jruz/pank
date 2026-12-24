@@ -33,8 +33,14 @@ enum SelectionIssue {
     Override(String),
 }
 
+#[derive(Clone)]
+pub struct Details {
+    pub context: Option<u32>,
+    pub label: String,
+}
+
 pub struct Settings {
-    context: Option<u32>,
+    details: Details,
     directory: path::PathBuf,
     error: Option<SelectionIssue>,
     initialized: bool,
@@ -50,7 +56,7 @@ pub struct Settings {
 
 struct Selection {
     active: Provider,
-    context: Option<u32>,
+    details: Details,
     issue: Option<SelectionIssue>,
     prepared: Prepared,
     presets: Vec<Provider>,
@@ -150,12 +156,12 @@ pub fn active(settings: &Settings) -> Provider {
 }
 
 #[must_use]
-pub fn model_context(settings: &Settings) -> Option<u32> {
-    settings.context
+pub fn model_details(settings: &Settings) -> &Details {
+    &settings.details
 }
 
 fn context_window(policy: &mut Engine, provider: &Provider) -> io::Result<Option<u32>> {
-    let args = [provider::identifier(provider), provider.model.as_str()]
+    let args = [provider.name.as_str(), provider.model.as_str()]
         .into_iter()
         .map(|text| {
             let value = text.to_owned().into();
@@ -179,6 +185,23 @@ fn context_window(policy: &mut Engine, provider: &Provider) -> io::Result<Option
     let size = count.get();
     let context = Some(size);
     Ok(context)
+}
+
+fn details(policy: &mut Engine, provider: &Provider) -> io::Result<Details> {
+    let text = provider.name.clone().into();
+    let name = SteelVal::StringV(text);
+    let value = policy
+        .call_function_by_name_with_args("provider-label", vec![name])
+        .map_err(io::Error::other)?;
+    let SteelVal::StringV(label) = value else {
+        let reason = format!("provider {}: label must be text", provider.name);
+        let error = io::Error::other(reason);
+        return Err(error);
+    };
+    Ok(Details {
+        context: context_window(policy, provider)?,
+        label: label.to_string(),
+    })
 }
 
 #[must_use]
@@ -219,7 +242,9 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::Handoff
         | Extension::Instructions
         | Extension::Models
+        | Extension::Openai
         | Extension::Preview
+        | Extension::Providers
         | Extension::Stop
         | Extension::Tools
         | Extension::Usage => {
@@ -305,7 +330,9 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::Instructions
         | Extension::Interface
         | Extension::Models
+        | Extension::Openai
         | Extension::Preview
+        | Extension::Providers
         | Extension::Input
         | Extension::Stop
         | Extension::ToolView
@@ -322,7 +349,11 @@ async fn observe(renderer: &Renderer) -> Result<Vec<Script>, String> {
             .await
             .map_err(|error| source_failure(&renderer.path, &error));
     }
-    match config::source(&renderer.path).await {
+    let Some(name) = renderer.path.file_name().and_then(std::ffi::OsStr::to_str) else {
+        let file = renderer.path.display();
+        return Err(format!("Invalid renderer name: {file}"));
+    };
+    match config::source(&renderer.path, name).await {
         Ok(scripts) if scripts.is_empty() => {
             let file = renderer.path.display();
             Err(format!("Missing renderer: {file}"))
@@ -638,7 +669,7 @@ pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
 
 fn provider_value(provider: &Provider) -> SteelVal {
     let fields = [
-        provider::identifier(provider).to_owned(),
+        provider.name.clone(),
         provider.model.clone(),
         provider::thinking_text(&provider.effort).to_owned(),
     ];
@@ -671,7 +702,7 @@ fn validate_level(
     level: &provider::ThinkingLevel,
 ) -> io::Result<()> {
     let args = vec![
-        SteelVal::StringV(provider::identifier(provider).into()),
+        SteelVal::StringV(provider.name.clone().into()),
         SteelVal::StringV(provider.model.clone().into()),
         SteelVal::StringV(provider::thinking_text(level).into()),
     ];
@@ -788,9 +819,9 @@ pub fn select(settings: &mut Settings, action: &str) -> io::Result<bool> {
         validate_level(&mut settings.policy, &configured, &level)?;
         Some(level)
     };
-    let context = context_window(&mut settings.policy, &configured)?;
+    let details = details(&mut settings.policy, &configured)?;
     let before = active(settings);
-    settings.context = context;
+    settings.details = details;
     settings.preset = configured;
     settings.thinking = thinking;
     settings.error = None;
@@ -807,9 +838,9 @@ pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
     let sources = modules::bundled(Extension::Config);
     let (mut policy, presets) = model_policy(&sources)?;
     let preset = selected(&mut policy, &presets, None)?;
-    let context = context_window(&mut policy, &preset)?;
+    let details = details(&mut policy, &preset)?;
     Ok(Settings {
-        context,
+        details,
         directory: directory.to_owned(),
         preset,
         thinking: None,
@@ -846,7 +877,7 @@ pub fn start_refresh(settings: &mut Settings) {
             let (mut engine, presets) = model_policy(&candidate)?;
             let previous = current.as_ref();
             let active = selected(&mut engine, &presets, previous)?;
-            let context = context_window(&mut engine, &active)?;
+            let details = details(&mut engine, &active)?;
             let thinking = if current.as_ref() == Some(&active) {
                 thinking
             } else {
@@ -869,7 +900,7 @@ pub fn start_refresh(settings: &mut Settings) {
             };
             let selection = Selection {
                 active,
-                context,
+                details,
                 issue,
                 prepared,
                 presets,
@@ -906,7 +937,7 @@ pub async fn refresh(settings: &mut Settings) -> bool {
         Ok(Some(selection)) => {
             let before = active(settings);
             settings.observed = selection.prepared.sources;
-            settings.context = selection.context;
+            settings.details = selection.details;
             settings.error = selection.issue;
             settings.initialized = true;
             settings.policy = selection.prepared.engine;

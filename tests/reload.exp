@@ -442,10 +442,10 @@ try {
     file delete $home/extensions/statusline.scm
     screen "codex/gpt-6.3-astra:persistent"
     set quotaRequests [llength [glob -nocomplain $home/status-*-started]]
+    file delete $home/extensions/adapter.scm
     file mkdir $home/extensions/providers
-    extension providers/codex {(set! codex-thinking-levels
-        (cons '("gpt-6.3-astra" "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-thinking-levels))
-        (set! codex-context-windows (cons '("gpt-6.3-astra" . 136000) codex-context-windows))}
+    extension providers/codex {(register-provider "codex" (list (cons 'models
+        (cons '("gpt-6.3-astra" 136000 "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-models))))}
     extension models {(define original-selection apply-model-action)
         (set! apply-model-action (lambda (action presets configured override)
           (original-selection (if (equal? action "custom") "thinking" action) presets configured override)))}
@@ -460,8 +460,8 @@ try {
     file delete $home/extensions/providers/codex.scm
     screen "invalid reasoning effort experimental"
     screen "codex/gpt-6.3-astra:experimental"
-    extension providers/codex {(set! codex-thinking-levels
-        (cons '("gpt-6.3-astra" "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-thinking-levels))}
+    extension providers/codex {(register-provider "codex" (list (cons 'models
+        (cons '("gpt-6.3-astra" 272000 "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-models))))}
     absent "Provider error:"
     exec tmux send-keys -t $pane fourth Enter
     screen "fourth complete"
@@ -516,11 +516,11 @@ try {
         {(define models (quote ()))} {models must not be empty}
         {(define models (quote (42)))} {models must contain preset strings}
         {(define models (quote ("broken")))} {expected provider/model:level}
-        {(define models (quote ("codex/model:wrong")))} {invalid reasoning effort}
+        {(define models (quote ("codex/model:medium")))} {unknown model codex/model}
         {(define models (quote ("codex/gpt-6.3-astra:minimal")))} {invalid reasoning effort}
         {(define models (quote ("codex/gpt-reserve:ultra")))} {invalid reasoning effort}
         {(define models '("codex/gpt-6.3-astra:medium")) (define subagents '(((name "bad") (system-prompt "worker") (model "codex/gpt-reserve:ultra") (load-agents-md #f) (tools ()))))} {invalid reasoning effort}
-        {(define models (quote ("unknown/model:medium")))} {provider must be codex or openai}
+        {(define models (quote ("unknown/model:medium")))} {unknown provider unknown}
     } {
         models $invalid
         screen $reason
@@ -531,14 +531,11 @@ try {
     models {(define models (quote ("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high")))}
     absent "Provider error:"
     puts [screen "codex/gpt-6.3-astra:medium"]
-    models {(define models '("codex/gpt-reserve:max" "codex/gpt-6.3-astra:persistent" "codex/undeclared:medium"))}
+    models {(define models '("codex/gpt-reserve:max" "codex/gpt-6.3-astra:persistent"))}
     screen "codex/gpt-reserve:max"
     binding BTab "codex/gpt-reserve:low"
     binding C-p "codex/gpt-6.3-astra:persistent"
     binding BTab "codex/gpt-6.3-astra:low"
-    binding C-p "codex/undeclared:medium"
-    binding BTab "Thinking level cycling unavailable for codex/undeclared"
-    screen "codex/undeclared:medium"
     binding C-p "codex/gpt-reserve:max"
     binding BTab "codex/gpt-reserve:low"
     models {(define models '("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high"))}
@@ -547,12 +544,27 @@ try {
     screen "openai/gpt-6.1-sol:medium"
     absent "5h:"
     absent "7d:"
-    absent "Context:"
+    screen "Context: ━───────── 6%"
+    file mkdir $home/extensions/providers
+    extension providers/acme {(register-provider "acme" (append
+        (list (cons 'label "Acme") (cons 'models '(("rocket" 200000 "low" "high"))))
+        (provider-fields "openai")))}
+    models {(define models '("acme/rocket:low"))}
+    screen "acme/rocket:low"
+    screen "Context: ━━━━────── 34%"
+    binding BTab "acme/rocket:high"
+    extension providers/acme {(register-provider "acme" (append
+        (list (cons 'label "Acme") (cons 'models '(("rocket" 100000 "low" "high" "turbo"))))
+        (provider-fields "openai")))}
+    screen "Context: ━━━━━━━─── 68%"
+    binding BTab "acme/rocket:turbo"
+    file delete $home/extensions/providers/acme.scm
+    screen "unknown provider acme"
     models {(define models '("codex/gpt-6.1-sol:medium"))}
     screen "codex/gpt-6.1-sol:medium"
     screen "Context: ━━──────── 14%"
     screen "5h: ━━━━────── 40%"
-    extension providers/codex {(set! codex-context-windows (cons '("gpt-6.1-sol" . 0) codex-context-windows))}
+    extension providers/codex {(register-provider "codex" (list (cons 'models (cons '("gpt-6.1-sol" 0 "medium") codex-models))))}
     screen "invalid model context window 0"
     file delete $home/extensions/providers/codex.scm
     absent "Provider error:"
@@ -590,7 +602,7 @@ try {
     if {[string first "notice steering" $restarted] < 0 || [string first "result-b" $restarted] >= 0} {error "Incorrect notice replay: $restarted"}
     set states {idle working idle clear idle working done clear}
     } elseif {$argv eq "subagents"} {
-    extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
+    extension config {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
     after 600
     exec tmux send-keys -t $pane delegate Enter
     screen "both delegated"
@@ -659,8 +671,8 @@ try {
     screen "repo:"
     exec tmux send-keys -t $pane first
     screen "repo: first"
-    models {(define models (quote ("openai/test-model:low")))}
-    screen "openai/test-model:low"
+    models {(define models (quote ("openai/gpt-6.1-sol:low")))}
+    screen "openai/gpt-6.1-sol:low"
     models {(define models (quote ("invalid")))}
     screen "Provider error:"
     exec tmux send-keys -t $pane Enter
@@ -1230,7 +1242,7 @@ try {
     exec tmux send-keys -t $pane C-u
     extension config {(define spinner 0) (define system-prompt "Main fixture") (define load-agents-md #t)}
     screen "Config error"
-    extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #t) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read" "edit"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
+    extension config {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #t) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read" "edit"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
     for {set i 0} {$i < 500} {incr i} {
         if {[string first "Config error" [exec tmux capture-pane -pt $pane]] < 0} {break}
         after 10

@@ -4,6 +4,13 @@ use std::{ffi, io, path};
 
 const DISPATCH: &str = include_str!("../extensions/tool-dispatch.scm");
 
+const PROVIDERS: &[Extension] = &[
+    Extension::Providers,
+    Extension::Adapter,
+    Extension::Codex,
+    Extension::Openai,
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Extension {
     Activityline,
@@ -25,7 +32,9 @@ pub enum Extension {
     Messages,
     Models,
     Mouse,
+    Openai,
     Preview,
+    Providers,
     Statusline,
     Stop,
     Theme,
@@ -56,7 +65,9 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Messages => "messages.scm",
         Extension::Models => "models.scm",
         Extension::Mouse => "mouse.scm",
+        Extension::Openai => "providers/openai.scm",
         Extension::Preview => "preview.scm",
+        Extension::Providers => "providers.scm",
         Extension::Statusline => "statusline.scm",
         Extension::Stop => "stop.scm",
         Extension::Theme => "theme.scm",
@@ -88,7 +99,9 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Messages => include_str!("../extensions/messages.scm"),
         Extension::Models => include_str!("../extensions/models.scm"),
         Extension::Mouse => include_str!("../extensions/mouse.scm"),
+        Extension::Openai => include_str!("../extensions/providers/openai.scm"),
         Extension::Preview => include_str!("../extensions/preview.scm"),
+        Extension::Providers => include_str!("../extensions/providers.scm"),
         Extension::Statusline => include_str!("../extensions/statusline.scm"),
         Extension::Stop => include_str!("../extensions/stop.scm"),
         Extension::Theme => include_str!("../extensions/theme.scm"),
@@ -99,11 +112,11 @@ pub fn source(extension: Extension) -> &'static str {
 }
 
 fn chain(extension: Extension) -> Vec<Extension> {
-    if matches!(extension, Extension::Config) {
-        return vec![Extension::Codex, Extension::Models, Extension::Config];
+    if matches!(extension, Extension::Providers) {
+        return PROVIDERS.to_vec();
     }
-    if matches!(extension, Extension::Models) {
-        return vec![Extension::Codex, Extension::Models];
+    if matches!(extension, Extension::Config) {
+        return [PROVIDERS, &[Extension::Models, Extension::Config]].concat();
     }
     vec![extension]
 }
@@ -143,11 +156,25 @@ pub fn bundled(extension: Extension) -> Vec<Script> {
 }
 
 pub async fn module(extension: Extension, path: Option<&path::Path>) -> io::Result<Vec<Script>> {
+    let name = file(extension);
     let local = match path {
-        Some(file) => config::source(file).await?,
+        Some(script) => config::source(script, name).await?,
         None => Vec::new(),
     };
     let scripts = assemble(extension, local);
+    Ok(scripts)
+}
+
+async fn custom_providers(directory: &path::Path) -> io::Result<Vec<Script>> {
+    let mut scripts = Vec::new();
+    for name in config::providers(directory).await? {
+        if is_bundled(&name) {
+            continue;
+        }
+        let path = directory.join(&name);
+        let source = config::source(&path, &name).await?;
+        scripts.extend(source);
+    }
     Ok(scripts)
 }
 
@@ -157,8 +184,14 @@ pub async fn scripts(extension: Extension, directory: &path::Path) -> io::Result
         let path = location(item, directory)?;
         let file = path.as_path();
         let source = Some(file);
-        let layers = module(item, source).await?;
+        let assembly = module(item, source);
+        let layers = Box::pin(assembly).await?;
         scripts.extend(layers);
+        if PROVIDERS.last() == Some(&item) {
+            let discovery = custom_providers(directory);
+            let custom = Box::pin(discovery).await?;
+            scripts.extend(custom);
+        }
     }
     Ok(scripts)
 }
@@ -199,21 +232,25 @@ pub fn explicit(path: &path::Path) -> io::Result<String> {
         let error = io::Error::other("Use --config for config.scm");
         return Err(error);
     }
+    let provider = path
+        .parent()
+        .is_some_and(|parent| parent.ends_with("providers"));
     let module = Extension::value_variants()
         .iter()
         .filter(|item| !matches!(item, Extension::Config | Extension::Block))
-        .map(|item| basename(*item))
-        .filter(|candidate| {
-            name == *candidate
+        .filter(|item| !provider || file(**item).starts_with(config::PROVIDERS))
+        .filter(|item| {
+            let candidate = basename(**item);
+            name == candidate
                 || name
                     .strip_suffix(candidate)
                     .is_some_and(|prefix| prefix.ends_with('-'))
         })
-        .max_by_key(|candidate| candidate.len());
-    let selected = match module {
-        Some(candidate) => candidate,
-        None => name,
+        .max_by_key(|item| basename(**item).len());
+    let key = match module {
+        Some(item) => file(*item).to_owned(),
+        None if provider => format!("{}{name}", config::PROVIDERS),
+        None => name.to_owned(),
     };
-    let key = selected.to_owned();
     Ok(key)
 }

@@ -1,8 +1,13 @@
-use std::{collections::BTreeMap, env, io, path, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, io, path,
+    sync::OnceLock,
+};
 
 use steel::steel_vm::{engine::Engine, register_fn::RegisterFn as _};
 use tokio::sync::watch;
 
+pub const PROVIDERS: &str = "providers/";
 const EMPTY: BTreeMap<path::PathBuf, watch::Sender<Option<String>>> = BTreeMap::new();
 static STATE: std::sync::Mutex<BTreeMap<path::PathBuf, watch::Sender<Option<String>>>> =
     std::sync::Mutex::new(EMPTY);
@@ -93,12 +98,37 @@ pub fn selected() -> io::Result<Vec<path::PathBuf>> {
     Ok(paths)
 }
 
-pub async fn names(directory: &path::Path) -> io::Result<std::collections::BTreeSet<String>> {
-    let sources = SOURCES.get();
-    let mut names = sources
+fn explicit(provider: bool) -> impl Iterator<Item = String> {
+    SOURCES
+        .get()
         .into_iter()
-        .flat_map(|selected| selected.files.keys().cloned())
-        .collect::<std::collections::BTreeSet<_>>();
+        .flat_map(|selected| selected.files.keys())
+        .filter(move |name| name.starts_with(PROVIDERS) == provider)
+        .cloned()
+}
+
+pub async fn names(directory: &path::Path) -> io::Result<BTreeSet<String>> {
+    let mut names = listing(directory).await?;
+    let selected = explicit(false);
+    names.extend(selected);
+    Ok(names)
+}
+
+pub async fn providers(directory: &path::Path) -> io::Result<BTreeSet<String>> {
+    let root = directory.join(PROVIDERS);
+    let discovered = listing(&root).await?;
+    let selected = explicit(true);
+    let names = discovered
+        .into_iter()
+        .map(|name| format!("{PROVIDERS}{name}"))
+        .chain(selected)
+        .collect();
+    Ok(names)
+}
+
+async fn listing(directory: &path::Path) -> io::Result<BTreeSet<String>> {
+    let sources = SOURCES.get();
+    let mut names = BTreeSet::new();
     if sources.is_some_and(|selected| !selected.discover)
         || !tokio::fs::try_exists(directory).await?
     {
@@ -157,11 +187,10 @@ pub fn overrides(scripts: Vec<Script>, bundled: &str) -> impl Iterator<Item = Sc
     scripts.into_iter().skip(skip)
 }
 
-pub async fn source(path: &path::Path) -> io::Result<Vec<Script>> {
-    let name = path.file_name().and_then(std::ffi::OsStr::to_str);
+pub async fn source(path: &path::Path, name: &str) -> io::Result<Vec<Script>> {
     let mut scripts = Vec::new();
     let settings = SOURCES.get();
-    if name == Some("config.scm") {
+    if name == "config.scm" {
         if let Some(file) = settings.and_then(|selected| selected.config.as_deref()) {
             let config = required(file).await?;
             scripts.push(config);
@@ -176,8 +205,7 @@ pub async fn source(path: &path::Path) -> io::Result<Vec<Script>> {
         scripts.extend(base);
     }
     if let Some(selected) = settings
-        && let Some(key) = name
-        && let Some(files) = selected.files.get(key)
+        && let Some(files) = selected.files.get(name)
     {
         for file in files {
             let script = required(file).await?;
@@ -224,8 +252,8 @@ pub fn herdr() -> bool {
     env::var_os("HC_TERMINAL_ID").is_some()
 }
 
-pub fn api_key() -> Result<String, env::VarError> {
-    env::var("OPENAI_API_KEY")
+pub fn secret(variable: &str) -> Result<String, env::VarError> {
+    env::var(variable)
 }
 
 pub fn credentials() -> Result<path::PathBuf, env::VarError> {

@@ -1,13 +1,13 @@
-use crate::{auth, chat, provider, runtime};
+use crate::{chat, provider, runtime, transport};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error(transparent)]
-    Auth(#[from] auth::Error),
     #[error("Status request failed")]
     Http(#[from] reqwest::Error),
     #[error(transparent)]
     Runtime(#[from] runtime::Error),
+    #[error(transparent)]
+    Transport(#[from] transport::Error),
 }
 
 #[tracing::instrument(skip_all)]
@@ -18,39 +18,26 @@ pub async fn fetch(
     directory: &std::path::Path,
 ) -> Result<chat::Metrics, Error> {
     let root = Some(directory);
-    let mut runtime = runtime::adapter_policy(root).await?;
-    let backend = provider::identifier(provider).to_owned();
-    let endpoint: Option<String> = runtime::query(&mut runtime, "status-source", vec![backend])?;
+    let mut adapter = runtime::adapter_policy(root).await?;
+    let name = provider.name.clone();
+    let endpoint: Option<String> = runtime::query(&mut adapter, "provider-status", vec![name])?;
     let Some(endpoint) = endpoint else {
         let metrics = chat::Metrics::default();
         return Ok(metrics);
     };
-    let response = if let Some(port) = port {
-        client
-            .get(format!("http://127.0.0.1:{port}/status"))
-            .send()
-            .await?
-    } else {
-        let request = auth::codex(client, false).await?.build()?;
-        let headers = request.headers().clone();
-        let first = client.get(&endpoint).headers(headers).send().await?;
-        if first.status() == reqwest::StatusCode::UNAUTHORIZED {
-            let refreshed = auth::codex(client, true).await?.build()?;
-            let refreshed_headers = refreshed.headers().clone();
-            client
-                .get(&endpoint)
-                .headers(refreshed_headers)
-                .send()
-                .await?
-        } else {
-            first
-        }
+    let settings = runtime::transport(&mut adapter, provider)?;
+    let url = transport::address(&endpoint, port)?;
+    let request = |headers| {
+        let target = url.clone();
+        client.get(target).headers(headers)
     };
+    let response = transport::send(client, port, &settings, request).await?;
     let raw = response.error_for_status()?.text().await?;
-    let windows: Vec<chat::Window> = runtime::query(&mut runtime, "status-windows", vec![raw])?;
+    let windows: Vec<chat::Window> =
+        runtime::translate(&mut adapter, provider, "status-windows", raw)?;
     let mut metrics = chat::Metrics::default();
     for window in windows {
-        match runtime::window_slot(&mut runtime, window.minutes)? {
+        match runtime::slot(&mut adapter, provider, window.minutes)? {
             runtime::Slot::Short => metrics.five_hour = Some(window),
             runtime::Slot::Long => metrics.weekly = Some(window),
             runtime::Slot::Ignore => {}

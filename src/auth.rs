@@ -98,8 +98,6 @@ fn headers(
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(reqwest::header::AUTHORIZATION, bearer);
     headers.insert("ChatGPT-Account-Id", account);
-    let beta = reqwest::header::HeaderValue::from_static("responses=experimental");
-    headers.insert("OpenAI-Beta", beta);
     Ok(headers)
 }
 
@@ -172,7 +170,7 @@ async fn authorize_serialized(
     file: &path::Path,
     force: bool,
     endpoint: &str,
-) -> Result<reqwest::RequestBuilder, Error> {
+) -> Result<reqwest::header::HeaderMap, Error> {
     let guard = lock(file).await?;
     let data = tokio::fs::read(file).await?;
     let stored: serde_json::Map<String, serde_json::Value> = decode_json(&data)?;
@@ -187,10 +185,7 @@ async fn authorize_serialized(
         stored
     };
     let values = headers(&tokens)?;
-    let request = client
-        .post("https://chatgpt.com/backend-api/codex/responses")
-        .headers(values);
-    Ok(request)
+    Ok(values)
 }
 
 async fn authorize(
@@ -198,7 +193,7 @@ async fn authorize(
     file: &path::Path,
     force: bool,
     endpoint: &str,
-) -> Result<reqwest::RequestBuilder, Error> {
+) -> Result<reqwest::header::HeaderMap, Error> {
     let connection = client.clone();
     let credentials = file.to_path_buf();
     let url = endpoint.to_owned();
@@ -250,10 +245,10 @@ async fn refresh(
 }
 
 #[tracing::instrument(skip_all)]
-pub async fn codex(
+pub async fn chatgpt(
     client: &reqwest::Client,
     force: bool,
-) -> Result<reqwest::RequestBuilder, Error> {
+) -> Result<reqwest::header::HeaderMap, Error> {
     let file = crate::config::credentials()?;
     authorize(client, &file, force, TOKEN_ENDPOINT).await
 }

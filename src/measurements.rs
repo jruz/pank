@@ -12,25 +12,24 @@ pub struct Usage {
     cached: Option<u32>,
     input: u32,
     model: String,
-    provider: &'static str,
+    provider: String,
 }
 
 #[derive(serde::Serialize)]
 pub struct Quota {
-    account: &'static str,
     long: Option<chat::Window>,
-    provider: &'static str,
+    provider: String,
     short: Option<chat::Window>,
 }
 
 pub fn measure(data: &mut Measurements, owner: &provider::Provider, metrics: &chat::Metrics) {
-    let provider = provider::identifier(owner);
+    let provider = &owner.name;
     if let Some(usage) = &metrics.usage {
         data.input = Some(usage.input_tokens);
         data.requests
-            .retain(|entry| entry.provider != provider || entry.model != owner.model);
+            .retain(|entry| entry.provider != *provider || entry.model != owner.model);
         data.requests.push(Usage {
-            provider,
+            provider: provider.clone(),
             model: owner.model.clone(),
             input: usage.input_tokens,
             cached: usage
@@ -42,11 +41,10 @@ pub fn measure(data: &mut Measurements, owner: &provider::Provider, metrics: &ch
     if metrics.five_hour.is_none() && metrics.weekly.is_none() {
         return;
     }
-    let account = provider::label(owner);
     let existing = data
         .quotas
         .iter_mut()
-        .find(|quota| quota.provider == provider && quota.account == account);
+        .find(|quota| quota.provider == *provider);
     if let Some(quota) = existing {
         if metrics.five_hour.is_some() {
             quota.short.clone_from(&metrics.five_hour);
@@ -57,8 +55,7 @@ pub fn measure(data: &mut Measurements, owner: &provider::Provider, metrics: &ch
         return;
     }
     data.quotas.push(Quota {
-        provider,
-        account,
+        provider: provider.clone(),
         short: metrics.five_hour.clone(),
         long: metrics.weekly.clone(),
     });

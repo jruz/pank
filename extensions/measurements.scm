@@ -19,12 +19,10 @@
 (define (measurement-limit facts key)
   (define data (ui-field facts "measurements"))
   (define provider (ui-field facts "provider"))
-  (define account (ui-field facts "account"))
   (define measurement
     (find-measurement (ui-field data "quotas")
       (lambda (item)
         (and (equal? provider (ui-field item "provider"))
-             (equal? account (ui-field item "account"))
              (ui-field item key)))))
   (define window (and measurement (ui-field measurement key)))
   (define reset (and window (ui-field window "reset_at")))

@@ -12,7 +12,7 @@ async fn capture(server: &net::TcpListener) -> (net::TcpStream, serde_json::Valu
         let size = reader.read_line(&mut headers).await.expect("read headers");
         assert_ne!(size, 0);
     }
-    assert!(headers.starts_with("POST /codex/responses "));
+    assert!(headers.starts_with("POST /backend-api/codex/responses "));
     assert!(!headers.to_lowercase().contains("authorization:"));
     let length = headers
         .lines()

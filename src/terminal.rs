@@ -299,8 +299,8 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
     let settings = extensions::settings_in(extensions)?;
     let model = ui::init(&cwd);
     let provider = extensions::active(&settings);
-    let budget = extensions::model_context(&settings);
-    let initial_facts = crate::facts::snapshot(&model, &provider, budget);
+    let details = extensions::model_details(&settings);
+    let initial_facts = crate::facts::snapshot(&model, &provider, details);
     api::publish(&initial_facts);
     let changes = watch::extensions(extensions).map_err(io::Error::other)?;
     let (bus, notices) = host::start(extensions, &changes);
@@ -391,7 +391,7 @@ fn selection_changed(screen: &mut Screen) {
         .views
         .status_provider
         .as_ref()
-        .is_some_and(|previous| previous.backend == next.backend && previous.model == next.model)
+        .is_some_and(|previous| previous.name == next.name && previous.model == next.model)
     {
         return;
     }
@@ -960,8 +960,8 @@ fn view(
 ) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size().map_err(io::Error::other)?;
     let provider = extensions::active(&views.settings);
-    let budget = extensions::model_context(&views.settings);
-    let facts = crate::facts::snapshot(model, &provider, budget);
+    let details = extensions::model_details(&views.settings);
+    let facts = crate::facts::snapshot(model, &provider, details);
     api::publish(&facts);
     let prepared = prepare_layout(views)?;
     let spacing = prepared.spacing;

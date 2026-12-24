@@ -1,17 +1,22 @@
+(define (declared-model provider model)
+  (define models (provider-field provider 'models))
+  (define declared (assoc model models))
+  (unless declared
+    (error (string-append "unknown model " provider "/" model ", expected one of: "
+                          (string-join (map car models) ", "))))
+  declared)
+
 (define (model-context provider model)
-  (define declared (and (equal? provider "codex") (assoc model codex-context-windows)))
-  (and declared (number->string (cdr declared))))
+  (define window (cadr (declared-model provider model)))
+  (and window (number->string window)))
 
-(define fallback-thinking-levels '("none" "minimal" "low" "medium" "high" "xhigh" "max" "ultra" "persistent"))
-
-(define (model-levels provider model)
-  (define declared (and (equal? provider "codex") (assoc model codex-thinking-levels)))
-  (and declared (cdr declared)))
+(define (model-levels provider model) (cddr (declared-model provider model)))
 
 (define (validate-thinking provider model level)
   (define levels (model-levels provider model))
-  (unless (member level (if levels levels fallback-thinking-levels))
-    (error (string-append "invalid reasoning effort " level " for " provider "/" model)))
+  (unless (member level levels)
+    (error (string-append "invalid reasoning effort " level " for " provider "/" model
+                          ", expected one of: " (string-join levels ", "))))
   level)
 
 (define (subagent-models roles)
@@ -28,11 +33,7 @@
   (cond
     ((equal? action "preset") (list (select-model presets configured #t) #f))
     ((equal? action "thinking")
-      (define provider (car configured))
-      (define model (cadr configured))
-      (define levels (model-levels provider model))
-      (unless levels
-        (error (string-append "Thinking level cycling unavailable for " provider "/" model)))
+      (define levels (model-levels (car configured) (cadr configured)))
       (define current (if override override (caddr configured)))
       (define remaining (member current levels))
       (list configured (if (and remaining (pair? (cdr remaining))) (cadr remaining) (car levels))))

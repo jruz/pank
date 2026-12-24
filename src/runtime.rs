@@ -2,7 +2,9 @@ use crate::{
     capabilities::api,
     config,
     modules::{self, Extension},
+    provider::{self, Provider},
     tools,
+    transport::Transport,
 };
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -12,12 +14,14 @@ use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 pub enum Error {
     #[error("Invalid action from {0}")]
     Action(&'static str),
-    #[error("Cannot load {0}")]
-    Compile(&'static str),
+    #[error("Cannot load {name}: {reason}")]
+    Compile { name: &'static str, reason: String },
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("{name}: {reason}")]
+    Script { name: String, reason: String },
     #[error(transparent)]
     Task(#[from] tokio::task::JoinError),
     #[error("Unknown subagent tool: {0}")]
@@ -55,11 +59,10 @@ pub enum Round {
     Finish,
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum Transport {
-    Session,
-    SessionRefresh,
-    Stateless,
+#[derive(serde::Deserialize)]
+pub struct Quota {
+    pub headers: Vec<[String; 3]>,
+    pub paths: Vec<String>,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -97,7 +100,7 @@ pub struct Adapter {
 }
 
 pub struct Runtime {
-    adapter: Engine,
+    adapter: Adapter,
     agent: Engine,
     delegation: Option<(String, Requests)>,
     tools: tools::Registry,
@@ -179,32 +182,37 @@ pub fn capability<'runtime>(
     runtime.tools.actions.get(name)
 }
 
-async fn load(directory: Option<&std::path::Path>, extension: Extension) -> Result<Engine, Error> {
-    let name = modules::file(extension);
-    let path = directory.map(|root| root.join(name));
-    let file = path.as_deref();
-    let scripts = modules::module(extension, file).await?;
+async fn compile(name: &'static str, scripts: Vec<config::Script>) -> Result<Engine, Error> {
     tokio::task::spawn_blocking(move || {
         let mut engine = Engine::new();
         api::prepare(&mut engine)?;
         for script in scripts {
-            let Ok(()) = config::evaluate(&mut engine, script) else {
-                let failure = Error::Compile(name);
-                return Err(failure);
-            };
+            config::evaluate(&mut engine, script).map_err(|error| {
+                let reason = error.to_string();
+                Error::Compile { name, reason }
+            })?;
         }
         Ok(engine)
     })
     .await?
 }
 
+async fn load(directory: Option<&std::path::Path>, extension: Extension) -> Result<Engine, Error> {
+    let name = modules::file(extension);
+    let scripts = match directory {
+        Some(root) => modules::scripts(extension, root).await?,
+        None => modules::bundled(extension),
+    };
+    compile(name, scripts).await
+}
+
 pub async fn adapter_policy(directory: Option<&std::path::Path>) -> Result<Adapter, Error> {
-    let engine = load(directory, Extension::Adapter).await?;
+    let engine = load(directory, Extension::Providers).await?;
     Ok(Adapter { engine })
 }
 
 pub async fn runtime(directory: Option<&std::path::Path>) -> Result<Runtime, Error> {
-    let adapter = load(directory, Extension::Adapter).await?;
+    let adapter = adapter_policy(directory).await?;
     let agent = load(directory, Extension::Agent).await?;
     let path = directory.map(|root| root.join("tools.scm"));
     let file = path.as_deref();
@@ -228,8 +236,13 @@ fn call(engine: &mut Engine, name: &'static str, args: Vec<String>) -> Result<St
             SteelVal::StringV(value)
         })
         .collect();
-    let result = engine.call_function_by_name_with_args(name, values);
-    let Ok(SteelVal::StringV(text)) = result else {
+    let result = engine
+        .call_function_by_name_with_args(name, values)
+        .map_err(|error| Error::Script {
+            name: name.to_owned(),
+            reason: error.to_string(),
+        })?;
+    let SteelVal::StringV(text) = result else {
         let failure = Error::Action(name);
         return Err(failure);
     };
@@ -237,54 +250,77 @@ fn call(engine: &mut Engine, name: &'static str, args: Vec<String>) -> Result<St
     Ok(output)
 }
 
-pub fn transport(
-    runtime: &mut Runtime,
-    provider: &crate::provider::Provider,
-) -> Result<(bool, bool), Error> {
-    let backend = match provider.backend {
-        crate::provider::Backend::Codex => "codex",
-        crate::provider::Backend::OpenAi => "openai",
-    };
-    let name = backend.to_owned();
-    let args = vec![name];
-    let action = call(&mut runtime.adapter, "transport", args)?;
-    let policy: Transport = clap::ValueEnum::from_str(&action, false).map_err(|reason| {
-        tracing::error!(%reason);
-        Error::Action("transport")
-    })?;
-    match policy {
-        Transport::SessionRefresh => Ok((true, true)),
-        Transport::Session => Ok((true, false)),
-        Transport::Stateless => Ok((false, false)),
-    }
+#[must_use]
+pub fn policy(runtime: &mut Runtime) -> &mut Adapter {
+    &mut runtime.adapter
+}
+
+fn operation(
+    adapter: &mut Adapter,
+    provider: &Provider,
+    name: &'static str,
+    args: Vec<String>,
+) -> Result<String, Error> {
+    let mut values = vec![provider.name.clone(), name.to_owned()];
+    values.extend(args);
+    call(&mut adapter.engine, "provider-call", values).map_err(|error| {
+        if matches!(error, Error::Action(_)) {
+            return Error::Action(name);
+        }
+        error
+    })
+}
+
+pub fn translate<T>(
+    adapter: &mut Adapter,
+    provider: &Provider,
+    name: &'static str,
+    payload: String,
+) -> Result<T, Error>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let json = operation(adapter, provider, name, vec![payload])?;
+    let value = serde_json::from_str(&json)?;
+    Ok(value)
+}
+
+pub fn transport(adapter: &mut Adapter, provider: &Provider) -> Result<Transport, Error> {
+    let args = vec![provider.name.clone()];
+    query(adapter, "provider-transport", args)
+}
+
+pub fn quota(adapter: &mut Adapter, provider: &Provider) -> Result<Quota, Error> {
+    let args = vec![provider.name.clone()];
+    query(adapter, "provider-quota", args)
 }
 
 pub fn body(
     runtime: &mut Runtime,
-    provider: &crate::provider::Provider,
+    provider: &Provider,
     instructions: &str,
     input: String,
     key: Option<&str>,
 ) -> Result<Value, Error> {
     let model = serde_json::to_string(&provider.model)?;
-    let level = crate::provider::thinking_text(&provider.effort);
+    let level = provider::thinking_text(&provider.effort);
     let effort = serde_json::to_string(level)?;
     let prompt = serde_json::to_string(instructions)?;
     let definitions = runtime.tools.definitions.to_string();
     let cache = serde_json::to_string(&key)?;
     let args = vec![model, effort, prompt, input, definitions, cache];
-    let result = call(&mut runtime.adapter, "request-body", args)?;
+    let result = operation(&mut runtime.adapter, provider, "request-body", args)?;
     let body = serde_json::from_str(&result)?;
     Ok(body)
 }
 
-pub fn event(runtime: &mut Runtime, data: &str) -> Result<Event, Error> {
+pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<Event, Error> {
     let mut raw: Value = serde_json::from_str(data)?;
     let args = vec![data.to_owned()];
-    let encoded = call(&mut runtime.adapter, "event-kind", args)?;
+    let encoded = operation(adapter, provider, "event-kind", args)?;
     let kind = serde_json::from_str(&encoded)?;
     let route_args = vec![kind];
-    let route = call(&mut runtime.adapter, "response-event", route_args)?;
+    let route = operation(adapter, provider, "response-event", route_args)?;
     let (label, path) = match route.split_once(' ') {
         Some(parts) => parts,
         None => (route.as_str(), ""),
@@ -305,16 +341,20 @@ pub fn event(runtime: &mut Runtime, data: &str) -> Result<Event, Error> {
         ResponseAction::Text => Event::Delta {
             delta: serde_json::from_value(payload)?,
         },
-        ResponseAction::Complete => Event::Completed {
-            response: normalize(runtime, "normalize-complete", &payload)?,
-        },
+        ResponseAction::Complete => {
+            let content = payload.to_string();
+            let response = translate(adapter, provider, "normalize-complete", content)?;
+            Event::Completed { response }
+        }
         ResponseAction::Failed => Event::Failed { response: payload },
         ResponseAction::Error => Event::Failure {
             message: serde_json::from_value(payload)?,
         },
-        ResponseAction::Limits => Event::Limits {
-            rate_limits: normalize(runtime, "normalize-limits", &payload)?,
-        },
+        ResponseAction::Limits => {
+            let content = payload.to_string();
+            let rate_limits = translate(adapter, provider, "normalize-limits", content)?;
+            Event::Limits { rate_limits }
+        }
         ResponseAction::Ignore => Event::Metadata,
     };
     Ok(event)
@@ -324,21 +364,14 @@ pub fn adapter<T>(runtime: &mut Runtime, name: &'static str, args: Vec<String>) 
 where
     T: serde::de::DeserializeOwned,
 {
-    query_engine(&mut runtime.adapter, name, args)
+    query(&mut runtime.adapter, name, args)
 }
 
 pub fn query<T>(adapter: &mut Adapter, name: &'static str, args: Vec<String>) -> Result<T, Error>
 where
     T: serde::de::DeserializeOwned,
 {
-    query_engine(&mut adapter.engine, name, args)
-}
-
-fn query_engine<T>(engine: &mut Engine, name: &'static str, args: Vec<String>) -> Result<T, Error>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let json = call(engine, name, args)?;
+    let json = call(&mut adapter.engine, name, args)?;
     let value = serde_json::from_str(&json)?;
     Ok(value)
 }
@@ -351,17 +384,9 @@ where
     adapter(runtime, name, args)
 }
 
-pub fn slot(runtime: &mut Runtime, minutes: u32) -> Result<Slot, Error> {
-    slot_engine(&mut runtime.adapter, minutes)
-}
-
-pub fn window_slot(adapter: &mut Adapter, minutes: u32) -> Result<Slot, Error> {
-    slot_engine(&mut adapter.engine, minutes)
-}
-
-fn slot_engine(engine: &mut Engine, minutes: u32) -> Result<Slot, Error> {
+pub fn slot(adapter: &mut Adapter, provider: &Provider, minutes: u32) -> Result<Slot, Error> {
     let args = vec![minutes.to_string()];
-    let action = call(engine, "quota-slot", args)?;
+    let action = operation(adapter, provider, "quota-slot", args)?;
     clap::ValueEnum::from_str(&action, false).map_err(|reason| {
         tracing::error!(%reason);
         Error::Action("quota-slot")

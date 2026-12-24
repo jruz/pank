@@ -49,11 +49,11 @@ fn usage(value: &Value) -> Value {
     result
 }
 
-pub fn limits(value: &Value) -> Value {
+pub fn limits(value: &Value, paths: &[String]) -> Value {
     let mut result = serde_json::Map::new();
-    for name in ["primary", "secondary"] {
-        if let Some(window) = value.get(name) {
-            let key = name.to_owned();
+    for path in paths {
+        if let Some(window) = value.pointer(path) {
+            let key = path.trim_start_matches('/').to_owned();
             let clean = project(window, &["window_minutes", "used_percent", "reset_at"]);
             result.insert(key, clean);
         }
@@ -61,26 +61,24 @@ pub fn limits(value: &Value) -> Value {
     Value::Object(result)
 }
 
-pub fn quota(headers: &reqwest::header::HeaderMap) -> Value {
+pub fn quota(headers: &reqwest::header::HeaderMap, groups: &[[String; 3]]) -> Value {
     let mut result = serde_json::Map::new();
-    for name in ["primary", "secondary"] {
-        for field in ["window-minutes", "used-percent", "reset-at"] {
-            let key = format!("x-codex-{name}-{field}");
-            if let Some(raw) = headers.get(&key) {
-                let cleaned = match raw.to_str() {
-                    Ok(text)
-                        if text.len() <= 24
-                            && text
-                                .bytes()
-                                .all(|byte| byte.is_ascii_digit() || byte == b'.') =>
-                    {
-                        text
-                    }
-                    _ => "unknown",
-                };
-                let clean = json!(cleaned);
-                result.insert(key, clean);
-            }
+    for name in groups.iter().flatten() {
+        if let Some(raw) = headers.get(name) {
+            let cleaned = match raw.to_str() {
+                Ok(text)
+                    if text.len() <= 24
+                        && text
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || byte == b'.') =>
+                {
+                    text
+                }
+                _ => "unknown",
+            };
+            let key = name.clone();
+            let clean = json!(cleaned);
+            result.insert(key, clean);
         }
     }
     Value::Object(result)

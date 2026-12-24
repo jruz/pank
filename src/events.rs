@@ -48,7 +48,7 @@ pub enum Event {
     },
     ModelChange {
         model: String,
-        provider: &'static str,
+        provider: String,
         thinking: String,
     },
     SessionEnd,
@@ -196,7 +196,7 @@ pub fn select_model(emitter: &Emitter, provider: &provider::Provider) {
     });
     if changed {
         let event = Event::ModelChange {
-            provider: provider::identifier(provider),
+            provider: provider.name.clone(),
             model: provider.model.clone(),
             thinking: provider::thinking_text(&provider.effort).to_owned(),
         };

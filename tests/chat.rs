@@ -52,14 +52,14 @@ async fn capture(server: &net::TcpListener) -> (net::TcpStream, serde_json::Valu
         if !headers.starts_with("GET ") {
             break (reader, headers);
         }
-        assert!(headers.starts_with("GET /status "));
+        assert!(headers.starts_with("GET /backend-api/wham/usage "));
         reader
             .get_mut()
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
             .await
             .expect("status response");
     };
-    assert!(headers.starts_with("POST /codex/responses "));
+    assert!(headers.starts_with("POST /backend-api/codex/responses "));
     assert!(!headers.to_lowercase().contains("authorization:"));
     let length = headers
         .lines()
@@ -1793,7 +1793,7 @@ fn write_sources(home: &std::path::Path) {
         ("custom.scm", "explicit", "explicit-model"),
     ] {
         let source = format!(
-            "(define spinner #f) (define system-prompt \"{prompt}\") (define load-agents-md #f) (define models '(\"codex/{model}:low\"))"
+            "(register-provider \"codex\" (list (cons 'models '((\"{model}\" 272000 \"low\"))))) (define spinner #f) (define system-prompt \"{prompt}\") (define load-agents-md #f) (define models '(\"codex/{model}:low\"))"
         );
         let file = home.join(name);
         std::fs::write(file, source).expect("config");

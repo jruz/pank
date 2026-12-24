@@ -1,14 +1,14 @@
 use crate::{
-    auth,
     context::{self, Conversation},
     events::{self, Emitter},
     hooks, jobs,
     modules::Extension,
-    provider::{self, Backend, Provider},
+    provider::{self, Provider},
     runtime::{self, Event, Runtime},
     shell,
     steering::{self, Steering},
     tools::{self, Capability},
+    transport,
 };
 use eventsource_stream::Eventsource as _;
 use futures_util::StreamExt as _;
@@ -17,8 +17,6 @@ use tokio::sync::mpsc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error(transparent)]
-    Auth(#[from] auth::Error),
     #[error("Cancelled by an extension")]
     Cancelled,
     #[error("Subagent request failed: {0}")]
@@ -29,18 +27,18 @@ pub enum Error {
     Events(#[from] events::Error),
     #[error("{0}; {1}")]
     ExecutionShutdown(Box<Self>, jobs::ShutdownError),
-    #[error("Codex stopped: {0}")]
-    Failed(String),
+    #[error("{provider} stopped: {reason}")]
+    Failed { provider: String, reason: String },
     #[error(transparent)]
     Http(#[from] reqwest::Error),
     #[error("Stream ended before completion")]
     Interrupted,
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error("Set OPENAI_API_KEY to use the OpenAI API provider")]
-    Key,
     #[error("usage.scm: {0}")]
     Limit(&'static str),
+    #[error("Invalid quota header {0}")]
+    Quota(String),
     #[error(transparent)]
     Receiver(#[from] mpsc::error::SendError<Update>),
     #[error("stop.scm: {0}")]
@@ -57,6 +55,10 @@ pub enum Error {
     Storage(#[from] crate::sessions::Error),
     #[error(transparent)]
     Stream(#[from] eventsource_stream::EventStreamError<reqwest::Error>),
+    #[error(transparent)]
+    Transport(#[from] transport::Error),
+    #[error("Subagent stopped: {0}")]
+    Undelivered(String),
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -172,8 +174,14 @@ fn complete(metrics: &mut Metrics, usage: Option<Usage>) {
     ));
 }
 
-fn record(runtime: &mut Runtime, metrics: &mut Metrics, window: Window) -> Result<(), Error> {
-    match runtime::slot(runtime, window.minutes)? {
+fn record(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    metrics: &mut Metrics,
+    window: Window,
+) -> Result<(), Error> {
+    let policy = runtime::policy(runtime);
+    match runtime::slot(policy, provider, window.minutes)? {
         runtime::Slot::Short => metrics.five_hour = Some(window),
         runtime::Slot::Long => metrics.weekly = Some(window),
         runtime::Slot::Ignore => {}
@@ -189,12 +197,12 @@ where
         return Ok(None);
     };
     let text = value.to_str().map_err(|error| {
-        let reason = format!("Invalid {key}: {error}");
-        Error::Failed(reason)
+        let reason = format!("{key}: {error}");
+        Error::Quota(reason)
     })?;
     let Ok(number) = text.parse() else {
-        let reason = format!("Invalid number in {key}");
-        let failure = Error::Failed(reason);
+        let reason = format!("{key}: expected a number");
+        let failure = Error::Quota(reason);
         return Err(failure);
     };
     let parsed = Some(number);
@@ -203,37 +211,26 @@ where
 
 fn update_window(
     runtime: &mut Runtime,
+    provider: &Provider,
     metrics: &mut Metrics,
     headers: &reqwest::header::HeaderMap,
-    [duration, percent, reset]: [String; 3],
+    [duration, percent, reset]: &[String; 3],
 ) -> Result<(), Error> {
-    if let Some(minutes) = header(headers, &duration)?
-        && let Some(used_percent) = header(headers, &percent)?
+    if let Some(minutes) = header(headers, duration)?
+        && let Some(used_percent) = header(headers, percent)?
     {
         let mut window = Window {
             minutes,
             reset_at: None,
             used_percent,
         };
-        match header(headers, &reset) {
+        match header(headers, reset) {
             Ok(timestamp) => window.reset_at = timestamp,
             Err(error) => tracing::warn!(%error),
         }
-        record(runtime, metrics, window)?;
+        record(runtime, provider, metrics, window)?;
     }
     Ok(())
-}
-
-async fn post(
-    request: reqwest::RequestBuilder,
-    body: &serde_json::Value,
-) -> Result<reqwest::Response, Error> {
-    let reply = request
-        .header("Accept", "text/event-stream")
-        .json(body)
-        .send()
-        .await?;
-    Ok(reply)
 }
 
 async fn reminder(
@@ -305,44 +302,39 @@ async fn dispatch(
     key: Option<&str>,
     body: &serde_json::Value,
 ) -> Result<reqwest::Response, Error> {
-    let (session, refresh) = runtime::transport(runtime, provider)?;
-    let session_headers = |builder: reqwest::RequestBuilder| match (session, key) {
-        (true, Some(value)) => builder
-            .header("session-id", value)
-            .header("thread-id", value),
-        _ => builder,
-    };
-    let reply = if let Some(port) = local_port {
-        let builder = client.post(format!("http://127.0.0.1:{port}/codex/responses"));
-        let authenticated = session_headers(builder);
-        post(authenticated, body).await?
-    } else if provider.backend == Backend::OpenAi {
-        let token = match crate::config::api_key() {
-            Ok(value) if !value.trim().is_empty() => value,
-            Ok(_) | Err(_) => return Err(Error::Key),
-        };
+    let policy = runtime::policy(runtime);
+    let settings = runtime::transport(policy, provider)?;
+    let url = transport::address(&settings.endpoint, local_port)?;
+    let request = |headers| {
+        let target = url.clone();
         let builder = client
-            .post("https://api.openai.com/v1/responses")
-            .bearer_auth(token);
-        post(builder, body).await?
-    } else {
-        let builder = auth::codex(client, false).await?;
-        let authenticated = session_headers(builder);
-        let first = post(authenticated, body).await?;
-        if refresh && first.status() == reqwest::StatusCode::UNAUTHORIZED {
-            let retry = auth::codex(client, true).await?;
-            let refreshed = session_headers(retry);
-            post(refreshed, body).await?
-        } else {
-            first
-        }
+            .post(target)
+            .headers(headers)
+            .header("Accept", "text/event-stream")
+            .json(body);
+        let Some(session) = key else {
+            return builder;
+        };
+        settings
+            .session_headers
+            .iter()
+            .fold(builder, |pending, name| pending.header(name, session))
     };
+    let reply = transport::send(client, local_port, &settings, request).await?;
     let success = reply.error_for_status()?;
     Ok(success)
 }
 
+fn failed(provider: &Provider, reason: String) -> Error {
+    Error::Failed {
+        provider: provider.name.clone(),
+        reason,
+    }
+}
+
 async fn stream(
     runtime: &mut Runtime,
+    provider: &Provider,
     reply: reqwest::Response,
     metrics: &mut Metrics,
     output: &mpsc::Sender<Update>,
@@ -350,23 +342,25 @@ async fn stream(
 ) -> Result<Vec<serde_json::Value>, Error> {
     let index = history.len();
     let headers = reply.headers();
-    let groups: Vec<[String; 3]> = runtime::adapter(runtime, "quota-headers", vec![])?;
-    for group in groups {
-        if let Err(error) = update_window(runtime, metrics, headers, group) {
+    let definition = runtime::policy(runtime);
+    let quota = runtime::quota(definition, provider)?;
+    for group in &quota.headers {
+        if let Err(error) = update_window(runtime, provider, metrics, headers, group) {
             tracing::warn!(%error);
         }
     }
     let capture = std::env::var_os("PANK_CAPTURE_RESPONSE").map(|name| {
         (
             std::path::PathBuf::from(name),
-            crate::fixture::quota(headers),
+            crate::fixture::quota(headers, &quota.headers),
         )
     });
     let mut windows = None;
     let mut events = reply.bytes_stream().eventsource();
     loop {
         let event = events.next().await.ok_or(Error::Interrupted)??;
-        match runtime::event(runtime, &event.data)? {
+        let policy = runtime::policy(runtime);
+        match runtime::event(policy, provider, &event.data)? {
             Event::Delta { delta } => {
                 if !delta.is_empty() {
                     if history.len() == index {
@@ -383,9 +377,10 @@ async fn stream(
                 output.send(text).await?;
             }
             Event::Completed { response } => {
-                if let Some((path, quota)) = capture {
+                if let Some((path, observed)) = capture {
                     let counts = response.usage.as_ref();
-                    if let Err(error) = crate::fixture::save(&path, quota, windows, counts).await {
+                    if let Err(error) = crate::fixture::save(&path, observed, windows, counts).await
+                    {
                         tracing::warn!(%error,"Cannot save response fixture");
                     }
                 }
@@ -400,31 +395,34 @@ async fn stream(
                 let items = response
                     .output
                     .iter()
-                    .map(|item| runtime::normalize(runtime, "normalize-item", item))
+                    .map(|item| {
+                        let adapter = runtime::policy(runtime);
+                        let payload = item.to_string();
+                        runtime::translate(adapter, provider, "normalize-item", payload)
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 break Ok(items);
             }
             Event::Limits { rate_limits } => {
                 if capture.is_some() {
-                    let sanitized = crate::fixture::limits(&rate_limits);
+                    let sanitized = crate::fixture::limits(&rate_limits, &quota.paths);
                     windows = Some(sanitized);
                 }
-                let paths: Vec<String> = runtime::adapter(runtime, "quota-paths", vec![])?;
-                for path in paths {
-                    if let Some(value) = rate_limits.pointer(&path)
+                for path in &quota.paths {
+                    if let Some(value) = rate_limits.pointer(path)
                         && let Ok(window) = Window::deserialize(value)
                     {
-                        record(runtime, metrics, window)?;
+                        record(runtime, provider, metrics, window)?;
                     }
                 }
             }
             Event::Failure { message } => {
-                let failure = Error::Failed(message);
+                let failure = failed(provider, message);
                 break Err(failure);
             }
             Event::Failed { response } => {
                 let message = response.to_string();
-                let failure = Error::Failed(message);
+                let failure = failed(provider, message);
                 break Err(failure);
             }
             Event::Metadata => {}
@@ -808,7 +806,7 @@ async fn check_delivery(worker: bool, registry: &jobs::Registry) -> Result<(), E
         let failures = jobs::take_worker_failures(registry).await;
         if !failures.is_empty() {
             let reason = failures.join("; ");
-            let failure = Error::Failed(reason);
+            let failure = Error::Undelivered(reason);
             return Err(failure);
         }
     }
@@ -907,9 +905,8 @@ fn record_round(
         }
         input.history.append(&mut items);
     }
-    let backend = provider::identifier(provider);
     let level = provider::thinking_text(&provider.effort);
-    input.journal.events.push(serde_json::json!({"type":"request","provider":backend,"model":provider.model,"thinkingLevel":level,"usage":metrics.reported}));
+    input.journal.events.push(serde_json::json!({"type":"request","provider":provider.name,"model":provider.model,"thinkingLevel":level,"usage":metrics.reported}));
     if let Some(usage) = &metrics.usage {
         input.last_input_tokens = Some(usage.input_tokens);
     }
@@ -1101,7 +1098,7 @@ async fn converse(
         report_accepted(progress, output).await?;
         let start = input.history.len();
         let history = &mut input.history;
-        let items = stream(runtime, reply, &mut metrics, output, history).await?;
+        let items = stream(runtime, provider, reply, &mut metrics, output, history).await?;
         let end = input.history.len();
         let streamed = input.history.get(start..end).ok_or(Error::Interrupted)?;
         let reply_text = round_text(&items, streamed, output, worker).await?;

@@ -38,6 +38,7 @@ mod theme;
 pub mod tool_log;
 pub mod tools;
 mod transcript;
+pub mod transport;
 pub mod ui;
 pub mod watch;
 mod workers;
