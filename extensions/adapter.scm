@@ -57,3 +57,22 @@
   (define windows (filter (lambda (item) item)
     (list (window "/rate_limit/primary_window") (window "/rate_limit/secondary_window"))))
   (string-append "[" (string-join windows ",") "]"))
+
+(define (session-call call)
+  (if (equal? call "null") "null"
+      (string-append "{\"type\":\"tool_call\",\"callId\":" (json-at call "/call_id")
+                     ",\"parentCallId\":" (json-at call "/parentCallId")
+                     ",\"name\":" (json-at call "/name")
+                     ",\"arguments\":" (json-text (json-at call "/arguments")) "}")))
+
+(define (session-result id output elapsed status details)
+  (string-append "{\"type\":\"tool_result\",\"callId\":" id ",\"content\":" output
+                 ",\"durationMs\":" elapsed ",\"status\":" status ",\"details\":" details "}"))
+
+(define (session-replay entry)
+  (tool-output (json-at entry "/callId") (json-at entry "/content")))
+
+(define (session-entry item)
+  (if (equal? (json-at item "/type") "\"function_call_output\"")
+      (session-result (json-at item "/call_id") (json-at item "/output") "null" (json-string "success") "null")
+      (session-call (invocation item))))

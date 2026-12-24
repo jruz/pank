@@ -74,7 +74,11 @@ pub enum Schedule {
     Steer,
 }
 
-pub type Action = (String, usize, tokio::sync::oneshot::Sender<String>);
+pub type Action = (
+    String,
+    usize,
+    tokio::sync::oneshot::Sender<Result<String, String>>,
+);
 
 pub struct Requests {
     pub limit: usize,

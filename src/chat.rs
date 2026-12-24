@@ -1,3 +1,4 @@
+use crate::provider;
 use crate::{
     auth,
     context::{self, Conversation},
@@ -44,12 +45,15 @@ pub enum Error {
     #[error(transparent)]
     Shutdown(#[from] jobs::ShutdownError),
     #[error(transparent)]
+    Storage(#[from] crate::sessions::Error),
+    #[error(transparent)]
     Stream(#[from] eventsource_stream::EventStreamError<reqwest::Error>),
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Update {
     Accepted,
+    Failed(String),
     Finished(String),
     Started { arguments: String, name: String },
     Steered(String),
@@ -79,6 +83,7 @@ pub struct Metrics {
     pub cache: Vec<String>,
     pub context_stop: bool,
     pub five_hour: Option<Window>,
+    pub reported: Option<serde_json::Value>,
     pub usage: Option<Usage>,
     pub weekly: Option<Window>,
 }
@@ -110,6 +115,28 @@ struct Invocation {
     name: String,
 }
 
+#[must_use]
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Cancelled,
+    Error,
+    Success,
+}
+
+#[derive(serde::Deserialize)]
+struct Extension {
+    data: serde_json::Value,
+    namespace: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Outcome {
+    content: String,
+    details: Option<String>,
+    entries: Vec<Extension>,
+    status: Status,
+}
 #[must_use]
 pub fn steering() -> Steering {
     let messages = std::collections::VecDeque::new();
@@ -278,7 +305,17 @@ async fn request(
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     });
-    let serialized = serde_json::to_string(&working)?;
+    let mut replay = Vec::new();
+    for item in working {
+        let entry = if item.get("type").and_then(serde_json::Value::as_str) == Some("tool_result") {
+            let wire = runtime::normalize::<serde_json::Value>(runtime, "session-replay", item)?;
+            std::borrow::Cow::Owned(wire)
+        } else {
+            std::borrow::Cow::Borrowed(item)
+        };
+        replay.push(entry);
+    }
+    let serialized = serde_json::to_string(&replay)?;
     let body = runtime::body(runtime, provider, &instructions, serialized, key)?;
     dispatch(runtime, client, local_port, provider, key, &body).await
 }
@@ -375,6 +412,7 @@ async fn stream(
                         tracing::warn!(%error,"Cannot save response fixture");
                     }
                 }
+                metrics.reported.clone_from(&response.usage);
                 match response.usage.map(Usage::deserialize).transpose() {
                     Ok(usage) => complete(metrics, usage),
                     Err(error) => {
@@ -452,39 +490,60 @@ pub async fn preview(directory: Option<&std::path::Path>, state: &str) -> String
     }
 }
 
-fn invocations(
-    runtime: &mut Runtime,
-    items: &[serde_json::Value],
-) -> Result<Vec<Invocation>, Error> {
-    let mut calls = Vec::new();
-    for item in items {
-        if let Some(call) = runtime::normalize(runtime, "invocation", item)? {
-            calls.push(call);
-        }
+fn outcome(content: String, success: bool) -> Outcome {
+    let status = if success {
+        Status::Success
+    } else {
+        Status::Error
+    };
+    Outcome {
+        content,
+        details: None,
+        status,
+        entries: Vec::new(),
     }
-    Ok(calls)
+}
+
+fn tool_update(result: &Outcome) -> Update {
+    let copy = match &result.details {
+        Some(detail) => detail.clone(),
+        None => result.content.clone(),
+    };
+    match result.status {
+        Status::Success => Update::Finished(copy),
+        Status::Error | Status::Cancelled => Update::Failed(copy),
+    }
 }
 
 async fn native_tool(
     action: Option<&Capability>,
     arguments: &str,
     handlers: Option<&std::path::Path>,
-) -> String {
+) -> Outcome {
     let result = match action {
         Some(Capability::Read) => tools::execute("read", arguments).await,
         Some(Capability::Write) => tools::execute("write", arguments).await,
         Some(Capability::Shell) => {
             let file = handlers.map(|path| path.with_file_name("agent.scm"));
             let path = file.as_deref();
-            tools::shell(path, arguments).await
+            match tools::shell_result(path, arguments).await {
+                Ok((text, success)) => return outcome(text, success),
+                Err(error) => Err(error),
+            }
         }
         Some(Capability::Edit) => tools::execute("edit", arguments).await,
         Some(Capability::Codemode) => tools::execute("codemode", arguments).await,
-        _ => return tools::Error::Registry.to_string(),
+        _ => Err(tools::Error::Registry),
     };
     match result {
-        Ok(text) => text,
-        Err(error) => format!("Tool failed: {error}"),
+        Ok(text) => outcome(text, true),
+        Err(error) => {
+            let mut failure = outcome(format!("Tool failed: {error}"), false);
+            if matches!(error, tools::Error::Cancelled) {
+                failure.status = Status::Cancelled;
+            }
+            failure
+        }
     }
 }
 
@@ -492,40 +551,56 @@ async fn override_tool(
     runtime: &Runtime,
     handlers: Option<&std::path::Path>,
     call: &Invocation,
-) -> Result<Option<String>, Error> {
+    input: &mut Conversation,
+) -> Result<Option<Outcome>, Error> {
     if let Some(sender) = runtime::channel(runtime, &call.name) {
         let arguments = call.arguments.clone();
-        return forward(sender, arguments).await.map(Some);
+        let (reply, response) = tokio::sync::oneshot::channel();
+        let action = (arguments, sender.limit, reply);
+        sender.sender.send(action).await?;
+        let result = match response.await? {
+            Ok(text) => outcome(text, true),
+            Err(text) => outcome(text, false),
+        };
+        let forwarded = Some(result);
+        return Ok(forwarded);
     }
-    let action = runtime::capability(runtime, &call.name);
-    let result = replacement(action, handlers, call).await;
-    Ok(result)
+    if runtime::capability(runtime, &call.name).is_none() {
+        let failure = outcome(format!("Tool failed: unknown tool {}", call.name), false);
+        let response = Some(failure);
+        return Ok(response);
+    }
+    if handlers.is_none() {
+        return Ok(None);
+    }
+    let entries = crate::sessions::namespaces(input)?;
+    let args = [call.name.as_str(), call.arguments.as_str(), &entries];
+    let mut result: Outcome =
+        match hooks::policy(handlers, hooks::TOOLS, "invoke-session-tool", &args).await {
+            Ok(None) => return Ok(None),
+            Ok(Some(raw)) => serde_json::from_str(&raw)?,
+            Err(error) => outcome(format!("Tool failed: tools.scm: {error}"), false),
+        };
+    for entry in result.entries.drain(..) {
+        crate::sessions::extension(input, &entry.namespace, &entry.data)?;
+    }
+    let response = Some(result);
+    Ok(response)
 }
-async fn replacement(
-    action: Option<&Capability>,
-    handlers: Option<&std::path::Path>,
-    call: &Invocation,
-) -> Option<String> {
-    if action.is_none() {
-        Some(format!("Tool failed: unknown tool {}", call.name))
-    } else if handlers.is_some() {
-        let args = [call.name.as_str(), call.arguments.as_str()];
-        match hooks::policy(handlers, hooks::TOOLS, "handle-tool", &args).await {
-            Ok(value) => value,
-            Err(error) => Some(format!("Tool failed: tools.scm: {error}")),
+async fn job_outcome(
+    registry: &jobs::Registry,
+    path: Option<&std::path::Path>,
+    request: &str,
+) -> Outcome {
+    match jobs::workflow(registry, path, "tool", request).await {
+        Ok(text) => outcome(text, true),
+        Err(error) => {
+            let text = error.to_string();
+            outcome(text, false)
         }
-    } else {
-        None
     }
 }
 
-async fn forward(sender: &runtime::Requests, arguments: String) -> Result<String, Error> {
-    let (reply, response) = tokio::sync::oneshot::channel();
-    let action = (arguments, sender.limit, reply);
-    sender.sender.send(action).await?;
-    let result = response.await?;
-    Ok(result)
-}
 async fn run(
     runtime: &mut Runtime,
     call: Invocation,
@@ -534,14 +609,14 @@ async fn run(
     metrics: &Metrics,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
-) -> Result<serde_json::Value, Error> {
+) -> Result<(serde_json::Value, Outcome), Error> {
     let started = Update::Started {
         arguments: call.arguments.clone(),
         name: call.name.clone(),
     };
     output.send(started).await?;
     let action = runtime::capability(runtime, &call.name);
-    let replacement = override_tool(runtime, handlers, &call).await?;
+    let replacement = override_tool(runtime, handlers, &call, input).await?;
     let result = if let Some(text) = replacement {
         let event = Update::Tool(format!("{}: tools.scm", call.name));
         output.send(event).await?;
@@ -557,41 +632,43 @@ async fn run(
         let copy = card.clone();
         let label = Update::Tool(copy);
         output.send(label).await?;
-        card
+        let valid = state.is_some();
+        outcome(card, valid)
     } else if matches!(action, Some(Capability::Jobs)) {
         let running = jobs::running(registry).await;
         let request = runtime::job_request(runtime, call.arguments, running)?;
         let file = handlers.map(|path| path.with_file_name("agent.scm"));
         let path = file.as_deref();
-        let result = jobs::dispatch(registry, path, "tool", &request).await;
+        let result = job_outcome(registry, path, &request).await;
         let label = Update::Tool(call.name);
         output.send(label).await?;
         result
     } else if matches!(action, Some(Capability::Usage)) {
         let label = Update::Tool(call.name);
         output.send(label).await?;
-        usage_report(input, metrics, handlers).await
+        let report = usage_report(input, metrics, handlers).await;
+        outcome(report, true)
     } else if matches!(action, Some(Capability::Selection)) {
-        let notice = context::select_tool(input, &call.arguments);
+        let (notice, valid) = context::select_tool(input, &call.arguments);
         let copy = notice.clone();
         let label = Update::Tool(copy);
         output.send(label).await?;
-        notice
+        outcome(notice, valid)
     } else {
         let name = call.name.clone();
         let label = Update::Tool(name);
         output.send(label).await?;
         native_tool(action, &call.arguments, handlers).await
     };
-    let copy = result.clone();
-    let finished = Update::Finished(copy);
+    let finished = tool_update(&result);
+
     output.send(finished).await?;
     let args = vec![
         serde_json::to_string(&call.call_id)?,
-        serde_json::to_string(&result)?,
+        serde_json::to_string(&result.content)?,
     ];
     let item = runtime::adapter(runtime, "tool-output", args)?;
-    Ok(item)
+    Ok((item, result))
 }
 
 #[tracing::instrument(skip_all)]
@@ -801,6 +878,39 @@ pub async fn send_with_handlers(
     Ok(reply.metrics)
 }
 
+fn record_round(
+    runtime: &mut Runtime,
+    input: &mut Conversation,
+    provider: &Provider,
+    metrics: &Metrics,
+    start: usize,
+    mut items: Vec<serde_json::Value>,
+    worker: bool,
+) -> Result<Vec<Invocation>, Error> {
+    let mut calls = Vec::new();
+    if !worker || !items.is_empty() {
+        input.history.truncate(start);
+        for (offset, item) in items.iter().enumerate() {
+            if let Some(call) =
+                runtime::normalize::<Option<serde_json::Value>>(runtime, "invocation", item)?
+            {
+                let record = runtime::normalize(runtime, "session-call", &call)?;
+                let invocation = serde_json::from_value(call)?;
+                calls.push(invocation);
+                input.journal.records.insert(start + offset, record);
+            }
+        }
+        input.history.append(&mut items);
+    }
+    let backend = provider::identifier(provider);
+    let level = provider::thinking_text(&provider.effort);
+    input.journal.events.push(serde_json::json!({"type":"request","provider":backend,"model":provider.model,"thinkingLevel":level,"usage":metrics.reported}));
+    if let Some(usage) = &metrics.usage {
+        input.last_input_tokens = Some(usage.input_tokens);
+    }
+    Ok(calls)
+}
+
 pub async fn run_turn(
     client: &reqwest::Client,
     local_port: Option<u16>,
@@ -843,20 +953,19 @@ pub async fn run_turn(
         report_accepted(progress, output).await?;
         let start = input.history.len();
         let history = &mut input.history;
-        let mut items = stream(runtime, reply, &mut metrics, output, history).await?;
+        let items = stream(runtime, reply, &mut metrics, output, history).await?;
         let end = input.history.len();
-        let calls = invocations(runtime, &items)?;
         let streamed = input.history.get(start..end).ok_or(Error::Interrupted)?;
         let reply_text = round_text(&items, streamed, output, worker).await?;
-        if calls.is_empty() && (!worker || !items.is_empty()) {
-            input.history.truncate(start);
-            input.history.append(&mut items);
-        }
+        let calls = record_round(runtime, input, provider, &metrics, start, items, worker)?;
         if let Some((through, _)) = notices {
             jobs::acknowledge(registry, through).await;
         }
         if let Some(channel) = &turn.progress {
             channel.send_modify(|current| current.clone_from(&metrics));
+        }
+        if !calls.is_empty() {
+            crate::sessions::flush(input, false).await?;
         }
         let count = calls.len();
         let mut calls = std::collections::VecDeque::from(calls);
@@ -874,12 +983,23 @@ pub async fn run_turn(
                 pending = Some(waiting - 1);
                 continue;
             };
-            let result = run(runtime, call, handlers, registry, &metrics, input, output).await?;
-            items.push(result);
-            if calls.is_empty() {
-                let completed = std::mem::take(&mut items);
-                input.history.splice(start..end, completed);
-            }
+            let started = std::time::Instant::now();
+            let id = call.call_id.clone();
+            let (result, content) =
+                run(runtime, call, handlers, registry, &metrics, input, output).await?;
+            let duration = started.elapsed().as_millis();
+            let args = vec![
+                serde_json::to_string(&id)?,
+                serde_json::to_string(&content.content)?,
+                duration.to_string(),
+                serde_json::to_string(&content.status)?,
+                serde_json::to_string(&content.details)?,
+            ];
+            let record = runtime::adapter(runtime, "session-result", args)?;
+            let index = input.history.len();
+            input.journal.records.insert(index, record);
+            input.history.push(result);
+            crate::sessions::flush(input, false).await?;
             pending = None;
         }
         if worker && context_stop(directory, &metrics).await? {
@@ -895,9 +1015,6 @@ pub async fn run_turn(
         }
     };
     check_delivery(worker, registry).await?;
-    if let Some(usage) = &metrics.usage {
-        input.last_input_tokens = Some(usage.input_tokens);
-    }
     let reply = Reply { metrics, text };
     Ok(reply)
 }

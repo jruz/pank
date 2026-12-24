@@ -12,3 +12,15 @@
       "]"))
 
 (define (handle-tool name arguments) #f)
+
+(define (session-tool name arguments entries) #f)
+
+(define (tool-response content details status entries)
+  (string-append "{\"content\":" (json-string content) ",\"details\":" details
+                 ",\"status\":" (json-string status) ",\"entries\":" entries "}"))
+
+(define (session-append namespace data)
+  (string-append "{\"namespace\":" (json-string namespace) ",\"data\":" data "}"))
+
+(define (session-read entries namespace)
+  (json-at entries (string-append "/" namespace)))

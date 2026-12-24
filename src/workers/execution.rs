@@ -6,13 +6,9 @@ use tokio::{
     sync::{mpsc, watch},
     task,
 };
-async fn save(session: &pool::Session) -> Result<(), sessions::Error> {
-    let owner = pool::owner(session);
-    sessions::save(&session.launch.root, owner, &session.key, &session.history).await
-}
 
 async fn prepare(session: &mut pool::Session) -> Result<(), pool::Error> {
-    save(session).await?;
+    sessions::flush(&mut session.history, false).await?;
     if matches!(session.preparation, pool::Preparation::Assigned) {
         let snapshot =
             instructions::load(&session.role.profile, &session.launch.instructions).await?;
@@ -65,6 +61,7 @@ async fn execute(
         turn,
     );
     let result = run_request(request, &sender).await;
+    drop(sender);
     let failures = jobs::take_worker_failures(&registry).await;
     let cleanup = if failures.is_empty() {
         Ok(())
@@ -79,7 +76,12 @@ async fn execute(
         .as_ref()
         .map(|usage| usage.input_tokens)
         .or(previous);
-    let save = save(&session).await;
+    let pending = sessions::complete(history).await;
+    sessions::finish_pending(history, "cancelled");
+    let save = match pending {
+        Ok(()) => sessions::flush(history, false).await,
+        Err(error) => Err(error),
+    };
     pool::Completion {
         cleanup,
         registry,

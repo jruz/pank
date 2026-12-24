@@ -26,6 +26,7 @@ pub enum Mode {
 struct ToolEvent<'entry> {
     arguments: Value,
     elapsed: Option<f32>,
+    failed: bool,
     jobs: Option<&'entry std::collections::BTreeMap<String, String>>,
     label: &'entry str,
     live: bool,
@@ -115,6 +116,7 @@ fn custom_card(
     let tool = ToolEvent {
         arguments: args,
         elapsed,
+        failed: entry.failed,
         jobs,
         label: &entry.label,
         live: entry.live,

@@ -91,9 +91,8 @@
   (define time (ui-field event "elapsed"))
   (define state
     (cond ((not result) "running")
-          ((or (equal? result "Cancelled") (ui-prefix result "Tool failed:")) "failed")
+          ((equal? (ui-field event "failed") "true") "failed")
           (launch "launch")
-          ((and shell (not (equal? (ui-field shell "status") "0"))) "failed")
           (else "ok")))
   (define inline (and command (not launch) (= 1 (length (ui-split command "\n")))))
   (define detail

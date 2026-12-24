@@ -94,12 +94,13 @@ pub fn dispatch(
     pool: &mut workers::Pool,
     (raw, limit, reply): runtime::Action,
 ) -> Result<(), Error> {
-    let response = match workers::dispatch(pool, &parent.launch, &parent.roles, &raw, limit) {
-        Ok(value) => value,
-        Err(error) => format!("Tool failed: {error}"),
-    };
+    let response = workers::dispatch(pool, &parent.launch, &parent.roles, &raw, limit)
+        .map_err(|error| format!("Tool failed: {error}"));
     if let Err(message) = reply.send(response) {
-        tracing::debug!(bytes = message.len(), "Parent disconnected");
+        let bytes = match message {
+            Ok(text) | Err(text) => text.len(),
+        };
+        tracing::debug!(bytes, "Parent disconnected");
         return Err(Error::Disconnected);
     }
     Ok(())

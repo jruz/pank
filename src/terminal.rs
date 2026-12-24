@@ -1406,7 +1406,8 @@ fn replay_session(
         ui::update(&mut screen.model, previous);
         terminal(screen, false)?;
     }
-    let tools = ui::Message::ToolHistory(history);
+    let items = crate::tool_log::view(conversation);
+    let tools = ui::Message::ToolHistory(&items);
     ui::update(&mut screen.model, tools);
     Ok(())
 }
@@ -1494,11 +1495,13 @@ fn draw_initial(resume: bool, terminal: &mut Render<'_>, screen: &mut Screen) ->
 }
 
 async fn handle_context(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
     command: Command,
     args: &str,
-) -> bool {
+) -> Result<bool, Error> {
     let previous = state.conversation.omitted.clone();
     if let Some(notice) = context_command(
         &screen.views.handlers,
@@ -1511,15 +1514,23 @@ async fn handle_context(
     {
         show_text(screen, &notice);
         ui::update(&mut screen.model, ui::Message::Newline);
-        if previous != state.conversation.omitted
-            && let Err(error) = session::save(state).await
-        {
-            let warning = feedback(&screen.views.handlers, "selection", &error).await;
-            show_text(screen, &warning);
+        if previous != state.conversation.omitted {
+            let saving = session::checkpoint(
+                &state.root,
+                &state.project,
+                &state.id,
+                &mut state.conversation,
+            );
+            if let Err(error) =
+                responsive(terminal, events, screen, &mut state.execution, saving).await?
+            {
+                let warning = feedback(&screen.views.handlers, "selection", &error).await;
+                show_text(screen, &warning);
+            }
         }
-        return true;
+        return Ok(true);
     }
-    false
+    Ok(false)
 }
 
 async fn handle_draft(
@@ -1539,7 +1550,7 @@ async fn handle_draft(
         return Ok(None);
     }
     if instruction_command(terminal, events, screen, state, command).await?
-        || handle_context(screen, state, command, args).await
+        || handle_context(terminal, events, screen, state, command, args).await?
         || local_action((command, &route, args), state, screen).await?
     {
         return Ok(None);
@@ -2131,6 +2142,8 @@ pub async fn drive(
             let checkpoint = session::submit(&mut state, draft);
             let result = reply(terminal, &mut screen, events, &mut state, &client, port).await;
             let finished = matches!(&result, Ok(ui::TurnOutcome::Completed(_)));
+            let pending = sessions::complete(&mut state.conversation);
+            responsive(terminal, events, &mut screen, &mut state.execution, pending).await??;
             session::settle(&mut state, checkpoint, finished);
             let persistence = session::checkpoint(
                 &state.root,

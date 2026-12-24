@@ -103,6 +103,10 @@ pub async fn policy(
             }
         }
     }
+    if function == "invoke-session-tool" {
+        let dispatcher = embedded(include_str!("../extensions/tool-dispatch.scm"));
+        source.push(dispatcher);
+    }
     invoke_source(source, function, args).await
 }
 

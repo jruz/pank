@@ -1770,6 +1770,7 @@ dependencies = [
  "crossterm",
  "eventsource-stream",
  "futures-util",
+ "getrandom 0.4.4",
  "nix 0.32.0",
  "ratatui",
  "reqwest",

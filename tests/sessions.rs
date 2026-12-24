@@ -9,11 +9,72 @@ use tokio::fs;
 
 static FIXTURE_ID: atomic::AtomicU64 = atomic::AtomicU64::new(0);
 
+fn assert_conversation(actual: &Conversation, expected: &Conversation) {
+    assert_eq!(actual.cache_key, expected.cache_key);
+    assert_eq!(actual.history, expected.history);
+    assert_eq!(actual.instructions, expected.instructions);
+    assert_eq!(actual.last_input_tokens, expected.last_input_tokens);
+    assert_eq!(actual.notice_starts, expected.notice_starts);
+    assert_eq!(actual.omitted, expected.omitted);
+    assert_eq!(actual.pending_notices, expected.pending_notices);
+    assert_eq!(actual.saved_id, expected.saved_id);
+    assert_eq!(actual.journal.revision, expected.journal.revision);
+    assert_eq!(actual.journal.tip, expected.journal.tip);
+    assert_eq!(actual.journal.records, expected.journal.records);
+    assert_eq!(actual.journal.target, expected.journal.target);
+}
+
 async fn root() -> path::PathBuf {
     let serial = FIXTURE_ID.fetch_add(1, atomic::Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("pank-sessions-{}-{serial}", std::process::id()));
     fs::create_dir(&root).await.expect("fixture directory");
     root
+}
+
+#[tokio::test]
+async fn cancelled_tool_checkpoint_finishes_before_the_next_append() {
+    let root = root().await;
+    let mut saved = Conversation {
+        journal: sessions::journal(&root, "p", "locked"),
+        ..Conversation::default()
+    };
+    sessions::flush(&mut saved, true)
+        .await
+        .expect("initial commit");
+    let file = fs::File::open(&root).await.expect("root").into_std().await;
+    let lock = tokio::task::spawn_blocking(move || {
+        file.lock().expect("lock");
+        file
+    })
+    .await
+    .expect("lock task");
+    let call =
+        serde_json::json!({"type":"function_call","call_id":"test","name":"read","arguments":"{}"});
+    saved.history.push(call);
+    saved.journal.records.insert(
+        0,
+        serde_json::json!({"type":"tool_call","callId":"test","name":"read","arguments":{}}),
+    );
+    let polled = {
+        let pending = sessions::flush(&mut saved, false);
+        tokio::pin!(pending);
+        futures_util::poll!(pending)
+    };
+    assert!(polled.is_pending());
+    assert!(saved.journal.pending.is_some());
+    drop(lock);
+    sessions::complete(&mut saved)
+        .await
+        .expect("finish pending write");
+    sessions::finish_pending(&mut saved, "cancelled");
+    sessions::flush(&mut saved, false)
+        .await
+        .expect("commit cancellation");
+    let resumed = sessions::load(&root, "p", "locked").await.expect("resume");
+    assert_eq!(resumed.history.len(), 2);
+    let record = resumed.journal.records.get(&1).expect("cancelled call");
+    assert_eq!(record.get("status"), Some(&serde_json::json!("cancelled")));
+    fs::remove_dir_all(root).await.expect("cleanup");
 }
 
 async fn fixture(root: &path::Path, name: &str, data: &serde_json::Value, seconds: u64) {
@@ -106,14 +167,12 @@ async fn jank_recovery_matches_metadata_and_preserves_originals() {
             .expect("unchanged modified time"),
         modified
     );
-    let saved_id = "new-process".to_owned();
-    recovered.saved_id = Some(saved_id);
-    assert_eq!(
-        sessions::resume(&root, "/synthetic/project")
-            .await
-            .expect("recover native history"),
-        recovered
-    );
+    let mut resumed = sessions::resume(&root, "/synthetic/project")
+        .await
+        .expect("recover native history");
+    assert_eq!(resumed.saved_id.take().as_deref(), Some("new-process"));
+    resumed.journal = sessions::Journal::default();
+    assert_conversation(&resumed, &recovered);
     fs::remove_dir_all(root).await.expect("cleanup");
 }
 
@@ -135,25 +194,21 @@ async fn saves_are_private_atomic_checkpoints_with_distinct_session_ids() {
     )
     .await
     .expect("first checkpoint");
-    let second = vec![
-        serde_json::json!({"role":"user","content":"second"}),
-        serde_json::json!({"type":"function_call_output","call_id":"x","output":"exact"}),
-    ];
-    sessions::save(
-        &root,
-        "/project",
-        "process-one",
-        &Conversation {
-            history: second.clone(),
-            ..Conversation::default()
-        },
-    )
-    .await
-    .expect("replace checkpoint");
-    let first_file = root.join("rust/process-one.json");
-    let bytes = fs::read(&first_file).await.expect("checkpoint");
-    let data: serde_json::Value = serde_json::from_slice(&bytes).expect("complete JSON");
-    assert_eq!(data.get("history"), Some(&serde_json::json!(second)));
+    let directory = sessions::directory(&root, "/project");
+    let first_file = directory.join("process-one.jsonl");
+    let prefix = fs::read(&first_file).await.expect("first turn");
+    let mut resumed = sessions::resume(&root, "/project").await.expect("resume");
+    resumed
+        .history
+        .push(serde_json::json!({"role":"user","content":"second"}));
+    sessions::flush(&mut resumed, false).await.expect("append");
+    let bytes = fs::read(&first_file).await.expect("session");
+    assert!(bytes.starts_with(&prefix));
+    assert!(bytes.len() > prefix.len());
+    let restored = sessions::resume(&root, "/project")
+        .await
+        .expect("second turn");
+    assert_eq!(restored.history, resumed.history);
     sessions::save(
         &root,
         "/project",
@@ -169,23 +224,123 @@ async fn saves_are_private_atomic_checkpoints_with_distinct_session_ids() {
         fs::read(&first_file).await.expect("previous session"),
         bytes
     );
-    for (file, mode) in [
-        (&root, 0o700),
-        (&root.join("rust"), 0o700),
-        (&first_file, 0o600),
-    ] {
+    for (file, mode) in [(&root, 0o700), (&directory, 0o700), (&first_file, 0o600)] {
         let actual = fs::metadata(file).await.expect("private metadata");
         assert_eq!(actual.permissions().mode() & 0o777, mode);
     }
-    let directory = root.join("rust");
+
     let mut entries = fs::read_dir(directory).await.expect("saved files");
     let mut count: usize = 0;
     while let Some(entry) = entries.next_entry().await.expect("saved entry") {
-        assert_eq!(entry.path().extension(), Some(std::ffi::OsStr::new("json")));
+        assert_eq!(
+            entry.path().extension(),
+            Some(std::ffi::OsStr::new("jsonl"))
+        );
         count += 1;
     }
     assert_eq!(count, 2);
     fs::remove_dir_all(parent).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn branches_share_a_prefix_and_reject_stale_appends() {
+    let root = root().await;
+    let mut saved = Conversation {
+        journal: sessions::journal(&root, "p", "tree"),
+        history: vec![serde_json::json!({"role":"user","content":"shared"})],
+        ..Conversation::default()
+    };
+    sessions::flush(&mut saved, true).await.expect("prefix");
+    let fork = format!("tree@{}", saved.journal.tip.as_ref().expect("prefix id"));
+    saved.omitted.insert(1);
+    saved
+        .history
+        .push(serde_json::json!({"role":"user","content":"left"}));
+    sessions::flush(&mut saved, false).await.expect("left");
+    let left = format!("tree@{}", saved.journal.tip.as_ref().expect("left id"));
+    let mut right = sessions::load(&root, "p", &fork).await.expect("fork");
+    assert!(right.omitted.is_empty());
+    right
+        .history
+        .push(serde_json::json!({"role":"user","content":"right"}));
+    sessions::flush(&mut right, false).await.expect("right");
+    assert!(matches!(
+        sessions::flush(&mut saved, false).await,
+        Err(sessions::Error::Conflict)
+    ));
+    let restored = sessions::load(&root, "p", &left)
+        .await
+        .expect("left branch");
+    assert_eq!(restored.history, saved.history);
+    assert_eq!(restored.omitted, saved.omitted);
+    let active = sessions::resume(&root, "p").await.expect("right branch");
+    assert_eq!(active.history, right.history);
+    assert_eq!(active.omitted, right.omitted);
+    let file = sessions::directory(&root, "p").join("tree.jsonl");
+    let text = fs::read_to_string(file).await.expect("tree");
+    assert_eq!(text.matches("shared").count(), 1);
+    fs::remove_dir_all(root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn incomplete_tail_restores_pending_calls_without_repeating_results() {
+    use serde_json::json;
+    use tokio::io::AsyncWriteExt as _;
+    let root = root().await;
+    let mut saved = Conversation {
+        journal: sessions::journal(&root, "p", "tools"),
+        history: vec![
+            json!({"type":"function_call","call_id":"a","arguments":"{}","name":"outer"}),
+            json!({"type":"function_call","call_id":"b","arguments":"{}","name":"inner","parentCallId":"a"}),
+            json!({"type":"function_call_output","call_id":"b","output":"done"}),
+        ],
+        ..Conversation::default()
+    };
+    saved.journal.records.insert(2,json!({"type":"tool_result","callId":"b","content":"done","status":"success","details":"private","durationMs":27_u64}));
+    sessions::flush(&mut saved, true).await.expect("commit");
+    let file = sessions::directory(&root, "p").join("tools.jsonl");
+    let mut output = fs::OpenOptions::new()
+        .append(true)
+        .open(file)
+        .await
+        .expect("open");
+    output
+        .write_all(b"{\"type\":")
+        .await
+        .expect("partial append");
+    output.flush().await.expect("flush");
+    let mut resumed = sessions::resume(&root, "p").await.expect("recover");
+    assert_eq!(resumed.history.len(), 4);
+    assert!(
+        !serde_json::to_string(&resumed.history)
+            .expect("wire")
+            .contains("private")
+    );
+    sessions::flush(&mut resumed, false).await.expect("repair");
+    let restored = sessions::resume(&root, "p").await.expect("reopen");
+    assert_eq!(restored.history, resumed.history);
+    let branch = format!(
+        "tools@{}",
+        saved.journal.tip.as_ref().expect("tool checkpoint")
+    );
+    let mut fork = sessions::load(&root, "p", &branch)
+        .await
+        .expect("tool fork");
+    assert_eq!(
+        fork.journal.records.get(&1),
+        restored.journal.records.get(&1)
+    );
+    sessions::flush(&mut fork, false).await.expect("switch");
+    let call = restored.journal.records.get(&1).expect("inner");
+    assert_eq!(call.get("parentCallId"), Some(&json!("a")));
+    let mut view = pank::tool_log::History::default();
+    let items = pank::tool_log::view(&restored);
+    pank::tool_log::replay(&mut view, &items);
+    let [outer, inner]: &[_; 2] = view.entries.as_slice().try_into().expect("two tools");
+    assert_eq!(outer.label, "outer [interrupted]");
+    assert_eq!(inner.output.as_deref(), Some("private"));
+    assert_eq!(inner.elapsed, Some(time::Duration::from_millis(27)));
+    fs::remove_dir_all(root).await.expect("cleanup");
 }
 
 #[tokio::test]
@@ -233,7 +388,7 @@ async fn concurrent_checkpoint_creation_keeps_exactly_one_writer() {
         .await
         .expect("winner");
     assert_eq!(saved.history, winner.expect("successful publication"));
-    let directory = root.join("rust");
+    let directory = sessions::directory(&root, "/project");
     let mut entries = fs::read_dir(directory).await.expect("checkpoints");
     assert_eq!(
         entries
@@ -242,7 +397,7 @@ async fn concurrent_checkpoint_creation_keeps_exactly_one_writer() {
             .expect("entry")
             .expect("winner")
             .file_name(),
-        "shared.json"
+        "shared.jsonl"
     );
     assert!(
         entries
@@ -411,13 +566,23 @@ async fn named_recovery_is_scoped_to_native_project_checkpoints() {
     sessions::save(&root, "b", "other", &saved)
         .await
         .expect("save other");
+    fixture(
+        &root,
+        "rust/legacy.json",
+        &serde_json::json!({"project":"a","history":[]}),
+        1,
+    )
+    .await;
     assert_eq!(
         sessions::list(&root, "a").await.expect("list"),
-        "/resume here  (0 turns)"
+        "/resume here  (0 turns)\n/resume legacy  (0 turns)"
     );
     assert_eq!(
-        sessions::load(&root, "a", "here").await.expect("load"),
-        saved
+        sessions::load(&root, "a", "here")
+            .await
+            .expect("load")
+            .history,
+        saved.history
     );
     assert!(matches!(
         sessions::load(&root, "a", "other").await,
@@ -456,7 +621,7 @@ async fn failed_replacement_activation_preserves_identity_and_conversation() {
         pank::session::replace(&mut state, replacement, pank::session::Transition::Handoff).await;
     assert!(matches!(result, Err(pank::session::Error::Worker(_))));
     assert_eq!(state.id, id);
-    assert_eq!(state.conversation, original);
+    assert_conversation(&state.conversation, &original);
     fs::remove_dir_all(root).await.expect("cleanup");
 }
 
@@ -491,12 +656,12 @@ async fn handoff_checkpoints_the_summary_before_replacing_the_session() {
         pank::session::replace(&mut state, fresh, pank::session::Transition::Handoff).await;
     assert!(matches!(result, Err(pank::session::Error::Sessions(_))));
     assert_eq!(state.id, previous);
-    assert_eq!(state.conversation, original);
+    assert_conversation(&state.conversation, &original);
     fs::remove_file(&root).await.expect("unblock saving");
     fs::rename(&backup, &root)
         .await
         .expect("restore checkpoint");
-    let checkpoints = root.join("rust");
+    let checkpoints = sessions::directory(&root, "/project");
     let restricted = std::fs::Permissions::from_mode(0o300);
     fs::set_permissions(&checkpoints, restricted)
         .await
@@ -505,31 +670,22 @@ async fn handoff_checkpoints_the_summary_before_replacing_the_session() {
     sessions::save(&root, "/project", "post-rename", &partial)
         .await
         .expect_err("directory sync must fail after publication");
-    let published = checkpoints.join("post-rename.json");
-    assert!(
-        fs::try_exists(&published)
-            .await
-            .expect("published checkpoint")
-    );
-    fs::remove_file(published)
-        .await
-        .expect("remove failed probe");
+    let published = checkpoints.join("post-rename.jsonl");
+    assert!(!fs::try_exists(published).await.expect("rolled back"));
     let unsynced = replacement();
     pank::session::replace(&mut state, unsynced, pank::session::Transition::Handoff)
         .await
         .expect_err("unsynced handoff");
     assert_eq!(state.id, previous);
-    assert_eq!(state.conversation, original);
+    assert_conversation(&state.conversation, &original);
     let private = std::fs::Permissions::from_mode(0o700);
     fs::set_permissions(checkpoints, private)
         .await
         .expect("restore directory access");
-    assert_eq!(
-        sessions::resume(&root, "/project")
-            .await
-            .expect("continue original after failed publication"),
-        original
-    );
+    let resumed = sessions::resume(&root, "/project")
+        .await
+        .expect("continue original after failed publication");
+    assert_conversation(&resumed, &original);
     let retry = replacement();
     pank::session::replace(&mut state, retry, pank::session::Transition::Handoff)
         .await
@@ -537,21 +693,17 @@ async fn handoff_checkpoints_the_summary_before_replacing_the_session() {
     assert_ne!(state.id, previous);
     assert_eq!(state.conversation.saved_id.as_ref(), Some(&state.id));
     assert_eq!(state.conversation.history, summary);
-    assert_eq!(
-        sessions::load(&root, "/project", &state.id)
-            .await
-            .expect("saved replacement"),
-        state.conversation
-    );
+    let replacement_copy = sessions::load(&root, "/project", &state.id)
+        .await
+        .expect("saved replacement");
+    assert_conversation(&replacement_copy, &state.conversation);
     assert!(matches!(
         sessions::create(&root, "/project", &previous, &state.conversation).await,
         Err(sessions::Error::Exists(_))
     ));
-    assert_eq!(
-        sessions::load(&root, "/project", &previous)
-            .await
-            .expect("saved original"),
-        original
-    );
+    let previous_copy = sessions::load(&root, "/project", &previous)
+        .await
+        .expect("saved original");
+    assert_conversation(&previous_copy, &original);
     fs::remove_dir_all(root).await.expect("cleanup");
 }

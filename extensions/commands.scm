@@ -6,7 +6,7 @@
     ((equal? command "/continue") "/resume")
     ((equal? command "/help")
      (string-append
-       "Sessions: /new  /clear  /clw  /sessions  /resume [id]  /continue  /handoff\n"
+       "Sessions: /new  /clear  /clw  /sessions  /resume [id[@entry]]  /continue  /handoff\n"
        "Instructions: /instructions  /reload\n"
        "Context: /context  /omit N  /restore N  /usage  /cache\n"
        "Jobs: /jobs  /job N  /stop-job N\n"

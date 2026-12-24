@@ -104,7 +104,9 @@ proc statuses {expected} {
     }
     error "Expected Herdr states: $expected, got: $seen\n[exec tmux capture-pane -pt $::pane]"
 }
-exec tmux new-session -d -s $pane -x 240 -y 24 -e HC_TERMINAL_ID=fixture -e PANK_TEST_HOME=$home -e PANK_TEST_BINARY=$binary /bin/sh
+set env(TMUX_TMPDIR) $home
+unset -nocomplain env(TMUX)
+exec tmux -f /dev/null new-session -d -s $pane -x 240 -y 24 -e HC_TERMINAL_ID=fixture -e PANK_TEST_HOME=$home -e PANK_TEST_BINARY=$binary /bin/sh
 exec tmux set-window-option -t $pane window-size manual
 exec tmux resize-window -t $pane -x 240 -y 24
 try {
@@ -249,6 +251,7 @@ try {
     if {$i == 500} {error "Missing live keyword color: $colors"}
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 1 turns active. Omitted: \[1\]"
+    set savedDir $home/.config/pank/sessions
     file rename $savedDir $savedDir.bak
     close [open $savedDir w]
     exec tmux send-keys -t $pane "/restore 1" Enter
@@ -264,10 +267,10 @@ try {
     screen "Context: 1 of 1 turns active"
     exec tmux send-keys -t $pane C-c C-c
     restored saved
-    set files [glob $savedDir/*.json]
+    set files [glob $savedDir/*/*.json*]
     if {[llength $files] != 2} {error "Expected a new checkpoint: $files"}
     foreach path $files {
-        if {$path eq "$savedDir/continue.json"} {continue}
+        if {$path eq "$savedDir/rust/continue.json"} {continue}
         set id [file rootname [file tail $path]]
         puts [screen "Session ID: $id\nsaved-exited:0"]
     }
@@ -549,7 +552,7 @@ try {
     statuses {idle working}
     exec tmux send-keys -t $pane Escape
     statuses {idle working idle}
-    set savedDir $home/.config/pank/sessions/rust
+    set savedDir [glob $home/.config/pank/sessions/project-*]
     file rename $savedDir $savedDir.bak
     close [open $savedDir w]
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /handoff Enter
@@ -956,8 +959,8 @@ try {
     file delete $home/extensions/handoff.scm
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /handoff Enter
     puts [screen "Handoff failed. Session unchanged."]
-    set savedDir $home/.config/pank/sessions/rust
-    set previous [glob $savedDir/???????????????????.json]
+    set savedDir [glob $home/.config/pank/sessions/project-*]
+    set previous [glob $savedDir/*.jsonl]
     set expected [file rootname [file tail $previous]]
     file rename $savedDir $savedDir.bak
     close [open $savedDir w]
@@ -1015,11 +1018,11 @@ try {
     if {[clock milliseconds] - $start > 800} {error "Blocked during transfer feedback"}
     for {set i 0} {$i < 100} {incr i} {
         set persisted 0
-        foreach path [glob $savedDir/???????????????????.json] {
+        foreach path [glob $savedDir/*.jsonl] {
             set handle [open $path]
             set checkpoint [read $handle]
             close $handle
-            if {[regexp {"history":\[\{"content":"continue from user summary","role":"user"\}\]} $checkpoint]} {incr persisted}
+            if {[regexp {"provider":\{"content":"continue from user summary","role":"user"\}} $checkpoint]} {incr persisted}
         }
         if {$persisted == 1} {break}
         after 10
@@ -1029,7 +1032,7 @@ try {
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace
     set manual [screen "manual handoff resumed"]
     if {[string first "Previous session: $expected" $manual] < 0} {error "Session changed on failure: $manual"}
-    if {![regexp {Previous session: ([0-9]+)} $manual _ original]} {error "Missing handoff ID: $manual"}
+    if {![regexp {Previous session: ([0-9a-f-]+)} $manual _ original]} {error "Missing handoff ID: $manual"}
     puts $manual
     puts [screen "Feedback: handoff.scm: expected #f or a string"]
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
@@ -1083,7 +1086,7 @@ try {
     exec tmux send-keys -t $pane C-u
     set automatic [screen "fresh reply"]
     extension config $automatic_config
-    if {![regexp {Previous session: ([0-9]+)} $automatic _ second] || $second eq $original} {error "Expected distinct handoffs: $automatic"}
+    if {![regexp {Previous session: ([0-9a-f-]+)} $automatic _ second] || $second eq $original} {error "Expected distinct handoffs: $automatic"}
     puts $automatic
     puts [screen "Cache:   ────────── MISS"]
     set colors [exec tmux capture-pane -ept $pane]
@@ -1162,7 +1165,7 @@ try {
     set until [expr {[clock milliseconds] + 3000}]
     while {1} {
         set persisted 0
-        foreach path [glob $home/.config/pank/sessions/rust/*.json] {
+        foreach path [glob $home/.config/pank/sessions/project-*/*.jsonl] {
             set handle [open $path]
             set stored [read $handle]
             close $handle
@@ -1195,6 +1198,6 @@ try {
     statuses $states
     }
 } finally {
-    file delete -force $home
     exec tmux kill-session -t $pane
+    file delete -force $home
 }

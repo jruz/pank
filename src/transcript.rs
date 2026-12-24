@@ -53,6 +53,7 @@ pub fn append(view: &mut Transcript, row: Update) {
             crate::tool_log::start(&mut view.tools.log, name, arguments);
         }
         Update::Tool(value) => crate::tool_log::label(&mut view.tools.log, value),
+        Update::Failed(value) => crate::tool_log::fail(&mut view.tools.log, value),
         Update::Finished(value) => crate::tool_log::finish(&mut view.tools.log, value),
     }
 }

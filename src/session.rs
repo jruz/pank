@@ -48,8 +48,10 @@ pub struct Session {
 }
 
 pub struct Checkpoint {
+    committed: usize,
     length: usize,
     omitted: collections::BTreeSet<usize>,
+    parent: Option<String>,
     tokens: Option<u32>,
 }
 
@@ -118,21 +120,29 @@ pub fn retire(active: &mut Execution) -> Result<Execution, Error> {
     Ok(foreground)
 }
 
-fn identity() -> Result<String, Error> {
-    let elapsed = time::SystemTime::now().duration_since(time::UNIX_EPOCH)?;
-    let id = elapsed.as_nanos().to_string();
+fn attach(
+    root: &path::Path,
+    project: &str,
+    conversation: &mut context::Conversation,
+) -> Result<String, Error> {
+    let id = match &conversation.journal.target {
+        Some(location) => location.id.clone(),
+        None => sessions::identity()?,
+    };
+    let location = sessions::target(root, project, &id);
+    conversation.journal.target = Some(location);
     Ok(id)
 }
 
 pub fn new(
     root: path::PathBuf,
     project: String,
-    conversation: context::Conversation,
+    mut conversation: context::Conversation,
 ) -> Result<Session, Error> {
     let wake = !conversation.pending_notices.is_empty();
     let execution = execution(wake);
     let session = Session {
-        id: identity()?,
+        id: attach(&root, &project, &mut conversation)?,
         root,
         project,
         conversation,
@@ -142,11 +152,15 @@ pub fn new(
 }
 
 pub async fn activate(session: &mut Session) -> Result<(), Error> {
-    let owner = session
+    let key = session
         .conversation
         .cache_key
         .get_or_insert_with(|| format!("pank-{}", session.id));
-    workers::select(&mut session.execution.workers, owner).await?;
+    if key.trim().is_empty() {
+        let invalid = Error::Worker(workers::Error::Owner);
+        return Err(invalid);
+    }
+    workers::select(&mut session.execution.workers, &session.id).await?;
     Ok(())
 }
 
@@ -166,7 +180,9 @@ pub async fn checkpoint(
     id: &str,
     conversation: &mut context::Conversation,
 ) -> Result<(), sessions::Error> {
-    sessions::save(root, project, id, conversation).await?;
+    let location = sessions::target(root, project, id);
+    conversation.journal.target = Some(location);
+    sessions::flush(conversation, false).await?;
     mark_saved(conversation, id);
     Ok(())
 }
@@ -206,15 +222,25 @@ pub async fn capture(session: &mut Session) -> Result<bool, Error> {
 
 pub async fn replace(
     session: &mut Session,
-    conversation: context::Conversation,
+    mut conversation: context::Conversation,
     transition: Transition,
 ) -> Result<(), Error> {
+    let current = &session.conversation.journal;
+    let same = current.target.is_some()
+        && current.target == conversation.journal.target
+        && current.revision == conversation.journal.revision;
     finish_workers(session).await?;
+    if same {
+        conversation
+            .journal
+            .revision
+            .clone_from(&session.conversation.journal.revision);
+    }
     let pending = !conversation.pending_notices.is_empty();
     let mut execution = execution(pending);
     execution.workers.jobs = std::sync::Arc::clone(&session.execution.workers.jobs);
     let mut replacement = Session {
-        id: identity()?,
+        id: attach(&session.root, &session.project, &mut conversation)?,
         root: session.root.clone(),
         project: session.project.clone(),
         conversation,
@@ -222,13 +248,9 @@ pub async fn replace(
     };
     activate(&mut replacement).await?;
     if matches!(transition, Transition::Handoff) {
-        sessions::create(
-            &replacement.root,
-            &replacement.project,
-            &replacement.id,
-            &replacement.conversation,
-        )
-        .await?;
+        let source = session.id.clone();
+        replacement.conversation.journal.source = Some(source);
+        sessions::flush(&mut replacement.conversation, true).await?;
         mark_saved(&mut replacement.conversation, &replacement.id);
     }
     delivery(&replacement.execution, transition).await;
@@ -248,6 +270,10 @@ where
     let checkpoint = submit(session, draft);
     let result = run(session).await;
     let finished = result.as_ref().is_ok_and(completed);
+    if let Err(error) = sessions::complete(&mut session.conversation).await {
+        settle(session, checkpoint, finished);
+        return (result, Err(error));
+    }
     settle(session, checkpoint, finished);
     let saved = save(session).await;
     (result, saved)
@@ -257,7 +283,9 @@ pub fn submit(session: &mut Session, draft: Option<String>) -> Option<Checkpoint
     session.execution.notices = NoticeState::Idle;
     let conversation = &mut session.conversation;
     let checkpoint = draft.is_none().then(|| Checkpoint {
+        committed: conversation.journal.length,
         length: conversation.history.len(),
+        parent: conversation.journal.tip.clone(),
         omitted: conversation.omitted.clone(),
         tokens: conversation.last_input_tokens,
     });
@@ -278,6 +306,9 @@ pub fn settle(session: &mut Session, checkpoint: Option<Checkpoint>, completed: 
         retain(session, &message);
     }
     let conversation = &mut session.conversation;
+    if !completed {
+        sessions::finish_pending(conversation, "cancelled");
+    }
     if !completed && let Some(previous) = checkpoint {
         let submitted = conversation
             .history
@@ -287,6 +318,12 @@ pub fn settle(session: &mut Session, checkpoint: Option<Checkpoint>, completed: 
         conversation
             .notice_starts
             .retain(|index| *index < previous.length);
+        let journal = &mut conversation.journal;
+        journal.records.retain(|index, _| *index < previous.length);
+        journal.length = previous.committed;
+        journal.tip = previous
+            .parent
+            .or_else(|| journal.revision.is_some().then(|| session.id.clone()));
         conversation.omitted = previous.omitted;
         conversation.last_input_tokens = previous.tokens;
         conversation.history.extend(submitted);

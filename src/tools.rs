@@ -248,6 +248,14 @@ pub async fn command_timeout(
 }
 
 pub async fn shell(file: Option<&std::path::Path>, raw: &str) -> Result<String, Error> {
+    let (text, _) = shell_result(file, raw).await?;
+    Ok(text)
+}
+
+pub async fn shell_result(
+    file: Option<&std::path::Path>,
+    raw: &str,
+) -> Result<(String, bool), Error> {
     let arguments: Shell = serde_json::from_str(raw)?;
     let timeout = command_timeout(file, arguments.timeout).await?;
     let mut command = shell_command(&arguments.command);
@@ -261,7 +269,7 @@ pub async fn shell(file: Option<&std::path::Path>, raw: &str) -> Result<String, 
     drop(cancel);
     let message = serde_json::json!({"status":status.code(),"stdout":stdout,"stderr":stderr});
     let output = message.to_string();
-    Ok(output)
+    Ok((output, status.success()))
 }
 
 #[tracing::instrument(skip_all)]

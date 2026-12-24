@@ -112,7 +112,7 @@ struct Delivery {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum Error {
+pub enum Error {
     #[error("agent.scm: {0}")]
     Json(#[from] serde_json::Error),
     #[error("agent.scm: {0}")]
@@ -459,7 +459,7 @@ pub async fn dispatch(registry: &Registry, file: Option<&Path>, route: &str, arg
     }
 }
 
-async fn workflow(
+pub async fn workflow(
     registry: &Registry,
     file: Option<&Path>,
     route: &str,

@@ -106,9 +106,7 @@ pub enum Preparation {
 pub struct Session {
     pub history: context::Conversation,
     pub id: usize,
-    pub key: String,
     pub launch: Launch,
-    pub owner: SessionId,
     pub preparation: Preparation,
     pub role: roles::Role,
 }
@@ -187,10 +185,11 @@ fn spawn(
     let elapsed = time::SystemTime::now().duration_since(time::UNIX_EPOCH)?;
     let key = format!("worker-{}-{id}", elapsed.as_nanos());
     let registry = jobs::worker(&pool.jobs, &key);
-    let path = launch.root.join("rust").join(format!("{key}.json"));
+    let path = sessions::directory(&launch.root, &owner.0).join(format!("{key}.jsonl"));
     let model = role.provider.model.clone();
     let cache_key = key.clone();
     let history = context::Conversation {
+        journal: sessions::journal(&launch.root, &owner.0, &key),
         cache_key: Some(cache_key),
         history: vec![user(&message)],
         ..context::Conversation::default()
@@ -201,8 +200,6 @@ fn spawn(
         history,
         role,
         launch,
-        key,
-        owner: owner.clone(),
         preparation: Preparation::Assigned,
     });
     let pending = chat::steering();
@@ -415,10 +412,6 @@ pub async fn select(pool: &mut Pool, owner: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn owner(session: &Session) -> &str {
-    &session.owner.0
-}
-
 pub fn drain(worker: &mut Worker) {
     let State::Running(running) = &mut worker.state else {
         return;
@@ -441,6 +434,7 @@ fn apply(tools: &mut sync::Arc<tool_log::History>, output: &mut String, update: 
     match update {
         chat::Update::Accepted => {}
         chat::Update::Started { arguments, name } => tool_log::start(tools, name, arguments),
+        chat::Update::Failed(value) => tool_log::fail(tools, value),
         chat::Update::Finished(value) => tool_log::finish(tools, value),
         chat::Update::Text(value) => output.push_str(&value),
         chat::Update::Tool(value) => tool_log::label(tools, value),

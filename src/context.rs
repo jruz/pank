@@ -1,12 +1,14 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-#[derive(Debug, Default, Eq, PartialEq, serde::Deserialize)]
+#[derive(Debug, Default, serde::Deserialize)]
 pub struct Conversation {
     pub cache_key: Option<String>,
     pub history: Vec<Value>,
     #[serde(skip)]
     pub instructions: crate::instructions::Snapshot,
+    #[serde(skip)]
+    pub journal: crate::sessions::Journal,
     pub last_input_tokens: Option<u32>,
     #[serde(default)]
     pub notice_starts: BTreeSet<usize>,
@@ -58,12 +60,17 @@ pub fn select(
     }
 }
 
-pub fn select_tool(conversation: &mut Conversation, arguments: &str) -> String {
+pub fn select_tool(conversation: &mut Conversation, arguments: &str) -> (String, bool) {
     let Ok(selection) = serde_json::from_str::<Selection>(arguments) else {
-        return "Expected an integer turn and a boolean include.".to_owned();
+        return (
+            "Expected an integer turn and a boolean include.".to_owned(),
+            false,
+        );
     };
     let completed = turns(conversation).saturating_sub(1);
-    select(conversation, selection.turn, selection.include, completed)
+    let valid = (1..=completed).contains(&selection.turn);
+    let message = select(conversation, selection.turn, selection.include, completed);
+    (message, valid)
 }
 
 #[must_use]
@@ -81,6 +88,7 @@ pub fn turns(conversation: &Conversation) -> usize {
 pub fn working(conversation: &Conversation) -> Vec<&Value> {
     let mut turn: usize = 0;
     let mut included = true;
+    let mut calls = std::collections::HashMap::new();
     conversation
         .history
         .iter()
@@ -92,6 +100,18 @@ pub fn working(conversation: &Conversation) -> Vec<&Value> {
             }
             if conversation.notice_starts.contains(&index) {
                 included = true;
+            }
+            if let Some(record) = conversation.journal.records.get(&index)
+                && let Some(id) = record.get("callId").and_then(Value::as_str)
+            {
+                if record.get("type").and_then(Value::as_str) == Some("tool_call") {
+                    calls.insert(id, included);
+                } else {
+                    return calls
+                        .remove(id)
+                        .is_some_and(|selected| selected)
+                        .then_some(item);
+                }
             }
             included.then_some(item)
         })

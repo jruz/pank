@@ -401,10 +401,16 @@ async fn verify_assignment(server: &net::TcpListener, root: &std::path::Path) {
         notice.contains("failed:") && notice.contains("AGENTS.md"),
         "{notice}"
     );
-    let bytes = tokio::fs::read(path).await.expect("promised transcript");
-    let saved: serde_json::Value = serde_json::from_slice(&bytes).expect("checkpoint");
-    let assignment = serde_json::json!([{"role":"user","content":"inspect"}]);
-    assert_eq!(saved.get("history"), Some(&assignment));
+    let data = tokio::fs::read_to_string(path)
+        .await
+        .expect("promised transcript");
+    let saved = data
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("entry"))
+        .find(|entry| entry.get("type").and_then(serde_json::Value::as_str) == Some("message"))
+        .expect("assignment");
+    let assignment = serde_json::json!({"role":"user","content":"inspect"});
+    assert_eq!(saved.get("provider"), Some(&assignment));
     let agents = root.join(".config/pank/AGENTS.md");
     tokio::fs::remove_dir(&agents)
         .await
@@ -582,7 +588,16 @@ async fn failed_headless_turn_saves_completed_tools_and_reports_save_errors() {
         tokio::fs::write(&sessions, "blocked")
             .await
             .expect("block persistence");
-        let ((), combined) = tokio::join!(fail_after_tool(&server), command.output());
+        let unavailable = async {
+            let (mut parent, _) = capture(&server).await;
+            parent
+                .write_all(
+                    b"HTTP/1.1 500 Failure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("provider failure");
+        };
+        let ((), combined) = tokio::join!(unavailable, command.output());
         let combined = combined.expect("failed persistence");
         assert!(!combined.status.success());
         let error = String::from_utf8_lossy(&combined.stderr);

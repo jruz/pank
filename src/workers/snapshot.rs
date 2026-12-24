@@ -29,6 +29,7 @@ pub fn view(pool: &pool::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
             pool::State::Settled(_) => worker.tokens,
         };
         let (state, settlement) = match &worker.state {
+            pool::State::Running(running) if running.updates.is_closed() => (serde_json::json!("settling"), None),
             pool::State::Running(_) => (serde_json::json!("running"), None),
             pool::State::Settled(finished) => (serde_json::json!(finished.destination), Some(&*finished.settlement)),
         };

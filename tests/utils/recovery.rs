@@ -231,15 +231,19 @@ async fn resume(state: &mut session::Session) {
 }
 
 async fn histories() -> Vec<(String, String)> {
-    let mut files = fs::read_dir("../.config/pank/subagents/rust")
+    let mut parents = fs::read_dir("../.config/pank/subagents")
         .await
         .expect("workers");
     let mut histories = Vec::new();
-    while let Some(file) = files.next_entry().await.expect("transcript") {
-        let path = file.path();
-        let name = file.file_name().into_string().expect("file name");
-        let history = fs::read_to_string(path).await.expect("history");
-        histories.push((name, history));
+    while let Some(parent) = parents.next_entry().await.expect("parent") {
+        let directory = parent.path();
+        let mut files = fs::read_dir(directory).await.expect("workers");
+        while let Some(file) = files.next_entry().await.expect("transcript") {
+            let path = file.path();
+            let name = file.file_name().into_string().expect("file name");
+            let history = fs::read_to_string(path).await.expect("history");
+            histories.push((name, history));
+        }
     }
     histories
 }
@@ -314,7 +318,7 @@ async fn cancel_workers(core: &mut Core) {
         ("3", "esc-one"),
         ("4", "esc-two"),
     ] {
-        let suffix = format!("-{id}.json");
+        let suffix = format!("-{id}.jsonl");
         let (_, history) = files
             .iter()
             .filter(|(name, _)| name.ends_with(&suffix))
@@ -470,8 +474,11 @@ async fn finish_worker(execution: &mut session::Execution) {
 
 async fn retire_during_worker_checkpoint(core: &mut Core) {
     let execution = &mut core.state.execution;
-    while session::activity(execution, false, false).await.worker_jobs == 0 {
-        session::poll(None, execution).await.expect("worker launch");
+    while !fs::try_exists("../worker-followup")
+        .await
+        .expect("worker followup")
+    {
+        tokio::task::yield_now().await;
     }
     let directory = fs::File::open("../.config/pank/subagents")
         .await
@@ -487,19 +494,14 @@ async fn retire_during_worker_checkpoint(core: &mut Core) {
     signal("finish-under-contention").await;
     loop {
         let activity = session::activity(execution, false, true).await;
-        let mut files = fs::read_dir("../.config/pank/subagents/rust")
-            .await
-            .expect("worker checkpoints");
-        let mut checkpoint_pending = false;
-        while let Some(file) = files.next_entry().await.expect("worker checkpoint") {
-            checkpoint_pending |= file.path().extension().is_some_and(|ext| ext == "tmp");
-        }
-        if activity
-            .workers
-            .iter()
-            .any(|worker| worker.output.contains("worker server ready"))
-            && checkpoint_pending
-        {
+        if activity.workers.iter().any(|worker| {
+            worker.output.contains("worker server ready")
+                && worker
+                    .arguments
+                    .get("state")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("settling")
+        }) {
             break;
         }
         tokio::task::yield_now().await;
@@ -515,7 +517,10 @@ async fn retire_during_worker_checkpoint(core: &mut Core) {
             .await
             .expect("steering action");
         assert_eq!(
-            received.await.expect("steering response"),
+            received
+                .await
+                .expect("steering response")
+                .expect("steering"),
             "Queued steering for 1"
         );
         Ok(chat::Reply {
