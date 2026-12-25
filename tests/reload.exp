@@ -549,7 +549,7 @@ try {
     exec tmux send-keys -t $pane signed-out Enter
     puts [screen "Claude Code is signed out. Run claude auth login"]
     preferences {"anthropic/claude-opus-5-6:high"}
-    puts [screen "unknown provider anthropic, expected one of: codex, openai, claude-agent"]
+    puts [screen "unknown provider anthropic, expected one of: codex, openai, deepseek, claude-agent"]
     quit
     restored resumed
     } else {

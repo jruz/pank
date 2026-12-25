@@ -1,0 +1,48 @@
+[
+  {
+    "type": "response.created",
+    "response": {
+      "status": "in_progress",
+      "output": [],
+      "usage": null
+    },
+    "sequence_number": 0
+  },
+  {
+    "type": "response.in_progress",
+    "response": {
+      "status": "in_progress",
+      "output": [],
+      "usage": null
+    },
+    "sequence_number": 1
+  },
+  {
+    "type": "response.output_text.delta",
+    "output_index": 0,
+    "delta": "ans",
+    "sequence_number": 2
+  },
+  {
+    "type": "response.incomplete",
+    "response": {
+      "status": "incomplete",
+      "incomplete_details": {
+        "reason": "max_output_tokens"
+      },
+      "output": [],
+      "usage": {
+        "input_tokens": 3100,
+        "input_tokens_details": {
+          "cached_tokens": 3000
+        },
+        "output_tokens": 89,
+        "output_tokens_details": {
+          "reasoning_tokens": 12
+        },
+        "total_tokens": 3189
+      }
+    },
+    "sequence_number": 3
+  }
+]

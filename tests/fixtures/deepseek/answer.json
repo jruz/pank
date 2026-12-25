@@ -1,0 +1,67 @@
+[
+  {
+    "type": "response.created",
+    "response": {
+      "status": "in_progress",
+      "output": [],
+      "usage": null
+    },
+    "sequence_number": 0
+  },
+  {
+    "type": "response.in_progress",
+    "response": {
+      "status": "in_progress",
+      "output": [],
+      "usage": null
+    },
+    "sequence_number": 1
+  },
+  {
+    "type": "response.output_text.delta",
+    "output_index": 0,
+    "delta": "ans",
+    "sequence_number": 2
+  },
+  {
+    "type": "response.output_text.delta",
+    "output_index": 0,
+    "delta": "wer",
+    "sequence_number": 3
+  },
+  {
+    "type": "response.completed",
+    "response": {
+      "status": "completed",
+      "output": [
+        {
+          "type": "message",
+          "id": "0b9c1c52-0000-4000-8000-000000000005",
+          "status": "completed",
+          "content": [
+            {
+              "type": "output_text",
+              "annotations": [],
+              "logprobs": [],
+              "text": "answer"
+            }
+          ],
+          "phase": "final_answer",
+          "role": "assistant"
+        }
+      ],
+      "usage": {
+        "input_tokens": 3100,
+        "input_tokens_details": {
+          "cached_tokens": 3000
+        },
+        "output_tokens": 89,
+        "output_tokens_details": {
+          "reasoning_tokens": 12
+        },
+        "total_tokens": 3189
+      }
+    },
+    "sequence_number": 4
+  }
+]

@@ -30,6 +30,7 @@ const PROVIDERS: &[Extension] = &[
     Extension::Adapter,
     Extension::Codex,
     Extension::Openai,
+    Extension::Deepseek,
     Extension::ClaudeAgent,
 ];
 
@@ -47,6 +48,7 @@ pub enum Extension {
     Commands,
     Config,
     Conversation,
+    Deepseek,
     Facts,
     Handoff,
     Help,
@@ -86,6 +88,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Commands => "commands.scm",
         Extension::Config => "config.scm",
         Extension::Conversation => "conversation.scm",
+        Extension::Deepseek => "providers/deepseek.scm",
         Extension::Facts => "facts.scm",
         Extension::Handoff => "handoff.scm",
         Extension::Help => "help.scm",
@@ -126,6 +129,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Commands => include_str!("../extensions/commands.scm"),
         Extension::Config => include_str!("../extensions/config.scm"),
         Extension::Conversation => include_str!("../extensions/conversation.scm"),
+        Extension::Deepseek => include_str!("../extensions/providers/deepseek.scm"),
         Extension::Facts => include_str!("../extensions/facts.scm"),
         Extension::Handoff => include_str!("../extensions/handoff.scm"),
         Extension::Help => include_str!("../extensions/help.scm"),

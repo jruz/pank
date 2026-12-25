@@ -1,0 +1,33 @@
+[
+  {
+    "type": "response.created",
+    "response": {
+      "status": "in_progress",
+      "output": [],
+      "usage": null
+    },
+    "sequence_number": 0
+  },
+  {
+    "type": "response.in_progress",
+    "response": {
+      "status": "in_progress",
+      "output": [],
+      "usage": null
+    },
+    "sequence_number": 1
+  },
+  {
+    "type": "response.failed",
+    "response": {
+      "status": "failed",
+      "error": {
+        "code": "server_error",
+        "message": "Overloaded"
+      },
+      "output": [],
+      "usage": null
+    },
+    "sequence_number": 2
+  }
+]

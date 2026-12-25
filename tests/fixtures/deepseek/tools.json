@@ -1,0 +1,182 @@
+[
+  {
+    "type": "response.created",
+    "response": {
+      "status": "in_progress",
+      "output": [],
+      "usage": null
+    },
+    "sequence_number": 0
+  },
+  {
+    "type": "response.in_progress",
+    "response": {
+      "status": "in_progress",
+      "output": [],
+      "usage": null
+    },
+    "sequence_number": 1
+  },
+  {
+    "type": "response.reasoning_text.delta",
+    "output_index": 0,
+    "delta": "Read ",
+    "sequence_number": 2
+  },
+  {
+    "type": "response.reasoning_text.delta",
+    "output_index": 0,
+    "delta": "both",
+    "sequence_number": 3
+  },
+  {
+    "type": "response.output_item.done",
+    "output_index": 0,
+    "item": {
+      "type": "reasoning",
+      "id": "0b9c1c52-0000-4000-8000-000000000001",
+      "status": "completed",
+      "summary": [],
+      "content": [
+        {
+          "type": "reasoning_text",
+          "text": "Read both"
+        }
+      ]
+    },
+    "sequence_number": 4
+  },
+  {
+    "type": "response.output_text.delta",
+    "output_index": 1,
+    "delta": "Check",
+    "sequence_number": 5
+  },
+  {
+    "type": "response.output_text.delta",
+    "output_index": 1,
+    "delta": "ing \"both\"\n",
+    "sequence_number": 6
+  },
+  {
+    "type": "response.output_item.done",
+    "output_index": 1,
+    "item": {
+      "type": "message",
+      "id": "0b9c1c52-0000-4000-8000-000000000002",
+      "status": "completed",
+      "content": [
+        {
+          "type": "output_text",
+          "annotations": [],
+          "logprobs": [],
+          "text": "Checking \"both\"\n"
+        }
+      ],
+      "phase": "final_answer",
+      "role": "assistant"
+    },
+    "sequence_number": 7
+  },
+  {
+    "type": "response.function_call_arguments.delta",
+    "output_index": 2,
+    "delta": "{\"path\": \"one",
+    "sequence_number": 8
+  },
+  {
+    "type": "response.function_call_arguments.delta",
+    "output_index": 2,
+    "delta": ".txt\"}",
+    "sequence_number": 9
+  },
+  {
+    "type": "response.output_item.done",
+    "output_index": 2,
+    "item": {
+      "type": "function_call",
+      "id": "0b9c1c52-0000-4000-8000-000000000003",
+      "status": "completed",
+      "call_id": "call_one",
+      "name": "read",
+      "arguments": "{\"path\": \"one.txt\"}"
+    },
+    "sequence_number": 10
+  },
+  {
+    "type": "response.output_item.done",
+    "output_index": 3,
+    "item": {
+      "type": "function_call",
+      "id": "0b9c1c52-0000-4000-8000-000000000004",
+      "status": "completed",
+      "call_id": "call_two",
+      "name": "usage_status",
+      "arguments": "{}"
+    },
+    "sequence_number": 11
+  },
+  {
+    "type": "response.completed",
+    "response": {
+      "status": "completed",
+      "output": [
+        {
+          "type": "reasoning",
+          "id": "0b9c1c52-0000-4000-8000-000000000001",
+          "status": "completed",
+          "summary": [],
+          "content": [
+            {
+              "type": "reasoning_text",
+              "text": "Read both"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "id": "0b9c1c52-0000-4000-8000-000000000002",
+          "status": "completed",
+          "content": [
+            {
+              "type": "output_text",
+              "annotations": [],
+              "logprobs": [],
+              "text": "Checking \"both\"\n"
+            }
+          ],
+          "phase": "final_answer",
+          "role": "assistant"
+        },
+        {
+          "type": "function_call",
+          "id": "0b9c1c52-0000-4000-8000-000000000003",
+          "status": "completed",
+          "call_id": "call_one",
+          "name": "read",
+          "arguments": "{\"path\": \"one.txt\"}"
+        },
+        {
+          "type": "function_call",
+          "id": "0b9c1c52-0000-4000-8000-000000000004",
+          "status": "completed",
+          "call_id": "call_two",
+          "name": "usage_status",
+          "arguments": "{}"
+        }
+      ],
+      "usage": {
+        "input_tokens": 3100,
+        "input_tokens_details": {
+          "cached_tokens": 3000
+        },
+        "output_tokens": 89,
+        "output_tokens_details": {
+          "reasoning_tokens": 12
+        },
+        "total_tokens": 3189
+      }
+    },
+    "sequence_number": 12
+  }
+]

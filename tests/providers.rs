@@ -5,6 +5,7 @@ use tokio::{
 };
 
 const ACME: &str = include_str!("fixtures/provider/acme.scm");
+const DEEPSEEK_ANSWER: &str = include_str!("fixtures/deepseek/answer.json");
 const CLAUDE: &str = "claude-agent/claude-opus-5-6:medium";
 const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
 
@@ -24,6 +25,11 @@ async fn fixture(preset: &str) -> Fixture {
     let definition = ACME.replace("PORT", &address);
     let provider = providers.join("acme.scm");
     std::fs::write(provider, definition).expect("provider");
+    let endpoint = format!(
+        "(register-provider \"deepseek\" (list (cons 'endpoint \"http://127.0.0.1:{port}/responses\")))"
+    );
+    let deepseek = providers.join("deepseek.scm");
+    std::fs::write(deepseek, endpoint).expect("deepseek");
     let fixture = Fixture { home, port, server };
     select(&fixture, preset);
     fixture
@@ -58,6 +64,7 @@ fn command(fixture: &Fixture, local: bool) -> tokio::process::Command {
         .env("HOME", &fixture.home)
         .env("PANK_CONFIG_DIR", &fixture.home)
         .env("ACME_KEY", "dummy-key")
+        .env("DEEPSEEK_API_KEY", "dummy-deepseek-key")
         .env_remove("PANK_EXTENSIONS_DIR")
         .env_remove("OPENAI_API_KEY");
     if local {
@@ -166,6 +173,14 @@ async fn openai_requests_use_the_public_endpoint() {
         body.pointer("/reasoning/effort"),
         Some(&serde_json::json!("none"))
     );
+}
+
+#[tokio::test]
+async fn deepseek_requests_carry_the_api_key() {
+    let events: Vec<serde_json::Value> = serde_json::from_str(DEEPSEEK_ANSWER).expect("fixture");
+    let (headers, _) = complete("deepseek/deepseek-v4-pro:max", false, &events).await;
+    assert!(headers.starts_with("POST /responses HTTP/1.1"));
+    assert!(headers.contains("authorization: Bearer dummy-deepseek-key"));
 }
 
 #[tokio::test]

@@ -96,6 +96,7 @@ async fn discover(directory: &path::Path) -> io::Result<Sources> {
                 | Extension::ClaudeAgent
                 | Extension::Block
                 | Extension::Codex
+                | Extension::Deepseek
                 | Extension::Models
                 | Extension::Openai
                 | Extension::Providers

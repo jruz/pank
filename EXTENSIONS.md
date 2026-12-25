@@ -274,6 +274,7 @@ The agent follows CI pipelines through `woodpecker_watch`, `woodpecker_status` a
 - List presets as `provider/model:level` in cycle order in [config.scm](extensions/config.scm).
 - Use `codex` for the existing ChatGPT login.
 - Use `openai` for the public Responses API and `OPENAI_API_KEY`, billed separately.
+- Use `deepseek` for DeepSeek and `DEEPSEEK_API_KEY`, billed separately.
 - Use `claude-agent` for Claude through the installed and signed-in Claude Code.
 - Choose a model and level declared by that provider.
 
