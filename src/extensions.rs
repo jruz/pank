@@ -361,10 +361,11 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::Block
         | Extension::Statusline => {}
         Extension::Interface if args == ["loading"] => {}
-        Extension::Interface
-            if args == ["selection-style"] || args == ["message-pending-style"] =>
-        {
+        Extension::Interface if args == ["selection-style"] => {
             crate::selection::style(input).map_err(io::Error::other)?;
+        }
+        Extension::Interface if args == ["message-pending-style"] => {
+            crate::capabilities::render::roles(input).map_err(io::Error::other)?;
         }
         _ if input.is_empty() => {
             let reason = format!("{}: expected nonempty text", modules::file(extension));

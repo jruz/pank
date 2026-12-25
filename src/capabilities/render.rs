@@ -40,6 +40,22 @@ pub struct Row {
     pub offset: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Accent,
+    Bold,
+    Code,
+    Error,
+    Italic,
+    Muted,
+    Number,
+    Panel,
+    Strike,
+    String,
+    Text,
+    Underline,
+}
+
 struct List<Card> {
     card: Card,
     cards: BTreeMap<usize, (Paragraph<'static>, usize)>,
@@ -371,28 +387,56 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn("ui-markdown-nodes", |source: String| markdown(&source));
 }
 
-fn style(role: &str, colors: &Palette) -> Result<Style, Error> {
-    let base = Style::default();
-    let value = match role {
-        "number" => base.fg(colors.number),
-        "error" => base.fg(colors.number).bold(),
-        "string" => base.fg(colors.string),
-        "accent" => base.fg(colors.accent),
-        "muted" => base.fg(colors.muted),
-        "bold" => base.bold(),
-        "italic" => base.italic(),
-        "underline" => base.underlined(),
-        "strike" => base.crossed_out(),
-        "code" => base.bg(colors.code),
-        "panel" => base.bg(colors.panel),
-        "text" => base.fg(colors.text),
+fn role(name: &str) -> Result<Role, Error> {
+    match name {
+        "accent" => Ok(Role::Accent),
+        "bold" => Ok(Role::Bold),
+        "code" => Ok(Role::Code),
+        "error" => Ok(Role::Error),
+        "italic" => Ok(Role::Italic),
+        "muted" => Ok(Role::Muted),
+        "number" => Ok(Role::Number),
+        "panel" => Ok(Role::Panel),
+        "strike" => Ok(Role::Strike),
+        "string" => Ok(Role::String),
+        "text" => Ok(Role::Text),
+        "underline" => Ok(Role::Underline),
         _ => {
-            let name = role.to_owned();
-            let error = Error::Action(name);
-            return Err(error);
+            let unknown = name.to_owned();
+            let error = Error::Action(unknown);
+            Err(error)
         }
-    };
-    Ok(value)
+    }
+}
+
+pub fn roles(value: &str) -> Result<Vec<Role>, Error> {
+    value.split_whitespace().map(role).collect()
+}
+
+fn style(role: Role, colors: &Palette) -> Style {
+    let base = Style::default();
+    match role {
+        Role::Accent => base.fg(colors.accent),
+        Role::Bold => base.bold(),
+        Role::Code => base.bg(colors.code),
+        Role::Error => base.fg(colors.number).bold(),
+        Role::Italic => base.italic(),
+        Role::Muted => base.fg(colors.muted),
+        Role::Number => base.fg(colors.number),
+        Role::Panel => base.bg(colors.panel),
+        Role::Strike => base.crossed_out(),
+        Role::String => base.fg(colors.string),
+        Role::Text => base.fg(colors.text),
+        Role::Underline => base.underlined(),
+    }
+}
+
+pub fn combined(roles: &[Role], colors: &Palette) -> Style {
+    let base = Style::default();
+    roles.iter().fold(base, |combined, role| {
+        let addition = style(*role, colors);
+        combined.patch(addition)
+    })
 }
 
 fn text(value: &SteelVal) -> Result<&str, Error> {
@@ -483,9 +527,10 @@ pub fn draw(value: &SteelVal, colors: &Palette, width: usize) -> Result<Vec<Line
             }
             lines.push(line);
         }
-        ("style", [role, child]) => {
-            let name = text(role)?;
-            let decoration = style(name, colors)?;
+        ("style", [name, child]) => {
+            let name = text(name)?;
+            let role = role(name)?;
+            let decoration = style(role, colors);
             lines = draw(child, colors, width)?;
             for line in &mut lines {
                 line.style = line.style.patch(decoration);

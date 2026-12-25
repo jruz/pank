@@ -47,7 +47,7 @@ pub struct Cache {
 pub struct Labels {
     pub error: ratatui::style::Color,
     pub failed: String,
-    pub pending: ratatui::style::Modifier,
+    pub pending: Vec<render::Role>,
 }
 
 fn surface_padding(area: Rect, horizontal: u16, vertical: u16) -> Padding {
@@ -98,11 +98,14 @@ fn user(
         }
         Delivery::Queued | Delivery::Sending | Delivery::Sent => None,
     };
-    let modifier = match delivery {
-        Delivery::Queued | Delivery::Sending => labels.pending,
-        Delivery::Failed(_) | Delivery::Sent => ratatui::style::Modifier::empty(),
+    let decoration = match delivery {
+        Delivery::Queued | Delivery::Sending => render::combined(&labels.pending, colors),
+        Delivery::Failed(_) | Delivery::Sent => Style::new(),
     };
     let mut lines = markdown(renderer, value, colors, area.width, padding);
+    for span in lines.iter_mut().flat_map(|line| &mut line.spans) {
+        span.style = span.style.patch(decoration);
+    }
     let status = failure.map(|text| Line::from(text).fg(labels.error));
     let failed = status.is_some();
     lines.extend(status);
@@ -113,7 +116,7 @@ fn user(
     let style = Style::new()
         .fg(colors.text)
         .bg(colors.code)
-        .add_modifier(modifier);
+        .patch(decoration);
     Message {
         inset,
         lines,

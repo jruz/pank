@@ -1,3 +1,5 @@
+(define message-pending-style "muted italic")
+
 (define (interface event)
   (cond
     ((equal? event "job_complete") "tools")
@@ -11,7 +13,7 @@
     ((equal? event "interrupt") "Press Esc again to stop background jobs")
     ((equal? event "selection") "Native selection | Alt+M to scroll")
     ((equal? event "selection-style") "REVERSED")
-    ((equal? event "message-pending-style") "ITALIC")
+    ((equal? event "message-pending-style") message-pending-style)
     ((equal? event "messages-overflow") " ↑ %above%  ↓ %below%  Alt+PgUp/PgDn or wheel")
     ((equal? event "message-failed") "Not delivered: %reason%")
     ((equal? event "copied") "Selection sent to the terminal clipboard")

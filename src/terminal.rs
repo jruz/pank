@@ -1,4 +1,4 @@
-use crate::capabilities::{api, blocks, layout};
+use crate::capabilities::{api, blocks, layout, render};
 use crate::events::{Bus, Notice};
 use crate::host::{self, Notices};
 use crate::modal;
@@ -75,6 +75,8 @@ pub enum Error {
     Orchestration(#[from] orchestration::Error),
     #[error("handoff.scm: {0}")]
     Policy(&'static str),
+    #[error(transparent)]
+    Render(#[from] render::Error),
     #[error(transparent)]
     Selection(#[from] crate::selection::Error),
     #[error(transparent)]
@@ -746,18 +748,13 @@ fn system_line(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<
 fn delivery_labels(views: &mut Views) -> Result<layout::Labels, Error> {
     let name = extensions::text(&mut views.interface, &["error-color"]);
     let error = name.parse().map_err(io::Error::other)?;
+    let pending = extensions::text(&mut views.interface, &["message-pending-style"]);
     let labels = layout::Labels {
         error,
         failed: extensions::text(&mut views.interface, &["message-failed"]),
-        pending: interface_style(views, "message-pending-style")?,
+        pending: render::roles(&pending)?,
     };
     Ok(labels)
-}
-
-fn interface_style(views: &mut Views, event: &str) -> Result<ratatui::style::Modifier, Error> {
-    let name = extensions::text(&mut views.interface, &[event]);
-    let modifier = crate::selection::style(&name)?;
-    Ok(modifier)
 }
 
 fn draft(
@@ -989,7 +986,8 @@ fn view(
     let draft = draft(views, model, area, &spacing, &colors)?;
     let blocks = prepare_blocks(views, model, area, &draft, prepared.blocks)?;
     let composition = position_blocks(area, blocks);
-    let modifier = interface_style(views, "selection-style")?;
+    let selected = extensions::text(&mut views.interface, &["selection-style"]);
+    let modifier = crate::selection::style(&selected)?;
     let labels = delivery_labels(views)?;
     let mut scroll = model.transcript.scroll;
     let mut tools = modal::placement(&model.transcript.tools);

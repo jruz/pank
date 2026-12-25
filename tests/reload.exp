@@ -135,13 +135,24 @@ proc binding {key expected} {
     exec tmux send-keys -t $pane $key
     screen $expected
 }
-proc slanted {text} {
+proc styles {text} {
     set row [lsearch -glob [split [capture] "\n"] *$text*]
-    if {$row < 0} {return -1}
-    return [regexp {\x1b\[([0-9]+;)*3[;m]} [capture -e -S $row -E $row]]
+    if {$row < 0} {return missing}
+    set line [capture -e -S $row -E $row]
+    set found {}
+    foreach {name pattern} {
+        muted {38;2;161;161;161[;m]}
+        normal {38;2;228;228;228[;m]}
+        accent {38;2;138;180;248[;m]}
+        italic {\x1b\[([0-9]+;)*3[;m]}
+        underline {\x1b\[([0-9]+;)*4[;m]}
+    } {
+        if {[regexp $pattern $line]} {lappend found $name}
+    }
+    return $found
 }
-proc slant {text expected} {
-    until {[slanted $text] == $expected} {Expected italic $expected for $text}
+proc styled {text expected} {
+    until {[set seen [styles $text]] eq $expected} {Expected $expected for $text, got: $seen}
 }
 proc output {} {
     global home
@@ -1321,7 +1332,16 @@ try {
     exec tmux send-keys -t $pane Enter
     exec tmux send-keys -t $pane fourth Enter
     screen "  fourth\n"
-    slant fourth 1
+    styled fourth {muted italic}
+    puts [capture -e]
+    extension interface {(define message-pending-style "accent underline")}
+    styled fourth {accent underline}
+    extension interface {(define message-pending-style "unknown")}
+    screen "Interface error"
+    styled fourth {accent underline}
+    file delete $home/extensions/interface.scm
+    styled fourth {muted italic}
+    absent "Interface error"
     absent "Queued"
     exec tmux send-keys -t $pane -l "dra👩‍💻ft"
     exec tmux send-keys -t $pane Left Left BSpace
@@ -1392,7 +1412,8 @@ try {
     extension activityline {(define (render-activityline state frame processes agents) "cyan block-activity")}
     extension statusline {(define (render-statusline) "block-status")}
     screen "block-message"
-    slant fourth 0
+    styled fourth normal
+    puts [capture -e]
     screen "block-activity"
     set blocks [screen "block-status"]
     set previous -1

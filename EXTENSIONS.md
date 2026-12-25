@@ -369,7 +369,8 @@ Return text, keep redraws fast and avoid side effects.
 - Accept string arguments in those text renderers.
 - Scroll oversized messages with Alt+PageUp, Alt+PageDown or the wheel over the block.
 - Set the overflow hint with the `messages-overflow` event in [interface.scm](extensions/interface.scm).
-- Set the undelivered message style with the `message-pending-style` event in [interface.scm](extensions/interface.scm).
+- Set the undelivered message color and style with `message-pending-style` in [interface.scm](extensions/interface.scm).
+- Combine `ui-style` names with spaces, such as `"muted italic"`.
 - Create `<name>.scm` with a zero-argument `render-block` for each custom block.
 - Return newline-separated text from custom renderers.
 - Prefix a custom row with a color name and a space to style it.
