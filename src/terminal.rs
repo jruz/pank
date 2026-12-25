@@ -230,7 +230,13 @@ fn enqueue(screen: &mut Screen, message: String) {
 }
 
 fn restore(screen: &mut Screen, draft: String) {
-    let restore = ui::Message::Restore(draft);
+    let typed = editor::draft(&screen.model.editor);
+    let text = if typed.is_empty() {
+        draft
+    } else {
+        format!("{draft}\n{typed}")
+    };
+    let restore = ui::Message::Restore(text);
     ui::update(&mut screen.model, restore);
 }
 
@@ -1303,6 +1309,28 @@ fn provider_ready(screen: &Screen) -> bool {
         && extensions::error(&screen.views.settings).is_none()
 }
 
+async fn provider_settled(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    execution: &mut session::Execution,
+) -> Result<bool, Error> {
+    while extensions::loading(&screen.views.settings) {
+        paint(terminal, screen, execution)?;
+        let message = input(events, screen, execution, None).await?;
+        match effect(screen, execution, None, message).await? {
+            Outcome::Refresh | Outcome::End(_) => {}
+            Outcome::Exit => {
+                screen.flow = Flow::Exit;
+                return Ok(false);
+            }
+            Outcome::Submit(submission) => enqueue(screen, submission),
+        }
+    }
+    let ready = provider_ready(screen);
+    Ok(ready)
+}
+
 fn report_notice(screen: &mut Screen, notice: Notice) {
     match notice {
         Notice::Fact(name, fact) => {
@@ -1532,7 +1560,7 @@ async fn summary_request(
     screen: &mut Screen,
     state: &mut session::Session,
 ) -> Result<Option<Request>, Error> {
-    if !provider_ready(screen) {
+    if !provider_settled(terminal, events, screen, &mut state.execution).await? {
         return Ok(None);
     }
     session::delivery(&state.execution, session::Transition::Handoff).await;
@@ -1871,7 +1899,9 @@ async fn handle_draft(
     };
     let (route, name, args) = route_message(screen, &draft);
     let command: Command = clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
-    if command == Command::Send && !provider_ready(screen) {
+    if command == Command::Send
+        && !provider_settled(terminal, events, screen, &mut state.execution).await?
+    {
         restore(screen, draft);
         return Ok(None);
     }
