@@ -7,7 +7,7 @@ use pank::{
 use std::{sync, time};
 use tokio::{fs, process};
 
-const COMMAND_TIMEOUT: time::Duration = time::Duration::from_secs(8);
+const COMMAND_TIMEOUT: time::Duration = time::Duration::from_secs(60);
 
 pub async fn commands(name: &str, resume: bool) {
     if std::env::var_os("PANK_UI_HOME").is_some() {

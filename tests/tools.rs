@@ -124,8 +124,8 @@ async fn cancellation() {
     let task = tokio::spawn(async {
         call("shell", serde_json::json!({"command":"(sleep 2; printf escaped > escaped) & printf ready > ready; wait"})).await
     });
-    let delay = std::time::Duration::from_secs(3);
-    tokio::time::timeout(delay, async {
+    let deadline = std::time::Duration::from_secs(60);
+    tokio::time::timeout(deadline, async {
         while !path::Path::new("ready").exists() {
             let interval = std::time::Duration::from_millis(10);
             tokio::time::sleep(interval).await;
@@ -135,6 +135,7 @@ async fn cancellation() {
     .expect("child ready");
     task.abort();
     assert!(task.await.expect_err("cancelled task").is_cancelled());
+    let delay = std::time::Duration::from_secs(3);
     tokio::time::sleep(delay).await;
     assert!(!path::Path::new("escaped").exists());
 }

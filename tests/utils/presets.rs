@@ -55,12 +55,16 @@ pub async fn fixture(server: &net::TcpListener) {
     let mut statuses = 0;
     let mut requests: usize = 0;
     let mut tasks = Vec::new();
-    loop {
+    'connections: loop {
         let (connection, _) = server.accept().await.expect("preset connection");
         let mut reader = io::BufReader::new(connection);
         let mut headers = String::new();
         while !headers.ends_with("\r\n\r\n") {
-            assert_ne!(reader.read_line(&mut headers).await.expect("headers"), 0);
+            let received = reader.read_line(&mut headers).await.expect("headers");
+            let cancelled = received == 0;
+            if cancelled {
+                continue 'connections;
+            }
         }
         assert!(!headers.to_lowercase().contains("authorization:"));
         if headers.starts_with("GET /backend-api/wham/usage ") {

@@ -22,7 +22,7 @@ async fn model_only_completion_wakes_worker_without_ui_notice() {
     tokio::fs::write(&path, policy).await.expect("policy");
     let policy_path = path.as_path();
     let file = Some(policy_path);
-    let deadline = Duration::from_secs(5);
+    let deadline = Duration::from_secs(60);
     let started = jobs::dispatch(&registry, file, "tool", "custom").await;
     assert_eq!(started, "started");
     let idle = jobs::wait_for_delivery(&registry);

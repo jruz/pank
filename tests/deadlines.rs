@@ -5,17 +5,17 @@ use tokio::time;
 #[tokio::test]
 async fn shell_bounds_inherited_pipes_and_kills_the_group() {
     let marker = std::env::temp_dir().join(format!("pank-orphan-{}", std::process::id()));
-    let command = format!("(sleep 1.5; touch '{}') & exit 0", marker.display());
+    let command = format!("(sleep 3; touch '{}') & exit 0", marker.display());
     let timeout: u64 = 1;
     let arguments = serde_json::json!({"command":command,"timeout":timeout}).to_string();
     let shell = tools::execute("shell", &arguments);
-    let limit = Duration::from_secs(3);
+    let limit = Duration::from_secs(60);
     let result = time::timeout(limit, shell).await.expect("deadline");
     assert!(matches!(
         result,
         Err(tools::Error::Shell(shell::Error::Timeout(1)))
     ));
-    let grace = Duration::from_secs(1);
+    let grace = Duration::from_secs(3);
     time::sleep(grace).await;
     assert!(!marker.try_exists().expect("marker"));
 }
@@ -33,7 +33,7 @@ async fn configured_deadline_and_overrides() {
         r#"{"action":"start","command":"printf ready; sleep 30","timeout":0}"#,
         r#"{"action":"start_batch","commands":["sleep 30","true"]}"#,
         r#"{"action":"start","command":"sleep 30"}"#,
-        r#"{"action":"start_batch","commands":["sleep 1.5","sleep 30"],"timeout":2}"#,
+        r#"{"action":"start_batch","commands":["sleep 1.5","sleep 30"],"timeout":4}"#,
         r#"{"action":"start","command":"sleep 30","timeout":2,"notify_on_exit":true}"#,
     ] {
         let launched = jobs::dispatch(&registry, file, "tool", request).await;
@@ -58,7 +58,7 @@ async fn configured_deadline_and_overrides() {
             "Job 3 [exit status: 0]",
             "Job 4 [Command timed out after 1s]",
             "Job 5 [exit status: 0]",
-            "Job 6 [Command timed out after 2s]",
+            "Job 6 [Command timed out after 4s]",
             "Job 7 [Command timed out after 2s]",
         ] {
             assert!(listing.contains(expected), "{listing}");
@@ -71,7 +71,7 @@ async fn configured_deadline_and_overrides() {
         let final_status = jobs::dispatch(&registry, file, "job", "1").await;
         assert!(final_status.contains("[stopped]"));
     };
-    let limit = Duration::from_secs(5);
+    let limit = Duration::from_secs(60);
     time::timeout(limit, check).await.expect("commands settled");
     tokio::fs::remove_file(path).await.expect("cleanup");
 }

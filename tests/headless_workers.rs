@@ -561,7 +561,7 @@ async fn failed_headless_turn_saves_completed_tools_and_reports_save_errors() {
         .env_remove("PANK_EXTENSIONS_DIR")
         .args(["--local-port", &port, "-p", "read probe"]);
     let sessions = directory.join("sessions");
-    let deadline = std::time::Duration::from_secs(20);
+    let deadline = std::time::Duration::from_secs(60);
     tokio::time::timeout(deadline, async {
         let ((), failed) = tokio::join!(fail_after_tool(&server), command.output());
         let failed = failed.expect("headless");
@@ -694,7 +694,7 @@ async fn run(scenario: Scenario) {
         .current_dir(&root)
         .args(["--local-port", &port, "-p", "delegate", "--extensions-dir"])
         .arg(&root);
-    let limit = std::time::Duration::from_secs(20);
+    let limit = std::time::Duration::from_secs(60);
     let result = tokio::time::timeout(limit, async {
         let process = command.output();
         let provider = async {

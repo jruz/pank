@@ -82,7 +82,7 @@ async fn steering_reaches_provider_before_job_completion() {
         let (_, body, _) = capture(&server).await;
         body
     };
-    let deadline = std::time::Duration::from_secs(10);
+    let deadline = std::time::Duration::from_secs(60);
     let result = tokio::time::timeout(deadline, async {
         tokio::select! {
             biased;

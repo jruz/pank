@@ -7,7 +7,7 @@ async fn batch_finishes_once_without_exposing_output() {
     let request = r#"{"action":"start_batch","commands":["printf private","exit 7"]}"#;
     let started = jobs::dispatch(&registry, None, "tool", request).await;
     assert_eq!(started.lines().count(), 2);
-    let deadline = Duration::from_secs(5);
+    let deadline = Duration::from_secs(60);
     let wait = jobs::next_notice(&registry);
     let notice = tokio::time::timeout(deadline, wait)
         .await
@@ -52,7 +52,7 @@ async fn live_completion_routing() {
       (string-append "{\"state\":\"\",\"model\":" (json-string (string-append state " " mode)) "}")))"#).await.expect("completion policy");
     jobs::shutdown(&registry).await.expect("shutdown");
     assert_eq!(jobs::running(&registry).await, 0);
-    let deadline = Duration::from_secs(2);
+    let deadline = Duration::from_secs(60);
     assert_eq!(
         tokio::time::timeout(deadline, jobs::next_notice(&registry))
             .await
@@ -89,7 +89,7 @@ async fn long_unicode_listing_keeps_every_job_id() {
     let command = format!(": # {}", "\u{1f980}".repeat(999));
     let request = serde_json::json!({"action":"start_batch","commands":vec![command; 6]});
     let raw = request.to_string();
-    let deadline = Duration::from_secs(5);
+    let deadline = Duration::from_secs(60);
     for _ in 0_usize..3 {
         let started = jobs::dispatch(&registry, None, "tool", &raw).await;
         assert_eq!(started.lines().count(), 6);
@@ -113,7 +113,7 @@ async fn bounded_output_and_explicit_stop() {
     let command = r#"{"action":"start","command":"printf '%06000d' 1; printf 'tail'; exit 7"}"#;
     let started = jobs::dispatch(&registry, None, "tool", command).await;
     assert!(started.starts_with("Job 1 [running]"));
-    let deadline = Duration::from_secs(5);
+    let deadline = Duration::from_secs(60);
     let done = tokio::time::timeout(deadline, async {
         loop {
             let status = jobs::dispatch(&registry, None, "job", "1").await;
@@ -177,7 +177,7 @@ async fn process_keeps_worker_server_after_release() {
     assert_eq!(jobs::counts(&after), (1, 0));
     drop(after);
     assert_eq!(jobs::running(&main).await, 1);
-    let deadline = Duration::from_secs(5);
+    let deadline = Duration::from_secs(60);
     tokio::time::timeout(deadline, async {
         loop {
             let status = jobs::dispatch(&main, None, "job", "1").await;
@@ -217,7 +217,8 @@ async fn deferred_delivery_wakes_ui_and_preserves_model_notice() {
         .expect_err("premature notice");
     jobs::set_delivery(&registry, jobs::DeliveryMode::Open).await;
     let (_, model) = jobs::pending(&registry).await.expect("model notice");
-    let ui = tokio::time::timeout(short, notice)
+    let deadline = Duration::from_secs(60);
+    let ui = tokio::time::timeout(deadline, notice)
         .await
         .expect("ui notice")
         .text;

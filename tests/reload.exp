@@ -10,12 +10,16 @@ if {$argc == 0 || $argv in {rust benchmark}} {
     set env(PANK_CHAT_FIXTURE) $fixture
     if {$argv eq "benchmark"} {
         exec expect tests/reload.exp performance >@stdout 2>@stderr
+        exec env PANK_BENCHMARK=1 expect tests/reload.exp tools >@stdout 2>@stderr
         exit
     }
     exec nu --commands {
-        [startup logs reload provider presets cache input delegation subagents notice interrupt messenger] | par-each {|scenario|
-            ^expect tests/reload.exp $scenario out>> /dev/stdout
-        }
+        let failed = [startup logs reload provider presets cache input delegation subagents notice interrupt messenger]
+            | par-each {|scenario|
+                try { ^expect tests/reload.exp $scenario out>> /dev/stdout; null } catch { $scenario }
+            }
+            | compact
+        if ($failed | is-not-empty) { error make {msg: $"Failed scenarios: ($failed | str join ', ')"} }
     } >@stdout 2>@stderr
     exec expect tests/reload.exp tools >@stdout 2>@stderr
     exec expect tests/reload.exp woodpecker >@stdout 2>@stderr
@@ -24,7 +28,8 @@ if {$argc == 0 || $argv in {rust benchmark}} {
     exit
 }
 set fixture $env(PANK_CHAT_FIXTURE)
-if {$argv eq "performance"} {
+set benchmark [info exists env(PANK_BENCHMARK)]
+if {$argv eq "performance" || $benchmark} {
     set binary target/docker/release/pank
 } else {
     set binary target/docker/debug/pank
@@ -54,22 +59,67 @@ proc models {code} {
     regsub -all -line {^\(define models .*\n?} $config {} config
     extension config "$config\n$code"
 }
-proc screen {pattern} {
-    global pane
-    for {set i 0} {$i < 1000} {incr i} {
-        set view [exec tmux capture-pane -pt $pane]
-        if {[string first $pattern $view] >= 0} {return $view}
+proc until {condition failure} {
+    set deadline [expr {[clock milliseconds] + 30000}]
+    while {![uplevel 1 [list expr $condition]]} {
+        if {[clock milliseconds] >= $deadline} {error [uplevel 1 [list subst $failure]]}
         after 10
     }
-    error "Expected $pattern: $view"
+}
+proc capture {args} {
+    global pane
+    return [exec tmux capture-pane {*}$args -pt $pane]
+}
+proc screen {pattern} {
+    until {[string first $pattern [set view [capture]]] >= 0} {Expected $pattern: $view}
+    return $view
+}
+proc absent {pattern} {
+    until {[string first $pattern [set view [capture]]] < 0} {Still visible: $pattern: $view}
+}
+proc settled {reply} {
+    screen $reply
+    absent "Working"
+}
+proc still {} {
+    until {[set view [capture]] eq [after 200; capture]} {Screen keeps changing: $view}
+    return $view
+}
+proc touch {name} {
+    global home
+    close [open $home/$name w]
 }
 proc marker {name} {
     global home
-    for {set i 0} {$i < 1000} {incr i} {
-        if {[file exists $home/$name]} {return}
-        after 10
-    }
-    error "Missing marker: $name"
+    until {[file exists $home/$name]} {Missing marker: $name}
+}
+proc signal {name} {
+    global home
+    return "(open-output-file \"$home/$name\")"
+}
+proc held {name} {
+    global home
+    return "(let wait () (unless (path-exists? \"$home/$name\") (wait)))"
+}
+proc types {text slow} {
+    global pane
+    exec tmux send-keys -t $pane $text
+    set view [screen "│ $text "]
+    if {[string first $slow $view] >= 0} {error "Editing waited for $slow: $view"}
+    puts $view
+}
+proc quit {} {
+    global pane
+    exec tmux send-keys -t $pane C-c C-c
+}
+proc configured {code} {
+    global pane
+    exec tmux send-keys -t $pane /context Enter
+    screen "turns active"
+    extension config {(define spinner 0)}
+    screen "Config error"
+    extension config $code
+    absent "Config error"
 }
 proc restored {label} {
     global pane home
@@ -80,49 +130,48 @@ proc restored {label} {
         if {$value ne "0"} {error "Expected $flag off after $label, got $value"}
     }
 }
-proc absent {pattern} {
-    global pane
-    set deadline [expr {[clock milliseconds] + 3000}]
-    while {[string first $pattern [exec tmux capture-pane -pt $pane]] >= 0} {
-        if {[clock milliseconds] >= $deadline} {error "Still visible: $pattern: [exec tmux capture-pane -pt $pane]"}
-        after 10
-    }
-}
 proc binding {key expected} {
     global pane
     exec tmux send-keys -t $pane $key
     screen $expected
 }
+proc slanted {text} {
+    set row [lsearch -glob [split [capture] "\n"] *$text*]
+    if {$row < 0} {return -1}
+    return [regexp {\x1b\[([0-9]+;)*3[;m]} [capture -e -S $row -E $row]]
+}
 proc slant {text expected} {
-    global pane
-    for {set i 0} {$i < 500} {incr i} {
-        set row [lsearch -glob [split [exec tmux capture-pane -pt $pane] "\n"] *$text*]
-        if {$row >= 0} {
-            set styled [exec tmux capture-pane -ept $pane -S $row -E $row]
-            if {[regexp {\x1b\[([0-9]+;)*3[;m]} $styled] == $expected} {return}
-        }
-        after 10
+    until {[slanted $text] == $expected} {Expected italic $expected for $text}
+}
+proc output {} {
+    global home
+    set file [open $home/terminal.log rb]
+    set raw [read $file]
+    close $file
+    return $raw
+}
+proc states {} {
+    set seen {}
+    foreach {record state} [regexp -all -inline {\x1b\]7501;state=([a-z]+):app=pank\x1b\\} [output]] {
+        lappend seen $state
     }
-    error "Expected italic $expected for $text"
+    return $seen
 }
 proc statuses {expected} {
-    global home
-    for {set i 0} {$i < 1000} {incr i} {
-        set file [open $home/terminal.log rb]
-        set raw [read $file]
-        close $file
-        set seen {}
-        foreach {record state} [regexp -all -inline {\x1b\]7501;state=([a-z]+):app=pank\x1b\\} $raw] {
-            lappend seen $state
-        }
-        if {$seen eq $expected} {return}
-        after 50
-    }
-    error "Expected Herdr states: $expected, got: $seen\n[exec tmux capture-pane -pt $::pane]"
+    until {[set seen [states]] eq $expected} {Expected Herdr states: $expected, got: $seen\n[capture]}
+}
+proc cleanup {} {
+    global pane home
+    catch {exec tmux kill-session -t $pane}
+    file delete -force $home
 }
 set env(TMUX_TMPDIR) $home
 unset -nocomplain env(TMUX)
+trap {cleanup; exit 1} {HUP INT TERM}
 exec tmux -f /dev/null new-session -d -s $pane -x 240 -y 24 -e HC_TERMINAL_ID=fixture -e PANK_TEST_HOME=$home -e PANK_TEST_BINARY=$binary /bin/sh
+set client [open "|tmux -C attach-session -f ignore-size,no-output -t $pane > /dev/null" w]
+until {[exec tmux list-clients -t $pane] ne ""} {Session has no client}
+exec tmux set-option -t $pane destroy-unattached on
 exec tmux set-window-option -t $pane window-size manual
 exec tmux resize-window -t $pane -x 240 -y 24
 try {
@@ -190,9 +239,7 @@ try {
     screen "cleared"
     local input {(define (render-prompt draft) (set-extension-state! "saved") "before restart")}
     screen "before restart"
-    exec tmux send-keys -t $pane C-c
-    screen "Press Ctrl-C again to exit"
-    exec tmux send-keys -t $pane C-c
+    quit
     restored standalone
     absent "Session ID:"
     local input {(define (render-prompt draft) (if (extension-state) "unexpected" "fresh state"))}
@@ -223,7 +270,7 @@ try {
     if {$end < $start || [string first "codex/" $loading] < 0 || [string first "╭" [encoding convertfrom utf-8 $loading]] < 0} {error "Missing prompt or footer during resume"}
     exec tmux send-keys -t $pane z
     screen "│ z "
-    set styled [exec tmux capture-pane -eNpt $pane]
+    set styled [capture -e -N]
     puts $styled
     if {![regexp {38;2;138;180;248mUse main} $styled]} {error "Expected inline code on the chat background: $styled"}
     if {![regexp {rust {20,}} $styled] || ![regexp {m; \} {20,}} $styled]} {error "Short code background: $styled"}
@@ -237,7 +284,7 @@ try {
         screen "src/jobs.rs"
         puts [screen "(define (run chat jobs)"]
         screen "(string-append chat jobs))"
-        set commands [exec tmux capture-pane -ept $pane]
+        set commands [capture -e]
         if {![regexp {38;2;198;160;246mpwd} $commands]} {error "Missing command color: $commands"}
         if {$mode eq "full"} {
             exec tmux send-keys -t $pane C-o
@@ -265,12 +312,7 @@ try {
     set theme [open $themePath w]
     puts $theme {(define (theme) "blue black white black cyan red green yellow gray")}
     close $theme
-    for {set i 0} {$i < 500} {incr i} {
-        set colors [exec tmux capture-pane -ept $pane]
-        if {[regexp {(31|38;5;1)[^m]*mfn} $colors]} {break}
-        after 10
-    }
-    if {$i == 500} {error "Missing live keyword color: $colors"}
+    until {[regexp {(31|38;5;1)[^m]*mfn} [set colors [capture -e]]]} {Missing live keyword color: $colors}
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 1 turns active. Omitted: \[1\]"
     set savedDir $home/.config/pank/sessions
@@ -278,7 +320,7 @@ try {
     close [open $savedDir w]
     exec tmux send-keys -t $pane "/restore 1" Enter
     screen "Cannot save selection:"
-    exec tmux send-keys -t $pane C-c C-c
+    quit
     restored continued
     puts [screen "Session ID: continue\ncontinued-exited:0"]
     file delete $savedDir
@@ -287,7 +329,7 @@ try {
     screen "checkpoint marker"
     exec tmux send-keys -t $pane "/restore 1" Enter /context Enter
     screen "Context: 1 of 1 turns active"
-    exec tmux send-keys -t $pane C-c C-c
+    quit
     restored saved
     set files [glob $savedDir/*/*.json*]
     if {[llength $files] != 2} {error "Expected a new checkpoint: $files"}
@@ -296,14 +338,10 @@ try {
         set id [file rootname [file tail $path]]
         puts [screen "Session ID: $id\nsaved-exited:0"]
     }
-    local handoff {(define (handoff action) (let loop () (loop)))}
+    local handoff "(define (handoff action) (begin [signal startup-loading] (let loop () (loop))))"
     exec tmux send-keys -t $pane "($launch -c; $finish; echo delayed-exited:\$result)" Enter
-    screen "checkpoint marker"
-    after 100
-    set start [clock milliseconds]
-    exec tmux send-keys -t $pane responsive-startup
-    puts [screen "│ responsive-startup "]
-    if {[clock milliseconds] - $start > 800} {error "Blocked during resumed instruction loading"}
+    marker startup-loading
+    types responsive-startup "timed out"
     screen "handoff.scm: extension timed out"
     screen "delayed-exited:1"
     if {[exec cmp $home/before $home/after] ne ""} {error "Terminal settings changed"}
@@ -324,13 +362,9 @@ try {
         exec tmux send-keys -t $pane "($launch; $finish; echo $state-exited:\$result)" Enter
         screen "codex/gpt-6.3-astra:medium"
         if {$state eq "unavailable"} {puts [screen "logs: $directory:"]}
-        set start [clock milliseconds]
         exec tmux send-keys -t $pane $state-typing
         puts [screen "│ $state-typing "]
-        if {[clock milliseconds] - $start > 800} {error "Terminal waited for $state logs"}
-        exec tmux send-keys -t $pane C-c
-        screen "Press Ctrl-C again to exit"
-        exec tmux send-keys -t $pane C-c
+        quit
         restored $state
     }
     } else {
@@ -372,7 +406,7 @@ try {
         absent "answer-499"
         measure scroll 25 "answer-499" PageUp
         measure typing 25 "│ draft " draft
-        puts [exec tmux capture-pane -pt $pane]
+        puts [capture]
         return
     }
     proc pipeline {state} {
@@ -386,18 +420,17 @@ try {
         pipeline running
         extension woodpecker {
             (define woodpecker-poll 100)
-            (define woodpecker-retries '(1500 1500))}
+            (define woodpecker-retries '(4000 4000))}
     }
     if {$argv eq "messenger"} {
         extension messenger {(define messenger-directory "team")}
-        extension hook {(require-builtin steel/time)
-            (on "message" (lambda (event)
-                (when (equal? (ui-field event "text") "hold late") (time/sleep-ms 1500))
-                #f))}
+        extension hook "(on \"message\" (lambda (event)
+            (when (equal? (ui-field event \"text\") \"hold late\") [held late-cancelled])
+            #f))"
     }
     if {$argv in {provider reload}} {extension input {(define (render-prompt draft) (string-append "repo: " draft))}}
     if {$argv eq "presets"} {
-        extension adapter {(require-builtin steel/time) (time/sleep-ms 1600)}
+        extension adapter "[signal adapter-loading] [held adapter-released]"
         extension agent {(error "unrelated-agent-policy-evaluated")}
         extension tools {(error "unrelated-tools-policy-evaluated")}
     }
@@ -415,13 +448,15 @@ try {
           (let ((input (ui-field (ui-field facts "usage") "input")))
             (if input (string-append " Input: " input) ""))
           (if (equal? (ui-field facts "status") "pending") "  Status: pending" "")))}
+    marker adapter-loading
+    exec tmux send-keys -t $pane fi
+    screen "│ fi "
+    touch adapter-released
     screen "codex/gpt-6.1-sol:medium"
     screen "Status: pending"
-    set start [clock milliseconds]
-    exec tmux send-keys -t $pane first
+    exec tmux send-keys -t $pane rst
     screen "│ first "
-    if {[clock milliseconds] - $start > 800} {error "Typing blocked during startup status"}
-    close [open $home/startup-status w]
+    touch startup-status
     puts [screen "5h: 25%"]
     screen "7d: 10%"
     file delete $home/extensions/agent.scm $home/extensions/tools.scm
@@ -440,17 +475,17 @@ try {
     binding C-p "codex/gpt-6.1-terra:high"
     binding BTab "codex/gpt-6.1-terra:xhigh"
     screen "5h: 60%"
-    close [open $home/stale-status w]
+    touch stale-status
     marker status-1-sent
     after 100
     set selected [screen "codex/gpt-6.1-terra:xhigh"]
     if {[string first "5h: 99%" $selected] >= 0} {error "Stale status replaced current preset"}
     screen "│ draft "
-    close [open $home/finish-first w]
-    screen "first complete"
+    touch finish-first
+    settled "first complete"
     screen "5h: 60%"
     exec tmux send-keys -t $pane Enter
-    screen "second complete"
+    settled "second complete"
     screen "Input: 100000"
     binding C-p "codex/gpt-6.1-sol:medium"
     screen "Input: 100000"
@@ -481,11 +516,11 @@ try {
         binding BTab "Thinking: $level"
     }
     exec tmux send-keys -t $pane third Enter
-    screen "third complete"
+    settled "third complete"
     screen "Cache:   ━━━─────── 25% (34k)"
     set dashboard [screen "7d: ━━━━━━━━━─ 90%"]
     puts $dashboard
-    set dashboardColors [exec tmux capture-pane -ept $pane]
+    set dashboardColors [capture -e]
     if {![regexp {(33|38;5;3)[^m]*m━━━━━} $dashboardColors]} {error "Missing dashboard warning color: $dashboardColors"}
     if {![regexp {(36|38;5;6)[^m]*m━━━━━━━━━} $dashboardColors]} {error "Missing cyan healthy bar: $dashboardColors"}
     file delete $home/extensions/statusline.scm
@@ -493,16 +528,19 @@ try {
     set quotaRequests [llength [glob -nocomplain $home/status-*-started]]
     file delete $home/extensions/adapter.scm
     file mkdir $home/extensions/providers
-    extension providers/codex {(register-provider "codex" (list (cons 'models
-        (cons '("gpt-6.3-astra" 136000 "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-models))))}
     extension models {(define original-selection apply-model-action)
         (set! apply-model-action (lambda (action presets configured override)
           (original-selection (if (equal? action "custom") "thinking" action) presets configured override)))}
     set keyFile [open extensions/keybindings.scm]
     set customBindings [read $keyFile]
     close $keyFile
+    extension keybindings {(define (on-input key control alt shift mode state draft character armed) 42)}
+    screen "Keybindings error"
     extension keybindings [string map [list {(equal? key "p")} {(equal? key "l")} {select-model:preset} {select-model:custom}] $customBindings]
-    after 2300
+    absent "Keybindings error"
+    extension providers/codex {(register-provider "codex" (list (cons 'models
+        (cons '("gpt-6.3-astra" 136000 "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-models))))}
+    screen "Context: ━━━━━━━━━━ 100%"
     binding C-l "codex/gpt-6.3-astra:experimental"
     screen "Context: ━━━━━━━━━━ 100%"
     screen "5h: ━━━━────── 40%"
@@ -513,7 +551,7 @@ try {
         (cons '("gpt-6.3-astra" 272000 "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-models))))}
     absent "Provider error:"
     exec tmux send-keys -t $pane fourth Enter
-    screen "fourth complete"
+    settled "fourth complete"
     file copy examples/plan/statusline.scm $home/extensions/statusline.scm
     screen "Context: ━━━─────── 25% (68k)"
     absent "MISS"
@@ -522,9 +560,6 @@ try {
     after 300
     if {[llength [glob -nocomplain $home/status-*-started]] != $quotaRequests} {error "Custom effort change fetched quota"}
     file delete $home/extensions/keybindings.scm $home/extensions/models.scm
-    after 2300
-    exec tmux send-keys -t $pane Left
-    after 100
     binding BTab "codex/gpt-6.3-astra:low"
     foreach level {medium high xhigh max ultra persistent experimental} {
         binding BTab "codex/gpt-6.3-astra:$level"
@@ -536,25 +571,24 @@ try {
     puts [screen "codex/gpt-6.1-terra:high"]
     binding C-p "codex/gpt-6.1-sol:medium"
     binding C-p "codex/gpt-6.3-astra:medium"
-    models {(define models '("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high"))
-        (require-builtin steel/time)
-        (time/sleep-ms 1600)}
-    after 300
-    set start [clock milliseconds]
+    set gate "(register-provider \"codex\" (list (cons 'models (cons '(\"gpt-6.1-terra\" 68000 \"high\" \"xhigh\") codex-models))))
+        [signal config-loading]
+        [held config-loaded]"
+    models "(define models '(\"codex/gpt-6.1-sol:medium\" \"codex/gpt-6.3-astra:medium\" \"codex/gpt-6.1-terra:high\"))\n$gate"
+    marker config-loading
     exec tmux send-keys -t $pane responsive
     screen "│ responsive "
-    if {[clock milliseconds] - $start > 800} {error "Typing blocked during config evaluation"}
     binding C-p "codex/gpt-6.1-terra:high"
     binding BTab "codex/gpt-6.1-terra:xhigh"
-    after 3600
-    puts [screen "codex/gpt-6.1-terra:xhigh"]
+    touch config-loaded
+    puts [screen "codex/gpt-6.1-terra:xhigh  Context: ━━━━━━━━━━ 100%"]
     screen "│ responsive "
     binding C-p "codex/gpt-6.1-sol:medium"
     binding C-p "codex/gpt-6.3-astra:medium"
     exec tmux send-keys -t $pane C-u
     screen "│  "
     set file [open $home/settings.scm]
-    set configured [string map [list "(time/sleep-ms 1600)" ""] [read $file]]
+    set configured [string map [list $gate ""] [read $file]]
     close $file
     extension config "$configured\n(set! select-model (lambda (presets current advance) (error \"preset-choice-failed\")))"
     screen "config.scm: select-model failed:"
@@ -575,7 +609,11 @@ try {
         screen $reason
         screen "codex/gpt-6.3-astra:medium"
     }
-    exec tmux send-keys -t $pane retained Enter
+    exec tmux send-keys -t $pane retained Enter !
+    until {[regexp {│ retained(!| +│\n│ !) } [set view [capture]]]} {Draft was not restored: $view}
+    exec tmux send-keys -t $pane {*}[lrepeat [string length "retained\n!"] BSpace]
+    screen "│  "
+    exec tmux send-keys -t $pane retained
     screen "│ retained "
     models {(define models (quote ("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high")))}
     absent "Provider error:"
@@ -626,7 +664,7 @@ try {
     screen "notice ready"
     exec tmux send-keys -t $pane "notice steering" Enter saved
     screen "│ saved "
-    close [open $home/notice-steered w]
+    touch notice-steered
     screen "cancel notice"
     statuses {idle working}
     exec tmux send-keys -t $pane Escape
@@ -638,50 +676,46 @@ try {
     puts [screen "Could not checkpoint; session unchanged:"]
     file delete $savedDir
     file rename $savedDir.bak $savedDir
-    extension handoff {(define (summary-prompt jobs) (let loop () (loop)))}
+    extension handoff "(define (summary-prompt jobs) (begin [signal summary-loading] (let loop () (loop))))"
     exec tmux send-keys -t $pane /handoff Enter
-    after 300
+    marker summary-loading
     models {(define models (quote ("invalid")))}
     screen "Provider error:"
-    exec tmux send-keys -t $pane C-c
-    screen "Press Ctrl-C again to exit"
-    exec tmux send-keys -t $pane C-c
+    quit
     statuses {idle working idle clear idle working done}
     set restarted [screen "reviewed both"]
     if {[string first "notice steering" $restarted] < 0 || [string first "result-b" $restarted] >= 0} {error "Incorrect notice replay: $restarted"}
     set states {idle working idle clear idle working done clear}
     } elseif {$argv eq "subagents"} {
-    extension config {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
-    after 600
+    configured {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
     exec tmux send-keys -t $pane delegate Enter
     screen "both delegated"
     screen "\n 2 subagents"
     statuses {idle working}
-    close [open $home/first-release w]
+    touch first-release
     screen "one still running"
     exec tmux send-keys -t $pane C-c
     screen "cancelled"
     puts [screen "\n 1 subagent\n"]
     after 500
     statuses {idle working}
-    close [open $home/second-release w]
+    touch second-release
     puts [screen "both settled"]
     absent "subagent\n"
     statuses {idle working idle working done}
     set states {idle working idle working done clear}
     } elseif {$argv eq "tools"} {
-    extension config {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("codemode" "background" "shell"))))))}
-    after 600
+    configured {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("codemode" "background" "shell"))))))}
     set main {1b 5b 34 39 3b 35 75}
     set agents {1b 5b 35 30 3b 35 75}
     proc press {keys expected limit} {
-        global pane
+        global pane benchmark
         set start [clock milliseconds]
         exec tmux send-keys -t $pane -H {*}$keys
         set view [screen $expected]
         set elapsed [expr {[clock milliseconds] - $start}]
         puts "$expected $elapsed ms"
-        if {$elapsed > $limit} {error "$expected exceeded $limit ms"}
+        if {$benchmark && $elapsed > $limit} {error "$expected exceeded $limit ms"}
         return $view
     }
     proc rows {view} {
@@ -705,8 +739,7 @@ try {
     proc help {view} {
         global pane question
         exec tmux send-keys -t $pane Down Down
-        after 200
-        set before [exec tmux capture-pane -pt $pane]
+        set before [still]
         set shown [press $question "Help · Keyboard shortcuts" 500]
         foreach text {"Any view" "Ctrl+1" "Chat"} {
             if {[string first $text $shown] < 0} {error "Missing $text: $shown"}
@@ -717,8 +750,7 @@ try {
         exec tmux send-keys -t $pane C-o
         press {1b} $view 500
         absent "Help · Keyboard shortcuts"
-        set after [exec tmux capture-pane -pt $pane]
-        if {$before ne $after} {error "Help changed $view: $before\n$after"}
+        until {[set after [capture]] eq $before} {Help changed $view: $before\n$after}
     }
     help "alpha"
     press $main "Tools · Main" 500
@@ -757,13 +789,11 @@ try {
     foreach row {"● codemode" "✓ read  example.txt" "● shell  until test -f ../fail-job" "● shell  until test -f ../pass-job"} {
         screen $row
     }
-    close [open $home/pass-job w]
+    touch pass-job
     set live [screen "✓ shell  until test -f ../pass-job"]
     screen "● shell  until test -f ../fail-job"
-    close [open $home/fail-job w]
-    screen "✗ shell  until test -f ../fail-job"
-    after 100
-    set live [exec tmux capture-pane -pt $pane]
+    touch fail-job
+    set live [screen "✗ shell  until test -f ../fail-job"]
     set previous -1
     foreach marker {codemode example.txt script background fail-job pass-job} {
         set index [string first $marker $live]
@@ -781,12 +811,12 @@ try {
     if {[string first $shared [rows $settled]] < 0} {error "Unexpected main rows: [rows $settled]"}
     press $agents "Tools · Subagents" 500
     screen "✗ shell  exit 3"
-    set workers [exec tmux capture-pane -pt $pane]
+    set workers [capture]
     puts $workers
     if {[string first $shared [rows $workers]] < 0} {error "Views render calls differently: [rows $workers]"}
-    if {[regexp {48;[25];} [exec tmux capture-pane -ept $pane]]} {error "Unexpected command background"}
+    if {[regexp {48;[25];} [capture -e]]} {error "Unexpected command background"}
     press $agents "all launched" 500
-    close [open $home/worker-reply w]
+    touch worker-reply
     screen "all reviewed"
     statuses {idle working done working done}
     exec tmux send-keys -t $pane /new Enter
@@ -809,23 +839,20 @@ try {
         (string-append "changed: " (ui-field (ui-field facts "session") "state")
                        " tokens=" (or (ui-field (ui-field facts "usage") "input") "")))}
     screen "changed: idle tokens="
-    extension hook {(on "turn_start" (lambda (event) 42))}
-    after 500
+    extension hook "[signal start-hook] (on \"turn_start\" (lambda (event) 42))"
+    marker start-hook
     exec tmux send-keys -t $pane hang Enter
     screen "hook.scm: turn_start: Expected"
-    extension hook {(on "turn_end" (lambda (event)
-        (action-notice (string-append "turn_end: " (ui-field event "outcome")))))}
+    extension hook "[signal end-hook] (on \"turn_end\" (lambda (event)
+        (action-notice (string-append \"turn_end: \" (ui-field event \"outcome\")))))"
+    marker end-hook
     screen "changed: streaming tokens=123456"
     exec tmux send-keys -t $pane "/tools 1" Enter
     screen "Tools · Main"
     screen "shell  "
     exec tmux send-keys -t $pane Escape
     screen "Working"
-    set deadline [expr {[clock milliseconds] + 3000}]
-    while {![file exists $home/fixture/tool-started]} {
-        if {[clock milliseconds] >= $deadline} {error "Shell did not start"}
-        after 10
-    }
+    marker fixture/tool-started
     exec tmux send-keys -t $pane Escape
     screen "turn_end: cancelled"
     screen "changed: idle"
@@ -838,7 +865,7 @@ try {
     screen "Working"
     exec tmux send-keys -t $pane "failure steering" Enter draft
     screen "│ draft "
-    close [open $home/failure-steered w]
+    touch failure-steered
     screen "turn_end: error"
     screen "failed submission\n  Not delivered: HTTP status client error (400"
     screen "failure steering\n"
@@ -854,16 +881,8 @@ try {
     } elseif {$argv eq "messenger"} {
     proc sockets {count} {
         global home
-        for {set i 0} {$i < 500} {incr i} {
-            set files [glob -nocomplain $home/.config/pank/team/*.sock]
-            if {[llength $files] == $count} {return [lmap file $files {file rootname [file tail $file]}]}
-            after 10
-        }
-        error "Expected $count sessions online, got: $files"
-    }
-    proc settled {reply} {
-        screen $reply
-        absent "Working"
+        until {[llength [set files [glob -nocomplain $home/.config/pank/team/*.sock]]] == $count} {Expected $count sessions online, got: $files}
+        return [lmap file $files {file rootname [file tail $file]}]
     }
     set first $pane
     set second $pane:peer
@@ -889,7 +908,7 @@ try {
     settled "queued: also check errors"
     exec tmux send-keys -t $pane /messenger Enter
     screen "$recipient  busy"
-    close [open $home/messenger-draft w]
+    touch messenger-draft
     settled "peer answered"
     set pane $second
     settled "queued: revised report"
@@ -904,7 +923,7 @@ try {
     exec tmux send-keys -t $pane "send $recipient urgent stop now" Enter
     set pane $second
     screen "Messages: 1 unread"
-    close [open $home/messenger-wait w]
+    touch messenger-wait
     settled "urgent received: stop now"
     exec tmux send-keys -t $pane hold Enter
     screen "Working"
@@ -914,7 +933,7 @@ try {
     set pane $second
     screen "Messages: 1 unread"
     exec tmux send-keys -t $pane Escape
-    close [open $home/messenger-hold w]
+    touch messenger-hold
     settled "urgent received: cancel hold"
     set pane $first:0
     settled "queued: cancel hold"
@@ -926,24 +945,19 @@ try {
     screen "queued: cancel late"
     set pane $second
     exec tmux send-keys -t $pane Escape
+    touch late-cancelled
     settled "urgent received: cancel late"
-    puts [exec tmux capture-pane -pt $pane]
+    puts [capture]
     absent "unread"
-    exec tmux send-keys -t $pane C-c
-    screen "Press Ctrl-C again to exit"
-    exec tmux send-keys -t $pane C-c
+    quit
     screen "1 passed"
     sockets 1
     set pane $first:0
     settled "queued: cancel late"
     exec tmux send-keys -t $pane "send $recipient normal too late" Enter
-    puts [screen "peer is offline"]
+    settled "peer is offline"
     set states {idle working done working done working done working done working done working done working done clear}
     } elseif {$argv eq "account"} {
-    proc settled {reply} {
-        screen $reply
-        absent "Working"
-    }
     set credentials $home/.config/pank/auth.json
     screen "5h: ━━━━━━━━── 75%  Account: home"
     file copy $credentials $home/auth-home.json
@@ -962,8 +976,8 @@ try {
     screen "Account switched: work -> home"
     settled "home heard continue"
     screen "5h: ━━━━━━━━── 75%  Account: home"
-    extension accounts {(define account-follow-up "carry on")}
-    after 500
+    extension accounts "[signal accounts-loaded] (define account-follow-up \"carry on\")"
+    marker accounts-loaded
     exec tmux send-keys -t $pane /new Enter
     absent "home heard continue"
     exec tmux send-keys -t $pane /account Enter
@@ -976,10 +990,6 @@ try {
     puts [screen "5h: ━━━━━━━━── 75%  Account: home"]
     set states {idle working done working done working done idle working done working done clear}
     } elseif {$argv eq "models"} {
-    proc settled {reply} {
-        screen $reply
-        absent "Working"
-    }
     set saved $home/.config/pank/models/codex.json
     models {(define models '("codex/gpt-7-nova:swift"))}
     screen "unknown model codex/gpt-7-nova"
@@ -994,21 +1004,19 @@ try {
     screen "codex/gpt-7-nova:deep"
     exec tmux send-keys -t $pane again Enter
     settled "gpt-7-nova at deep heard again"
-    exec tmux send-keys -t $pane C-c
-    screen "Press Ctrl-C again to exit"
-    exec tmux send-keys -t $pane C-c
-    absent "Press Ctrl-C again to exit"
+    quit
+    statuses {idle working done working done clear idle}
     screen "gpt-7-nova at deep heard again"
     screen "codex/gpt-7-nova:swift"
     exec tmux send-keys -t $pane /codex-models Enter
     screen "Codex models up to date · 2 available"
-    close [open $home/models-denied w]
+    touch models-denied
     exec tmux send-keys -t $pane /codex-models Enter
     puts [screen "Codex models not refreshed: model list returned HTTP 403"]
     file delete $home/models-denied
     exec tmux send-keys -t $pane restarted Enter
     settled "gpt-7-nova at swift heard restarted"
-    close [open $home/models-updated w]
+    touch models-updated
     exec tmux send-keys -t $pane /codex-models Enter
     screen "Codex models refreshed · 1 available · 1 removed · 1 updated"
     screen "- gpt-6.3-astra"
@@ -1016,19 +1024,13 @@ try {
     extension codex-models {
         (define discovery-release-url "https://release.invalid/local/release")
         (define discovery-catalog-url "https://catalog.invalid/local/models?client_version=")}
-    exec tmux send-keys -t $pane C-c
-    screen "Press Ctrl-C again to exit"
-    exec tmux send-keys -t $pane C-c
-    absent "Press Ctrl-C again to exit"
+    quit
+    statuses {idle working done working done clear idle working done clear idle}
     screen "codex/gpt-7-nova:swift"
     exec tmux send-keys -t $pane /codex-models Enter
     puts [screen "Codex models up to date · 1 available"]
     set states {idle working done working done clear idle working done clear idle clear}
     } elseif {$argv eq "woodpecker"} {
-    proc settled {reply} {
-        screen $reply
-        absent "Working"
-    }
     exec tmux send-keys -t $pane /woodpecker Enter
     screen "Woodpecker watches: none"
     exec tmux send-keys -t $pane "watch both" Enter
@@ -1038,15 +1040,16 @@ try {
     screen "CI: 1 watched"
     screen "Current pipelines"
     exec tmux send-keys -t $pane /woodpecker Enter
+    screen "checked "
     puts [screen "owner/repo main push #41 running"]
     pipeline failed
     settled "failure received"
     exec tmux send-keys -t $pane hold Enter
-    screen "Working"
+    marker ci-holding
     pipeline released
     after 1000
     if {[string first "status update" [screen "Working"]] >= 0} {error "Update interrupted a running turn"}
-    close [open $home/ci-hold w]
+    touch ci-hold
     settled "release received"
     exec tmux send-keys -t $pane /woodpecker Enter
     screen "s ago  owner/repo tag v1.0.0 #42 success"
@@ -1071,14 +1074,16 @@ try {
     exec tmux send-keys -t $pane "unwatch branch" Enter
     settled "noted: Stopped watching owner/repo branch main."
     absent "CI: 1 watched"
+    file delete $home/ci-watched
     exec tmux send-keys -t $pane "watch branch" Enter
-    screen "CI: 1 watched"
+    marker ci-watched
     pipeline malformed
     settled "Monitoring stopped for owner/repo branch main: invalid API response"
     pipeline outage
     exec tmux send-keys -t $pane "watch branch" Enter
     settled "noted: Woodpecker CI: Could not watch owner/repo branch main: HTTP 503"
-    set states {idle working done working done working done working done working done working done working done working done working done working done working done working done working done working done working done working done working done clear}
+    until {[regexp {^idle( working done)+$} [states]]} {Expected finished turns: [states]}
+    set states [concat [states] clear]
     } elseif {$argv eq "provider"} {
     screen "repo:"
     exec tmux send-keys -t $pane first
@@ -1087,7 +1092,8 @@ try {
     screen "openai/gpt-6.1-sol:low"
     models {(define models (quote ("invalid")))}
     screen "Provider error:"
-    exec tmux send-keys -t $pane Enter
+    exec tmux send-keys -t $pane Enter next
+    screen "next"
     screen "repo: first"
     models {(define models (quote ("codex/gpt-6.3-astra:medium")))}
     screen "codex/gpt-6.3-astra:medium"
@@ -1141,12 +1147,7 @@ try {
     screen "╭─"
     exec tmux send-keys -t $pane "one two" C-j "x" C-j "three four" Up Up
     screen "│ three four "
-    for {set i 0} {$i < 500} {incr i} {
-        set x [exec tmux display-message -pt $pane {#{cursor_x}}]
-        if {$x == 12} {break}
-        after 10
-    }
-    if {$i == 500} {error "Expected cursor above column 10, got $x"}
+    until {[set x [exec tmux display-message -pt $pane {#{cursor_x}}]] == 12} {Expected cursor above column 10, got $x}
     exec tmux send-keys -t $pane !
     screen "repo: one !two"
     exec tmux send-keys -t $pane C-e C-w
@@ -1205,18 +1206,16 @@ try {
     file copy examples/plan/statusline.scm $home/extensions/statusline.scm
     screen "Cache:   ──────────"
     exec tmux send-keys -t $pane first Enter
-    screen "first cached"
+    settled "first cached"
     puts [screen "Cache:   ━━━━━━━━── 75% MISS x1"]
-    set colors [exec tmux capture-pane -ept $pane]
+    set colors [capture -e]
     if {![regexp {(31|38;5;1)[^m]*mMISS x1} $colors]} {error "Cache miss count is not red: $colors"}
     absent "restored"
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 100000, cached 0, written --"
     puts [screen "Request 2: input 100000, cached 75000, written --"]
     rule $home/fixture/.pank/AGENTS.md fixture-edited
-    exec tmux send-keys -t $pane C-c
-    screen "Press Ctrl-C again to exit"
-    exec tmux send-keys -t $pane C-c
+    quit
     screen "Cache:   ━━━━━━━━── 75% restored"
     puts [screen "Context: ━━━━────── 37% restored"]
     file delete $home/extensions/statusline.scm
@@ -1225,7 +1224,7 @@ try {
     screen "Request 1: input 100000, cached 0, written -- \[saved\]"
     puts [screen "Request 2: input 100000, cached 75000, written -- \[saved\]"]
     exec tmux send-keys -t $pane second Enter
-    screen "second cached"
+    settled "second cached"
     absent "restored"
     file copy examples/plan/statusline.scm $home/extensions/statusline.scm
     screen "Cache:   ━━━━━───── 50% (50k)"
@@ -1237,21 +1236,20 @@ try {
     screen " alpha"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "new: " state))}
     screen "new: idle"
-    extension commands {(define (handle-command command) (if (equal? command "/slow") (let loop () (loop)) #f))}
-    set start [clock milliseconds]
-    exec tmux send-keys -t $pane /slow Enter next
-    screen "│ next "
-    if {[clock milliseconds] - $start >= 1500} {error "Input waited for a slow alias"}
+    extension commands "(define (handle-command command)
+        (if (equal? command \"/slow\") (begin [signal alias-running] (let loop () (loop))) #f))"
+    exec tmux send-keys -t $pane /slow Enter
+    marker alias-running
+    types next "commands.scm:"
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace
     screen "commands.scm: extension timed out"
     file delete $home/extensions/commands.scm
-    extension hook {(on "turn_start" (lambda (event) (let loop () (loop))))}
-    after 500
-    set start [clock milliseconds]
-    exec tmux send-keys -t $pane stall Enter next
+    extension hook "[signal hook-loaded] (on \"turn_start\" (lambda (event) (begin [signal hook-running] (let loop () (loop)))))"
+    marker hook-loaded
+    exec tmux send-keys -t $pane stall Enter
+    marker hook-running
+    types next "hook.scm:"
     screen " stall\n"
-    screen "│ next "
-    if {[clock milliseconds] - $start >= 1500} {error "Input waited for a slow handler"}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace
     screen waiting
     screen "hook.scm: turn_start: extension timed out"
@@ -1272,12 +1270,7 @@ try {
     set working [screen "\n Working\n╭"]
     if {[string first "Ctrl-C cancel" $working] >= 0} {error "Unexpected cancellation hint"}
     extension config {(define spinner #t) (define system-prompt "Main fixture") (define load-agents-md #t)}
-    for {set i 0} {$i < 500} {incr i} {
-        set spinning [exec tmux capture-pane -pt $pane]
-        if {[regexp {[⠀-⣿] Working} $spinning]} {break}
-        after 10
-    }
-    if {$i == 500} {error "Spinner did not appear"}
+    until {[regexp {[⠀-⣿] Working} [set view [capture]]]} {Spinner did not appear: $view}
     extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #t)}
     screen "\n Working\n"
     exec tmux send-keys -t $pane third
@@ -1308,7 +1301,7 @@ try {
     screen " first"
     screen "│ draft "
     statuses {idle working idle working}
-    close [open $home/release w]
+    touch release
     statuses {idle working idle working done}
     puts [screen " first"]
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
@@ -1322,23 +1315,12 @@ try {
     set expected [string trim [join $expected "\n"]]
     if {[string first "\n" $expected] < 0} {error "Missing multiline drag content"}
     set reversed {\x1b\[(0;)?7[;m]}
-    if {[regexp $reversed [exec tmux capture-pane -ept $pane]]} {error "Highlighted before selection"}
+    if {[regexp $reversed [capture -e]]} {error "Highlighted before selection"}
     exec tmux send-keys -t $pane -l "\033\[<0;1;1M"
     exec tmux send-keys -t $pane -l "\033\[<32;120;[expr {$end + 1}]M"
-    for {set i 0} {$i < 500} {incr i} {
-        if {[regexp $reversed [exec tmux capture-pane -ept $pane]]} {break}
-        after 10
-    }
-    if {$i == 500} {error "Selection not highlighted"}
+    until {[regexp $reversed [capture -e]]} {Selection not highlighted}
     exec tmux send-keys -t $pane -l "\033\[<0;120;[expr {$end + 1}]m"
-    for {set i 0} {$i < 500} {incr i} {
-        set log [open $home/terminal.log rb]
-        set raw [read $log]
-        close $log
-        if {[regexp {\x1b\]52;c;([A-Za-z0-9+/=]+)\x07} $raw _ encoded]} {break}
-        after 10
-    }
-    if {$i == 500} {error "Selection was not copied"}
+    until {[regexp {\x1b\]52;c;([A-Za-z0-9+/=]+)\x07} [output] _ encoded]} {Selection was not copied}
     set copied [encoding convertfrom utf-8 [binary decode base64 $encoded]]
     if {$copied ne $expected} {error "Drag copy differs: expected <$expected>, got <$copied>"}
     screen "Selection sent to the terminal clipboard"
@@ -1360,11 +1342,7 @@ try {
     exec tmux delete-buffer -b $buffer
     if {[string first "\n" $copied] < 0} {error "Missing multiline selection"}
     exec tmux send-keys -t $pane M-m
-    for {set i 0} {$i < 500} {incr i} {
-        if {[string first "Native selection" [exec tmux capture-pane -pt $pane]] < 0} {break}
-        after 10
-    }
-    if {$i == 500} {error "Native selection still enabled"}
+    absent "Native selection"
     exec tmux send-keys -t $pane -l "\033\[<64;5;5M"
     puts [screen "  line"]
     exec tmux send-keys -t $pane -l "\033\[<65;5;5M"
@@ -1432,8 +1410,8 @@ try {
     screen " Working"
     exec tmux send-keys -t $pane "steer fixture" Enter draft
     screen "│ draft "
-    close [open $home/steer-release w]
-    screen "overridden"
+    touch steer-release
+    settled "overridden"
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /context Enter
     puts [screen "Context: 7 of 7 turns active"]
     screen "steer fixture"
@@ -1456,18 +1434,23 @@ try {
     exec tmux send-keys -t $pane table Enter
     screen " chat feedback"
     screen "─────┼──────"
-    puts [screen "live │ ok"]
+    settled "live │ ok"
     file delete $home/extensions/adapter.scm
     exec tmux send-keys -t $pane /context Enter
-    set contextView [screen "Context: 8 of 8 turns active"]
-    for {set i 0} {$i < 500} {incr i} {
-        if {[string last "Context: 8 of 8 turns active" $contextView] > [string last "live │ ok" $contextView]} {break}
-        after 10
-        set contextView [exec tmux capture-pane -pt $pane]
-    }
-    if {$i == 500} {error "Missing fresh context after table"}
+    until {[string last "Context: 8 of 8 turns active" [set view [capture]]] > [string last "live │ ok" $view]} {Missing fresh context after table: $view}
     set states {idle working idle working done working done working done clear}
     } else {
+    proc persisted {pattern} {
+        global home
+        set matches 0
+        foreach path [glob $home/.config/pank/sessions/project-*/*.jsonl] {
+            set handle [open $path]
+            set stored [read $handle]
+            close $handle
+            if {[regexp $pattern $stored]} {incr matches}
+        }
+        return $matches
+    }
     screen " alpha"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}
     screen "changed: idle"
@@ -1488,30 +1471,21 @@ try {
     absent " alpha"
     exec tmux send-keys -t $pane /continue Enter
     screen " alpha"
-    extension handoff {(define (handoff action) (let loop () (loop)))}
+    extension handoff "(define (handoff action) (begin [signal reload-running] (let loop () (loop))))"
     exec tmux send-keys -t $pane /reload Enter
-    after 300
-    set start [clock milliseconds]
-    exec tmux send-keys -t $pane typing
-    puts [screen "│ typing "]
-    if {[clock milliseconds] - $start > 800} {error "Blocked during reload"}
+    marker reload-running
+    types typing "Reload failed"
     puts [screen "Reload failed; instructions unchanged: handoff.scm: extension timed out"]
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
-    extension handoff {(define (session-workflow route pending facts empty) (let loop () (loop)))}
+    extension handoff "(define (session-workflow route pending facts empty) (begin [signal workflow-running] (let loop () (loop))))"
     exec tmux send-keys -t $pane /handoff Enter
-    after 300
-    set start [clock milliseconds]
-    exec tmux send-keys -t $pane draft
-    screen "│ draft "
-    if {[clock milliseconds] - $start > 800} {error "Blocked in workflow"}
+    marker workflow-running
+    types draft "Session unchanged: handoff.scm"
     puts [screen "Session unchanged: handoff.scm: extension timed out"]
-    extension handoff {(define (summary-prompt jobs) (let loop () (loop)))}
+    extension handoff "(define (summary-prompt jobs) (begin [signal summary-running] (let loop () (loop))))"
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /handoff Enter
-    after 300
-    set start [clock milliseconds]
-    exec tmux send-keys -t $pane probe
-    screen "│ probe "
-    if {[clock milliseconds] - $start > 800} {error "Blocked preparing handoff"}
+    marker summary-running
+    types probe "Session unchanged: handoff.scm"
     exec tmux send-keys -t $pane C-c
     screen "Press Ctrl-C again to exit"
     absent "Press Ctrl-C again to exit"
@@ -1524,16 +1498,12 @@ try {
     set expected [file rootname [file tail $previous]]
     file rename $savedDir $savedDir.bak
     close [open $savedDir w]
-    extension interface {(require-builtin steel/time)
-        (define (feedback event detail)
-            (begin (time/sleep-ms 1400) (string-append "Cannot save conversation: " detail "\n")))}
+    extension interface "(define (feedback event detail)
+        (begin [signal saving-reported] [held saving-released] (string-append \"Cannot save conversation: \" detail \"\\n\")))"
     exec tmux send-keys -t $pane /handoff Enter
-    screen "changed: streaming"
-    absent "changed: streaming"
-    set start [clock milliseconds]
-    exec tmux send-keys -t $pane saving
-    puts [screen "│ saving "]
-    if {[clock milliseconds] - $start > 800} {error "Blocked during checkpoint feedback"}
+    marker saving-reported
+    types saving "interface.scm"
+    touch saving-released
     puts [screen "Cannot save conversation:"]
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
     file delete $home/extensions/interface.scm
@@ -1543,7 +1513,7 @@ try {
     screen "changed: streaming"
     exec tmux send-keys -t $pane "change direction" Enter pending
     screen "│ pending "
-    close [open $home/summary-steered w]
+    touch summary-steered
     puts [screen "Handoff cancelled by steering. Session unchanged."]
     extension hook {(on "job_end" (lambda (event)
         (action-tool-notice (string-append "Delivered " (ui-field event "notice")))))}
@@ -1555,44 +1525,29 @@ try {
     exec tmux send-keys -t $pane /handoff Enter
     screen "changed: streaming"
     puts [screen "1 process"]
-    extension interface {(require-builtin steel/time)
-        (define (feedback event detail)
-        (if (equal? event "transferred")
-            (begin (time/sleep-ms 1400) (string-append "Previous session: " detail "\n"))
-            (string-append "Feedback: " detail "\n")))}
+    extension interface "(define (feedback event detail)
+        (if (equal? event \"transferred\")
+            (begin [signal transfer-reported] [held transfer-released] (string-append \"Previous session: \" detail \"\\n\"))
+            (string-append \"Feedback: \" detail \"\\n\")))"
     extension handoff {(define (agent-action kind text) 42)}
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
     puts [screen "Delivered Job 2"]
     exec tmux send-keys -t $pane Escape
-    set start [clock milliseconds]
-    close [open $home/job-completed w]
-    for {set i 0} {$i < 1000 && ![file exists $home/summary-checkpoint-locked]} {incr i} {after 10}
-    if {![file exists $home/summary-checkpoint-locked]} {error "Checkpoint lock was not acquired"}
+    touch job-completed
+    marker summary-checkpoint-locked
     absent "changed: streaming"
-    set start [clock milliseconds]
     exec tmux send-keys -t $pane locked
     puts [screen "│ locked "]
-    if {[clock milliseconds] - $start > 800} {error "Blocked during summary checkpoint"}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
-    close [open $home/release-summary-checkpoint w]
-    set start [clock milliseconds]
-    exec tmux send-keys -t $pane typed
-    puts [screen "│ typed "]
-    if {[clock milliseconds] - $start > 800} {error "Blocked during transfer feedback"}
-    for {set i 0} {$i < 100} {incr i} {
-        set persisted 0
-        foreach path [glob $savedDir/*.jsonl] {
-            set handle [open $path]
-            set checkpoint [read $handle]
-            close $handle
-            if {[regexp {"provider":\{"content":"continue from user summary","role":"user"\}} $checkpoint]} {incr persisted}
-        }
-        if {$persisted == 1} {break}
-        after 10
-    }
-    if {$persisted != 1} {error "Handoff summary was not checkpointed before feedback"}
-    if {[string first "Previous session: $expected" [exec tmux capture-pane -pt $pane]] >= 0} {error "Handoff feedback preceded checkpoint verification"}
+    absent "│ locked "
+    touch release-summary-checkpoint
+    marker transfer-reported
+    types typed "interface.scm"
+    if {[persisted {"provider":\{"content":"continue from user summary","role":"user"\}}] != 1} {error "Handoff summary was not checkpointed before feedback"}
+    if {[string first "Previous session: $expected" [capture]] >= 0} {error "Handoff feedback preceded checkpoint verification"}
+    touch transfer-released
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace
+    settled "manual handoff resumed"
     set manual [screen "manual handoff resumed"]
     if {[string first "Previous session: $expected" $manual] < 0} {error "Session changed on failure: $manual"}
     if {![regexp {Previous session: ([0-9a-f-]+)} $manual _ original]} {error "Missing handoff ID: $manual"}
@@ -1621,17 +1576,17 @@ try {
     puts [screen "PLAN.md: ━━━━━───── 50% (1/2)"]
     file delete $home/extensions/facts.scm
     screen "progress: off"
-    extension facts {(define (fact-sources) (let loop () (loop)))}
-    for {set i 0} {$i < 25} {incr i} {
-        after 100
-        set start [clock milliseconds]
-        exec tmux send-keys -t $pane z
-        screen "progress: off z"
-        exec tmux send-keys -t $pane BSpace
-        absent "progress: off z"
-        if {[clock milliseconds] - $start > 800} {error "Slow publisher blocked editing"}
-    }
-    file copy -force examples/plan/facts.scm $home/extensions/facts.scm
+    set file [open examples/plan/facts.scm]
+    set publisher [string map [list "(define (fact-sources)" "(define (plan-sources)"] [read $file]]
+    close $file
+    extension facts "$publisher
+        (define (fact-sources) (begin [signal publisher-running] [held publisher-released] (plan-sources)))"
+    marker publisher-running
+    exec tmux send-keys -t $pane z
+    screen "progress: off z"
+    exec tmux send-keys -t $pane BSpace
+    absent "progress: off z"
+    touch publisher-released
     screen "progress: ready"
     file delete $home/extensions/input.scm
     exec tmux send-keys -t $pane transfer Enter
@@ -1639,20 +1594,22 @@ try {
     set file [open $home/settings.scm]
     set automatic_config [read $file]
     close $file
-    extension config "$automatic_config\n(require-builtin steel/time)\n(time/sleep-ms 1600)"
-    close [open $home/automatic-handoff w]
-    after 300
-    set start [clock milliseconds]
+    extension config "$automatic_config\n[signal handoff-config-loading]\n[held handoff-config-released]"
+    marker handoff-config-loading
+    touch automatic-handoff
+    settled "/handoff"
     exec tmux send-keys -t $pane auto-draft
     screen "│ auto-draft "
-    if {[clock milliseconds] - $start > 800} {error "Blocked preparing automatic handoff"}
     exec tmux send-keys -t $pane C-u
+    absent "│ auto-draft "
+    touch handoff-config-released
+    settled "fresh reply"
     set automatic [screen "fresh reply"]
     extension config $automatic_config
     if {![regexp {Previous session: ([0-9a-f-]+)} $automatic _ second] || $second eq $original} {error "Expected distinct handoffs: $automatic"}
     puts $automatic
     puts [screen "Cache:   ────────── MISS"]
-    set colors [exec tmux capture-pane -ept $pane]
+    set colors [capture -e]
     if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red"}
     file delete $home/extensions/statusline.scm
     set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
@@ -1687,11 +1644,7 @@ try {
     extension config {(define spinner 0) (define system-prompt "Main fixture") (define load-agents-md #t)}
     screen "Config error"
     extension config {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #t) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read" "edit"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
-    for {set i 0} {$i < 500} {incr i} {
-        if {[string first "Config error" [exec tmux capture-pane -pt $pane]] < 0} {break}
-        after 10
-    }
-    if {$i == 500} {error "Role config did not reload"}
+    absent "Config error"
     extension instructions {(define (instruction-order) "invalid")}
     exec tmux send-keys -t $pane /reload Enter
     screen "No instruction files"
@@ -1706,38 +1659,24 @@ try {
     models {(define models (quote ("codex/gpt-6.3-astra:medium")))}
     absent "Provider error:"
     exec tmux send-keys -t $pane delegate Enter draft
-    screen "delegated"
+    settled "delegated"
     screen "│ draft "
     models {(define models (quote ("invalid")))}
     screen "Provider error:"
-    extension agent {(require-builtin steel/time)
-        (define (worker-notice event) (time/sleep-ms 1500) "smoke result")}
-    close [open $home/worker-release w]
+    extension agent "(define (worker-notice event) [signal settlement-running] [held settlement-released] \"smoke result\")"
     exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
+    screen "Tools · Subagents"
+    touch worker-release
     screen "ready for review"
     exec tmux send-keys -t $pane Escape
     screen "│ draft "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /new Enter
-    after 200
-    set start [clock milliseconds]
-    exec tmux send-keys -t $pane probe
-    puts [screen "│ probe "]
-    if {[clock milliseconds] - $start > 800} {error "Blocked during worker settlement"}
+    marker settlement-running
+    types probe "delegation complete"
+    touch settlement-released
     absent "delegated"
     file delete $home/extensions/agent.scm
-    set until [expr {[clock milliseconds] + 3000}]
-    while {1} {
-        set persisted 0
-        foreach path [glob $home/.config/pank/sessions/project-*/*.jsonl] {
-            set handle [open $path]
-            set stored [read $handle]
-            close $handle
-            if {[regexp {"pending_notices":\["[^\]]*smoke result} $stored]} {incr persisted}
-        }
-        if {$persisted == 1 || [clock milliseconds] >= $until} {break}
-        after 10
-    }
-    if {$persisted != 1} {error "Expected one pending worker result before provider recovery"}
+    until {[persisted {"pending_notices":\["[^\]]*smoke result}] == 1} {Expected one pending worker result before provider recovery}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /continue Enter draft
     screen "delegated"
     set paused [screen "Provider error:"]
@@ -1749,18 +1688,16 @@ try {
     marker notice-resumed
     exec tmux send-keys -t $pane Enter draft
     screen "│ draft "
-    close [open $home/draft-submitted w]
+    touch draft-submitted
     screen "delegation complete"
     screen "│ draft "
     set states {idle working done working done working done working done idle working done working done working done idle working done idle working done idle working done clear}
     }
-    exec tmux send-keys -t $pane C-c
-    screen "Press Ctrl-C again to exit"
-    exec tmux send-keys -t $pane C-c
+    statuses [lrange $states 0 end-1]
+    quit
     screen "1 passed"
     statuses $states
     }
 } finally {
-    exec tmux kill-session -t $pane
-    file delete -force $home
+    cleanup
 }

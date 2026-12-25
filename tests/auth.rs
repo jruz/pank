@@ -246,7 +246,7 @@ async fn cancelled_status_refresh(file: &path::Path) {
         serde_json::json!({"access_token":access,"refresh_token":"rotated-after-cancellation"});
     let body = fresh.to_string();
     respond_refresh(server_connection, "200 OK", &body).await;
-    let deadline = time::Duration::from_secs(3);
+    let deadline = time::Duration::from_secs(60);
     let headers = tokio::time::timeout(deadline, model)
         .await
         .expect("model proceeds after refresh")

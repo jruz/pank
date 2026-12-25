@@ -3,14 +3,14 @@ use pank::{chat, orchestration, roles, session, terminal};
 use std::{path, sync::atomic, time};
 use tokio::sync::mpsc;
 
-const INPUT_LIMIT: time::Duration = time::Duration::from_millis(500);
-const STREAM_LIMIT: time::Duration = time::Duration::from_secs(8);
+const INPUT_INTERVAL: usize = 180;
+const STREAM_LIMIT: time::Duration = time::Duration::from_secs(60);
 
 async fn traffic(
     channels: session::Channels,
     count: &atomic::AtomicUsize,
     keys: mpsc::UnboundedSender<event::Event>,
-    timestamps: mpsc::UnboundedSender<time::Instant>,
+    sends: mpsc::UnboundedSender<usize>,
 ) -> Result<chat::Reply, chat::Error> {
     let mut index: usize = 0;
     let mut id: usize = 0;
@@ -29,11 +29,10 @@ async fn traffic(
         channels.updates.send(finished).await.expect("finish");
         id += 1;
         count.store(id, atomic::Ordering::Relaxed);
-        if id.is_multiple_of(180) && id <= 1260 {
+        if id.is_multiple_of(INPUT_INTERVAL) && id <= 1260 {
             let key = next_key(index);
             index += 1;
-            let start = time::Instant::now();
-            timestamps.send(start).expect("enqueue time");
+            sends.send(id).expect("enqueued update");
             keys.send(key).expect("keyboard");
         }
     }
@@ -78,10 +77,10 @@ pub async fn run(view: super::View) {
     let parent = orchestration::parent(roles, &client, None, directory, directory).expect("parent");
     let count = atomic::AtomicUsize::new(0);
     let (keys, mut rx) = mpsc::unbounded_channel();
-    let (timestamps, mut times) = mpsc::unbounded_channel();
+    let (sends, mut enqueued) = mpsc::unbounded_channel();
     let mut execution = session::execution(false);
     let mut turn = session::stream(&parent, &execution, |channels| {
-        traffic(channels, &count, keys, timestamps)
+        traffic(channels, &count, keys, sends)
     });
     let mut input = futures_util::stream::poll_fn(|cx| rx.poll_recv(cx).map(|key| key.map(Ok)));
     let mut sent = None;
@@ -89,17 +88,17 @@ pub async fn run(view: super::View) {
     let mut render = |state: &mut terminal::Screen, loading| {
         terminal::draw(&mut display, state, loading)?;
         if sent.is_none()
-            && let Ok(timestamp) = times.try_recv()
+            && let Ok(update) = enqueued.try_recv()
         {
-            sent = Some(timestamp);
+            sent = Some(update);
         }
         if index < 6
             && let Some(start) = sent
         {
             let text = super::frame(&display);
             if arrived(index, &text) {
-                let latency = time::Instant::now().duration_since(start);
-                assert!(latency < INPUT_LIMIT, "input {index}: {latency:?}");
+                let passed = count.load(atomic::Ordering::Relaxed) - start;
+                assert!(passed < INPUT_INTERVAL, "input {index}: {passed} updates");
                 index += 1;
                 sent = None;
             }

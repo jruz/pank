@@ -24,9 +24,11 @@ install:
 
 test:
     nu --commands '\
-        [test-rust test-nushell test-e2e] | par-each {|suite| \
-            ^just $suite; \
-            if $env.LAST_EXIT_CODE != 0 { error make {msg: $suite} } \
+        let failed = [test-rust test-nushell test-e2e] \
+            | par-each {|suite| try { ^just $suite; null } catch { $suite } } \
+            | compact; \
+        if ($failed | is-not-empty) { \
+            error make {msg: ($failed | str join " ")} \
         }'
 
 test-rust:

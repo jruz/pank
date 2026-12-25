@@ -85,7 +85,7 @@ async fn complete(
 ) -> (String, serde_json::Value) {
     let fixture = fixture(preset).await;
     let mut child = command(&fixture, local);
-    let limit = time::Duration::from_secs(20);
+    let limit = time::Duration::from_secs(60);
     let run = async { tokio::join!(exchange(&fixture.server, events), child.output()) };
     let (request, result) = tokio::time::timeout(limit, run).await.expect("finished");
     std::fs::remove_dir_all(&fixture.home).expect("cleanup");

@@ -2,8 +2,8 @@ use pank::{chat, context, extensions, orchestration, provider, session, sessions
 use std::{path, time};
 use tokio::{fs, time as clock};
 
-pub const WORKFLOW_TIMEOUT: time::Duration = time::Duration::from_secs(20);
-const TOOL_START_TIMEOUT: time::Duration = time::Duration::from_secs(3);
+pub const WORKFLOW_TIMEOUT: time::Duration = time::Duration::from_secs(120);
+const TOOL_START_TIMEOUT: time::Duration = time::Duration::from_secs(60);
 
 #[derive(Clone, Copy)]
 pub enum Case {

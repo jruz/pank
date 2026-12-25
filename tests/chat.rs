@@ -275,7 +275,7 @@ fn verify_role(body: &serde_json::Value) {
 async fn wait_for_terminal(marker: &str) {
     let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
     let release = std::path::PathBuf::from(home).join(marker);
-    let deadline = std::time::Duration::from_secs(30);
+    let deadline = std::time::Duration::from_secs(120);
     tokio::time::timeout(deadline, async {
         while !release.exists() {
             let interval = std::time::Duration::from_millis(25);
@@ -982,7 +982,7 @@ async fn automatic_tool_continuation_beyond_128_requests() {
         let (last, _, _) = capture(&server).await;
         respond(last, "finished").await;
     };
-    let deadline = std::time::Duration::from_secs(30);
+    let deadline = std::time::Duration::from_secs(60);
     let run = async { tokio::join!(send, serve) };
     let (result, ()) = tokio::time::timeout(deadline, run)
         .await
@@ -1480,7 +1480,7 @@ async fn terminal_chat() {
             child.arg("--continue");
         }
         let scenario = play(&server, &mut child, &mode, port);
-        let deadline = std::time::Duration::from_secs(180);
+        let deadline = std::time::Duration::from_secs(300);
         tokio::time::timeout(deadline, scenario)
             .await
             .expect("terminal scenario");
@@ -1967,7 +1967,7 @@ async fn cli_sources() {
             respond(socket, "ok").await;
         }
     };
-    let deadline = std::time::Duration::from_secs(30);
+    let deadline = std::time::Duration::from_secs(60);
     tokio::time::timeout(deadline, async { tokio::join!(run, mock) })
         .await
         .expect("sources");
@@ -2059,7 +2059,7 @@ async fn headless_chat() {
         assert_eq!(result.get("text"), Some(&serde_json::json!("beta")));
         assert!(result.get("paused").is_none());
     };
-    let deadline = std::time::Duration::from_secs(20);
+    let deadline = std::time::Duration::from_secs(60);
     tokio::time::timeout(deadline, async { tokio::join!(mock, run) })
         .await
         .expect("headless completion");

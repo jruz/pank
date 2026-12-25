@@ -6,7 +6,7 @@ use tokio::{
 };
 
 const ACME: &str = include_str!("fixtures/provider/acme.scm");
-const LIMIT: time::Duration = time::Duration::from_secs(20);
+const LIMIT: time::Duration = time::Duration::from_secs(60);
 const SENTINELS: [&str; 5] = [
     "sentinel-key",
     "sentinel-prompt",

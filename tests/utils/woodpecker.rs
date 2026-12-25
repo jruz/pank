@@ -150,6 +150,12 @@ fn verify_failure(text: &str) {
     assert!(!text.contains('\u{1b}'), "{text}");
 }
 
+async fn signal(name: &str) {
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let marker = std::path::PathBuf::from(home).join(name);
+    tokio::fs::write(marker, "").await.expect("marker");
+}
+
 fn received(text: &str) -> String {
     if text.starts_with("Woodpecker CI failure") {
         verify_failure(text);
@@ -170,6 +176,7 @@ pub async fn fixture(server: &net::TcpListener) {
         assert!(!serialized.contains(TOKEN));
         let text = super::messenger::latest(&body);
         if text == "hold" {
+            signal("ci-holding").await;
             super::wait_for_terminal("ci-hold").await;
             super::respond(socket, "held").await;
         } else if text.starts_with("watch ")
@@ -178,6 +185,9 @@ pub async fn fixture(server: &net::TcpListener) {
         {
             call(socket, id, &text).await;
         } else {
+            if text.starts_with("Watching Woodpecker CI") {
+                signal("ci-watched").await;
+            }
             let answer = received(&text);
             super::respond(socket, &answer).await;
         }

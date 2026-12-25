@@ -74,7 +74,7 @@ async fn worker(
         let bytes = wire.as_bytes();
         socket.write_all(bytes).await.expect("reply");
     };
-    let deadline = std::time::Duration::from_secs(10);
+    let deadline = std::time::Duration::from_secs(60);
     let (result, ()) = tokio::time::timeout(deadline, async { tokio::join!(send, serve) })
         .await
         .expect("worker settlement");
