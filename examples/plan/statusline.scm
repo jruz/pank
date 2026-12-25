@@ -24,12 +24,10 @@
   (string-append (muted label) (bar pct role) " " (pad details 15)))
 (define (detail pct n)
   (if pct (string-append (share pct) (if (= n 0) "" (string-append " (" (tokens n) ")"))) ""))
-(define (restored-detail pct)
-  (if pct (string-append (share pct) " restored") ""))
-(define (cache-detail pct hits missed restored)
-  (cond (missed (string-append (paint "error" "MISS") (pad (if restored " restored" "") 11)))
-        (restored (pad (restored-detail pct) 15))
-        (else (pad (detail pct hits) 15))))
+(define (cache-detail pct hits missed)
+  (if missed
+      (string-append (paint "error" "MISS") (spaces 11))
+      (pad (detail pct hits) 15)))
 (define (duration minutes)
   (define (unit n suffix) (string-append (number->string n) suffix))
   (define (extra n suffix) (if (= n 0) "" (string-append " " (unit n suffix))))
@@ -63,11 +61,10 @@
          (level (context-level context))
          (name model))
     (string-append
-      (meter "Context: " context level
-        (if (field "usage" "restored") (restored-detail context) (detail context count)))
+      (meter "Context: " context level (detail context count))
       (muted "Model: ") name (spaces (- 15 (string-length model))) (quota-line "5h: " "short") "\n"
       (muted "Cache:   ") (bar cache "accent") " "
-      (cache-detail cache hits (field "usage" "missed") (field "usage" "cache-restored"))
+      (cache-detail cache hits (field "usage" "missed"))
       (muted "Thinking: ") (pad effort 12) (quota-line "7d: " "long") "\n")))
 
 (define (account-row facts)

@@ -10,9 +10,7 @@
   (define input (ui-field usage "input"))
   (if (and input context-budget)
       (let ((pct (/ (* 100 (string->number input)) (string->number context-budget))))
-        (string-append
-          (meter "Context" pct (cond ((>= pct 75) "red") ((>= pct 50) "yellow") (else "cyan")))
-          (if (ui-field usage "restored") " [[darkgray]]restored[[reset]]" "")))
+        (meter "Context" pct (cond ((>= pct 75) "red") ((>= pct 50) "yellow") (else "cyan"))))
       ""))
 
 (define (cache-miss usage)

@@ -5,7 +5,6 @@ pub struct Measurements {
     pub input: Option<u32>,
     pub quotas: Vec<Quota>,
     pub requests: Vec<Usage>,
-    pub restored: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -15,7 +14,6 @@ pub struct Usage {
     missed: bool,
     model: String,
     provider: String,
-    restored: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -27,7 +25,6 @@ pub struct Quota {
 
 pub fn restore(data: &mut Measurements, input: Option<u32>, records: &[requests::Record]) {
     data.input = input;
-    data.restored = true;
     data.requests = records
         .last()
         .into_iter()
@@ -39,7 +36,6 @@ pub fn restore(data: &mut Measurements, input: Option<u32>, records: &[requests:
                 missed: requests::missed(records),
                 model: record.model.clone(),
                 provider: record.provider.clone(),
-                restored: true,
             }
         })
         .collect();
@@ -49,7 +45,6 @@ pub fn answered(data: &mut Measurements, owner: &provider::Provider, metrics: &c
     let usage = metrics.usage.as_ref();
     if let Some(counts) = usage {
         data.input = Some(counts.input_tokens);
-        data.restored = false;
     }
     let provider::Provider { model, name, .. } = owner;
     data.requests
@@ -63,7 +58,6 @@ pub fn answered(data: &mut Measurements, owner: &provider::Provider, metrics: &c
         missed: metrics.missed,
         model: owner.model.clone(),
         provider: owner.name.clone(),
-        restored: false,
     });
     limits(data, owner, metrics);
 }

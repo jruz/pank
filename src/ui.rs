@@ -326,7 +326,6 @@ fn reset(model: &mut Model) {
     feedback::clear(&mut model.feedback);
     model.measurements.input = None;
     model.measurements.requests.clear();
-    model.measurements.restored = false;
     model.requesting = None;
     model.state = herdr::State::Idle;
     model.metrics = crate::chat::Metrics::default();
