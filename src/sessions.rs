@@ -1,4 +1,5 @@
 use crate::context::{self, Conversation};
+use crate::digest;
 use crate::journal::{self, Pending, Stamp, Target};
 use crate::operation::{self, Calls, Change, Operation};
 use crate::runtime;
@@ -75,12 +76,8 @@ fn valid_id(id: &str) -> bool {
 
 #[must_use]
 pub fn directory(root: &Path, project: &str) -> PathBuf {
-    let key = project
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-    root.join(format!("project-{key:016x}"))
+    let key = digest::text(project);
+    root.join(format!("project-{key}"))
 }
 
 #[must_use]
@@ -194,7 +191,10 @@ fn restore(mut log: Log, branch: Option<&str>, location: Target) -> Result<Conve
                 let change = operation::decode(entry)?;
                 remember(&mut journal.operations, change);
             }
-            "request" => journal.requests.push(entry),
+            "request" => {
+                let request = serde_json::from_value(entry)?;
+                journal.requests.push(request);
+            }
             "checkpoint" => state = entry.get_mut("state").ok_or(Error::InvalidSession)?.take(),
             "message" | "tool_call" | "tool_result" => {
                 let item = entry
@@ -211,6 +211,7 @@ fn restore(mut log: Log, branch: Option<&str>, location: Target) -> Result<Conve
         }
     }
     journal.length = history.len();
+    journal.restored = journal.requests.len();
     *state.get_mut("history").ok_or(Error::InvalidSession)? = Value::Array(history);
     let mut saved = decode(state)?;
     let saved_id = location.id.clone();

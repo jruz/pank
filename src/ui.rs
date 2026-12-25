@@ -1,4 +1,6 @@
-use crate::{chat, editor, feedback, herdr, modal, session, tool_log, transcript};
+use crate::{
+    chat, editor, feedback, herdr, measurements, modal, requests, session, tool_log, transcript,
+};
 use crossterm::event;
 use std::{path, time};
 use tokio::time as clock;
@@ -17,7 +19,7 @@ pub struct Model {
     pub exit_until: Option<clock::Instant>,
     pub facts: serde_json::Value,
     pub feedback: feedback::Feedback,
-    pub measurements: crate::measurements::Measurements,
+    pub measurements: measurements::Measurements,
     pub metrics: chat::Metrics,
     pub native_mouse: bool,
     pub path: String,
@@ -63,7 +65,6 @@ pub enum Message<'data> {
     ExitExpired,
     Facts(serde_json::Value),
     Feedback(&'data str),
-    InputTokens(Option<u32>),
     Key(Key),
     Layout(Arrangement),
     Mouse(event::MouseEventKind, ratatui::layout::Position),
@@ -74,6 +75,7 @@ pub enum Message<'data> {
     Replay(&'data [serde_json::Value], &'data str),
     Reset,
     Restore(String),
+    RestoredUsage(Option<u32>, Option<&'data requests::Record>),
     Retain(String),
     Select(crate::selection::Action, ratatui::layout::Position),
     SendFailed(String),
@@ -120,7 +122,7 @@ pub fn init(cwd: &path::Path) -> Model {
         exit_until: None,
         feedback: feedback::Feedback::default(),
         facts: serde_json::json!({}),
-        measurements: crate::measurements::Measurements::default(),
+        measurements: measurements::Measurements::default(),
         metrics: chat::Metrics::default(),
         path: cwd.display().to_string(),
         native_mouse: false,
@@ -223,7 +225,7 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
 
 fn record_request(model: &mut Model, metrics: chat::Metrics) {
     if let Some(owner) = &model.requesting {
-        crate::measurements::measure(&mut model.measurements, owner, &metrics);
+        measurements::answered(&mut model.measurements, owner, &metrics);
     }
     if model.request_revision == model.provider_revision {
         model.metrics = metrics;
@@ -283,7 +285,7 @@ fn status(model: &mut Model, result: Result<chat::Metrics, String>) {
     match result {
         Ok(metrics) => {
             if let Some(owner) = model.refreshing.take() {
-                crate::measurements::measure(&mut model.measurements, &owner, &metrics);
+                measurements::limits(&mut model.measurements, &owner, &metrics);
             }
             model.status = if metrics.five_hour.is_some() || metrics.weekly.is_some() {
                 Status::Ready
@@ -306,6 +308,7 @@ fn reset(model: &mut Model) {
     feedback::clear(&mut model.feedback);
     model.measurements.input = None;
     model.measurements.requests.clear();
+    model.measurements.restored = false;
     model.requesting = None;
     model.state = herdr::State::Idle;
     model.metrics = crate::chat::Metrics::default();
@@ -391,7 +394,9 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             model.refreshing = Some(owner);
             model.status = Status::Pending;
         }
-        Message::InputTokens(tokens) => model.measurements.input = tokens,
+        Message::RestoredUsage(tokens, last) => {
+            measurements::restore(&mut model.measurements, tokens, last);
+        }
         Message::ProviderChanged => {
             model.provider_revision += 1;
             model.metrics = chat::Metrics::default();

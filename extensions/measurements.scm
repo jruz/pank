@@ -13,6 +13,9 @@
         (and (equal? provider (ui-field item "provider"))
              (equal? model (ui-field item "model"))))))
   (list (list "input" (ui-field data "input"))
+        (list "restored" (ui-field data "restored"))
+        (list "cache-restored" (and request (ui-field request "restored")))
+        (list "misses" (and request (ui-field request "misses")))
         (list "cached" (and request (ui-field request "cached")))
         (list "cache-input" (and request (ui-field request "input")))))
 

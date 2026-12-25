@@ -180,6 +180,13 @@ Use `/new` first to start fresh.
 The session cache key survives `/resume`, while `/new` generates a new one.
 Changing tools, reasoning effort, model or earlier turns can break prefix reuse.
 
+- Run `/cache` to compare each request with the one before it.
+- Read `changed` to find what altered the prefix.
+- Read `prefix unchanged` as a miss Pank did not cause.
+- Requests from before a restart end with `[saved]`.
+- Session files store prefix fingerprints, never copies of the prompt in them.
+- Change the report with `cache-report` in [usage.scm](extensions/usage.scm).
+
 ### Providers
 
 - Add `providers/<name>.scm` to the extension directory to define a provider.
@@ -300,7 +307,7 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 | `/new`, `/clear`, `/clw`            | Start fresh without deleting checkpoints                                                   |
 | `/sessions`, `/resume [id]`         | List ten recent native checkpoints or restore by ID; plain `/resume` includes legacy chats |
 | `/context`, `/omit N`, `/restore N` | Inspect or reversibly filter whole turns including tools, numbered from one                |
-| `/usage`, `/cache`                  | Inspect the last successful turn and per-request cache reads and writes                    |
+| `/usage`, `/cache`                  | Inspect the last successful turn, or cache reads, writes and prefix changes per request    |
 | `/handoff`                          | Summarize and continue in a fresh session                                                  |
 | `/continue`                         | Resume the latest session for this project                                                 |
 | `/jobs`, `/job N`, `/stop-job N`    | List, inspect or cancel process-owned jobs                                                 |

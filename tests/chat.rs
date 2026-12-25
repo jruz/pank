@@ -1,3 +1,6 @@
+#[path = "utils/cache.rs"]
+mod cache;
+
 #[path = "utils/presets.rs"]
 mod presets;
 
@@ -684,6 +687,10 @@ async fn fixture(server: &net::TcpListener, scenario: &str) {
         presets::fixture(server).await;
         return;
     }
+    if scenario == "cache" {
+        cache::fixture(server).await;
+        return;
+    }
     if scenario == "tools" {
         progress::fixture(server).await;
         return;
@@ -1300,6 +1307,10 @@ async fn verify_pending(port: u16) {
 
 async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
     assert!(child.status().await.expect("exit").success());
+    if mode == "cache" {
+        child.arg("--continue");
+        assert!(child.status().await.expect("restart").success());
+    }
     if mode == "notice" {
         verify_pending(port).await;
         let home = std::env::var_os("PANK_TEST_HOME").expect("fixture");
@@ -1532,7 +1543,7 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
         ),
         (
             serde_json::json!({"cached_tokens":0_u32}),
-            "cached 0, written --",
+            "cached 0, written --, prefix unchanged",
         ),
         (
             serde_json::json!({"cached_tokens":2048_u32}),
@@ -1571,7 +1582,7 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
         let ((), result) = tokio::join!(mock, turn);
         let metrics = result.expect("request");
         assert_eq!(
-            chat::cache_report(&metrics),
+            chat::cache_report(&metrics.cache, 0, None).await,
             format!("Request 1: input 4096, {expected}")
         );
     }

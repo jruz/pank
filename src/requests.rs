@@ -1,0 +1,240 @@
+use crate::{
+    digest,
+    provider::{self, Provider},
+};
+use serde::Deserialize as _;
+use serde_json::Value;
+use std::{borrow::Cow, collections::BTreeMap};
+
+pub type Files = BTreeMap<String, String>;
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct Usage {
+    pub input_tokens: u32,
+    pub input_tokens_details: Option<Details>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct Details {
+    pub cache_write_tokens: Option<u32>,
+    pub cached_tokens: Option<u32>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct History {
+    digest: String,
+    length: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fingerprint {
+    cache_key: Option<String>,
+    files: Files,
+    history: History,
+    instructions: String,
+    settings: String,
+    tools: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "component", rename_all = "snake_case")]
+pub enum Change {
+    CacheKey,
+    History,
+    Instructions { files: Vec<String> },
+    Model { from: String, to: String },
+    Provider { from: String, to: String },
+    Reasoning { from: String, to: String },
+    Settings,
+    Tools,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "type", rename = "request", rename_all = "camelCase")]
+pub struct Record {
+    pub changed: Option<Vec<Change>>,
+    pub fingerprint: Option<Fingerprint>,
+    pub model: String,
+    pub provider: String,
+    pub thinking_level: String,
+    pub usage: Option<Value>,
+}
+
+pub struct Prompt<'prompt> {
+    pub body: &'prompt Value,
+    pub cache_key: Option<&'prompt str>,
+    pub files: &'prompt Files,
+    pub history: &'prompt [Cow<'prompt, Value>],
+    pub instructions: &'prompt str,
+    pub tools: &'prompt Value,
+}
+
+fn prefixes(items: &[Cow<'_, Value>]) -> Vec<String> {
+    items
+        .iter()
+        .scan(digest::SEED, |hash, item| {
+            let line = format!("{item}\n");
+            *hash = digest::extend(*hash, &line);
+            let prefix = digest::hex(*hash);
+            Some(prefix)
+        })
+        .collect()
+}
+
+fn settings(body: &Value) -> String {
+    let fields = body
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| !value.is_array())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let text = Value::Object(fields).to_string();
+    digest::text(&text)
+}
+
+fn fingerprint(prompt: &Prompt<'_>, prefixes: &[String]) -> Fingerprint {
+    let whole = match prefixes.last() {
+        Some(prefix) => prefix.clone(),
+        None => digest::text(""),
+    };
+    let definitions = prompt.tools.to_string();
+    Fingerprint {
+        cache_key: prompt.cache_key.map(digest::text),
+        files: prompt.files.clone(),
+        history: History {
+            digest: whole,
+            length: prefixes.len(),
+        },
+        instructions: digest::text(prompt.instructions),
+        settings: settings(prompt.body),
+        tools: digest::text(&definitions),
+    }
+}
+
+fn extends(previous: &History, prefixes: &[String]) -> bool {
+    let Some(last) = previous.length.checked_sub(1) else {
+        return true;
+    };
+    prefixes.get(last) == Some(&previous.digest)
+}
+
+fn changed_files(previous: &Files, current: &Files) -> Vec<String> {
+    let removed = previous.keys().filter(|path| !current.contains_key(*path));
+    current
+        .iter()
+        .filter(|(path, digest)| previous.get(*path) != Some(*digest))
+        .map(|(path, _)| path)
+        .chain(removed)
+        .cloned()
+        .collect()
+}
+
+fn selection(previous: &Record, provider: &Provider) -> Vec<Change> {
+    let level = provider::thinking_text(&provider.effort);
+    let mut changes = Vec::new();
+    if previous.provider != provider.name {
+        changes.push(Change::Provider {
+            from: previous.provider.clone(),
+            to: provider.name.clone(),
+        });
+    }
+    if previous.model != provider.model {
+        changes.push(Change::Model {
+            from: previous.model.clone(),
+            to: provider.model.clone(),
+        });
+    }
+    if previous.thinking_level != level {
+        changes.push(Change::Reasoning {
+            from: previous.thinking_level.clone(),
+            to: level.to_owned(),
+        });
+    }
+    changes
+}
+
+fn compare(
+    previous: &Record,
+    provider: &Provider,
+    current: &Fingerprint,
+    prefixes: &[String],
+) -> Option<Vec<Change>> {
+    let known = previous.fingerprint.as_ref()?;
+    let mut changes = selection(previous, provider);
+    if known.cache_key != current.cache_key {
+        changes.push(Change::CacheKey);
+    }
+    let instructed = known.instructions != current.instructions;
+    if changes.is_empty() && !instructed && known.settings != current.settings {
+        changes.push(Change::Settings);
+    }
+    if known.tools != current.tools {
+        changes.push(Change::Tools);
+    }
+    if instructed {
+        let files = changed_files(&known.files, &current.files);
+        changes.push(Change::Instructions { files });
+    }
+    if !extends(&known.history, prefixes) {
+        changes.push(Change::History);
+    }
+    Some(changes)
+}
+
+#[must_use]
+pub fn record(previous: Option<&Record>, provider: &Provider, prompt: &Prompt<'_>) -> Record {
+    let prefixes = prefixes(prompt.history);
+    let current = fingerprint(prompt, &prefixes);
+    let changed = previous.and_then(|known| compare(known, provider, &current, &prefixes));
+    Record {
+        changed,
+        fingerprint: Some(current),
+        model: provider.model.clone(),
+        provider: provider.name.clone(),
+        thinking_level: provider::thinking_text(&provider.effort).to_owned(),
+        usage: None,
+    }
+}
+
+#[must_use]
+pub fn usage(record: &Record) -> Option<Usage> {
+    let reported = record.usage.as_ref()?;
+    match Usage::deserialize(reported) {
+        Ok(usage) => Some(usage),
+        Err(error) => {
+            tracing::warn!(%error, "Invalid optional usage");
+            None
+        }
+    }
+}
+
+#[must_use]
+pub fn cached(usage: &Usage) -> Option<u32> {
+    usage.input_tokens_details.as_ref()?.cached_tokens
+}
+
+#[must_use]
+pub fn misses(records: &[Record]) -> usize {
+    records
+        .iter()
+        .filter_map(usage)
+        .filter(|counts| cached(counts) == Some(0))
+        .count()
+}
+
+#[must_use]
+pub fn view(records: &[Record], restored: usize) -> Value {
+    records
+        .iter()
+        .enumerate()
+        .map(|(index, record)| {
+            serde_json::json!({
+                "changed": record.changed,
+                "restored": index < restored,
+                "usage": usage(record),
+            })
+        })
+        .collect()
+}

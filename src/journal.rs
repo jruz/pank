@@ -1,6 +1,6 @@
 use crate::{
     operation::{self, Calls},
-    runtime,
+    requests, runtime,
 };
 use serde_json::Value;
 use std::{collections, io, path::PathBuf, time};
@@ -49,7 +49,8 @@ pub struct Journal {
     pub operations: Calls,
     pub pending: Option<Pending>,
     pub records: collections::BTreeMap<usize, Value>,
-    pub requests: Vec<Value>,
+    pub requests: Vec<requests::Record>,
+    pub restored: usize,
     pub revision: Option<String>,
     pub source: Option<String>,
     pub stamp: Option<Stamp>,

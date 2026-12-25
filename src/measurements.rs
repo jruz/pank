@@ -1,18 +1,21 @@
-use crate::{chat, provider};
+use crate::{chat, provider, requests};
 
 #[derive(Default)]
 pub struct Measurements {
     pub input: Option<u32>,
     pub quotas: Vec<Quota>,
     pub requests: Vec<Usage>,
+    pub restored: bool,
 }
 
 #[derive(serde::Serialize)]
 pub struct Usage {
     cached: Option<u32>,
-    input: u32,
+    input: Option<u32>,
+    misses: usize,
     model: String,
     provider: String,
+    restored: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -22,22 +25,47 @@ pub struct Quota {
     short: Option<chat::Window>,
 }
 
-pub fn measure(data: &mut Measurements, owner: &provider::Provider, metrics: &chat::Metrics) {
-    let provider = &owner.name;
-    if let Some(usage) = &metrics.usage {
-        data.input = Some(usage.input_tokens);
-        data.requests
-            .retain(|entry| entry.provider != *provider || entry.model != owner.model);
-        data.requests.push(Usage {
-            provider: provider.clone(),
-            model: owner.model.clone(),
-            input: usage.input_tokens,
-            cached: usage
-                .input_tokens_details
-                .as_ref()
-                .and_then(|details| details.cached_tokens),
-        });
+pub fn restore(data: &mut Measurements, input: Option<u32>, last: Option<&requests::Record>) {
+    data.input = input;
+    data.restored = true;
+    data.requests = last
+        .into_iter()
+        .map(|record| {
+            let usage = requests::usage(record);
+            Usage {
+                cached: usage.as_ref().and_then(requests::cached),
+                input: usage.map(|counts| counts.input_tokens),
+                misses: 0,
+                model: record.model.clone(),
+                provider: record.provider.clone(),
+                restored: true,
+            }
+        })
+        .collect();
+}
+
+pub fn answered(data: &mut Measurements, owner: &provider::Provider, metrics: &chat::Metrics) {
+    let usage = metrics.usage.as_ref();
+    if let Some(counts) = usage {
+        data.input = Some(counts.input_tokens);
+        data.restored = false;
     }
+    let provider::Provider { model, name, .. } = owner;
+    data.requests
+        .retain(|entry| entry.provider != *name || entry.model != *model);
+    data.requests.push(Usage {
+        cached: usage.and_then(requests::cached),
+        input: usage.map(|counts| counts.input_tokens),
+        misses: requests::misses(&metrics.cache),
+        model: owner.model.clone(),
+        provider: owner.name.clone(),
+        restored: false,
+    });
+    limits(data, owner, metrics);
+}
+
+pub fn limits(data: &mut Measurements, owner: &provider::Provider, metrics: &chat::Metrics) {
+    let provider = &owner.name;
     if metrics.five_hour.is_none() && metrics.weekly.is_none() {
         return;
     }

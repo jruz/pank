@@ -5,7 +5,8 @@ use crate::{
     hooks, jobs,
     modules::Extension,
     operation::{Calls, Change, Operations},
-    provider::{self, Provider},
+    provider::Provider,
+    requests::{self, Record},
     runtime::{self, Event, Runtime},
     shell,
     steering::{self, Steering},
@@ -106,7 +107,7 @@ pub struct Turn<'session> {
 
 #[derive(Clone, Debug, Default)]
 pub struct Metrics {
-    pub cache: Vec<String>,
+    pub cache: Vec<Record>,
     pub context_stop: bool,
     pub five_hour: Option<Window>,
     pub reported: Option<serde_json::Value>,
@@ -114,17 +115,8 @@ pub struct Metrics {
     pub weekly: Option<Window>,
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
-pub struct Usage {
-    pub input_tokens: u32,
-    pub input_tokens_details: Option<Details>,
-}
-
-#[derive(Clone, Debug, serde::Deserialize)]
-pub struct Details {
-    pub cache_write_tokens: Option<u32>,
-    pub cached_tokens: Option<u32>,
-}
+pub type Details = requests::Details;
+pub type Usage = requests::Usage;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Window {
@@ -163,32 +155,20 @@ struct Outcome {
     entries: Vec<Entry>,
     status: Status,
 }
-#[must_use]
-pub fn cache_report(metrics: &Metrics) -> String {
-    if metrics.cache.is_empty() {
-        return "No completed requests for this turn.".to_owned();
-    }
-    metrics.cache.join("\n")
-}
 
-fn complete(metrics: &mut Metrics, usage: Option<Usage>) {
-    metrics.usage = usage;
-    let data = metrics.usage.as_ref();
-    let details = data.and_then(|item| item.input_tokens_details.as_ref());
-    let show = |number: Option<u32>| match number {
-        Some(value) => value.to_string(),
-        None => "--".to_owned(),
-    };
-    let input_count = data.map(|item| item.input_tokens);
-    let cached = details.and_then(|item| item.cached_tokens);
-    let writes = details.and_then(|item| item.cache_write_tokens);
-    let input = show(input_count);
-    let read = show(cached);
-    let written = show(writes);
-    let round = metrics.cache.len() + 1;
-    metrics.cache.push(format!(
-        "Request {round}: input {input}, cached {read}, written {written}"
-    ));
+pub async fn cache_report(
+    records: &[Record],
+    restored: usize,
+    handlers: Option<&std::path::Path>,
+) -> String {
+    let rows = requests::view(records, restored).to_string();
+    let args = [rows.as_str()];
+    let file = handlers.map(|path| path.with_file_name("usage.scm"));
+    let path = file.as_deref();
+    match hooks::policy(path, Extension::Usage, "cache-report", &args).await {
+        Ok(Some(report)) => report,
+        other => format!("usage.scm: {other:?}"),
+    }
 }
 
 fn record(
@@ -276,7 +256,7 @@ async fn request(
     input: &Conversation,
     reminder: Option<&serde_json::Value>,
     completion: Option<&serde_json::Value>,
-) -> Result<reqwest::Response, Error> {
+) -> Result<(reqwest::Response, Record), Error> {
     // Keep the prefix identical as ordinary turns and tool results are appended.
     let omitted = format!("{:?}", input.omitted);
     let instructions = runtime::instructions(runtime, omitted, &input.instructions.prompt)?;
@@ -308,7 +288,18 @@ async fn request(
     }
     let serialized = serde_json::to_string(&replay)?;
     let body = runtime::body(runtime, provider, &instructions, serialized, key)?;
-    dispatch(runtime, client, local_port, provider, key, &body).await
+    let prompt = requests::Prompt {
+        body: &body,
+        cache_key: key,
+        files: &input.instructions.digests,
+        history: &replay,
+        instructions: &instructions,
+        tools: runtime::definitions(runtime),
+    };
+    let previous = input.journal.requests.last();
+    let record = requests::record(previous, provider, &prompt);
+    let response = dispatch(runtime, client, local_port, provider, key, &body).await?;
+    Ok((response, record))
 }
 
 async fn dispatch(
@@ -458,10 +449,10 @@ async fn stream(
                 }
                 metrics.reported.clone_from(&response.usage);
                 match response.usage.map(Usage::deserialize).transpose() {
-                    Ok(usage) => complete(metrics, usage),
+                    Ok(usage) => metrics.usage = usage,
                     Err(error) => {
                         tracing::warn!(%error,"Invalid optional usage");
-                        complete(metrics, None);
+                        metrics.usage = None;
                     }
                 }
                 let items = response
@@ -513,7 +504,7 @@ pub async fn usage_report(
         None => String::new(),
         Some(usage) => usage.input_tokens.to_string(),
     };
-    let requests = cache_report(metrics);
+    let requests = cache_report(&metrics.cache, 0, handlers).await;
     let args = [summary.as_str(), &count, &requests];
     let file = handlers.map(|path| path.with_file_name("usage.scm"));
     let path = file.as_deref();
@@ -1002,8 +993,8 @@ pub async fn send_with_handlers(
 fn record_round(
     runtime: &mut Runtime,
     input: &mut Conversation,
-    provider: &Provider,
-    metrics: &Metrics,
+    mut record: Record,
+    metrics: &mut Metrics,
     start: usize,
     mut items: Vec<serde_json::Value>,
     worker: bool,
@@ -1015,16 +1006,20 @@ fn record_round(
             if let Some(call) =
                 runtime::normalize::<Option<serde_json::Value>>(runtime, "invocation", item)?
             {
-                let record = runtime::normalize(runtime, "session-call", &call)?;
+                let entry = runtime::normalize(runtime, "session-call", &call)?;
                 let invocation = serde_json::from_value(call)?;
                 calls.push(invocation);
-                input.journal.records.insert(start + offset, record);
+                input.journal.records.insert(start + offset, entry);
             }
         }
         input.history.append(&mut items);
     }
-    let level = provider::thinking_text(&provider.effort);
-    input.journal.events.push(serde_json::json!({"type":"request","provider":provider.name,"model":provider.model,"thinkingLevel":level,"usage":metrics.reported}));
+    record.usage.clone_from(&metrics.reported);
+    let event = serde_json::to_value(&record)?;
+    input.journal.events.push(event);
+    let request = record.clone();
+    input.journal.requests.push(request);
+    metrics.cache.push(record);
     if let Some(usage) = &metrics.usage {
         input.last_input_tokens = Some(usage.input_tokens);
     }
@@ -1223,7 +1218,7 @@ async fn converse(
             stop,
             notification,
         );
-        let reply = observe(&mut trace, Stage::Send, pending).await?;
+        let (reply, record) = observe(&mut trace, Stage::Send, pending).await?;
         let progress = turn.progress.as_ref();
         report_accepted(progress, output).await?;
         let start = input.history.len();
@@ -1234,7 +1229,7 @@ async fn converse(
         let end = input.history.len();
         let streamed = input.history.get(start..end).ok_or(Error::Interrupted)?;
         let reply_text = round_text(&items, streamed, output, worker).await?;
-        let calls = record_round(runtime, input, provider, &metrics, start, items, worker)?;
+        let calls = record_round(runtime, input, record, &mut metrics, start, items, worker)?;
         let spoken = reply_text.clone();
         announce(emitter, "assistant", spoken);
         if let Some((through, _)) = notices {

@@ -597,7 +597,9 @@ async fn context_command(
             return Some(report);
         }
         Command::Cache => {
-            let report = chat::cache_report(metrics);
+            let journal = &conversation.journal;
+            let path = Some(handlers);
+            let report = chat::cache_report(&journal.requests, journal.restored, path).await;
             return Some(report);
         }
         Command::Context => {
@@ -1670,8 +1672,9 @@ fn replay_session(
     screen: &mut Screen,
     conversation: &Conversation,
 ) -> Result<(), Error> {
-    let tokens = ui::Message::InputTokens(conversation.last_input_tokens);
-    ui::update(&mut screen.model, tokens);
+    let last = conversation.journal.requests.last();
+    let usage = ui::Message::RestoredUsage(conversation.last_input_tokens, last);
+    ui::update(&mut screen.model, usage);
     let history = &conversation.history;
     let start = history
         .iter()

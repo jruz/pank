@@ -1,4 +1,4 @@
-use crate::{hooks, modules::Extension};
+use crate::{digest, hooks, modules::Extension, requests::Files};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -15,6 +15,7 @@ pub struct Profile {
 
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct Snapshot {
+    pub digests: Files,
     pub files: Vec<PathBuf>,
     pub prompt: String,
 }
@@ -105,6 +106,9 @@ async fn first(snapshot: &mut Snapshot, directories: &[PathBuf]) -> Result<(), E
                 let failure = Error::Limit(path);
                 return Err(failure);
             }
+            let source = path.display().to_string();
+            let fingerprint = digest::text(body);
+            snapshot.digests.insert(source, fingerprint);
             snapshot.files.push(path);
             break 'search;
         }

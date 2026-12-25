@@ -48,7 +48,7 @@ pub fn snapshot(
         "provider":provider.name,
         "account":details.label,
         "session":{"state":ui::phase(model),"path":model.path},
-        "measurements":{"input":data.input,"requests":data.requests,"quotas":data.quotas},
+        "measurements":{"input":data.input,"requests":data.requests,"quotas":data.quotas,"restored":data.restored},
         "time":clock,
         "main":{"jobs":model.processes,"tools":model.transcript.tools.log.running},
         "workers":{"active":model.agents,"jobs":model.worker_jobs,"tools":model.worker_tools},

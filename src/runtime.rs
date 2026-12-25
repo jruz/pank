@@ -254,6 +254,11 @@ fn call(engine: &mut Engine, name: &'static str, args: Vec<String>) -> Result<St
 }
 
 #[must_use]
+pub fn definitions(runtime: &Runtime) -> &Value {
+    &runtime.tools.definitions
+}
+
+#[must_use]
 pub fn policy(runtime: &mut Runtime) -> &mut Adapter {
     &mut runtime.adapter
 }
