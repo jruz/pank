@@ -4,6 +4,9 @@ mod accounts;
 #[path = "utils/cache.rs"]
 mod cache;
 
+#[path = "utils/discovery.rs"]
+mod discovery;
+
 #[path = "utils/messenger.rs"]
 mod messenger;
 
@@ -1316,9 +1319,14 @@ async fn verify_pending(port: u16) {
 
 async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
     assert!(child.status().await.expect("exit").success());
-    if mode == "cache" {
+    if matches!(mode, "cache" | "models") {
         child.arg("--continue");
         assert!(child.status().await.expect("restart").success());
+    }
+    if mode == "models" {
+        let local = port.to_string();
+        child.args(["--local-port", &local]);
+        assert!(child.status().await.expect("local restart").success());
     }
     if mode == "notice" {
         verify_pending(port).await;
@@ -1356,6 +1364,13 @@ async fn play(server: &net::TcpListener, child: &mut process::Command, mode: &st
         }
         return;
     }
+    if mode == "models" {
+        tokio::select! {
+            never = discovery::fixture(server) => never,
+            () = interactive(child, mode, port) => {}
+        }
+        return;
+    }
     if mode == "messenger" {
         tokio::select! {
             () = messenger::fixture(server) => {}
@@ -1366,12 +1381,27 @@ async fn play(server: &net::TcpListener, child: &mut process::Command, mode: &st
     tokio::join!(fixture(server, mode), interactive(child, mode, port));
 }
 
+fn provide(child: &mut process::Command, port: u16) {
+    let scenario = std::env::var_os("PANK_SCENARIO");
+    let prepare = match scenario.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("account") => accounts::prepare,
+        Some("models") => discovery::prepare,
+        Some(_) | None => {
+            let value = port.to_string();
+            child.args(["--local-port", &value]);
+            return;
+        }
+    };
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let root = std::path::PathBuf::from(home);
+    prepare(&root, port);
+}
+
 #[tokio::test]
 async fn terminal_chat() {
     use std::io::IsTerminal as _;
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
-    let value = port.to_string();
     let binary = match std::env::var_os("PANK_TEST_BINARY") {
         Some(path) => path,
         None => env!("CARGO_BIN_EXE_pank").into(),
@@ -1397,13 +1427,7 @@ async fn terminal_chat() {
             .arg(extensions);
     }
     child.kill_on_drop(true);
-    if std::env::var_os("PANK_SCENARIO").is_some_and(|name| name == "account") {
-        let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
-        let root = std::path::PathBuf::from(home);
-        accounts::prepare(&root, port);
-    } else {
-        child.args(["--local-port", &value]);
-    }
+    provide(&mut child, port);
     if std::io::stdin().is_terminal() && std::env::args().any(|arg| arg == "--nocapture") {
         let mode = std::env::var_os("PANK_SCENARIO")
             .expect("scenario")

@@ -45,7 +45,7 @@ pub fn prepare(home: &path::Path, port: u16) {
     std::fs::write(definition, provider).expect("provider");
 }
 
-fn authorized(headers: &str) -> &'static str {
+pub fn authorized(headers: &str) -> &'static str {
     let account = ["home", "work"]
         .into_iter()
         .find(|name| headers.contains(&format!("chatgpt-account-id: {name}-id\r\n")))
@@ -55,7 +55,7 @@ fn authorized(headers: &str) -> &'static str {
     account
 }
 
-fn quota(account: &str) -> String {
+pub fn quota(account: &str) -> String {
     let used = if account == "home" { 25_u32 } else { 60_u32 };
     json!({"rate_limit":{
         "primary_window":{"limit_window_seconds":18_000_u32,"used_percent":used,"reset_at":4_000_000_000_u32},
@@ -64,7 +64,7 @@ fn quota(account: &str) -> String {
     .to_string()
 }
 
-async fn body(reader: &mut BufReader<net::TcpStream>, headers: &str) -> serde_json::Value {
+pub async fn body(reader: &mut BufReader<net::TcpStream>, headers: &str) -> serde_json::Value {
     let length = headers
         .lines()
         .find_map(|line| line.strip_prefix("content-length: "))

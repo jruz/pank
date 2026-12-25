@@ -284,7 +284,9 @@ async fn workers(core: &mut Core, port: u16) {
 
 async fn cancel_during_input(execution: &mut session::Execution) {
     let root = path::Path::new("extensions");
-    let mut screen = pank::terminal::new_screen(root).await.expect("terminal");
+    let mut screen = pank::terminal::new_screen(root, None)
+        .await
+        .expect("terminal");
     let count: usize = 128;
     let input = std::iter::repeat_n(crossterm::event::Event::FocusGained, count).map(Ok);
     let mut events = futures_util::stream::iter(input);
@@ -365,7 +367,9 @@ async fn jobs(core: &mut Core, retire_completed: bool) {
 
 async fn contend_release(execution: &mut session::Execution) {
     let root = path::Path::new("extensions");
-    let mut screen = pank::terminal::new_screen(root).await.expect("terminal");
+    let mut screen = pank::terminal::new_screen(root, None)
+        .await
+        .expect("terminal");
     let foreground = session::retire(execution).expect("retire");
     let locked = session::job_snapshot(&foreground).await;
     assert_eq!(pank::jobs::counts(&locked), (0, 1));
@@ -387,7 +391,9 @@ async fn contend_release(execution: &mut session::Execution) {
 
 async fn interrupt_completion(execution: &mut session::Execution) {
     let root = path::Path::new("extensions");
-    let mut screen = pank::terminal::new_screen(root).await.expect("terminal");
+    let mut screen = pank::terminal::new_screen(root, None)
+        .await
+        .expect("terminal");
     finish_worker(execution).await;
     session::stop_workers(execution);
     let registry = session::registry(execution);

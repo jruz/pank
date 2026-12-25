@@ -68,7 +68,9 @@ fn paste(text: &str) -> event::Event {
 
 async fn view() -> View {
     let extensions = path::Path::new("extensions");
-    let screen = terminal::new_screen(extensions).await.expect("screen");
+    let screen = terminal::new_screen(extensions, None)
+        .await
+        .expect("screen");
     let display = display(160, 36);
     View { display, screen }
 }

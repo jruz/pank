@@ -13,7 +13,7 @@ pub async fn compose() {
     let name = format!("pank-blocks-{process}");
     let root = std::env::temp_dir().join(name);
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root).await.expect("screen");
+    let screen = terminal::new_screen(&root, None).await.expect("screen");
     let display = super::display(100, 30);
     let mut view = super::View { display, screen };
     let text = "transcript-marker".to_owned();
@@ -172,7 +172,7 @@ pub async fn anchored() {
     let name = format!("pank-anchored-blocks-{process}");
     let root = std::env::temp_dir().join(name);
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root).await.expect("screen");
+    let screen = terminal::new_screen(&root, None).await.expect("screen");
     let display = super::display(100, 20);
     let mut view = super::View { display, screen };
     let messages: usize = 30;
@@ -220,7 +220,7 @@ pub async fn stateful() {
     let name = format!("pank-stateful-blocks-{process}");
     let root = std::env::temp_dir().join(name);
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root).await.expect("screen");
+    let screen = terminal::new_screen(&root, None).await.expect("screen");
     let display = super::display(100, 30);
     let mut view = super::View { display, screen };
     let paste = super::paste("stateful-draft");
@@ -318,7 +318,7 @@ pub async fn hidden() {
     fs::write(&probe, "(define (render-block) \"visible-probe-one\")")
         .await
         .expect("probe renderer");
-    let screen = terminal::new_screen(&root).await.expect("screen");
+    let screen = terminal::new_screen(&root, None).await.expect("screen");
     let display = super::display(100, 30);
     let mut view = super::View { display, screen };
     let paste = super::paste("hidden-draft");

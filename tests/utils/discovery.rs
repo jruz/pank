@@ -1,0 +1,129 @@
+use super::accounts;
+use serde_json::json;
+use std::path;
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    net,
+};
+
+pub fn prepare(home: &path::Path, port: u16) {
+    accounts::prepare(home, port);
+    let settings = format!(
+        r#"(define discovery-release-url "http://127.0.0.1:{port}/release")
+           (define discovery-catalog-url "http://127.0.0.1:{port}/models?client_version=")"#
+    );
+    let file = home.join("extensions/codex-models.scm");
+    std::fs::write(file, settings).expect("discovery settings");
+}
+
+fn model(slug: &str, window: u32, efforts: &[&str]) -> serde_json::Value {
+    let levels = efforts
+        .iter()
+        .map(|effort| json!({"effort":effort,"description":effort}))
+        .collect::<Vec<_>>();
+    json!({
+        "slug":slug,
+        "context_window":window,
+        "supported_in_api":true,
+        "supported_reasoning_levels":levels,
+        "visibility":"list"
+    })
+}
+
+fn catalog(updated: bool) -> String {
+    let window = if updated { 400_000 } else { 300_000 };
+    let mut models = vec![
+        model("gpt-6.3-astra", 272_000, &["low", "medium"]),
+        model("gpt-7-nova", window, &["swift", "deep"]),
+        json!({"slug":"gpt-broken","supported_in_api":true}),
+        json!({"slug":"gpt-private","supported_in_api":false}),
+    ];
+    if updated {
+        models.remove(0);
+    }
+    json!({"models":models}).to_string()
+}
+
+fn release(headers: &str, requests: usize) -> String {
+    assert!(!headers.contains("authorization: "), "{headers}");
+    assert!(
+        headers.contains("user-agent: codex_cli_rs\r\n"),
+        "{headers}"
+    );
+    if requests == 0 {
+        return "503 Service Unavailable\r\n\r\n".to_owned();
+    }
+    let body = json!({"tag_name":"rust-v0.177.1"});
+    format!("200 OK\r\nContent-Type: application/json; charset=utf-8\r\n\r\n{body}")
+}
+
+fn models(headers: &str) -> String {
+    if headers.starts_with("GET /local/models?client_version=0.177.1 ") {
+        assert!(!headers.contains("authorization: "), "{headers}");
+        assert!(!headers.contains("chatgpt-account-id: "), "{headers}");
+    } else {
+        assert!(headers.starts_with("GET /models?client_version=0.177.1 "));
+        accounts::authorized(headers);
+    }
+    assert!(
+        headers.contains("originator: codex_cli_rs\r\n"),
+        "{headers}"
+    );
+    assert!(headers.contains("user-agent: codex_cli_rs/0.177.1\r\n"));
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let root = path::PathBuf::from(home);
+    if root.join("models-denied").exists() {
+        return "403 Forbidden\r\n\r\n".to_owned();
+    }
+    let updated = root.join("models-updated").exists();
+    let body = catalog(updated);
+    format!("200 OK\r\nContent-Type: application/json\r\n\r\n{body}")
+}
+
+async fn answer(reader: &mut BufReader<net::TcpStream>, headers: &str) -> String {
+    let request = accounts::body(reader, headers).await;
+    let field = |pointer| {
+        let value = request.pointer(pointer);
+        value.and_then(serde_json::Value::as_str).expect("field")
+    };
+    let text = format!(
+        "{} at {} heard {}",
+        field("/model"),
+        field("/reasoning/effort"),
+        super::messenger::latest(&request)
+    );
+    let completed = json!({"type":"response.completed","response":{"output":[{"role":"assistant","content":text}]}});
+    format!("200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {completed}\n\n")
+}
+
+pub async fn fixture(server: &net::TcpListener) -> ! {
+    let mut releases = 0;
+    loop {
+        let (socket, _) = server.accept().await.expect("request");
+        let mut reader = BufReader::new(socket);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut headers).await.expect("headers"), 0);
+        }
+        let content = if headers.starts_with("GET /release ")
+            || headers.starts_with("GET /local/release ")
+        {
+            let reply = release(&headers, releases);
+            releases += 1;
+            reply
+        } else if headers.starts_with("GET /models?") || headers.starts_with("GET /local/models?") {
+            models(&headers)
+        } else if headers.starts_with("GET /usage ") {
+            let quota = accounts::quota("home");
+            format!("200 OK\r\nContent-Type: application/json\r\n\r\n{quota}")
+        } else {
+            answer(&mut reader, &headers).await
+        };
+        let response = format!(
+            "HTTP/1.1 {}",
+            content.replacen("\r\n", "\r\nConnection: close\r\n", 1)
+        );
+        let bytes = response.as_bytes();
+        reader.get_mut().write_all(bytes).await.expect("response");
+    }
+}

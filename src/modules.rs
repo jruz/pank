@@ -2,10 +2,14 @@ use crate::config::{self, Script, embedded};
 use clap::ValueEnum as _;
 use std::{ffi, io, path};
 
-const DISPATCHERS: [(Extension, &str); 4] = [
+const DISPATCHERS: [(Extension, &str); 5] = [
     (
         Extension::Accounts,
         include_str!("../extensions/accounts-dispatch.scm"),
+    ),
+    (
+        Extension::CodexModels,
+        include_str!("../extensions/codex-models-dispatch.scm"),
     ),
     (
         Extension::Messenger,
@@ -37,6 +41,7 @@ pub enum Extension {
     Block,
     Builtins,
     Codex,
+    CodexModels,
     Commands,
     Config,
     Conversation,
@@ -74,6 +79,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Block => "block.scm",
         Extension::Builtins => "builtins.scm",
         Extension::Codex => "providers/codex.scm",
+        Extension::CodexModels => "codex-models.scm",
         Extension::Commands => "commands.scm",
         Extension::Config => "config.scm",
         Extension::Conversation => "conversation.scm",
@@ -112,6 +118,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Block => "(define (render-block) \"\")",
         Extension::Builtins => include_str!("../extensions/builtins.scm"),
         Extension::Codex => include_str!("../extensions/providers/codex.scm"),
+        Extension::CodexModels => include_str!("../extensions/codex-models.scm"),
         Extension::Commands => include_str!("../extensions/commands.scm"),
         Extension::Config => include_str!("../extensions/config.scm"),
         Extension::Conversation => include_str!("../extensions/conversation.scm"),
@@ -209,6 +216,12 @@ async fn custom_providers(directory: &path::Path) -> io::Result<Vec<Script>> {
     Ok(scripts)
 }
 
+fn provider(extension: Extension) -> Option<&'static str> {
+    file(extension)
+        .strip_prefix(config::PROVIDERS)?
+        .strip_suffix(".scm")
+}
+
 pub async fn scripts(extension: Extension, directory: &path::Path) -> io::Result<Vec<Script>> {
     let mut scripts = Vec::new();
     for item in chain(extension) {
@@ -216,7 +229,12 @@ pub async fn scripts(extension: Extension, directory: &path::Path) -> io::Result
         let file = path.as_path();
         let source = Some(file);
         let assembly = module(item, source);
-        let layers = Box::pin(assembly).await?;
+        let mut layers = Box::pin(assembly).await?;
+        if let Some(name) = provider(item) {
+            let restoration = config::models(name);
+            let saved = Box::pin(restoration).await?;
+            layers.splice(1..1, saved);
+        }
         scripts.extend(layers);
         if PROVIDERS.last() == Some(&item) {
             let discovery = custom_providers(directory);
@@ -238,7 +256,7 @@ pub fn is_bundled(name: &str) -> bool {
 pub fn customized(scripts: &[Script]) -> bool {
     scripts
         .iter()
-        .any(|script| matches!(script, Script::Local(..)))
+        .any(|script| !matches!(script, Script::Embedded(_)))
 }
 
 fn basename(extension: Extension) -> &'static str {

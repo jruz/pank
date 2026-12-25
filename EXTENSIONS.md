@@ -44,6 +44,7 @@ Define only what you want to change.
 | [messenger](extensions/messenger.scm)       | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
 | [woodpecker](extensions/woodpecker.scm)     | `woodpecker-event`                   | Session events, responses and timers   |
 | [accounts](extensions/accounts.scm)         | `account-event`                      | Session events and `/account`          |
+| [codex-models](extensions/codex-models.scm) | `discovery-event`                    | `/codex-models`, responses and timers  |
 | [input](extensions/input.scm)               | `render-prompt`                      | Editor redraw                          |
 | [models](extensions/models.scm)             | `select-model`                       | Startup and extension changes          |
 | [providers](extensions/providers.scm)       | `register-provider`                  | Startup and extension changes          |
@@ -138,21 +139,22 @@ A bundled module's override can use the same functions.
 
 Return `#f`, one action or a list of actions.
 
-| Action                                  | Effect                                                           |
-| --------------------------------------- | ---------------------------------------------------------------- |
-| `(action-notice text)`                  | Show text in the messages block                                  |
-| `(action-tool-notice text)`             | Show text in the tool views                                      |
-| `(action-steer text)`                   | Send a user message to the session that fired                    |
-| `(action-steer-turn text)`              | Send a user message to the turn that fired                       |
-| `(action-cancel)`                       | Cancel the turn that fired                                       |
-| `(action-submit text)`                  | Queue text as if typed, starting a turn when idle                |
-| `(action-fact name json)`               | Publish a live value in the `extensions` field of `ui-snapshot`  |
-| `(action-peer-listen directory status)` | Bring the session online for other sessions                      |
-| `(action-peer-status status)`           | Report `idle` or `busy` to other sessions                        |
-| `(action-peer-close)`                   | Take the session offline                                         |
-| `(action-fetch key url token-variable)` | Request a URL with the bearer token in that environment variable |
-| `(action-timer key milliseconds)`       | Wait without blocking                                            |
-| `(action-refresh-quotas provider)`      | Discard a provider's displayed quotas and request them again     |
+| Action                                            | Effect                                                                |
+| ------------------------------------------------- | --------------------------------------------------------------------- |
+| `(action-notice text)`                            | Show text in the messages block                                       |
+| `(action-tool-notice text)`                       | Show text in the tool views                                           |
+| `(action-steer text)`                             | Send a user message to the session that fired                         |
+| `(action-steer-turn text)`                        | Send a user message to the turn that fired                            |
+| `(action-cancel)`                                 | Cancel the turn that fired                                            |
+| `(action-submit text)`                            | Queue text as if typed, starting a turn when idle                     |
+| `(action-fact name json)`                         | Publish a live value in the `extensions` field of `ui-snapshot`       |
+| `(action-peer-listen directory status)`           | Bring the session online for other sessions                           |
+| `(action-peer-status status)`                     | Report `idle` or `busy` to other sessions                             |
+| `(action-peer-close)`                             | Take the session offline                                              |
+| `(action-fetch key url token-variable)`           | Request a URL with the bearer token in that environment variable      |
+| `(action-request key url authentication headers)` | Request a URL with a provider's `authentication` and `headers` values |
+| `(action-timer key milliseconds)`                 | Wait without blocking                                                 |
+| `(action-refresh-quotas provider)`                | Discard a provider's displayed quotas and request them again          |
 
 - Handlers run in file name order, then in the order they were registered.
 - Each file keeps its own state until it is edited.
@@ -169,7 +171,9 @@ Return `#f`, one action or a list of actions.
 - Background commands report progress after `tool_end`.
 - With `-p`, notices and submitted text go to stderr.
 - `request_accepted` means the model received everything delivered so far.
-- `action-fetch` answers with a `response` event carrying the same `key`.
+- `action-fetch` and `action-request` answer with a `response` event carrying the same `key`.
+- With `--local-port`, `action-request` goes to the loopback server without credentials.
+- `action-fetch` always contacts its own URL.
 - `action-timer` answers with a `timer` event carrying the same `key`.
 - Reusing a pending `key` replaces the earlier fetch or timer.
 - Start each `key` with the extension name because every extension receives these events.
@@ -243,6 +247,18 @@ The agent follows CI pipelines through `woodpecker_watch`, `woodpecker_status` a
   }
 }
 ```
+
+### Codex models
+
+`/codex-models` downloads the models available to the active Codex login.
+
+- Add a discovered model to `models` in `config.scm` as `codex/name:level`.
+- Run it again to refresh the list.
+- Pank keeps the previous list when a refresh fails.
+- The downloaded list replaces the bundled Codex models.
+- Models declared in your own `providers/codex.scm` take precedence.
+- Delete `~/.config/pank/models/codex.json` to return to the bundled models.
+- Call `saved-provider-models` and `save-provider-models` from any extension.
 
 ### Provider and cache
 
@@ -392,6 +408,7 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 | `/sessions`, `/resume [id]`         | List ten recent native checkpoints or restore by ID; plain `/resume` includes legacy chats |
 | `/context`, `/omit N`, `/restore N` | Inspect or reversibly filter whole turns including tools, numbered from one                |
 | `/usage`, `/cache`                  | Inspect the last successful turn, or cache reads, writes and prefix changes per request    |
+| `/codex-models`                     | Refresh the models available to the active Codex login                                     |
 | `/messenger`                        | Inspect messages between sessions and who is online                                        |
 | `/woodpecker`                       | Inspect CI watches, their last poll and recent updates                                     |
 | `/handoff`                          | Summarize and continue in a fresh session                                                  |

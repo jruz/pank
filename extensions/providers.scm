@@ -27,19 +27,18 @@
 
 (define (provider-label name) (provider-field name 'label))
 
-(define (json-array items) (string-append "[" (string-join items ",") "]"))
-(define (json-strings items) (json-array (map json-string items)))
+(define (saved-model row)
+  (cons (car row) (cons (string->number (cadr row)) (cddr row))))
 
-(define (authentication-policy strategy)
-  (if (null? (cdr strategy))
-      (json-string (car strategy))
-      (string-append "{" (json-string (car strategy)) ":" (json-string (cadr strategy)) "}")))
+(define (restore-models name raw)
+  (define rows (ui-json raw))
+  (unless (pair? rows)
+    (error (string-append "invalid saved models for " name)))
+  (register-provider name (list (cons 'models (map saved-model rows)))))
 
 (define (provider-transport name)
-  (string-append "{\"endpoint\":" (json-string (provider-field name 'endpoint))
-                 ",\"authentication\":" (authentication-policy (provider-field name 'authentication))
-                 ",\"headers\":" (json-array (map json-strings (provider-field name 'headers)))
-                 ",\"session_headers\":" (json-strings (provider-field name 'session-headers)) "}"))
+  (transport-policy (provider-field name 'endpoint) (provider-field name 'authentication)
+    (provider-field name 'headers) (provider-field name 'session-headers)))
 
 (define (provider-quota name)
   (string-append "{\"headers\":" (json-array (map json-strings (provider-field name 'quota-headers)))

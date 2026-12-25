@@ -20,6 +20,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
     exec expect tests/reload.exp tools >@stdout 2>@stderr
     exec expect tests/reload.exp woodpecker >@stdout 2>@stderr
     exec expect tests/reload.exp account >@stdout 2>@stderr
+    exec expect tests/reload.exp models >@stdout 2>@stderr
     exit
 }
 set fixture $env(PANK_CHAT_FIXTURE)
@@ -28,7 +29,7 @@ if {$argv eq "performance"} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs reload provider presets cache input delegation subagents notice interrupt messenger account woodpecker tools}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs reload provider presets cache input delegation subagents notice interrupt messenger account models woodpecker tools}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -961,6 +962,55 @@ try {
     settled "home heard changed elsewhere"
     puts [screen "5h: ━━━━━━━━── 75%  Account: home"]
     set states {idle working done working done working done idle working done working done clear}
+    } elseif {$argv eq "models"} {
+    proc settled {reply} {
+        screen $reply
+        absent "Working"
+    }
+    set saved $home/.config/pank/models/codex.json
+    models {(define models '("codex/gpt-7-nova:swift"))}
+    screen "unknown model codex/gpt-7-nova"
+    exec tmux send-keys -t $pane /codex-models Enter
+    screen "Codex models refreshed · 2 available · 2 added · 1 skipped with invalid metadata"
+    puts [screen "codex/gpt-7-nova:swift"]
+    absent "unknown model"
+    if {[file attributes $saved -permissions] != 0o600} {error "Saved models are readable by others"}
+    exec tmux send-keys -t $pane hello Enter
+    settled "gpt-7-nova at swift heard hello"
+    exec tmux send-keys -t $pane BTab
+    screen "codex/gpt-7-nova:deep"
+    exec tmux send-keys -t $pane again Enter
+    settled "gpt-7-nova at deep heard again"
+    exec tmux send-keys -t $pane C-c
+    screen "Press Ctrl-C again to exit"
+    exec tmux send-keys -t $pane C-c
+    absent "Press Ctrl-C again to exit"
+    screen "gpt-7-nova at deep heard again"
+    screen "codex/gpt-7-nova:swift"
+    exec tmux send-keys -t $pane /codex-models Enter
+    screen "Codex models up to date · 2 available"
+    close [open $home/models-denied w]
+    exec tmux send-keys -t $pane /codex-models Enter
+    puts [screen "Codex models not refreshed: model list returned HTTP 403"]
+    file delete $home/models-denied
+    exec tmux send-keys -t $pane restarted Enter
+    settled "gpt-7-nova at swift heard restarted"
+    close [open $home/models-updated w]
+    exec tmux send-keys -t $pane /codex-models Enter
+    screen "Codex models refreshed · 1 available · 1 removed · 1 updated"
+    screen "- gpt-6.3-astra"
+    puts [screen "gpt-7-nova  300k -> 400k context"]
+    extension codex-models {
+        (define discovery-release-url "https://release.invalid/local/release")
+        (define discovery-catalog-url "https://catalog.invalid/local/models?client_version=")}
+    exec tmux send-keys -t $pane C-c
+    screen "Press Ctrl-C again to exit"
+    exec tmux send-keys -t $pane C-c
+    absent "Press Ctrl-C again to exit"
+    screen "codex/gpt-7-nova:swift"
+    exec tmux send-keys -t $pane /codex-models Enter
+    puts [screen "Codex models up to date · 1 available"]
+    set states {idle working done working done clear idle working done clear idle clear}
     } elseif {$argv eq "woodpecker"} {
     proc settled {reply} {
         screen $reply

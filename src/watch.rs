@@ -22,7 +22,7 @@ pub enum Error {
 
 #[derive(Default)]
 struct Targets {
-    directories: Vec<PathBuf>,
+    directories: collections::BTreeMap<PathBuf, &'static str>,
     files: Vec<PathBuf>,
 }
 
@@ -33,8 +33,8 @@ struct Observation {
     watcher: notify::RecommendedWatcher,
 }
 
-fn is_script(path: &path::Path) -> bool {
-    path.extension().is_some_and(|kind| kind == "scm")
+fn has_kind(path: &path::Path, expected: &str) -> bool {
+    path.extension().is_some_and(|kind| kind == expected)
 }
 
 fn existing(directory: &path::Path) -> Option<PathBuf> {
@@ -44,21 +44,21 @@ fn existing(directory: &path::Path) -> Option<PathBuf> {
         .map(path::Path::to_path_buf)
 }
 
-fn scripts(directory: &path::Path) -> io::Result<Vec<PathBuf>> {
+fn sources(directory: &path::Path, kind: &str) -> io::Result<Vec<PathBuf>> {
     if !directory.is_dir() {
         let none = Vec::new();
         return Ok(none);
     }
     fs::read_dir(directory)?
         .map(|entry| entry.map(|item| item.path()))
-        .filter(|entry| entry.as_ref().map_or(true, |path| is_script(path)))
+        .filter(|entry| entry.as_ref().map_or(true, |path| has_kind(path, kind)))
         .collect()
 }
 
 fn links(targets: &Targets) -> io::Result<collections::BTreeSet<PathBuf>> {
     let mut files = targets.files.clone();
-    for directory in &targets.directories {
-        let discovered = scripts(directory)?;
+    for (directory, kind) in &targets.directories {
+        let discovered = sources(directory, kind)?;
         files.extend(discovered);
     }
     files
@@ -79,7 +79,7 @@ fn desired(
         .filter_map(|file| file.parent());
     targets
         .directories
-        .iter()
+        .keys()
         .map(PathBuf::as_path)
         .chain(parents)
         .filter_map(existing)
@@ -111,16 +111,16 @@ fn relevant(observation: &Observation, event: &notify::Event) -> bool {
     }
     let targets = &observation.targets;
     event.paths.iter().any(|path| {
-        let contained = is_script(path)
-            && path
-                .parent()
-                .is_some_and(|parent| targets.directories.iter().any(|item| item == parent));
+        let contained = path
+            .parent()
+            .and_then(|parent| targets.directories.get(parent))
+            .is_some_and(|kind| has_kind(path, kind));
         contained
             || targets.files.contains(path)
             || observation.links.contains(path)
             || targets
                 .directories
-                .iter()
+                .keys()
                 .chain(&targets.files)
                 .any(|target| target.starts_with(path))
     })
@@ -208,9 +208,10 @@ fn follow(targets: Targets) -> Result<Changes, Error> {
 pub fn extensions(directory: &path::Path) -> Result<Changes, Error> {
     let root = path::absolute(directory)?;
     let providers = root.join("providers");
+    let catalogs = config::catalogs().map_err(io::Error::other)?;
     let files = config::selected()?;
     let targets = Targets {
-        directories: vec![root, providers],
+        directories: [(root, "scm"), (providers, "scm"), (catalogs, "json")].into(),
         files,
     };
     follow(targets)
@@ -219,7 +220,7 @@ pub fn extensions(directory: &path::Path) -> Result<Changes, Error> {
 pub fn files(paths: &[PathBuf]) -> Result<Changes, Error> {
     let files = paths.iter().map(path::absolute).collect::<Result<_, _>>()?;
     let targets = Targets {
-        directories: Vec::new(),
+        directories: collections::BTreeMap::new(),
         files,
     };
     follow(targets)

@@ -2,6 +2,7 @@ mod accounts;
 pub mod auth;
 pub mod bounded;
 mod capabilities;
+mod catalogs;
 pub mod chat;
 pub mod config;
 pub mod context;

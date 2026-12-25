@@ -11,6 +11,7 @@
     ((equal? name "/omit") "omit")
     ((equal? name "/restore") "restore")
     ((not (equal? args "")) "send")
+    ((equal? name "/codex-models") "extension")
     ((equal? name "/instructions") "instructions")
     ((equal? name "/reload") "reload")
     ((equal? name "/handoff") "workflow")

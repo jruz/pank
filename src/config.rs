@@ -1,11 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, io, path,
+    env, ffi, io, path,
     sync::OnceLock,
 };
 
 use crate::diagnostics;
-use steel::steel_vm::{engine::Engine, register_fn::RegisterFn as _};
+use steel::{
+    rvals::SteelVal,
+    steel_vm::{engine::Engine, register_fn::RegisterFn as _},
+};
 use tokio::sync::watch;
 
 pub const PROVIDERS: &str = "providers/";
@@ -16,6 +19,7 @@ static SOURCES: OnceLock<Sources> = OnceLock::new();
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Script {
+    Catalog(String, String),
     Embedded(String),
     Local(path::PathBuf, String),
 }
@@ -74,17 +78,28 @@ fn register_state(engine: &mut Engine, file: &path::Path) -> io::Result<()> {
 
 pub fn evaluate(engine: &mut Engine, script: Script) -> io::Result<()> {
     let (name, result) = match script {
-        Script::Embedded(text) => (None, engine.run(text)),
+        Script::Catalog(provider, models) => {
+            let name = ffi::OsString::from(format!("{provider}.json"));
+            let args = [provider, models]
+                .map(|text| {
+                    let value = text.into();
+                    SteelVal::StringV(value)
+                })
+                .to_vec();
+            let result = engine.call_function_by_name_with_args("restore-models", args);
+            (Some(name), result.map(drop))
+        }
+        Script::Embedded(text) => (None, engine.run(text).map(drop)),
         Script::Local(file, text) => {
             let path = path::absolute(file)?;
             register_state(engine, &path)?;
-            let name = path.file_name().map(std::ffi::OsStr::to_os_string);
+            let name = path.file_name().map(ffi::OsStr::to_os_string);
             let result = engine.compile_and_run_raw_program_with_path(text, path);
-            (name, result)
+            (name, result.map(drop))
         }
     };
-    result.map(drop).map_err(|error| {
-        let extension = name.as_deref().and_then(std::ffi::OsStr::to_str);
+    result.map_err(|error| {
+        let extension = name.as_deref().and_then(ffi::OsStr::to_str);
         diagnostics::script("load", extension, &error);
         let reason = error.to_string();
         io::Error::other(reason)
@@ -239,12 +254,29 @@ pub async fn source(path: &path::Path, name: &str) -> io::Result<Vec<Script>> {
 }
 
 async fn discovered(path: &path::Path) -> io::Result<Option<Script>> {
+    let text = optional(path).await?;
+    let script = text.map(|source| {
+        let file = path.to_owned();
+        Script::Local(file, source)
+    });
+    Ok(script)
+}
+
+pub async fn models(provider: &str) -> io::Result<Option<Script>> {
+    let file = catalog(provider).map_err(io::Error::other)?;
+    let text = optional(&file).await?;
+    let script = text.map(|saved| {
+        let name = provider.to_owned();
+        Script::Catalog(name, saved)
+    });
+    Ok(script)
+}
+
+async fn optional(path: &path::Path) -> io::Result<Option<String>> {
     match tokio::fs::read_to_string(path).await {
         Ok(text) => {
-            let file = path.to_owned();
-            let script = Script::Local(file, text);
-            let observed = Some(script);
-            Ok(observed)
+            let found = Some(text);
+            Ok(found)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             tracing::trace!(%error);
@@ -281,6 +313,16 @@ pub fn secret(variable: &str) -> Result<String, env::VarError> {
 
 pub fn credentials() -> Result<path::PathBuf, env::VarError> {
     let file = directory()?.join("auth.json");
+    Ok(file)
+}
+
+pub fn catalogs() -> Result<path::PathBuf, env::VarError> {
+    let folder = directory()?.join("models");
+    Ok(folder)
+}
+
+pub fn catalog(provider: &str) -> Result<path::PathBuf, env::VarError> {
+    let file = catalogs()?.join(format!("{provider}.json"));
     Ok(file)
 }
 

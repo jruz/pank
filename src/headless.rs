@@ -140,7 +140,7 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     conversation.instructions = instructions::load(&profile, &policy).await?;
     let mut state = session::new(root, project, conversation)?;
     let roles = extensions::roles(&mut settings)?;
-    let (bus, mut notices) = host::start(&dir, &changes);
+    let (bus, mut notices) = host::start(&dir, &changes, args.local_port);
     session::connect(&mut state, bus);
     let response = answer(&mut state, &dir, args.local_port, roles, message).await;
     report(&mut notices)?;

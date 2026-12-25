@@ -57,7 +57,7 @@ pub async fn layouts() {
     let long_used: f64 = 90.0;
     let root = std::env::temp_dir().join(format!("pank-statusline-{}", std::process::id()));
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root).await.expect("screen");
+    let screen = terminal::new_screen(&root, None).await.expect("screen");
     let display = super::display(200, 36);
     let mut view = super::View { display, screen };
     let empty = super::draw(&mut view);
@@ -136,7 +136,7 @@ pub async fn standalone() {
         (set-extension-state! "remembered")
         (string-append "Standalone: " (ui-field (ui-field (ui-snapshot) "model") "name")))"#;
     fs::write(&file, source).await.expect("standalone");
-    let screen = terminal::new_screen(&root).await.expect("screen");
+    let screen = terminal::new_screen(&root, None).await.expect("screen");
     let display = super::display(200, 36);
     let mut view = super::View { display, screen };
     assert!(super::draw(&mut view).contains("Standalone: gpt-6.3-astra"));

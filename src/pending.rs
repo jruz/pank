@@ -20,13 +20,19 @@ pub enum Error {
     #[error("Response exceeds 4 MiB")]
     Limit,
     #[error(transparent)]
-    Token(#[from] transport::Error),
+    Transport(#[from] transport::Error),
+}
+
+#[derive(Clone, Copy)]
+pub enum Route {
+    Direct,
+    Provider,
 }
 
 pub struct Fetch {
     pub key: String,
-    pub token: String,
-    pub url: String,
+    pub route: Route,
+    pub transport: transport::Transport,
 }
 
 struct Reply {
@@ -35,17 +41,26 @@ struct Reply {
     status: reqwest::StatusCode,
 }
 
-#[derive(Default)]
 pub struct Pending {
     client: Option<reqwest::Client>,
+    local_port: Option<u16>,
     tasks: BTreeMap<String, task::AbortHandle>,
+}
+
+#[must_use]
+pub const fn new(local_port: Option<u16>) -> Pending {
+    Pending {
+        client: None,
+        local_port,
+        tasks: BTreeMap::new(),
+    }
 }
 
 fn failure(error: &Error) -> Failure {
     match error {
         Error::Http(cause) => diagnostics::network(cause),
         Error::Json(_) | Error::Limit => Failure::Protocol,
-        Error::Token(cause) => transport::diagnose(cause).failure,
+        Error::Transport(cause) => transport::diagnose(cause).failure,
     }
 }
 
@@ -86,14 +101,17 @@ async fn read(mut response: reqwest::Response) -> Result<Value, Error> {
     Ok(body)
 }
 
-async fn request(client: &reqwest::Client, fetch: &Fetch) -> Result<Reply, Error> {
-    let authorization = transport::bearer(&fetch.token)?;
-    let response = client
-        .get(&fetch.url)
-        .headers(authorization)
-        .timeout(TIMEOUT)
-        .send()
-        .await?;
+async fn request(
+    client: &reqwest::Client,
+    local_port: Option<u16>,
+    fetch: &Fetch,
+) -> Result<Reply, Error> {
+    let url = transport::address(&fetch.transport.endpoint, local_port)?;
+    let request = |headers| {
+        let target = url.clone();
+        client.get(target).headers(headers)
+    };
+    let response = transport::send(client, local_port, &fetch.transport, request).await?;
     let status = response.status();
     let headers = response.headers();
     let delay = retry_after(headers);
@@ -143,7 +161,10 @@ fn client(pending: &mut Pending) -> Result<reqwest::Client, Error> {
         return Ok(shared);
     }
     let policy = reqwest::redirect::Policy::none();
-    let created = reqwest::Client::builder().redirect(policy).build()?;
+    let created = reqwest::Client::builder()
+        .redirect(policy)
+        .timeout(TIMEOUT)
+        .build()?;
     let shared = created.clone();
     pending.client = Some(shared);
     Ok(created)
@@ -159,10 +180,14 @@ fn replace(pending: &mut Pending, key: String, work: impl Future<Output = ()> + 
 
 pub fn fetch(pending: &mut Pending, source: &Emitter, fetch: Fetch) -> Result<(), Error> {
     let http = client(pending)?;
+    let local_port = match fetch.route {
+        Route::Direct => None,
+        Route::Provider => pending.local_port,
+    };
     let emitter = source.clone();
     let key = fetch.key.clone();
     replace(pending, key, async move {
-        let result = request(&http, &fetch).await;
+        let result = request(&http, local_port, &fetch).await;
         let event = answered(fetch.key, result);
         events::emit(&emitter, &event);
     });

@@ -1,5 +1,5 @@
 use super::{json, render};
-use crate::{accounts, config, events, peers};
+use crate::{accounts, catalogs, config, events, peers};
 use serde_json::Value;
 use std::{io, sync};
 use steel::{
@@ -115,10 +115,30 @@ fn register_accounts(engine: &mut Engine) {
     });
 }
 
+fn saved_models(provider: &str) -> Result<SteelVal, catalogs::Error> {
+    let models = catalogs::read(provider)?;
+    let value = serde_json::json!(models);
+    let data = render::data(&value);
+    Ok(data)
+}
+
+fn register_catalogs(engine: &mut Engine) {
+    engine.register_fn("saved-provider-models", |provider: String| {
+        saved_models(&provider).map_err(|error| error.to_string())
+    });
+    engine.register_fn(
+        "save-provider-models",
+        |provider: String, models: String| {
+            catalogs::save(&provider, &models).map_err(|error| error.to_string())
+        },
+    );
+}
+
 pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>> {
     json::register(engine);
     render::register(engine);
     register_accounts(engine);
+    register_catalogs(engine);
     register_peers(engine);
     engine.register_fn("ui-measurements", || FACTS.borrow().clone());
     let empty = Registrations::default();

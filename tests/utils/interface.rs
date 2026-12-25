@@ -308,7 +308,7 @@ pub async fn workers() {
 pub async fn jobs() {
     let root = std::env::temp_dir().join(format!("pank-job-views-{}", std::process::id()));
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root).await.expect("screen");
+    let screen = terminal::new_screen(&root, None).await.expect("screen");
     let display = super::display(160, 36);
     let mut view = super::View { display, screen };
     super::draw(&mut view);

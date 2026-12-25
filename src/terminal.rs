@@ -293,7 +293,7 @@ async fn initial_layout(
     .map_err(io::Error::other)?
 }
 
-pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
+pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::Result<Screen> {
     let cwd = std::env::current_dir()?;
     let path = |extension| {
         let name = modules::file(extension);
@@ -307,7 +307,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
     let initial_facts = crate::facts::snapshot(&model, &provider, details);
     api::publish(&initial_facts);
     let changes = watch::extensions(extensions).map_err(io::Error::other)?;
-    let (bus, notices) = host::start(extensions, &changes);
+    let (bus, notices) = host::start(extensions, &changes, port);
     let (layout, initial_layout) = initial_layout(extensions, &changes).await?;
     let visible = visible_blocks(&initial_layout.blocks);
     let load = |extension| {
@@ -2441,7 +2441,7 @@ pub async fn drive(
 ) -> Result<Option<String>, Error> {
     let (root, extensions, project) = locations(extensions_dir, port)?;
 
-    let mut screen = new_screen(&extensions).await?;
+    let mut screen = new_screen(&extensions, port).await?;
     draw_initial(continue_session, terminal, &mut screen)?;
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;

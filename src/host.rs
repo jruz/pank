@@ -9,7 +9,7 @@ use crate::{
     logs,
     modules::{self, Extension},
     peers::Status,
-    pending::{self, Fetch, Pending},
+    pending::{self, Fetch, Pending, Route},
     watch::{self as files, Changes},
 };
 use clap::ValueEnum as _;
@@ -60,7 +60,6 @@ enum Request {
     Timer { delay: Duration, key: String },
 }
 
-#[derive(Default)]
 struct Resources {
     endpoint: Option<endpoint::Endpoint>,
     pending: Pending,
@@ -281,11 +280,21 @@ fn action(value: &SteelVal) -> Result<Request, Error> {
             let request = Request::Report(status);
             return Ok(request);
         }
-        ["fetch", key, url, token] => {
+        [name @ ("fetch" | "request"), key, raw] => {
+            let route = if name == "request" {
+                Route::Provider
+            } else {
+                Route::Direct
+            };
+            let transport = serde_json::from_str(raw).map_err(|error| {
+                tracing::error!(%error);
+                Error::Action
+            })?;
+            let key = key.to_owned();
             let request = Request::Fetch(Fetch {
-                key: key.to_owned(),
-                token: token.to_owned(),
-                url: url.to_owned(),
+                key,
+                route,
+                transport,
             });
             return Ok(request);
         }
@@ -538,7 +547,7 @@ async fn report_logs(bus: Bus) {
 }
 
 #[must_use]
-pub fn start(directory: &path::Path, changes: &Changes) -> (Bus, Notices) {
+pub fn start(directory: &path::Path, changes: &Changes, local_port: Option<u16>) -> (Bus, Notices) {
     let (commands, received) = mpsc::unbounded_channel();
     let (notices, reports) = mpsc::unbounded_channel();
     let stopped = notices.clone();
@@ -548,7 +557,10 @@ pub fn start(directory: &path::Path, changes: &Changes) -> (Bus, Notices) {
     let host = Host {
         bus: bus.clone(),
         directory: directory.to_owned(),
-        resources: Resources::default(),
+        resources: Resources {
+            endpoint: None,
+            pending: pending::new(local_port),
+        },
         units: BTreeMap::new(),
     };
     let reporter = bus.clone();
