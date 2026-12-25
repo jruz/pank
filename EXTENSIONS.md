@@ -16,7 +16,9 @@ The build container does **not** isolate the running agent.
 
 Never put keys in Scheme files or prompts.
 Extensions are executable code, not a security boundary.
-Provider and renderer code runs in process and an infinite loop there can freeze the interface.
+Provider and renderer code runs in process and an infinite loop while drawing can freeze the interface.
+
+Pank stops a file that loops while reloading, keeps the last working version and names the file.
 
 ## Customize
 
@@ -76,8 +78,10 @@ The two lines returned by `instruction-order` can reorder or omit the bundled so
 ### Commands and tools
 
 Command, preview, handoff and tool handlers use fresh Steel engines per invocation.
-Each receives strings, with a two-second evaluation timeout and a maximum return size of 65,536 bytes.
+Each receives strings and can return at most 65,536 bytes.
 Do not depend on state persisting between calls.
+
+Pank stops a handler after about three seconds, or later when the computer is busy.
 
 `handle-command` can map a command to a native slash command or display a local notice.
 Return `#f` to continue normal processing; unrecognized text can be sent to the model.

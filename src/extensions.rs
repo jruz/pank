@@ -3,10 +3,9 @@ use crate::diagnostics;
 use crate::modules::{self, Extension};
 use crate::provider::{self, Provider};
 use crate::watch::{self, Changes};
-use std::{io, path, time::Duration};
+use crate::watchdog;
+use std::{io, path};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
-
-const LIMIT: Duration = Duration::from_secs(2);
 
 pub struct Renderer {
     active: Engine,
@@ -18,8 +17,9 @@ pub struct Renderer {
     generation: usize,
     observed: Result<Vec<Script>, String>,
     path: path::PathBuf,
-    pending: Option<tokio::task::JoinHandle<io::Result<Engine>>>,
+    pending: Option<tokio::task::JoinHandle<io::Result<Prepared>>>,
     revision: Option<u64>,
+    working: Vec<Script>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -63,6 +63,7 @@ pub struct Settings {
     presets: Vec<Provider>,
     revision: usize,
     thinking: Option<provider::ThinkingLevel>,
+    working: Vec<Script>,
 }
 
 struct Selection {
@@ -144,6 +145,7 @@ pub fn initialized(config: &mut Renderer, prepared: Option<Prepared>) {
     if let Some(prepared) = prepared {
         config.active = prepared.engine;
         config.generation += 1;
+        config.working.clone_from(&prepared.sources);
         config.observed = Ok(prepared.sources);
     }
 }
@@ -456,10 +458,11 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
             renderer.pending = None;
             match outcome {
                 Ok(candidate) => {
-                    let previous = std::mem::replace(&mut renderer.active, candidate);
+                    let previous = std::mem::replace(&mut renderer.active, candidate.engine);
                     renderer.fallback = Some(previous);
                     renderer.generation += 1;
                     renderer.failure = None;
+                    renderer.working = candidate.sources;
                 }
                 Err(error) => {
                     let name = modules::file(renderer.extension);
@@ -488,12 +491,9 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
         let scripts = code.clone();
         let extension = renderer.extension;
         let arguments = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        let task = tokio::task::spawn_blocking(move || {
-            let mut candidate = compile(&scripts)?;
-            let values = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-            probe(extension, &mut candidate, &values)?;
-            Ok(candidate)
-        });
+        let working = renderer.working.clone();
+        let evaluation = trial(extension, scripts, working, arguments);
+        let task = tokio::spawn(evaluation);
         renderer.pending = Some(task);
     }
 }
@@ -539,8 +539,9 @@ pub async fn replacement(
         Ok(scripts) if !modules::customized(&scripts) => {
             return bundled(directory, extension, changes).await;
         }
-        Ok(scripts) => match trial(extension, &scripts).await {
-            Ok(active) => {
+        Ok(scripts) => match startup(extension, &scripts).await {
+            Ok(prepared) => {
+                let active = prepared.engine;
                 return connected_sources(directory, extension, changes, scripts, active);
             }
             Err(error) => (error.to_string(), Ok(scripts)),
@@ -561,23 +562,51 @@ pub async fn replacement(
     })
 }
 
-async fn trial(extension: Extension, scripts: &[Script]) -> io::Result<Engine> {
-    let sources = scripts.to_vec();
-    let mut engine = Engine::new();
-    let control = engine.get_thread_state_controller();
-    let mut evaluation = tokio::task::spawn_blocking(move || {
-        load(&mut engine, &sources)?;
-        probe(extension, &mut engine, &[])?;
-        Ok(engine)
-    });
-    tokio::select! {
-        done = &mut evaluation => done.map_err(io::Error::other)?,
-        () = tokio::time::sleep(LIMIT) => {
-            control.interrupt();
-            let error = io::Error::other("extension timed out");
-            Err(error)
-        }
+fn suspects(extension: Extension, scripts: &[Script], working: &[Script]) -> String {
+    let files = config::changed(scripts, working);
+    if files.is_empty() {
+        return modules::file(extension).to_owned();
     }
+    files.join(", ")
+}
+
+async fn supervised<T, Work>(suspects: String, work: Work) -> io::Result<T>
+where
+    T: Send + 'static,
+    Work: FnOnce(Engine) -> io::Result<T> + Send + 'static,
+{
+    let engine = Engine::new();
+    let control = engine.get_thread_state_controller();
+    watchdog::run(control, move || work(engine))
+        .await
+        .map_err(|error| io::Error::other(format!("{suspects}: {error}")))?
+}
+
+async fn trial(
+    extension: Extension,
+    scripts: Vec<Script>,
+    working: Vec<Script>,
+    args: Vec<String>,
+) -> io::Result<Prepared> {
+    let names = suspects(extension, &scripts, &working);
+    supervised(names, move |mut engine| {
+        load(&mut engine, &scripts)?;
+        let values = args.iter().map(String::as_str).collect::<Vec<_>>();
+        probe(extension, &mut engine, &values)?;
+        Ok(Prepared {
+            engine,
+            sources: scripts,
+        })
+    })
+    .await
+}
+
+async fn startup(extension: Extension, scripts: &[Script]) -> io::Result<Prepared> {
+    let candidate = scripts.to_vec();
+    let working = modules::bundled(extension);
+    let args = Vec::new();
+    let evaluation = trial(extension, candidate, working, args);
+    Box::pin(evaluation).await
 }
 
 fn connected_sources(
@@ -595,6 +624,7 @@ fn connected_sources(
         failure: None,
         fallback: None,
         generation: 0,
+        working: scripts.clone(),
         observed: Ok(scripts),
         path: modules::location(extension, directory)?,
         pending: None,
@@ -907,8 +937,8 @@ fn selected(
     selection_value(presets, &result)
 }
 
-fn model_policy(sources: &[Script]) -> io::Result<(Engine, Vec<Provider>)> {
-    let mut engine = compile(sources)?;
+fn model_policy(mut engine: Engine, sources: &[Script]) -> io::Result<(Engine, Vec<Provider>)> {
+    load(&mut engine, sources)?;
     let Ok(SteelVal::ListV(models)) = engine.extract_value("models") else {
         let error = io::Error::other(
             "config.scm: models must be a nonempty list of provider/model:level strings",
@@ -1012,7 +1042,8 @@ pub fn settings() -> io::Result<Settings> {
 
 pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
     let sources = modules::bundled(Extension::Config);
-    let (mut policy, presets) = model_policy(&sources)?;
+    let engine = Engine::new();
+    let (mut policy, presets) = model_policy(engine, &sources)?;
     let preset = selected(&mut policy, &presets, None)?;
     let details = details(&mut policy, &preset)?;
     Ok(Settings {
@@ -1024,6 +1055,7 @@ pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
         initialized: false,
         policy,
         error: None,
+        working: sources.clone(),
         observed: sources,
         preparation_revision: 0,
         pending: None,
@@ -1042,6 +1074,7 @@ pub fn start_refresh(settings: &mut Settings) {
     }
     let directory = settings.directory.clone();
     let observed = settings.observed.clone();
+    let working = settings.working.clone();
     let current = settings.initialized.then(|| settings.preset.clone());
     let thinking = settings.thinking.clone();
     let task = tokio::spawn(async move {
@@ -1049,8 +1082,9 @@ pub fn start_refresh(settings: &mut Settings) {
         if candidate == observed {
             return Ok(None);
         }
-        tokio::task::spawn_blocking(move || {
-            let (mut engine, presets) = model_policy(&candidate)?;
+        let names = suspects(Extension::Config, &candidate, &working);
+        supervised(names, move |engine| {
+            let (mut engine, presets) = model_policy(engine, &candidate)?;
             let previous = current.as_ref();
             let active = selected(&mut engine, &presets, previous)?;
             let details = details(&mut engine, &active)?;
@@ -1086,7 +1120,6 @@ pub fn start_refresh(settings: &mut Settings) {
             Ok(ready)
         })
         .await
-        .map_err(io::Error::other)?
     });
     settings.preparation_revision = settings.revision;
     settings.pending = Some(task);
@@ -1112,6 +1145,7 @@ pub async fn refresh(settings: &mut Settings) -> bool {
     match outcome {
         Ok(Some(selection)) => {
             let before = active(settings);
+            settings.working.clone_from(&selection.prepared.sources);
             settings.observed = selection.prepared.sources;
             settings.details = selection.details;
             settings.error = selection.issue;

@@ -2620,16 +2620,15 @@ pub async fn drive(
             if matches!(screen.flow, Flow::Exit) {
                 break;
             }
-            if let Some(next) = after_reply(
+            let settlement = after_reply(
                 terminal,
                 events,
                 &mut screen,
                 &mut state,
                 request,
                 completed,
-            )
-            .await?
-            {
+            );
+            if let Some(next) = Box::pin(settlement).await? {
                 screen.flow = Flow::Continuation(next);
             }
         }

@@ -11,13 +11,13 @@ use crate::{
     peers::Status,
     pending::{self, Fetch, Pending, Route},
     watch::{self as files, Changes},
+    watchdog,
 };
 use clap::ValueEnum as _;
 use std::{collections::BTreeMap, io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
-use tokio::{sync::mpsc, task, time};
+use tokio::sync::mpsc;
 
-const LIMIT: Duration = Duration::from_secs(2);
 const RESULT_LIMIT: usize = 0x0001_0000;
 
 pub type Notices = mpsc::UnboundedReceiver<Notice>;
@@ -36,14 +36,13 @@ enum Error {
     #[error("{0}")]
     Script(String),
     #[error(transparent)]
-    Task(#[from] task::JoinError),
-    #[error("extension timed out")]
-    Timeout,
+    Watchdog(#[from] watchdog::Error),
 }
 
 struct Loaded {
     engine: Engine,
     registrations: Registrations,
+    scripts: Vec<Script>,
 }
 
 struct Unit {
@@ -79,8 +78,8 @@ const fn failure(error: &Error) -> &'static str {
         Error::Output => "invalid output",
         Error::Pending(_) => "request failed",
         Error::Script(_) => "script failed",
-        Error::Task(_) => "extension task failed",
-        Error::Timeout => "extension timed out",
+        Error::Watchdog(watchdog::Error::Timeout) => "extension timed out",
+        Error::Watchdog(_) => "extension task failed",
     }
 }
 
@@ -135,27 +134,21 @@ fn evaluate(mut engine: Engine, scripts: Vec<Script>) -> Result<Loaded, Error> {
         Error::Script(reason)
     };
     let registered = api::prepare(&mut engine).map_err(failure)?;
-    for script in scripts {
+    for script in scripts.clone() {
         config::evaluate(&mut engine, script).map_err(failure)?;
     }
     let registrations = registered.borrow().clone();
     Ok(Loaded {
         engine,
         registrations,
+        scripts,
     })
 }
 
 async fn load(scripts: Vec<Script>) -> Result<Loaded, Error> {
     let engine = Engine::new();
     let control = engine.get_thread_state_controller();
-    let mut worker = task::spawn_blocking(move || evaluate(engine, scripts));
-    tokio::select! {
-        done = &mut worker => done?,
-        () = time::sleep(LIMIT) => {
-            control.interrupt();
-            Err(Error::Timeout)
-        }
-    }
+    watchdog::run(control, move || evaluate(engine, scripts)).await?
 }
 
 fn report(bus: &Bus, name: &str, reason: &str) {
@@ -221,28 +214,29 @@ async fn invoke(
     let Loaded {
         mut engine,
         registrations,
+        scripts,
     } = unit.loaded.take().ok_or_else(stopped)?;
     let control = engine.get_thread_state_controller();
-    let mut worker = task::spawn_blocking(move || {
+    let work = move || {
         let result = engine
             .call_function_with_args(function, vec![argument])
             .map_err(|error| error.to_string());
         (engine, result)
-    });
-    tokio::select! {
-        done = &mut worker => {
-            let (settled, result) = done?;
-            unit.loaded = Some(Loaded { engine: settled, registrations });
+    };
+    match watchdog::run(control, work).await {
+        Ok((settled, result)) => {
+            unit.loaded = Some(Loaded {
+                engine: settled,
+                registrations,
+                scripts,
+            });
             result.map_err(Error::Script)
         }
-        () = time::sleep(LIMIT) => {
-            control.interrupt();
-            if let Ok(scripts) = &unit.source {
-                let source = scripts.clone();
-                let restarted = load(source).await?;
-                unit.loaded = Some(restarted);
-            }
-            Err(Error::Timeout)
+        Err(error) => {
+            let restarted = load(scripts).await?;
+            unit.loaded = Some(restarted);
+            let interrupted = Error::Watchdog(error);
+            Err(interrupted)
         }
     }
 }

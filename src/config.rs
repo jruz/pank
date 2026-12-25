@@ -43,6 +43,24 @@ pub fn embedded(text: &str) -> Script {
     Script::Embedded(source)
 }
 
+fn origin(script: &Script) -> Option<&path::Path> {
+    match script {
+        Script::Local(file, _) | Script::Override { file, .. } => Some(file),
+        Script::Catalog(..) | Script::Embedded(_) | Script::Overridden(_) => None,
+    }
+}
+
+#[must_use]
+pub fn changed(scripts: &[Script], working: &[Script]) -> Vec<String> {
+    scripts
+        .iter()
+        .filter(|script| !working.contains(script))
+        .filter_map(origin)
+        .filter_map(path::Path::file_name)
+        .map(|name| name.display().to_string())
+        .collect()
+}
+
 #[must_use]
 pub fn state(file: &path::Path) -> Option<String> {
     let absolute = match path::absolute(file) {

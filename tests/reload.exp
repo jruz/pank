@@ -25,6 +25,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
     exec expect tests/reload.exp woodpecker >@stdout 2>@stderr
     exec expect tests/reload.exp account >@stdout 2>@stderr
     exec expect tests/reload.exp models >@stdout 2>@stderr
+    exec expect tests/reload.exp recovery >@stdout 2>@stderr
     exit
 }
 set fixture $env(PANK_CHAT_FIXTURE)
@@ -34,7 +35,7 @@ if {$argv eq "performance" || $benchmark} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs claude reload provider presets cache input delegation subagents notice interrupt messenger account models woodpecker tools}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs claude reload provider presets cache input delegation subagents notice interrupt messenger account models woodpecker tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -171,8 +172,15 @@ proc states {} {
 proc statuses {expected} {
     until {[set seen [states]] eq $expected} {Expected Herdr states: $expected, got: $seen\n[capture]}
 }
+set spinners {}
+proc relax {} {
+    global spinners
+    foreach spinner $spinners {catch {exec kill $spinner}}
+    set spinners {}
+}
 proc cleanup {} {
     global pane home
+    relax
     catch {exec tmux kill-session -t $pane}
     file delete -force $home
 }
@@ -377,6 +385,83 @@ try {
         restored $name
         file delete $directory/$name.scm
     }
+    } elseif {$argv eq "recovery"} {
+    file copy target/docker/debug/pank $home/pank
+    set directory $home/.config/pank
+    file mkdir $directory/providers
+    proc local {name code} {
+        global directory
+        set path $directory/$name.scm
+        set file [open $path.tmp w]
+        puts $file $code
+        close $file
+        file rename -force $path.tmp $path
+    }
+    proc used {} {
+        global home
+        set clock [string trim [exec ps -o time= -p [exec pgrep -f "^$home/pank"]]]
+        scan $clock %d:%d:%d hours minutes seconds
+        return [expr {$hours * 3600 + $minutes * 60 + $seconds}]
+    }
+    proc idle {name} {
+        after 500
+        set before [used]
+        after 4000
+        set spent [expr {[used] - $before}]
+        if {$spent > 1} {error "$name still uses the processor: $spent of 4 seconds"}
+    }
+    set loop "(let loop () (box (vector 1)) (loop))"
+    proc bar {text} {local statusline "(define (render-statusline) \"$text\")"}
+    proc provider {label code} {
+        local providers/acme "(register-provider \"acme\" (list (cons 'label \"$label\"))) $code"
+    }
+    proc hook {name code} {local hook "[signal $name] (on \"turn_start\" (lambda (event) #f)) $code"}
+    exec tmux send-keys -t $pane "cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u CODEX_HOME HOME='$home' '$home/pank'" Enter
+    screen "codex/gpt-6.3-astra:medium"
+    bar "first version"
+    screen "first version"
+    local statusline "(define (render-statusline) $loop)"
+    puts [screen "Statusline error: statusline.scm: extension timed out"]
+    screen "first version"
+    idle statusline.scm
+    bar "second version"
+    screen "second version"
+    absent "Statusline error"
+    provider first ""
+    provider second $loop
+    puts [screen "Provider error: acme.scm: extension timed out"]
+    idle acme.scm
+    provider third ""
+    absent "Provider error"
+    hook hook-working ""
+    marker hook-working
+    hook hook-looping $loop
+    marker hook-looping
+    puts [screen "hook.scm: extension timed out"]
+    idle hook.scm
+    hook hook-corrected ""
+    marker hook-corrected
+    exec tmux send-keys -t $pane /clear Enter
+    absent "timed out"
+    set cores [exec nproc]
+    for {set index 0} {$index < 4 * $cores} {incr index} {
+        lappend spinners [exec timeout 120 sh -c "while :; do :; done" &]
+    }
+    foreach round {1 2 3} {
+        bar "busy round $round"
+        provider "busy $round" ""
+        hook hook-busy-$round ""
+        screen "busy round $round"
+        marker hook-busy-$round
+        absent "Statusline error"
+        absent "Provider error"
+    }
+    after 5000
+    set busy [capture]
+    relax
+    if {[string first "timed out" $busy] >= 0} {error "A working file timed out: $busy"}
+    puts $busy
+    quit
     } elseif {$argv eq "logs"} {
     file copy target/docker/debug/pank $home/pank
     set directory $home/.config/pank/logs
@@ -432,6 +517,7 @@ try {
     settled "Tools answered"
     puts [screen "Checking files."]
     exec tmux send-keys -t $pane "/tools 1" Enter
+    screen "Tools · Main"
     screen "read"
     screen "example.txt"
     exec tmux send-keys -t $pane Escape

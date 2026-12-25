@@ -3,13 +3,12 @@ use crate::{
     config::{self, Script},
     diagnostics,
     modules::{self, Extension},
+    watchdog,
 };
-use std::{path, time::Duration};
+use std::path;
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
-use tokio::{sync::oneshot, task, time};
 use tracing::Instrument as _;
 
-const LIMIT: Duration = Duration::from_secs(2);
 const RESULT_LIMIT: usize = 0x0001_0000;
 
 enum Program {
@@ -69,38 +68,12 @@ fn call(
     }
 }
 
-fn failed_task(error: &task::JoinError) -> &'static str {
+fn stopped(error: &watchdog::Error) -> &'static str {
     tracing::error!(%error);
-    "extension task failed"
-}
-
-// The caller owns the sender. Dropping the request (Ctrl+C) also interrupts
-// the worker, instead of leaving Scheme running behind the next turn.
-async fn evaluate(
-    program: Program,
-    function: &'static str,
-    args: Vec<SteelVal>,
-    cancelled: oneshot::Receiver<()>,
-) -> Result<Option<String>, &'static str> {
-    let mut engine = engine(&program);
-    let control = engine.get_thread_state_controller();
-    let span = tracing::Span::current();
-    let mut worker =
-        task::spawn_blocking(move || span.in_scope(|| call(program, &mut engine, function, args)));
-    tokio::select! {
-        result = &mut worker => match result {
-            Ok(value) => value,
-            Err(_) => Err("extension worker failed"),
-        },
-        _cancel = cancelled => {
-            control.interrupt();
-            Err("extension cancelled")
-        },
-        () = time::sleep(LIMIT) => {
-            control.interrupt();
-            Err("extension timed out")
-        },
+    if matches!(error, watchdog::Error::Timeout) {
+        return "extension timed out";
     }
+    "extension worker failed"
 }
 
 pub async fn policy(
@@ -164,12 +137,12 @@ async fn execute(
     function: &'static str,
     values: Vec<SteelVal>,
 ) -> Result<Option<String>, &'static str> {
-    let (guard, cancelled) = oneshot::channel();
-    let task = evaluate(program, function, values, cancelled);
-    let traced = task.in_current_span();
-    let result = tokio::spawn(traced).await;
-    drop(guard);
-    let outcome = result.map_err(|error| failed_task(&error)).flatten();
+    let mut engine = engine(&program);
+    let control = engine.get_thread_state_controller();
+    let span = tracing::Span::current();
+    let work = move || span.in_scope(|| call(program, &mut engine, function, values));
+    let result = watchdog::run(control, work).await;
+    let outcome = result.map_err(|error| stopped(&error)).flatten();
     if let Err(reason) = outcome {
         diagnostics::handler(function, reason);
     }

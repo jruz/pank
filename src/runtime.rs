@@ -6,6 +6,7 @@ use crate::{
     provider::{self, Provider},
     tools,
     transport::Transport,
+    watchdog,
 };
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -24,8 +25,11 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("{name}: {reason}")]
     Script { name: String, reason: String },
-    #[error(transparent)]
-    Task(#[from] tokio::task::JoinError),
+    #[error("{name}: {reason}")]
+    Stopped {
+        name: &'static str,
+        reason: watchdog::Error,
+    },
     #[error("Unknown subagent tool: {0}")]
     Tool(String),
 }
@@ -215,8 +219,9 @@ pub fn capability<'runtime>(
 }
 
 async fn compile(name: &'static str, scripts: Vec<config::Script>) -> Result<Engine, Error> {
-    tokio::task::spawn_blocking(move || {
-        let mut engine = Engine::new();
+    let mut engine = Engine::new();
+    let control = engine.get_thread_state_controller();
+    let work = move || {
         api::prepare(&mut engine)?;
         for script in scripts {
             config::evaluate(&mut engine, script).map_err(|error| {
@@ -225,8 +230,10 @@ async fn compile(name: &'static str, scripts: Vec<config::Script>) -> Result<Eng
             })?;
         }
         Ok(engine)
-    })
-    .await?
+    };
+    watchdog::run(control, work)
+        .await
+        .map_err(|reason| Error::Stopped { name, reason })?
 }
 
 async fn load(directory: Option<&std::path::Path>, extension: Extension) -> Result<Engine, Error> {
