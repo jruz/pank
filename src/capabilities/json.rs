@@ -45,6 +45,11 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn("json-string", |text: String| {
         Value::String(text).to_string()
     });
+    engine.register_fn("json-items", |raw: String| {
+        serde_json::from_str::<Vec<Value>>(&raw)
+            .map(|items| items.iter().map(Value::to_string).collect::<Vec<_>>())
+            .map_err(|error| error.to_string())
+    });
     engine.register_fn("json-text", |raw: String| {
         serde_json::from_str::<String>(&raw).map_err(|error| error.to_string())
     });

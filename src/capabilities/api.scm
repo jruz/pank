@@ -11,9 +11,14 @@
 (define (json-array items) (string-append "[" (string-join items ",") "]"))
 (define (json-strings items) (json-array (map json-string items)))
 (define (authentication-policy strategy)
-  (if (null? (cdr strategy))
-      (json-string (car strategy))
-      (string-append "{" (json-string (car strategy)) ":" (json-string (cadr strategy)) "}")))
+  (cond
+    ((null? (cdr strategy)) (json-string (car strategy)))
+    ((null? (cddr strategy))
+      (string-append "{" (json-string (car strategy)) ":" (json-string (cadr strategy)) "}"))
+    (else
+      (string-append "{" (json-string (car strategy))
+                     ":{\"name\":" (json-string (cadr strategy))
+                     ",\"variable\":" (json-string (caddr strategy)) "}}"))))
 (define (transport-policy endpoint authentication headers session-headers)
   (string-append "{\"endpoint\":" (json-string endpoint)
                  ",\"authentication\":" (authentication-policy authentication)

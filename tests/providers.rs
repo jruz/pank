@@ -5,6 +5,7 @@ use tokio::{
 };
 
 const ACME: &str = include_str!("fixtures/provider/acme.scm");
+const CLAUDE_ANSWER: &str = include_str!("fixtures/claude/answer.json");
 
 struct Fixture {
     home: path::PathBuf,
@@ -22,6 +23,11 @@ async fn fixture(preset: &str) -> Fixture {
     let definition = ACME.replace("PORT", &address);
     let provider = providers.join("acme.scm");
     std::fs::write(provider, definition).expect("provider");
+    let endpoint = format!(
+        "(register-provider \"anthropic\" (list (cons 'endpoint \"http://127.0.0.1:{port}/v1/messages\")))"
+    );
+    let claude = providers.join("anthropic.scm");
+    std::fs::write(claude, endpoint).expect("claude");
     let config = format!("(define models '(\"{preset}\"))");
     let settings = home.join("config.scm");
     std::fs::write(settings, config).expect("config");
@@ -37,6 +43,7 @@ fn command(fixture: &Fixture, local: bool) -> tokio::process::Command {
         .env("PANK_CONFIG_DIR", &fixture.home)
         .env("ACME_KEY", "dummy-key")
         .env_remove("PANK_EXTENSIONS_DIR")
+        .env("ANTHROPIC_API_KEY", "dummy-claude-key")
         .env_remove("OPENAI_API_KEY")
         .args(["-p", "probe"]);
     if local {
@@ -142,6 +149,15 @@ async fn openai_requests_use_the_public_endpoint() {
         body.pointer("/reasoning/effort"),
         Some(&serde_json::json!("none"))
     );
+}
+
+#[tokio::test]
+async fn claude_requests_carry_the_api_key() {
+    let events: Vec<serde_json::Value> = serde_json::from_str(CLAUDE_ANSWER).expect("fixture");
+    let (headers, _) = complete("anthropic/claude-opus-5-6:medium", false, &events).await;
+    assert!(headers.starts_with("POST /v1/messages HTTP/1.1"));
+    assert!(headers.contains("x-api-key: dummy-claude-key"));
+    assert!(!headers.contains("authorization: "));
 }
 
 #[tokio::test]

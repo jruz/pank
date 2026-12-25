@@ -94,6 +94,7 @@ async fn discover(directory: &path::Path) -> io::Result<Sources> {
         if matches!(
             extension,
             Extension::Adapter
+                | Extension::Anthropic
                 | Extension::Block
                 | Extension::Codex
                 | Extension::Models

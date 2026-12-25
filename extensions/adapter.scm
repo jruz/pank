@@ -1,8 +1,13 @@
+(define (portable? item)
+  (not (equal? (json-at item "/type") "\"provider_block\"")))
+(define (portable-input input)
+  (json-array (filter portable? (json-items input))))
+
 (define (request-body model effort instructions input tools cache)
   (string-append
     "{\"model\":" model
     ",\"instructions\":" instructions
-    ",\"input\":" input
+    ",\"input\":" (portable-input input)
     ",\"tools\":" tools
     ",\"store\":false,\"stream\":true"
     ",\"reasoning\":{\"effort\":" effort "}"

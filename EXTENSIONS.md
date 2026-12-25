@@ -270,6 +270,7 @@ The agent follows CI pipelines through `woodpecker_watch`, `woodpecker_status` a
 - List presets as `provider/model:level` in cycle order in [config.scm](extensions/config.scm).
 - Use `codex` for the existing ChatGPT login.
 - Use `openai` for the public Responses API and `OPENAI_API_KEY`, billed separately.
+- Use `anthropic` for Claude and `ANTHROPIC_API_KEY`, billed separately.
 - Choose a model and level declared by that provider.
 
 Unknown models, unsupported levels and other invalid edits pause sends until corrected.
@@ -308,30 +309,33 @@ Changing tools, reasoning effort, model or earlier turns can break prefix reuse.
 Declare each model as its name, context window and thinking levels in cycle order.
 Use `#f` when the context window is unknown.
 
-| Field                | Value                                                                   |
-| -------------------- | ----------------------------------------------------------------------- |
-| `label`              | Display name                                                            |
-| `models`             | List of model declarations                                              |
-| `endpoint`           | Request URL                                                             |
-| `authentication`     | `("chatgpt")`, `("bearer" "ENV_NAME")` or `("none")`                    |
-| `headers`            | List of `(name value)`                                                  |
-| `session-headers`    | Header names that carry the session cache key                           |
-| `request-body`       | Function of model, effort, instructions, input, tools and cache as JSON |
-| `event-kind`         | Function from a stream event to its JSON kind                           |
-| `response-event`     | Function from a kind to an action and JSON pointer                      |
-| `normalize-complete` | Function from the final payload to `output` and `usage` JSON            |
-| `normalize-item`     | Function applied to each output item                                    |
-| `normalize-limits`   | Function applied to streamed quota limits                               |
-| `quota-headers`      | Lists of minutes, used percent and reset header names                   |
-| `quota-paths`        | JSON pointers to streamed quota windows                                 |
-| `quota-slot`         | Function from window minutes to `short`, `long` or `ignore`             |
-| `status-endpoint`    | Quota URL or `#f`                                                       |
-| `status-windows`     | Function from the quota response to window JSON                         |
+| Field                | Value                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------ |
+| `label`              | Display name                                                                         |
+| `models`             | List of model declarations                                                           |
+| `endpoint`           | Request URL                                                                          |
+| `authentication`     | `("chatgpt")`, `("bearer" "ENV_NAME")`, `("header" "NAME" "ENV_NAME")` or `("none")` |
+| `headers`            | List of `(name value)`                                                               |
+| `session-headers`    | Header names that carry the session cache key                                        |
+| `request-body`       | Function of model, effort, instructions, input, tools and cache as JSON              |
+| `event-kind`         | Function from a stream event to its JSON kind                                        |
+| `response-event`     | Function from a kind to an action and JSON pointer                                   |
+| `normalize-complete` | Function from the final payload to `output` and `usage` JSON                         |
+| `normalize-item`     | Function applied to each output item                                                 |
+| `normalize-limits`   | Function applied to streamed quota limits                                            |
+| `quota-headers`      | Lists of minutes, used percent and reset header names                                |
+| `quota-paths`        | JSON pointers to streamed quota windows                                              |
+| `quota-slot`         | Function from window minutes to `short`, `long` or `ignore`                          |
+| `status-endpoint`    | Quota URL or `#f`                                                                    |
+| `status-windows`     | Function from the quota response to window JSON                                      |
 
 - Return `text`, `complete`, `limits`, `error`, `failed` or `ignore` from `response-event`.
 - Follow every action except `ignore` with a space and a JSON pointer.
 - Translate history from Responses items in `request-body`.
 - Return Responses items from `normalize-item`.
+- Wrap content only your provider understands as a `provider_block` item with `provider` and `block` strings.
+- Skip `provider_block` items from other providers in `request-body`.
+- See [anthropic.scm](extensions/providers/anthropic.scm) for a provider with its own protocol.
 - See [codex.scm](extensions/providers/codex.scm) for every field in use.
 
 ### Rendering

@@ -26,6 +26,7 @@ pub enum Error {
 pub enum Authentication {
     Bearer(String),
     Chatgpt,
+    Header { name: String, variable: String },
     None,
 }
 
@@ -61,21 +62,36 @@ pub fn address(endpoint: &str, local_port: Option<u16>) -> Result<reqwest::Url, 
     Ok(local)
 }
 
-fn bearer(variable: &str) -> Result<header::HeaderMap, Error> {
-    let token = match config::secret(variable) {
-        Ok(value) if !value.trim().is_empty() => value,
+fn secret(variable: &str) -> Result<String, Error> {
+    match config::secret(variable) {
+        Ok(value) if !value.trim().is_empty() => Ok(value),
         Ok(_) | Err(_) => {
             let name = variable.to_owned();
             let error = Error::Key(name);
-            return Err(error);
+            Err(error)
         }
-    };
-    let text = format!("Bearer {token}");
-    let mut value = header::HeaderValue::from_str(&text)?;
+    }
+}
+
+fn credential(name: header::HeaderName, text: &str) -> Result<header::HeaderMap, Error> {
+    let mut value = header::HeaderValue::from_str(text)?;
     value.set_sensitive(true);
     let mut headers = header::HeaderMap::new();
-    headers.insert(header::AUTHORIZATION, value);
+    headers.insert(name, value);
     Ok(headers)
+}
+
+fn bearer(variable: &str) -> Result<header::HeaderMap, Error> {
+    let token = secret(variable)?;
+    let text = format!("Bearer {token}");
+    credential(header::AUTHORIZATION, &text)
+}
+
+fn keyed(name: &str, variable: &str) -> Result<header::HeaderMap, Error> {
+    let bytes = name.as_bytes();
+    let key = header::HeaderName::from_bytes(bytes)?;
+    let token = secret(variable)?;
+    credential(key, &token)
 }
 
 async fn headers(
@@ -89,6 +105,7 @@ async fn headers(
         Authentication::None => header::HeaderMap::new(),
         Authentication::Bearer(variable) => bearer(variable)?,
         Authentication::Chatgpt => auth::chatgpt(client, refresh).await?,
+        Authentication::Header { name, variable } => keyed(name, variable)?,
     };
     for (name, text) in &transport.headers {
         let bytes = name.as_bytes();
