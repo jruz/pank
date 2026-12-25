@@ -5,7 +5,8 @@ use tokio::{
 };
 
 const ACME: &str = include_str!("fixtures/provider/acme.scm");
-const CLAUDE_ANSWER: &str = include_str!("fixtures/claude/answer.json");
+const CLAUDE: &str = "claude-agent/claude-opus-5-6:medium";
+const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
 
 struct Fixture {
     home: path::PathBuf,
@@ -23,15 +24,30 @@ async fn fixture(preset: &str) -> Fixture {
     let definition = ACME.replace("PORT", &address);
     let provider = providers.join("acme.scm");
     std::fs::write(provider, definition).expect("provider");
-    let endpoint = format!(
-        "(register-provider \"anthropic\" (list (cons 'endpoint \"http://127.0.0.1:{port}/v1/messages\")))"
-    );
-    let claude = providers.join("anthropic.scm");
-    std::fs::write(claude, endpoint).expect("claude");
+    let fixture = Fixture { home, port, server };
+    select(&fixture, preset);
+    fixture
+}
+
+fn select(fixture: &Fixture, preset: &str) {
     let config = format!("(define models '(\"{preset}\"))");
-    let settings = home.join("config.scm");
+    let settings = fixture.home.join("config.scm");
     std::fs::write(settings, config).expect("config");
-    Fixture { home, port, server }
+}
+
+async fn claude(fixture: &Fixture, prompt: &str) -> process::Output {
+    select(fixture, CLAUDE);
+    let mut child = command(fixture, true);
+    child
+        .env("PATH", STAND_IN)
+        .env("CLAUDE_FIXTURE", &fixture.home)
+        .args(["--continue", "--print", prompt]);
+    child.output().await.expect("process")
+}
+
+fn recorded(fixture: &Fixture, name: &str) -> String {
+    let path = fixture.home.join(name);
+    std::fs::read_to_string(path).expect("record")
 }
 
 fn command(fixture: &Fixture, local: bool) -> tokio::process::Command {
@@ -43,9 +59,7 @@ fn command(fixture: &Fixture, local: bool) -> tokio::process::Command {
         .env("PANK_CONFIG_DIR", &fixture.home)
         .env("ACME_KEY", "dummy-key")
         .env_remove("PANK_EXTENSIONS_DIR")
-        .env("ANTHROPIC_API_KEY", "dummy-claude-key")
-        .env_remove("OPENAI_API_KEY")
-        .args(["-p", "probe"]);
+        .env_remove("OPENAI_API_KEY");
     if local {
         let port = fixture.port.to_string();
         child.args(["--local-port", &port]);
@@ -92,6 +106,7 @@ async fn complete(
 ) -> (String, serde_json::Value) {
     let fixture = fixture(preset).await;
     let mut child = command(&fixture, local);
+    child.args(["-p", "probe"]);
     let limit = time::Duration::from_secs(60);
     let run = async { tokio::join!(exchange(&fixture.server, events), child.output()) };
     let (request, result) = tokio::time::timeout(limit, run).await.expect("finished");
@@ -104,7 +119,9 @@ async fn complete(
 
 async fn rejected(preset: &str, local: bool) -> process::Output {
     let fixture = fixture(preset).await;
-    let output = command(&fixture, local).output().await.expect("process");
+    let mut child = command(&fixture, local);
+    child.args(["-p", "probe"]);
+    let output = child.output().await.expect("process");
     let window = time::Duration::from_millis(50);
     let incoming = fixture.server.accept();
     let contacted = tokio::time::timeout(window, incoming).await;
@@ -152,12 +169,50 @@ async fn openai_requests_use_the_public_endpoint() {
 }
 
 #[tokio::test]
-async fn claude_requests_carry_the_api_key() {
-    let events: Vec<serde_json::Value> = serde_json::from_str(CLAUDE_ANSWER).expect("fixture");
-    let (headers, _) = complete("anthropic/claude-opus-5-6:medium", false, &events).await;
-    assert!(headers.starts_with("POST /v1/messages HTTP/1.1"));
-    assert!(headers.contains("x-api-key: dummy-claude-key"));
-    assert!(!headers.contains("authorization: "));
+async fn claude_sessions_continue_across_providers() {
+    let fixture = fixture(CLAUDE).await;
+    let first = claude(&fixture, "first prompt").await;
+    assert_eq!(first.stdout, b"Reply 1\n", "{first:?}");
+
+    select(&fixture, "codex/gpt-6.3-astra:medium");
+    let mut codex = command(&fixture, true);
+    codex.args(["--continue", "--print", "codex prompt"]);
+    let events = answer();
+    let ((_, body), switched) = tokio::join!(exchange(&fixture.server, &events), codex.output());
+    assert_eq!(switched.expect("process").stdout, b"answer\n");
+    assert_eq!(
+        body.pointer("/input/1/content"),
+        Some(&serde_json::json!("Reply 1"))
+    );
+
+    let last = claude(&fixture, "last prompt").await;
+    assert_eq!(last.stdout, b"Reply 1\n", "{last:?}");
+    let arguments = recorded(&fixture, "arguments");
+    let resumed = arguments.lines().last().expect("arguments");
+    assert!(resumed.ends_with("--resume stand-in --resume-session-at=reply-1"));
+    let received = recorded(&fixture, "received");
+    let prompt = received
+        .lines()
+        .rfind(|line| line.contains("last prompt"))
+        .expect("prompt");
+    assert!(prompt.contains("User: codex prompt\\n\\nAssistant: answer"));
+    assert!(!prompt.contains("first prompt"));
+    std::fs::remove_dir_all(&fixture.home).expect("cleanup");
+}
+
+#[tokio::test]
+async fn claude_reports_a_missing_login_or_command() {
+    let fixture = fixture(CLAUDE).await;
+    let rejected = claude(&fixture, "signed-out").await;
+    let errors = String::from_utf8(rejected.stderr).expect("utf8");
+    assert!(errors.contains("Claude Code is signed out"), "{errors}");
+
+    let mut child = command(&fixture, true);
+    child.env("PATH", "/nonexistent").args(["-p", "probe"]);
+    let missing = child.output().await.expect("process");
+    let reason = String::from_utf8(missing.stderr).expect("utf8");
+    assert!(reason.contains("Claude Code is not installed"), "{reason}");
+    std::fs::remove_dir_all(&fixture.home).expect("cleanup");
 }
 
 #[tokio::test]

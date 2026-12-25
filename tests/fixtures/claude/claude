@@ -1,0 +1,60 @@
+#!/bin/sh
+state=$CLAUDE_FIXTURE
+echo start >> "$state/starts"
+printf '%s\n' "$*" >> "$state/arguments"
+session=stand-in
+case "$*" in *"--resume $session"*) ;; *--resume*) echo "No conversation found" >&2; exit 1 ;; esac
+count=0
+
+say() { printf '%s\n' "$1"; }
+status() { say '{"type":"system","subtype":"status","status":"requesting"}'; }
+usage='"usage":{"input_tokens":12,"cache_read_input_tokens":3000,"cache_creation_input_tokens":88,"output_tokens":5}'
+delta() {
+    say "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{$usage}}}"
+    say "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"$1\"}}}"
+}
+finish() {
+    count=$((count + 1))
+    delta "$1"
+    say "{\"type\":\"assistant\",\"uuid\":\"reply-$count\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}}"
+    say "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_delta\",$usage}}"
+    say "{\"type\":\"result\",\"is_error\":false,\"queued_turn_count\":0,\"session_id\":\"$session\",\"result\":\"$1\"}"
+}
+fail() { say "{\"type\":\"result\",\"is_error\":true,\"session_id\":\"$session\",$1}"; }
+request() { say "{\"type\":\"control_request\",\"request_id\":\"$1\",\"request\":{\"subtype\":\"mcp_message\",\"server_name\":\"pank\",\"message\":{\"jsonrpc\":\"2.0\",$2}}}"; }
+accept() { say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$1\",\"response\":$2}}"; }
+
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$state/received"
+    case $line in
+        *'"subtype":"initialize"'*)
+            request list '"id":1,"method":"tools/list"'
+            accept initialize '{}' ;;
+        *'"subtype":"set_model"'*) accept model '{}' ;;
+        *'"subtype":"apply_flag_settings"'*) accept effort '{}' ;;
+        *'"subtype":"get_usage"'*)
+            accept usage '{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":25,"resets_at":"2099-01-01T00:00:00.5+00:00"},"seven_day":{"utilization":10,"resets_at":null}}}' ;;
+        *'"subtype":"interrupt"'*)
+            accept interrupt '{}'
+            fail '"errors":["interrupted"]' ;;
+        *'"request_id":"tool-'*)
+            case $line in
+                *'"request_id":"tool-1"'*) request tool-2 '"id":3,"method":"tools/call","params":{"name":"read","arguments":{"path":"example.txt"},"_meta":{"claudecode/toolUseId":"call-2"}}' ;;
+                *fixture-stage*) finish "Tools answered" ;;
+                *) finish "Tools failed" ;;
+            esac ;;
+        *'"type":"user"'*)
+            status
+            case $line in
+                *signed-out*)
+                    say '{"type":"assistant","uuid":"synthetic","error":"authentication_failed","message":{"content":[{"type":"text","text":"Not logged in"}]}}'
+                    fail '"api_error":"no_credential","result":"Not logged in"' ;;
+                *hang*) delta "Partial reply" ;;
+                *tools*)
+                    delta "Checking files. "
+                    say '{"type":"assistant","uuid":"calls","message":{"content":[{"type":"text","text":"Checking files. "},{"type":"tool_use","id":"call-1","name":"mcp__pank__read","input":{"path":"example.txt"}},{"type":"tool_use","id":"call-2","name":"mcp__pank__read","input":{"path":"example.txt"}}]}}'
+                    request tool-1 '"id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"example.txt"},"_meta":{"claudecode/toolUseId":"call-1"}}' ;;
+                *) finish "Reply $((count + 1))" ;;
+            esac ;;
+    esac
+done

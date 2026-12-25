@@ -1,8 +1,27 @@
+use crate::{digest, process, provider::Provider};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct Mark {
+    pub digest: String,
+    pub length: usize,
+    pub omitted: BTreeSet<usize>,
+}
+
+#[derive(Debug)]
+pub struct Attachment {
+    pub launch: process::Launch,
+    pub mark: Mark,
+    pub process: process::Process,
+    pub provider: Provider,
+    pub settled: bool,
+}
+
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct Conversation {
+    #[serde(skip)]
+    pub attachment: Option<Box<Attachment>>,
     pub cache_key: Option<String>,
     pub history: Vec<Value>,
     #[serde(skip)]
@@ -25,6 +44,28 @@ pub struct Conversation {
 struct Selection {
     include: bool,
     turn: usize,
+}
+
+#[must_use]
+pub fn mark(conversation: &Conversation, length: usize) -> Mark {
+    let hash = conversation
+        .history
+        .iter()
+        .take(length)
+        .fold(digest::SEED, |seed, item| {
+            let line = format!("{item}\n");
+            digest::extend(seed, &line)
+        });
+    Mark {
+        digest: digest::hex(hash),
+        length,
+        omitted: conversation.omitted.clone(),
+    }
+}
+
+#[must_use]
+pub fn extends(conversation: &Conversation, earlier: &Mark) -> bool {
+    earlier.length <= conversation.history.len() && mark(conversation, earlier.length) == *earlier
 }
 
 #[must_use]

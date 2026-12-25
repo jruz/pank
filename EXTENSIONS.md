@@ -270,7 +270,7 @@ The agent follows CI pipelines through `woodpecker_watch`, `woodpecker_status` a
 - List presets as `provider/model:level` in cycle order in [config.scm](extensions/config.scm).
 - Use `codex` for the existing ChatGPT login.
 - Use `openai` for the public Responses API and `OPENAI_API_KEY`, billed separately.
-- Use `anthropic` for Claude and `ANTHROPIC_API_KEY`, billed separately.
+- Use `claude-agent` for Claude through the installed and signed-in Claude Code.
 - Choose a model and level declared by that provider.
 
 Unknown models, unsupported levels and other invalid edits pause sends until corrected.
@@ -329,13 +329,24 @@ Use `#f` when the context window is unknown.
 | `status-endpoint`    | Quota URL or `#f`                                                                    |
 | `status-windows`     | Function from the quota response to window JSON                                      |
 
+Define these fields instead of the request fields to run a local process that exchanges JSON lines:
+
+| Field            | Value                                                                            |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `process-launch` | Function of instructions and tools to the command and its startup input          |
+| `process-select` | Function of model and effort to launch arguments and input for a running process |
+| `process-resume` | Function from the saved session to launch arguments                              |
+| `process-input`  | Function of mode, new history items, note and job notice to input lines          |
+| `process-event`  | Function from an output line to an activity                                      |
+
+- Return `text`, `calls`, `finished`, `failed`, `limits`, `reply`, `ready`, `started` or `ignore` as the activity `type`.
 - Return `text`, `complete`, `limits`, `error`, `failed` or `ignore` from `response-event`.
 - Follow every action except `ignore` with a space and a JSON pointer.
 - Translate history from Responses items in `request-body`.
 - Return Responses items from `normalize-item`.
 - Wrap content only your provider understands as a `provider_block` item with `provider` and `block` strings.
 - Skip `provider_block` items from other providers in `request-body`.
-- See [anthropic.scm](extensions/providers/anthropic.scm) for a provider with its own protocol.
+- See [claude-agent.scm](extensions/providers/claude-agent.scm) for a provider that runs a local process.
 - See [codex.scm](extensions/providers/codex.scm) for every field in use.
 
 ### Rendering

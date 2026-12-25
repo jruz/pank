@@ -44,6 +44,10 @@ async fn capture(reader: impl tokio::io::AsyncRead + Unpin) -> Result<String, Er
     Ok(text)
 }
 
+pub fn spawn(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+    command.spawn()
+}
+
 pub fn launch(script: &str) -> io::Result<tokio::process::Child> {
     let mut command = tokio::process::Command::new("/bin/sh");
     let stdin = process::Stdio::null();
@@ -55,8 +59,8 @@ pub fn launch(script: &str) -> io::Result<tokio::process::Child> {
         .stdout(stdout)
         .stderr(stderr)
         .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
+        .kill_on_drop(true);
+    spawn(&mut command)
 }
 
 pub async fn supervise<T, Read>(

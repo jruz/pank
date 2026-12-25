@@ -1,4 +1,5 @@
 mod accounts;
+pub mod agent;
 pub mod auth;
 pub mod bounded;
 mod capabilities;
@@ -35,6 +36,7 @@ mod outcome;
 mod overrides;
 mod peers;
 mod pending;
+pub mod process;
 pub mod provider;
 pub mod requests;
 pub mod roles;

@@ -2,12 +2,14 @@ use crate::{
     capabilities::api,
     config, diagnostics,
     modules::{self, Extension},
+    process,
     provider::{self, Provider},
     tools,
     transport::Transport,
 };
 use serde::Deserialize as _;
 use serde_json::Value;
+use std::borrow::Cow;
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 
 #[derive(Debug, thiserror::Error)]
@@ -35,6 +37,36 @@ pub enum Event {
     Failure { message: String },
     Limits { rate_limits: Value },
     Metadata,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Activity {
+    Calls {
+        output: Vec<Value>,
+        usage: Option<Value>,
+    },
+    Failed {
+        message: String,
+        settled: bool,
+    },
+    Finished {
+        output: Vec<Value>,
+        session: Value,
+        usage: Option<Value>,
+    },
+    Ignore,
+    Limits {
+        windows: Vec<Value>,
+    },
+    Ready,
+    Reply {
+        input: Vec<String>,
+    },
+    Started,
+    Text {
+        delta: String,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -293,6 +325,63 @@ where
     let json = operation(adapter, provider, name, vec![payload])?;
     let value = serde_json::from_str(&json)?;
     Ok(value)
+}
+
+pub fn provide<T>(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    name: &'static str,
+    args: Vec<String>,
+) -> Result<T, Error>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let json = operation(&mut runtime.adapter, provider, name, args)?;
+    let value = serde_json::from_str(&json)?;
+    Ok(value)
+}
+
+pub fn is_process(runtime: &mut Runtime, provider: &Provider) -> Result<bool, Error> {
+    let args = vec![provider.name.clone()];
+    adapter(runtime, "provider-process", args)
+}
+
+pub fn launch(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    instructions: &str,
+) -> Result<process::Launch, Error> {
+    let prompt = serde_json::to_string(instructions)?;
+    let definitions = runtime.tools.definitions.to_string();
+    let args = vec![prompt, definitions];
+    provide(runtime, provider, "process-launch", args)
+}
+
+pub fn activity(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    line: String,
+) -> Result<Activity, Error> {
+    let args = vec![line];
+    provide(runtime, provider, "process-event", args)
+}
+
+pub fn replay<'input>(
+    runtime: &mut Runtime,
+    items: Vec<&'input Value>,
+) -> Result<Vec<Cow<'input, Value>>, Error> {
+    items
+        .into_iter()
+        .map(|item| {
+            if item.get("type").and_then(Value::as_str) != Some("tool_result") {
+                let original = Cow::Borrowed(item);
+                return Ok(original);
+            }
+            let wire = normalize(runtime, "session-replay", item)?;
+            let converted = Cow::Owned(wire);
+            Ok(converted)
+        })
+        .collect()
 }
 
 pub fn transport(adapter: &mut Adapter, provider: &Provider) -> Result<Transport, Error> {

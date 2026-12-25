@@ -1,13 +1,15 @@
 use crate::{
+    agent,
     context::{self, Conversation},
     diagnostics::{self, Diagnosis, Failure, Stage},
     events::{self, Emitter},
     hooks, jobs,
     modules::Extension,
     operation::{Calls, Change, Operations},
+    process::{self, Guard},
     provider::Provider,
     requests::{self, Record},
-    runtime::{self, Event, Runtime},
+    runtime::{self, Activity, Event, Runtime},
     shell,
     steering::{self, Steering},
     tools::{self, Capability},
@@ -21,6 +23,8 @@ use tracing::Instrument as _;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Agent(#[from] agent::Error),
     #[error("Cancelled by an extension")]
     Cancelled,
     #[error("Subagent request failed: {0}")]
@@ -125,6 +129,21 @@ pub struct Window {
     pub minutes: u32,
     pub reset_at: Option<u64>,
     pub used_percent: f64,
+}
+
+struct Notes<'turn> {
+    completion: Option<&'turn serde_json::Value>,
+    reminder: Option<&'turn serde_json::Value>,
+}
+
+enum Source {
+    Http(reqwest::Response),
+    Process,
+}
+
+struct Round {
+    items: Vec<serde_json::Value>,
+    session: Option<serde_json::Value>,
 }
 
 #[derive(serde::Deserialize)]
@@ -254,10 +273,14 @@ async fn request(
     client: &reqwest::Client,
     local_port: Option<u16>,
     provider: &Provider,
-    input: &Conversation,
-    reminder: Option<&serde_json::Value>,
-    completion: Option<&serde_json::Value>,
-) -> Result<(reqwest::Response, Record), Error> {
+    input: &mut Conversation,
+    guard: &mut Option<Guard>,
+    notes: Notes<'_>,
+) -> Result<(Source, Record), Error> {
+    let Notes {
+        completion,
+        reminder,
+    } = notes;
     // Keep the prefix identical as ordinary turns and tool results are appended.
     let omitted = format!("{:?}", input.omitted);
     let instructions = runtime::instructions(runtime, omitted, &input.instructions.prompt)?;
@@ -277,18 +300,14 @@ async fn request(
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     });
-    let mut replay = Vec::new();
-    for item in working {
-        let entry = if item.get("type").and_then(serde_json::Value::as_str) == Some("tool_result") {
-            let wire = runtime::normalize::<serde_json::Value>(runtime, "session-replay", item)?;
-            std::borrow::Cow::Owned(wire)
-        } else {
-            std::borrow::Cow::Borrowed(item)
-        };
-        replay.push(entry);
-    }
-    let serialized = serde_json::to_string(&replay)?;
-    let body = runtime::body(runtime, provider, &instructions, serialized, key)?;
+    let replay = runtime::replay(runtime, working)?;
+    let attached = runtime::is_process(runtime, provider)?;
+    let body = if attached {
+        serde_json::json!({"model":provider.model})
+    } else {
+        let serialized = serde_json::to_string(&replay)?;
+        runtime::body(runtime, provider, &instructions, serialized, key)?
+    };
     let prompt = requests::Prompt {
         body: &body,
         cache_key: key,
@@ -299,8 +318,20 @@ async fn request(
     };
     let previous = input.journal.requests.last();
     let record = requests::record(previous, provider, &prompt);
+    if attached {
+        let note = reminder.filter(|_| guard.is_none());
+        let submission = agent::Prompt {
+            completion,
+            instructions: &instructions,
+            note,
+        };
+        agent::submit(runtime, provider, input, guard, submission).await?;
+        return Ok((Source::Process, record));
+    }
     let response = dispatch(runtime, client, local_port, provider, key, &body).await?;
-    Ok((response, record))
+    input.attachment = None;
+    let source = Source::Http(response);
+    Ok((source, record))
 }
 
 async fn dispatch(
@@ -350,8 +381,11 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         {
             Failure::Timeout
         }
-        Error::Stream(_) | Error::Interrupted => Failure::Streaming,
-        Error::Failed { .. } => Failure::Provider,
+        Error::Agent(agent::Error::Process(process::Error::Missing(_))) => Failure::Configuration,
+        Error::Stream(_) | Error::Interrupted | Error::Agent(agent::Error::Process(_)) => {
+            Failure::Streaming
+        }
+        Error::Agent(agent::Error::Rejected(_)) | Error::Failed { .. } => Failure::Provider,
         Error::Runtime(_) | Error::Json(_) if stage == Stage::Send => {
             return Diagnosis {
                 failure: Failure::Extension,
@@ -361,7 +395,8 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         }
         Error::Runtime(runtime::Error::Json(_)) | Error::Json(_) => Failure::Protocol,
         Error::Runtime(_) => Failure::Extension,
-        Error::Cancelled
+        Error::Agent(_)
+        | Error::Cancelled
         | Error::Delegation(_)
         | Error::DelegationReply(_)
         | Error::Events(_)
@@ -396,6 +431,109 @@ async fn observe<T>(
     result
 }
 
+async fn speak(
+    history: &mut Vec<serde_json::Value>,
+    start: usize,
+    delta: String,
+    output: &mpsc::Sender<Update>,
+) -> Result<(), Error> {
+    if !delta.is_empty() {
+        if history.len() == start {
+            history.push(serde_json::json!({"role":"assistant","content":""}));
+        }
+        let Some(serde_json::Value::String(text)) =
+            history.last_mut().and_then(|item| item.get_mut("content"))
+        else {
+            return Err(Error::Interrupted);
+        };
+        text.push_str(&delta);
+    }
+    let text = Update::Text(delta);
+    output.send(text).await?;
+    Ok(())
+}
+
+fn account(metrics: &mut Metrics, reported: Option<serde_json::Value>) {
+    metrics.reported.clone_from(&reported);
+    match reported.map(Usage::deserialize).transpose() {
+        Ok(usage) => metrics.usage = usage,
+        Err(error) => {
+            tracing::warn!(%error,"Invalid optional usage");
+            metrics.usage = None;
+        }
+    }
+}
+
+async fn follow(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    guard: Option<&Guard>,
+    metrics: &mut Metrics,
+    output: &mpsc::Sender<Update>,
+    input: &mut Conversation,
+) -> Result<Round, Error> {
+    let start = input.history.len();
+    loop {
+        let attachment = input.attachment.as_mut().ok_or(Error::Interrupted)?;
+        match agent::advance(runtime, provider, attachment, guard).await? {
+            Activity::Text { delta } => speak(&mut input.history, start, delta, output).await?,
+            Activity::Limits { windows } => {
+                for value in windows {
+                    let window = Window::deserialize(value)?;
+                    record(runtime, provider, metrics, window)?;
+                }
+            }
+            Activity::Calls {
+                output: items,
+                usage,
+            } => {
+                account(metrics, usage);
+                let session = None;
+                return Ok(Round { items, session });
+            }
+            Activity::Finished {
+                output: items,
+                session: identity,
+                usage,
+            } => {
+                account(metrics, usage);
+                let session = Some(identity);
+                return Ok(Round { items, session });
+            }
+            Activity::Failed { message, .. } => {
+                let failure = failed(provider, message);
+                return Err(failure);
+            }
+            Activity::Ignore | Activity::Ready | Activity::Reply { .. } | Activity::Started => {}
+        }
+    }
+}
+
+async fn receive(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    (source, guard): (Source, Option<&Guard>),
+    metrics: &mut Metrics,
+    output: &mpsc::Sender<Update>,
+    input: &mut Conversation,
+) -> Result<Round, Error> {
+    match source {
+        Source::Http(reply) => {
+            let history = &mut input.history;
+            let items = stream(runtime, provider, reply, metrics, output, history).await?;
+            let session = None;
+            Ok(Round { items, session })
+        }
+        Source::Process => match follow(runtime, provider, guard, metrics, output, input).await {
+            Err(error) => {
+                input.attachment = None;
+                Err(error)
+            }
+            round => round,
+        },
+    }
+}
+
 async fn stream(
     runtime: &mut Runtime,
     provider: &Provider,
@@ -426,19 +564,7 @@ async fn stream(
         let policy = runtime::policy(runtime);
         match runtime::event(policy, provider, &event.data)? {
             Event::Delta { delta } => {
-                if !delta.is_empty() {
-                    if history.len() == index {
-                        history.push(serde_json::json!({"role":"assistant","content":""}));
-                    }
-                    let Some(serde_json::Value::String(text)) =
-                        history.last_mut().and_then(|item| item.get_mut("content"))
-                    else {
-                        return Err(Error::Interrupted);
-                    };
-                    text.push_str(&delta);
-                }
-                let text = Update::Text(delta);
-                output.send(text).await?;
+                speak(history, index, delta, output).await?;
             }
             Event::Completed { response } => {
                 if let Some((path, observed)) = capture {
@@ -448,14 +574,7 @@ async fn stream(
                         tracing::warn!(%error,"Cannot save response fixture");
                     }
                 }
-                metrics.reported.clone_from(&response.usage);
-                match response.usage.map(Usage::deserialize).transpose() {
-                    Ok(usage) => metrics.usage = usage,
-                    Err(error) => {
-                        tracing::warn!(%error,"Invalid optional usage");
-                        metrics.usage = None;
-                    }
-                }
+                account(metrics, response.usage);
                 let items = response
                     .output
                     .iter()
@@ -1203,6 +1322,7 @@ async fn converse(
     }
     let note = reminder(input, handlers).await?;
     let worker = turn.worker_tools.is_some();
+    let mut guard = None;
     let text = loop {
         check_delivery(worker, registry).await?;
         let notices = jobs::pending(registry).await;
@@ -1210,29 +1330,30 @@ async fn converse(
         let completion = completion_notice(runtime, notice)?;
         let stop = note.as_ref();
         let notification = completion.as_ref();
+        let notes = Notes {
+            completion: notification,
+            reminder: stop,
+        };
         let mut trace = diagnostics::begin("reply", provider);
         let pending = request(
-            runtime,
-            client,
-            local_port,
-            provider,
-            input,
-            stop,
-            notification,
+            runtime, client, local_port, provider, input, &mut guard, notes,
         );
-        let (reply, record) = observe(&mut trace, Stage::Send, pending).await?;
+        let (source, record) = observe(&mut trace, Stage::Send, pending).await?;
         let progress = turn.progress.as_ref();
         report_accepted(progress, output).await?;
         events::emit(emitter, &events::Event::RequestAccepted);
         let start = input.history.len();
-        let history = &mut input.history;
-        let receiving = stream(runtime, provider, reply, &mut metrics, output, history);
-        let items = observe(&mut trace, Stage::Stream, receiving).await?;
+        let origin = (source, guard.as_ref());
+        let receiving = receive(runtime, provider, origin, &mut metrics, output, input);
+        let Round { items, session } = observe(&mut trace, Stage::Stream, receiving).await?;
         diagnostics::complete(trace);
         let end = input.history.len();
         let streamed = input.history.get(start..end).ok_or(Error::Interrupted)?;
         let reply_text = round_text(&items, streamed, output, worker).await?;
         let calls = record_round(runtime, input, record, &mut metrics, start, items, worker)?;
+        if let Some(identity) = session {
+            agent::finish(input, provider, identity)?;
+        }
         let spoken = reply_text.clone();
         announce(emitter, "assistant", spoken);
         if let Some((through, _)) = notices {

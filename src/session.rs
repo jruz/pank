@@ -1,5 +1,5 @@
 use crate::{
-    chat, context,
+    agent, chat, context,
     events::{self, Bus},
     identity, jobs, operation, orchestration, outcome, provider, runtime, sessions,
     steering::{self, Steering},
@@ -12,6 +12,8 @@ use tokio::sync::{mpsc, watch};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Agent(#[from] agent::Error),
     #[error(transparent)]
     Chat(#[from] chat::Error),
     #[error(transparent)]
@@ -414,7 +416,11 @@ pub async fn shutdown(session: &mut Session) -> Result<(), Error> {
     let finished = finish_workers(session).await;
     let shutdown = jobs::shutdown(&session.execution.workers.jobs).await;
     let persisted = persist_jobs(session).await;
-    let recorded = outcome::finish(finished, persisted, Error::Multiple);
+    let closed = agent::close(&mut session.conversation)
+        .await
+        .map_err(Error::Agent);
+    let released = outcome::finish(closed, persisted, Error::Multiple);
+    let recorded = outcome::finish(finished, released, Error::Multiple);
     let stopped = outcome::finish(recorded, shutdown, Error::Multiple);
     emit(&session.execution, &events::Event::SessionEnd);
     let emitter = jobs::emitter(&session.execution.workers.jobs);

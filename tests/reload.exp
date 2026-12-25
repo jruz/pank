@@ -14,7 +14,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         exit
     }
     exec nu --commands {
-        let failed = [startup logs reload provider presets cache input delegation subagents notice interrupt messenger]
+        let failed = [startup logs claude reload provider presets cache input delegation subagents notice interrupt messenger]
             | par-each {|scenario|
                 try { ^expect tests/reload.exp $scenario out>> /dev/stdout; null } catch { $scenario }
             }
@@ -34,7 +34,7 @@ if {$argv eq "performance" || $benchmark} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs reload provider presets cache input delegation subagents notice interrupt messenger account models woodpecker tools}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs claude reload provider presets cache input delegation subagents notice interrupt messenger account models woodpecker tools}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -398,6 +398,74 @@ try {
         quit
         restored $state
     }
+    } elseif {$argv eq "claude"} {
+    file copy target/docker/debug/pank $home/pank
+    set directory $home/.config/pank
+    file mkdir $directory $home/bin $home/state
+    file copy tests/fixtures/claude/claude $home/bin/claude
+    proc preferences {models} {
+        global directory
+        set file [open $directory/config.scm.tmp w]
+        puts $file "(define models '($models)) (define load-agents-md #f)"
+        close $file
+        file rename -force $directory/config.scm.tmp $directory/config.scm
+    }
+    proc recorded {name} {
+        global home
+        set file [open $home/state/$name]
+        set text [read $file]
+        close $file
+        return $text
+    }
+    proc starts {count} {
+        if {[set seen [llength [recorded starts]]] != $count} {error "Expected $count Claude processes, got $seen"}
+    }
+    preferences {"claude-agent/claude-opus-5-6:high" "claude-agent/claude-sonnet-5-6:low"}
+    set launch "stty -g > '$home/before'; cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME CLAUDE_FIXTURE='$home/state' PATH='$home/bin':\"\$PATH\" HOME='$home' '$home/pank'"
+    set finish "result=\$?; stty -g > '$home/after'"
+    exec tmux send-keys -t $pane "($launch; $finish; echo claude-exited:\$result)" Enter
+    screen "claude-agent/claude-opus-5-6:high"
+    exec tmux send-keys -t $pane hello Enter
+    settled "Reply 1"
+    puts [screen "5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
+    exec tmux send-keys -t $pane tools Enter
+    settled "Tools answered"
+    puts [screen "Checking files."]
+    exec tmux send-keys -t $pane "/tools 1" Enter
+    screen "read"
+    screen "example.txt"
+    exec tmux send-keys -t $pane Escape
+    absent "Tools · Main"
+    exec tmux send-keys -t $pane hang Enter
+    screen "Partial reply"
+    screen "Working"
+    exec tmux send-keys -t $pane Escape
+    absent "Working"
+    exec tmux send-keys -t $pane C-p
+    screen "claude-agent/claude-sonnet-5-6:low"
+    exec tmux send-keys -t $pane after Enter
+    puts [settled "Reply 3"]
+    starts 1
+    set received [recorded received]
+    foreach expected {{"subtype":"interrupt"} {"model":"claude-sonnet-5-6"} {"effortLevel":"low"}} {
+        if {[regexp -all $expected $received] != 1} {error "Expected one $expected: $received"}
+    }
+    quit
+    restored claude
+    exec tmux send-keys -t $pane "($launch -c; $finish; echo resumed-exited:\$result)" Enter
+    screen "Partial reply"
+    exec tmux send-keys -t $pane again Enter
+    settled "again"
+    until {[string first {"text":"again"} [recorded received]] >= 0} {Prompt was not sent after resuming}
+    starts 2
+    if {![string match "*--resume stand-in --resume-session-at=reply-3" [string trim [recorded arguments]]]} {error "Session was not resumed: [recorded arguments]"}
+    if {[string first "conversation-history" [recorded received]] >= 0} {error "Resumed session replayed its history"}
+    exec tmux send-keys -t $pane signed-out Enter
+    puts [screen "Claude Code is signed out. Run claude auth login"]
+    preferences {"anthropic/claude-opus-5-6:high"}
+    puts [screen "unknown provider anthropic, expected one of: codex, openai, claude-agent"]
+    quit
+    restored resumed
     } else {
     proc rule {path text} {
         file mkdir [file dirname $path]

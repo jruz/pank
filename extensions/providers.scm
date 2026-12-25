@@ -56,6 +56,9 @@
   (string-append "{\"headers\":" (json-array (map json-strings (provider-field name 'quota-headers)))
                  ",\"paths\":" (json-strings (provider-field name 'quota-paths)) "}"))
 
+(define (provider-process name)
+  (if (assoc 'process-launch (provider-fields name)) "true" "false"))
+
 (define (provider-status name)
   (define endpoint (provider-field name 'status-endpoint))
   (if endpoint (json-string endpoint) "null"))

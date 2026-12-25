@@ -30,7 +30,7 @@ const PROVIDERS: &[Extension] = &[
     Extension::Adapter,
     Extension::Codex,
     Extension::Openai,
-    Extension::Anthropic,
+    Extension::ClaudeAgent,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -39,9 +39,9 @@ pub enum Extension {
     Activityline,
     Adapter,
     Agent,
-    Anthropic,
     Block,
     Builtins,
+    ClaudeAgent,
     Codex,
     CodexModels,
     Commands,
@@ -78,7 +78,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Accounts => "accounts.scm",
         Extension::Adapter => "adapter.scm",
         Extension::Agent => "agent.scm",
-        Extension::Anthropic => "providers/anthropic.scm",
+        Extension::ClaudeAgent => "providers/claude-agent.scm",
         Extension::Block => "block.scm",
         Extension::Builtins => "builtins.scm",
         Extension::Codex => "providers/codex.scm",
@@ -118,7 +118,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Accounts => include_str!("../extensions/accounts.scm"),
         Extension::Adapter => include_str!("../extensions/adapter.scm"),
         Extension::Agent => include_str!("../extensions/agent.scm"),
-        Extension::Anthropic => include_str!("../extensions/providers/anthropic.scm"),
+        Extension::ClaudeAgent => include_str!("../extensions/providers/claude-agent.scm"),
         Extension::Block => "(define (render-block) \"\")",
         Extension::Builtins => include_str!("../extensions/builtins.scm"),
         Extension::Codex => include_str!("../extensions/providers/codex.scm"),

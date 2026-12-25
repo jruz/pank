@@ -1,0 +1,315 @@
+use crate::{
+    context::{self, Attachment, Conversation},
+    process::{self, Guard, Launch, Phase},
+    provider::{self, Provider},
+    runtime::{self, Activity, Runtime},
+    sessions,
+};
+use serde::Deserialize as _;
+use serde_json::Value;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Provider process is not attached")]
+    Detached,
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Process(#[from] process::Error),
+    #[error("{0}")]
+    Rejected(String),
+    #[error(transparent)]
+    Runtime(#[from] runtime::Error),
+    #[error(transparent)]
+    Storage(#[from] sessions::Error),
+}
+
+pub struct Prompt<'prompt> {
+    pub completion: Option<&'prompt Value>,
+    pub instructions: &'prompt str,
+    pub note: Option<&'prompt Value>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Checkpoint {
+    mark: context::Mark,
+    session: Value,
+}
+
+#[derive(serde::Deserialize)]
+struct Selection {
+    arguments: Vec<String>,
+    input: Vec<String>,
+}
+
+fn namespace(provider: &Provider) -> String {
+    format!("{}.session", provider.name)
+}
+
+fn checkpoint(input: &Conversation, provider: &Provider) -> Result<Option<Checkpoint>, Error> {
+    let key = namespace(provider);
+    let name = key.as_str();
+    let owner = Some(name);
+    let journal = &input.journal;
+    let older = journal.extensions.iter().rev();
+    let saved = journal
+        .events
+        .iter()
+        .rev()
+        .chain(older)
+        .find(|entry| entry.get("namespace").and_then(Value::as_str) == owner)
+        .and_then(|entry| entry.get("data"));
+    let Some(data) = saved else {
+        return Ok(None);
+    };
+    let found = Checkpoint::deserialize(data)?;
+    let current = context::extends(input, &found.mark).then_some(found);
+    Ok(current)
+}
+
+pub async fn advance(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    attachment: &mut Attachment,
+    guard: Option<&Guard>,
+) -> Result<Activity, Error> {
+    loop {
+        let line = process::read(&mut attachment.process).await?;
+        let activity = runtime::activity(runtime, provider, line)?;
+        match &activity {
+            Activity::Ignore => continue,
+            Activity::Reply { input } => {
+                process::write(&attachment.process, input);
+                continue;
+            }
+            Activity::Started => {
+                if let Some(phase) = guard {
+                    phase.send_replace(Phase::Running);
+                }
+                continue;
+            }
+            Activity::Finished { .. } | Activity::Failed { settled: true, .. } => {
+                attachment.settled = true;
+                if let Some(phase) = guard {
+                    phase.send_replace(Phase::Idle);
+                }
+            }
+            Activity::Calls { .. }
+            | Activity::Failed { .. }
+            | Activity::Limits { .. }
+            | Activity::Ready
+            | Activity::Text { .. } => {}
+        }
+        return Ok(activity);
+    }
+}
+
+async fn settle(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    attachment: &mut Attachment,
+) -> Result<(), Error> {
+    while !attachment.settled {
+        advance(runtime, provider, attachment, None).await?;
+    }
+    Ok(())
+}
+
+async fn launch(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    launch: &Launch,
+    mark: context::Mark,
+    resume: &[String],
+) -> Result<Box<Attachment>, Error> {
+    let selected = select(runtime, provider)?;
+    let extra = [selected.arguments.as_slice(), resume].concat();
+    let process = process::start(launch, &extra)?;
+    let started = Attachment {
+        launch: launch.clone(),
+        mark,
+        process,
+        provider: provider.clone(),
+        settled: true,
+    };
+    let mut attachment = Box::new(started);
+    loop {
+        match advance(runtime, provider, &mut attachment, None).await? {
+            Activity::Ready => return Ok(attachment),
+            Activity::Failed { message, .. } => {
+                let failure = Error::Rejected(message);
+                return Err(failure);
+            }
+            Activity::Calls { .. }
+            | Activity::Finished { .. }
+            | Activity::Ignore
+            | Activity::Limits { .. }
+            | Activity::Reply { .. }
+            | Activity::Started
+            | Activity::Text { .. } => {}
+        }
+    }
+}
+
+fn select(runtime: &mut Runtime, provider: &Provider) -> Result<Selection, Error> {
+    let level = provider::thinking_text(&provider.effort).to_owned();
+    let args = vec![provider.model.clone(), level];
+    let selection = runtime::provide(runtime, provider, "process-select", args)?;
+    Ok(selection)
+}
+
+fn lost(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Rejected(_) | Error::Process(process::Error::Exited(..))
+    )
+}
+
+async fn resume(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    input: &Conversation,
+    settings: &Launch,
+) -> Result<Option<Box<Attachment>>, Error> {
+    let Some(saved) = checkpoint(input, provider)? else {
+        return Ok(None);
+    };
+    let args = vec![saved.session.to_string()];
+    let arguments: Vec<String> = runtime::provide(runtime, provider, "process-resume", args)?;
+    match launch(runtime, provider, settings, saved.mark, &arguments).await {
+        Ok(attachment) => {
+            let resumed = Some(attachment);
+            Ok(resumed)
+        }
+        Err(error) => {
+            if !lost(&error) {
+                return Err(error);
+            }
+            tracing::warn!(event = "process_session_lost", %error);
+            Ok(None)
+        }
+    }
+}
+
+async fn reuse(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    input: &Conversation,
+    settings: &Launch,
+    mut attachment: Box<Attachment>,
+) -> Option<Box<Attachment>> {
+    if attachment.launch != *settings
+        || attachment.provider.name != provider.name
+        || !process::alive(&attachment.process)
+        || !context::extends(input, &attachment.mark)
+    {
+        return None;
+    }
+    if let Err(error) = settle(runtime, provider, &mut attachment).await {
+        tracing::warn!(event = "process_lost", %error);
+        return None;
+    }
+    Some(attachment)
+}
+
+fn deliver(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    attachment: &Attachment,
+    items: Vec<&Value>,
+    mode: &str,
+    prompt: &Prompt<'_>,
+) -> Result<(), Error> {
+    if attachment.provider != *provider {
+        let selected = select(runtime, provider)?;
+        process::write(&attachment.process, &selected.input);
+    }
+    let replay = runtime::replay(runtime, items)?;
+    let args = vec![
+        mode.to_owned(),
+        serde_json::to_string(&replay)?,
+        serde_json::to_string(&prompt.note)?,
+        serde_json::to_string(&prompt.completion)?,
+    ];
+    let lines: Vec<String> = runtime::provide(runtime, provider, "process-input", args)?;
+    process::write(&attachment.process, &lines);
+    Ok(())
+}
+
+fn unsent<'input>(input: &'input Conversation, mark: &context::Mark) -> Vec<&'input Value> {
+    input.history.iter().skip(mark.length).collect()
+}
+
+fn running(guard: Option<&Guard>) -> bool {
+    guard.is_some_and(|phase| *phase.borrow() != Phase::Idle)
+}
+
+pub async fn submit(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    input: &mut Conversation,
+    guard: &mut Option<Guard>,
+    prompt: Prompt<'_>,
+) -> Result<(), Error> {
+    let phase = guard.as_ref();
+    let continued = running(phase);
+    let current = input.attachment.take();
+    let settings = runtime::launch(runtime, provider, prompt.instructions)?;
+    let active = match current {
+        Some(attachment) if continued => Some(attachment),
+        Some(attachment) => reuse(runtime, provider, input, &settings, attachment).await,
+        None => None,
+    };
+    let (mut attachment, items, mode) = if let Some(attachment) = active {
+        let items = unsent(input, &attachment.mark);
+        (attachment, items, "continue")
+    } else if let Some(attachment) = resume(runtime, provider, input, &settings).await? {
+        let items = unsent(input, &attachment.mark);
+        (attachment, items, "restore")
+    } else {
+        let mark = context::mark(input, 0);
+        let attachment = launch(runtime, provider, &settings, mark, &[]).await?;
+        (attachment, context::working(input), "restore")
+    };
+    if !continued {
+        let watched = process::guard(&attachment.process);
+        *guard = Some(watched);
+    }
+    deliver(runtime, provider, &attachment, items, mode, &prompt)?;
+    attachment.settled = false;
+    attachment.provider = provider.clone();
+    let length = input.history.len();
+    advance_mark(input, &mut attachment, length);
+    input.attachment = Some(attachment);
+    Ok(())
+}
+
+fn advance_mark(input: &Conversation, attachment: &mut Attachment, length: usize) {
+    let omitted = std::mem::take(&mut attachment.mark.omitted);
+    attachment.mark = context::Mark {
+        omitted,
+        ..context::mark(input, length)
+    };
+}
+
+pub fn finish(input: &mut Conversation, provider: &Provider, session: Value) -> Result<(), Error> {
+    let mut attachment = input.attachment.take().ok_or(Error::Detached)?;
+    let length = input.history.len();
+    advance_mark(input, &mut attachment, length);
+    let saved = Checkpoint {
+        mark: attachment.mark.clone(),
+        session,
+    };
+    input.attachment = Some(attachment);
+    let data = serde_json::to_value(saved)?;
+    let key = namespace(provider);
+    sessions::extension(input, &key, &data)?;
+    Ok(())
+}
+
+pub async fn close(input: &mut Conversation) -> Result<(), Error> {
+    if let Some(attachment) = input.attachment.take() {
+        process::close(attachment.process).await?;
+    }
+    Ok(())
+}
