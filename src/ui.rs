@@ -38,7 +38,7 @@ pub struct Model {
     pub stop_until: Option<clock::Instant>,
     pub stop_workers: bool,
     pub transcript: transcript::Transcript,
-    pub worker_call: Option<tool_log::Call>,
+    pub worker_calls: Vec<tool_log::Worker>,
     pub worker_jobs: usize,
     pub worker_tools: usize,
 }
@@ -136,7 +136,7 @@ pub fn init(cwd: &path::Path) -> Model {
         path: cwd.display().to_string(),
         native_mouse: false,
         processes: 0,
-        worker_call: None,
+        worker_calls: Vec::new(),
         worker_jobs: 0,
         worker_tools: 0,
         selection: crate::selection::Selection::default(),
@@ -159,11 +159,17 @@ pub fn phase(model: &Model) -> &'static str {
 }
 
 #[must_use]
-pub fn last_call(model: &Model) -> Option<tool_log::Call> {
-    let main = tool_log::latest(&model.transcript.tools.log, None);
-    let worker = model.worker_call.clone();
-    let calls = main.into_iter().chain(worker);
-    tool_log::newest(calls)
+pub fn newest_calls(model: &Model) -> Vec<tool_log::Call> {
+    let history = &model.transcript.tools.log;
+    let main = tool_log::current(history, None);
+    let workers = model.worker_calls.iter().flat_map(|worker| {
+        let name = worker.agent.as_str();
+        let agent = Some(name);
+        tool_log::current(&worker.history, agent)
+    });
+    let mut calls = main.chain(workers).collect::<Vec<_>>();
+    calls.sort_by_key(|call| std::cmp::Reverse(call.entry.started));
+    calls
 }
 
 #[must_use]
@@ -360,7 +366,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Activity(snapshot) => {
             model.agents = snapshot.agents;
             model.processes = snapshot.processes;
-            model.worker_call = snapshot.worker_call;
+            model.worker_calls = snapshot.worker_calls;
             model.worker_jobs = snapshot.worker_jobs;
             model.worker_tools = snapshot.worker_tools;
             model.transcript.tools.workers = snapshot.workers;

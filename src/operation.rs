@@ -22,7 +22,11 @@ pub enum Outcome {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     Running(Instant),
-    Settled { elapsed: Duration, outcome: Outcome },
+    Settled {
+        elapsed: Duration,
+        finished: Option<Instant>,
+        outcome: Outcome,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -67,10 +71,14 @@ pub fn start() -> Operation {
 #[must_use]
 pub fn settle(operation: Operation, outcome: Outcome) -> Operation {
     match operation {
-        Operation::Running(started) => Operation::Settled {
-            elapsed: started.elapsed(),
-            outcome,
-        },
+        Operation::Running(started) => {
+            let now = Instant::now();
+            Operation::Settled {
+                elapsed: now - started,
+                finished: Some(now),
+                outcome,
+            }
+        }
         Operation::Settled { .. } => operation,
     }
 }
@@ -98,6 +106,14 @@ pub fn elapsed(operation: Operation) -> Duration {
     }
 }
 
+#[must_use]
+pub fn finished(operation: Operation) -> Option<Instant> {
+    match operation {
+        Operation::Running(_) => None,
+        Operation::Settled { finished, .. } => finished,
+    }
+}
+
 pub fn view(operations: &Operations) -> serde_json::Result<Value> {
     let rows = operations
         .iter()
@@ -113,7 +129,10 @@ pub fn view(operations: &Operations) -> serde_json::Result<Value> {
 }
 
 pub fn encode(change: &Change) -> Result<Option<Value>, Error> {
-    let Operation::Settled { elapsed, outcome } = change.operation else {
+    let Operation::Settled {
+        elapsed, outcome, ..
+    } = change.operation
+    else {
         return Ok(None);
     };
     let milliseconds = elapsed.as_millis();
@@ -136,6 +155,7 @@ pub fn decode(value: Value) -> Result<Change, Error> {
         index: record.index,
         operation: Operation::Settled {
             elapsed: Duration::from_millis(record.duration_ms),
+            finished: None,
             outcome: record.status,
         },
     })

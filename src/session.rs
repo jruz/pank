@@ -100,7 +100,7 @@ pub struct Activity {
     pub agents: usize,
     pub jobs: std::sync::Arc<operation::Calls>,
     pub processes: usize,
-    pub worker_call: Option<tool_log::Call>,
+    pub worker_calls: Vec<tool_log::Worker>,
     pub worker_jobs: usize,
     pub worker_tools: usize,
     pub workers: Vec<tool_log::Snapshot>,
@@ -583,7 +583,7 @@ pub async fn activity(execution: &mut Execution, agents: bool) -> Activity {
     workers::refresh(pool);
     let worker_tools = snapshot::running_tools(pool);
     snapshot::refresh_jobs(pool).await;
-    let worker_call = snapshot::latest(pool);
+    let worker_calls = snapshot::calls(pool);
     let workers = if agents {
         snapshot::view(pool).collect()
     } else {
@@ -593,7 +593,7 @@ pub async fn activity(execution: &mut Execution, agents: bool) -> Activity {
         agents: workers::active(pool),
         jobs,
         processes,
-        worker_call,
+        worker_calls,
         worker_jobs,
         worker_tools,
         workers,

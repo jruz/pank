@@ -203,7 +203,7 @@ fn activity(
         agents,
         jobs,
         processes,
-        worker_call: None,
+        worker_calls: Vec::new(),
         worker_jobs: 0,
         worker_tools: worker_processes,
         workers,

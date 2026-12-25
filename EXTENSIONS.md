@@ -391,7 +391,8 @@ Return text, keep redraws fast and avoid side effects.
 - Define `(render-messages feedback hints errors)` in [messages.scm](extensions/messages.scm).
 - Accept string arguments in that renderer.
 - Define `(render-activityline event)` in [activityline.scm](extensions/activityline.scm).
-- Expect `#f` until the session has a tool call.
+- Expect `#f` while no tool call is shown.
+- Set `activityline-seconds` to the whole seconds a finished call stays visible.
 - Read the same fields as `tool-card`, plus `agent` for a subagent's call.
 - Call any helper from [tool-view.scm](extensions/tool-view.scm) there.
 - Define `(render-working state frame)` in [input.scm](extensions/input.scm) for the left of the input's top border.

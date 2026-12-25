@@ -21,13 +21,14 @@ pub async fn refresh_jobs(pool: &mut model::Pool) {
     }
 }
 
-pub fn latest(pool: &model::Pool) -> Option<tool_log::Call> {
-    let calls = pool.entries.values().filter_map(|worker| {
-        let name = worker.name.as_str();
-        let agent = Some(name);
-        tool_log::latest(&worker.tools, agent)
-    });
-    tool_log::newest(calls)
+pub fn calls(pool: &model::Pool) -> Vec<tool_log::Worker> {
+    pool.entries
+        .values()
+        .map(|worker| tool_log::Worker {
+            agent: worker.name.clone(),
+            history: sync::Arc::clone(&worker.tools),
+        })
+        .collect()
 }
 
 pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {

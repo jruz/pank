@@ -965,8 +965,11 @@ try {
         }
         return [join $found "\n"]
     }
-    puts [screen "shell  printf old-2999"]
+    screen "alpha"
+    set resumed [still]
+    if {[string first "old-2999" $resumed] >= 0} {error "Resumed call above the input: $resumed"}
     press $main "Tools · Main" 1000
+    screen "shell  printf old-2999"
     press $main "alpha" 500
     press $agents "Tools · Subagents" 500
     press $main "Tools · Main" 500
@@ -1022,6 +1025,7 @@ try {
     press {1b} "alpha" 500
     press $main "Tools · Main" 500
     exec tmux resize-window -t $pane -x 120 -y 40
+    extension activityline {(define activityline-seconds 600)}
     exec tmux send-keys -t $pane launch Enter
     set live [screen "● script  (define (run text) (let loop () (loop)))"]
     puts $live
@@ -1064,11 +1068,28 @@ try {
     touch worker-reply
     screen "all reviewed"
     statuses {idle working done working done}
+    file delete $home/extensions/activityline.scm
+    absent "builder  ✓ shell  printf shared"
+    exec tmux send-keys -t $pane wait Enter
+    puts [screen "✓ shell  printf newer"]
+    settled "job started"
+    puts [screen "● background  while ! test -f ../late-job"]
+    absent "printf newer"
+    set start [clock milliseconds]
+    touch late-job
+    screen "✓ background  while ! test -f ../late-job"
+    absent "while ! test -f ../late-job"
+    set visible [expr {[clock milliseconds] - $start}]
+    puts "Finished call hidden after $visible ms"
+    if {$visible < 5000} {error "Finished call hidden after $visible ms"}
     exec tmux send-keys -t $pane /new Enter
     absent "all launched"
     exec tmux send-keys -t $pane /resume Enter
     screen "all reviewed"
+    set resumed [still]
+    if {[string first "late-job" $resumed] >= 0} {error "Resumed call above the input: $resumed"}
     press $main "✗ shell  until test -f ../fail-job" 1000
+    screen "✓ shell  while ! test -f ../late-job"
     set replayed [screen "Ctrl+O output · Esc close"]
     puts $replayed
     if {[string first $shared [rows $replayed]] < 0} {error "Replay differs: [rows $replayed]"}
@@ -1077,7 +1098,7 @@ try {
     }
     if {[regexp -all {until test} $replayed] != 2} {error "Duplicate replayed rows: $replayed"}
     press $main "all reviewed" 500
-    set states {idle working done working done idle clear}
+    set states {idle working done working done working done idle clear}
     } elseif {$argv eq "interrupt"} {
     extension statusline {(define (render-statusline)
         (define facts (ui-snapshot))
@@ -1711,6 +1732,7 @@ try {
     exec tmux send-keys -t $pane -H 1b 5b 32 30 30 7e 78 0d 79 1b 5b 32 30 31 7e
     screen "│ y "
     extension tools {(define (handle-tool name args) (if (equal? name "read") "custom read" #f))}
+    extension activityline {(define activityline-seconds 600)}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace BSpace probe Enter
     screen " Working"
     exec tmux send-keys -t $pane "steer fixture" Enter draft

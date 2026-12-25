@@ -1,3 +1,5 @@
+(define activityline-seconds 5)
+
 (define (first-line text)
   (define lines (ui-split text "\n"))
   (if (null? (cdr lines)) text (string-append (car lines) " …")))

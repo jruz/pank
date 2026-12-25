@@ -11,7 +11,7 @@ use crate::watch::{self, Changes};
 use crate::{
     chat, config,
     context::{self, Conversation},
-    hooks, instructions, sessions,
+    hooks, instructions, sessions, tool_log,
 };
 use crate::{
     editor::{self, Action, Binding},
@@ -153,6 +153,7 @@ pub struct Screen {
 
 struct Views {
     activity: Renderer,
+    activity_until: Option<tokio::time::Instant>,
     bindings: Renderer,
     blocks: Vec<(String, extensions::BlockRenderer)>,
     builtins: Renderer,
@@ -355,6 +356,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         notices,
         refresh: tokio::time::interval(interval),
         activity,
+        activity_until: None,
         messages,
         blocks: Vec::new(),
         bindings,
@@ -442,16 +444,30 @@ fn replace_quotas(screen: &mut Screen, provider: &str) {
     }
 }
 
+fn visible_call(views: &mut Views, model: &ui::Model) -> io::Result<Option<tool_log::Call>> {
+    let calls = ui::newest_calls(model);
+    let linger = extensions::linger(&mut views.activity)?;
+    let now = std::time::Instant::now();
+    let Some(shown) = tool_log::shown(calls, linger, now) else {
+        return Ok(None);
+    };
+    views.activity_until = shown.until.map(tokio::time::Instant::from_std);
+    let call = Some(shown.call);
+    Ok(call)
+}
+
 fn activity(
     views: &mut Views,
     model: &ui::Model,
     colors: &theme::Palette,
     width: u16,
 ) -> Vec<ratatui::text::Line<'static>> {
-    let latest = ui::last_call(model);
-    let call = latest.as_ref();
     let columns = usize::from(width);
-    match modal::last_call(call, &mut views.activity, colors, columns) {
+    let rows = visible_call(views, model).and_then(|visible| {
+        let call = visible.as_ref();
+        modal::last_call(call, &mut views.activity, colors, columns)
+    });
+    match rows {
         Ok(rows) => rows,
         Err(error) => {
             let message = error.to_string();
@@ -979,6 +995,7 @@ fn sync_blocks(views: &mut Views, specs: &[blocks::Block]) -> io::Result<()> {
 }
 
 fn prepare_layout(views: &mut Views) -> io::Result<extensions::Layout> {
+    views.activity_until = None;
     let prepared = match views.initial_layout.take() {
         Some(prepared) => prepared,
         None => extensions::layout(&mut views.layout)?,
@@ -1170,12 +1187,15 @@ async fn after(deadline: Option<tokio::time::Instant>) {
     }
 }
 
-fn expiry(model: &ui::Model) -> impl Future<Output = ui::Message<'static>> + use<> {
+fn expiry(screen: &Screen) -> impl Future<Output = ui::Message<'static>> + use<> {
+    let model = &screen.model;
+    let activity = after(screen.views.activity_until);
     let exit = after(model.exit_until);
     let copied = after(model.copied_until);
     let stop = after(model.stop_until);
     async move {
         tokio::select! {
+            () = activity => ui::Message::Refresh,
             () = exit => ui::Message::ExitExpired,
             () = copied => ui::Message::CopyExpired,
             () = stop => ui::Message::StopExpired,
@@ -1212,7 +1232,8 @@ async fn background(
     turn: Option<&mut session::Turn<'_>>,
 ) -> Result<ui::Message<'static>, Error> {
     let prompt_args = [editor::draft(&screen.model.editor)];
-    let expired = expiry(&screen.model);
+    let expiration = expiry(screen);
+    let expired = Box::pin(expiration);
     let refresh = ui::Message::Refresh;
     tokio::select! {
         message = expired => Ok(message),
@@ -1824,7 +1845,7 @@ fn replay_session(
         ui::update(&mut screen.model, previous);
         terminal(screen, false)?;
     }
-    let items = crate::tool_log::view(conversation);
+    let items = tool_log::view(conversation);
     let tools = ui::Message::ToolHistory(&items);
     ui::update(&mut screen.model, tools);
     let operations = ui::Message::ToolOperations(&conversation.journal.operations);

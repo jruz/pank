@@ -308,6 +308,7 @@ fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result
         return block_value(engine).map(drop);
     }
     if matches!(extension, Extension::Activityline) {
+        linger_value(engine)?;
         return probe_view(engine, "render-activityline", vec![SteelVal::BoolV(false)]);
     }
     if matches!(extension, Extension::Input) {
@@ -800,6 +801,24 @@ pub fn activity(
     let value = crate::capabilities::render::data(event);
     let rows = drawing("render-activityline", vec![value], colors, width);
     recover(renderer, &rows)
+}
+
+fn linger_value(engine: &mut Engine) -> io::Result<Duration> {
+    let Ok(SteelVal::IntV(value)) = engine.extract_value("activityline-seconds") else {
+        let error = io::Error::other("activityline.scm: expected whole activityline-seconds");
+        return Err(error);
+    };
+    let whole = u32::try_from(value).map_err(|error| {
+        let reason = format!("activityline.scm: invalid activityline-seconds {value}: {error}");
+        io::Error::other(reason)
+    })?;
+    let seconds = u64::from(whole);
+    let linger = Duration::from_secs(seconds);
+    Ok(linger)
+}
+
+pub fn linger(renderer: &mut Renderer) -> io::Result<Duration> {
+    recover(renderer, &linger_value)
 }
 
 fn caption(

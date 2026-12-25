@@ -76,4 +76,13 @@ pub async fn fixture(server: &net::TcpListener) {
     super::respond(pending, "mirrored").await;
     let (reviewed, _, _) = super::capture(server).await;
     super::respond(reviewed, "all reviewed").await;
+    let (mut waiting, _, _) = super::capture(server).await;
+    let command = "while ! test -f ../late-job; do sleep 0.05; done";
+    let start = json!({"action":"start","command":command});
+    let late = call("background", "late-job", &start);
+    let quick = json!({"command":"printf newer"});
+    let newer = call("shell", "newer-shell", &quick);
+    request(&mut waiting, &[late, newer]).await;
+    let (started, _, _) = super::capture(server).await;
+    super::respond(started, "job started").await;
 }

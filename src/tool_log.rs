@@ -1,4 +1,4 @@
-use crate::operation::{self, Calls, Change, Operations, Outcome};
+use crate::operation::{self, Calls, Change, Operation, Operations, Outcome};
 use serde_json::Value;
 use std::{collections, sync::Arc};
 
@@ -27,6 +27,22 @@ pub struct Call {
     pub agent: Option<String>,
     pub entry: Arc<Entry>,
     pub operations: Operations,
+}
+
+enum Activity {
+    Finished(std::time::Instant),
+    Restored,
+    Running,
+}
+
+pub struct Shown {
+    pub call: Call,
+    pub until: Option<std::time::Instant>,
+}
+
+pub struct Worker {
+    pub agent: String,
+    pub history: Arc<History>,
 }
 
 #[derive(Clone, Default)]
@@ -144,22 +160,55 @@ pub fn is_notice(entry: &Entry) -> bool {
     entry.arguments.is_empty()
 }
 
-#[must_use]
-pub fn latest(history: &History, agent: Option<&str>) -> Option<Call> {
-    let entry = history.entries.iter().rev().find(|item| !is_notice(item))?;
-    let call = Call {
-        agent: agent.map(str::to_owned),
-        entry: Arc::clone(entry),
-        operations: operations(history, entry),
-    };
-    Some(call)
+pub fn current(history: &History, agent: Option<&str>) -> impl Iterator<Item = Call> {
+    history
+        .entries
+        .iter()
+        .rev()
+        .filter(|entry| entry.started.is_some() || history.jobs.contains_key(&entry.call))
+        .map(move |entry| Call {
+            agent: agent.map(str::to_owned),
+            entry: Arc::clone(entry),
+            operations: operations(history, entry),
+        })
 }
 
-pub fn newest<Calls>(calls: Calls) -> Option<Call>
-where
-    Calls: Iterator<Item = Call>,
-{
-    calls.max_by_key(|call| call.entry.started)
+fn activity(call: &Call) -> Activity {
+    let mut operations = call.operations.values().copied();
+    if pending(&call.entry) || operations.any(|item| matches!(item, Operation::Running(_))) {
+        return Activity::Running;
+    }
+    let Some((started, elapsed)) = call.entry.started.zip(call.entry.elapsed) else {
+        return Activity::Restored;
+    };
+    let returned = started + elapsed;
+    let settled = call.operations.values().copied();
+    let finished = settled
+        .filter_map(operation::finished)
+        .fold(returned, Ord::max);
+    Activity::Finished(finished)
+}
+
+#[must_use]
+pub fn shown(
+    newest_first: Vec<Call>,
+    linger: std::time::Duration,
+    now: std::time::Instant,
+) -> Option<Shown> {
+    let mut hidden = None;
+    for call in newest_first {
+        let finished = match activity(&call) {
+            Activity::Running => return Some(Shown { call, until: None }),
+            Activity::Finished(finished) if hidden.is_none_or(|time| finished > time) => finished,
+            Activity::Finished(_) | Activity::Restored => continue,
+        };
+        let until = Some(finished + linger);
+        if until > Some(now) {
+            return Some(Shown { call, until });
+        }
+        hidden = until;
+    }
+    None
 }
 
 #[must_use]
