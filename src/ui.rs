@@ -78,7 +78,7 @@ pub enum Message<'data> {
     Replay(&'data [serde_json::Value], &'data str),
     Reset,
     Restore(String),
-    RestoredUsage(Option<u32>, Option<&'data requests::Record>),
+    RestoredUsage(Option<u32>, &'data [requests::Record]),
     Retain(String),
     Select(crate::selection::Action, ratatui::layout::Position),
     SendFailed(String),
@@ -404,8 +404,8 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             model.refreshing = Some(owner);
             model.status = Status::Pending;
         }
-        Message::RestoredUsage(tokens, last) => {
-            measurements::restore(&mut model.measurements, tokens, last);
+        Message::RestoredUsage(tokens, records) => {
+            measurements::restore(&mut model.measurements, tokens, records);
         }
         Message::ProviderChanged => {
             model.provider_revision += 1;

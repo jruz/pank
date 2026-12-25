@@ -216,12 +216,11 @@ pub fn cached(usage: &Usage) -> Option<u32> {
 }
 
 #[must_use]
-pub fn misses(records: &[Record]) -> usize {
-    records
-        .iter()
-        .filter_map(usage)
-        .filter(|counts| cached(counts) == Some(0))
-        .count()
+pub fn missed(conversation: &[Record]) -> bool {
+    let [_first, .., latest] = conversation else {
+        return false;
+    };
+    usage(latest).as_ref().and_then(cached) == Some(0)
 }
 
 #[must_use]

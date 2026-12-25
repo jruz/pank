@@ -16,6 +16,7 @@ fn metrics(input: u32, cached: u32, short: Option<f64>, long: Option<f64>) -> ch
             }),
         }),
         five_hour: short.map(window),
+        missed: cached == 0,
         weekly: long.map(window),
         ..chat::Metrics::default()
     }
@@ -124,7 +125,8 @@ pub async fn layouts() {
     );
     fs::remove_file(file).await.expect("remove replacement");
     let restored = super::interface::reload(&mut view, "codex/gpt-6.3-astra:medium").await;
-    assert!(!restored.contains("Cache:") && !restored.contains("PLAN.md:"));
+    assert!(restored.contains("Cache: MISS") && !restored.contains("PLAN.md:"));
+    color(&view, "MISS", ratatui::style::Color::Red);
     fs::remove_dir_all(root).await.expect("cleanup");
 }
 

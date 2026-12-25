@@ -15,7 +15,6 @@ async fn respond(mut socket: net::TcpStream, output: &serde_json::Value, cached:
 pub async fn fixture(server: &net::TcpListener) {
     let call = serde_json::json!({"type":"function_call","name":"read","call_id":"read","arguments":"{\"path\":\"example.txt\"}"});
     let first = serde_json::json!({"role":"assistant","content":"first cached"});
-    let second = serde_json::json!({"role":"assistant","content":"second cached"});
     let (socket, _, _) = capture(server).await;
     respond(socket, &call, 0).await;
     let (continued, original, _) = capture(server).await;
@@ -29,5 +28,15 @@ pub async fn fixture(server: &net::TcpListener) {
     };
     assert!(input(&resumed).starts_with(&input(&original)));
     assert_ne!(resumed.get("instructions"), original.get("instructions"));
-    respond(restarted, &second, 50_000).await;
+    let second = serde_json::json!({"role":"assistant","content":"second cached"});
+    respond(restarted, &second, 0).await;
+    for (text, cached) in [
+        ("third cached", 50_000),
+        ("fresh start", 0),
+        ("fresh miss", 0),
+    ] {
+        let (next, _, _) = capture(server).await;
+        let reply = serde_json::json!({"role":"assistant","content":text});
+        respond(next, &reply, cached).await;
+    }
 }

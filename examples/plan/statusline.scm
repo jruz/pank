@@ -26,17 +26,8 @@
   (if pct (string-append (share pct) (if (= n 0) "" (string-append " (" (tokens n) ")"))) ""))
 (define (restored-detail pct)
   (if pct (string-append (share pct) " restored") ""))
-(define (cache-detail pct hits misses restored)
-  (define missed (and pct (= hits 0)))
-  (define label
-    (cond ((and missed (< misses 2)) "MISS")
-          ((> misses 0) (string-append "MISS x" (number->string misses)))
-          (else "")))
-  (define before (cond (missed "") ((equal? label "") "") (pct (string-append (share pct) " ")) (else "")))
-  (define after (if (and missed restored) " restored" ""))
-  (cond ((not (equal? label ""))
-          (string-append before (paint "error" label) after
-            (spaces (- 15 (string-length (string-append before label after))))))
+(define (cache-detail pct hits missed restored)
+  (cond (missed (string-append (paint "error" "MISS") (pad (if restored " restored" "") 11)))
         (restored (pad (restored-detail pct) 15))
         (else (pad (detail pct hits) 15))))
 (define (duration minutes)
@@ -69,7 +60,6 @@
          (cache-input (and (field "usage" "cache-input") (string->number (field "usage" "cache-input"))))
          (context (and count context-budget (percent count context-budget)))
          (cache (and cache-input (> cache-input 0) hits (percent hits cache-input)))
-         (misses (if (field "usage" "misses") (string->number (field "usage" "misses")) 0))
          (level (context-level context))
          (name model))
     (string-append
@@ -77,7 +67,7 @@
         (if (field "usage" "restored") (restored-detail context) (detail context count)))
       (muted "Model: ") name (spaces (- 15 (string-length model))) (quota-line "5h: " "short") "\n"
       (muted "Cache:   ") (bar cache "accent") " "
-      (cache-detail cache hits misses (field "usage" "cache-restored"))
+      (cache-detail cache hits (field "usage" "missed") (field "usage" "cache-restored"))
       (muted "Thinking: ") (pad effort 12) (quota-line "7d: " "long") "\n")))
 
 (define (account-row facts)

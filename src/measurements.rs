@@ -12,7 +12,7 @@ pub struct Measurements {
 pub struct Usage {
     cached: Option<u32>,
     input: Option<u32>,
-    misses: usize,
+    missed: bool,
     model: String,
     provider: String,
     restored: bool,
@@ -25,17 +25,18 @@ pub struct Quota {
     short: Option<chat::Window>,
 }
 
-pub fn restore(data: &mut Measurements, input: Option<u32>, last: Option<&requests::Record>) {
+pub fn restore(data: &mut Measurements, input: Option<u32>, records: &[requests::Record]) {
     data.input = input;
     data.restored = true;
-    data.requests = last
+    data.requests = records
+        .last()
         .into_iter()
         .map(|record| {
             let usage = requests::usage(record);
             Usage {
                 cached: usage.as_ref().and_then(requests::cached),
                 input: usage.map(|counts| counts.input_tokens),
-                misses: 0,
+                missed: requests::missed(records),
                 model: record.model.clone(),
                 provider: record.provider.clone(),
                 restored: true,
@@ -53,10 +54,13 @@ pub fn answered(data: &mut Measurements, owner: &provider::Provider, metrics: &c
     let provider::Provider { model, name, .. } = owner;
     data.requests
         .retain(|entry| entry.provider != *name || entry.model != *model);
+    for earlier in &mut data.requests {
+        earlier.missed = false;
+    }
     data.requests.push(Usage {
         cached: usage.and_then(requests::cached),
         input: usage.map(|counts| counts.input_tokens),
-        misses: requests::misses(&metrics.cache),
+        missed: metrics.missed,
         model: owner.model.clone(),
         provider: owner.name.clone(),
         restored: false,

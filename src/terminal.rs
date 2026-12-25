@@ -1725,8 +1725,8 @@ fn replay_session(
     screen: &mut Screen,
     conversation: &Conversation,
 ) -> Result<(), Error> {
-    let last = conversation.journal.requests.last();
-    let usage = ui::Message::RestoredUsage(conversation.last_input_tokens, last);
+    let records = &conversation.journal.requests;
+    let usage = ui::Message::RestoredUsage(conversation.last_input_tokens, records);
     ui::update(&mut screen.model, usage);
     let history = &conversation.history;
     let start = history

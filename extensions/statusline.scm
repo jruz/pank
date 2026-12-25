@@ -15,6 +15,9 @@
           (if (ui-field usage "restored") " [[darkgray]]restored[[reset]]" "")))
       ""))
 
+(define (cache-miss usage)
+  (if (ui-field usage "missed") "  [[darkgray]]Cache:[[reset]] [[red]]MISS[[reset]]" ""))
+
 (define (quota-meter limits key label)
   (define window (ui-field limits key))
   (define used (and window (ui-field window "used")))
@@ -53,6 +56,7 @@
     (context-meter (ui-field facts "usage") model)
     (quota-meter limits "short" "5h")
     (quota-meter limits "long" "7d")
+    (cache-miss (ui-field facts "usage"))
     (selected-account facts)
     (unread-messages facts)
     (watched-pipelines facts)))

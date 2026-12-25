@@ -1227,9 +1227,8 @@ try {
     screen "Cache:   ──────────"
     exec tmux send-keys -t $pane first Enter
     settled "first cached"
-    puts [screen "Cache:   ━━━━━━━━── 75% MISS x1"]
-    set colors [capture -e]
-    if {![regexp {(31|38;5;1)[^m]*mMISS x1} $colors]} {error "Cache miss count is not red: $colors"}
+    puts [screen "Cache:   ━━━━━━━━── 75% (75k)"]
+    absent "MISS"
     absent "restored"
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 100000, cached 0, written --"
@@ -1237,6 +1236,7 @@ try {
     rule $home/fixture/.pank/AGENTS.md fixture-edited
     quit
     screen "Cache:   ━━━━━━━━── 75% restored"
+    absent "MISS"
     puts [screen "Context: ━━━━────── 37% restored"]
     file delete $home/extensions/statusline.scm
     puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━────── 37% restored"]
@@ -1246,12 +1246,32 @@ try {
     exec tmux send-keys -t $pane second Enter
     settled "second cached"
     absent "restored"
+    puts [screen "Cache: MISS"]
     file copy examples/plan/statusline.scm $home/extensions/statusline.scm
-    screen "Cache:   ━━━━━───── 50% (50k)"
+    puts [screen "Cache:   ────────── MISS"]
+    set colors [capture -e]
+    if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red: $colors"}
     exec tmux send-keys -t $pane /cache Enter
-    puts [screen "Request 3: input 100000, cached 50000, written --, changed: instructions ("]
+    puts [screen "Request 3: input 100000, cached 0, written --, changed: instructions ("]
     screen "fixture/.pank/AGENTS.md)"
-    set states {idle working done clear idle working done clear}
+    exec tmux send-keys -t $pane third Enter
+    settled "third cached"
+    puts [screen "Cache:   ━━━━━───── 50% (50k)"]
+    absent "MISS"
+    exec tmux send-keys -t $pane /new Enter
+    absent "third cached"
+    exec tmux send-keys -t $pane fourth Enter
+    settled "fresh start"
+    puts [screen "Cache:   ──────────  0%"]
+    absent "MISS"
+    exec tmux send-keys -t $pane fifth Enter
+    settled "fresh miss"
+    puts [screen "Cache:   ────────── MISS"]
+    exec tmux send-keys -t $pane /new Enter
+    absent "MISS"
+    exec tmux send-keys -t $pane /continue Enter
+    puts [screen "Cache:   ────────── MISS restored"]
+    set states {idle working done clear idle working done working done idle working done working done idle clear}
     } elseif {$argv eq "input"} {
     screen " alpha"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "new: " state))}

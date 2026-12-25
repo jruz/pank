@@ -110,6 +110,7 @@ pub struct Metrics {
     pub cache: Vec<Record>,
     pub context_stop: bool,
     pub five_hour: Option<Window>,
+    pub missed: bool,
     pub reported: Option<serde_json::Value>,
     pub usage: Option<Usage>,
     pub weekly: Option<Window>,
@@ -1019,6 +1020,7 @@ fn record_round(
     input.journal.events.push(event);
     let request = record.clone();
     input.journal.requests.push(request);
+    metrics.missed = requests::missed(&input.journal.requests);
     metrics.cache.push(record);
     if let Some(usage) = &metrics.usage {
         input.last_input_tokens = Some(usage.input_tokens);
