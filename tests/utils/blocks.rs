@@ -158,6 +158,39 @@ pub async fn scroll() {
     assert!(resumed.contains(&anchor), "{middle}\n{resumed}");
 }
 
+pub async fn reachable() {
+    let mut view = super::view().await;
+    view.display.backend_mut().resize(60, 16);
+    let lines: usize = 90;
+    let body = (0..lines)
+        .map(|index| format!("line-{index:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let question = ui::Message::User(&body);
+    terminal::update(&mut view.screen, question);
+    let answer = body.replace("line", "reply");
+    let reply = pank::chat::Update::Text(answer);
+    super::update(&mut view, reply);
+    let keys = [
+        crossterm::event::KeyCode::PageUp,
+        crossterm::event::KeyCode::PageDown,
+    ];
+    for key in keys {
+        let mut seen = super::draw(&mut view);
+        for _ in 0..lines {
+            let page = super::press(key);
+            let shown = super::input(&mut view, page).1;
+            seen.push_str(&shown);
+        }
+        for index in 0..lines {
+            for speaker in ["line", "reply"] {
+                let expected = format!("{speaker}-{index:02}");
+                assert!(seen.contains(&expected), "{key:?} skipped {expected}");
+            }
+        }
+    }
+}
+
 fn first_message(frame: &str) -> String {
     frame
         .lines()

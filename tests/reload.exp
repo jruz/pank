@@ -401,7 +401,7 @@ try {
         set response [expr {[clock milliseconds] - $start}]
         puts "local response $response"
         if {$response > 200} {error "Local response exceeded 200 ms"}
-        exec tmux resize-window -t $pane -x 120 -y 16
+        exec tmux resize-window -t $pane -x 120 -y 14
         after 100
         absent "answer-499"
         measure scroll 25 "answer-499" PageUp

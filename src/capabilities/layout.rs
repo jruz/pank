@@ -7,10 +7,13 @@ use crate::{
 use ratatui::{
     Frame,
     layout::Rect,
-    style::Stylize as _,
+    style::{Style, Stylize as _},
+    text::{Line, Text},
     widgets::{Block, Padding, Paragraph, Wrap},
 };
 use std::collections::{HashMap, HashSet};
+
+const SECTION_LINES: usize = 64;
 
 #[derive(PartialEq, Eq)]
 struct Stamp {
@@ -20,9 +23,23 @@ struct Stamp {
     size: ratatui::layout::Size,
 }
 
+struct Message {
+    inset: Padding,
+    lines: Vec<Line<'static>>,
+    style: Style,
+}
+
+#[derive(Clone)]
+struct Prepared {
+    height: usize,
+    inset: Padding,
+    sections: Vec<(usize, usize, Paragraph<'static>)>,
+    style: Style,
+}
+
 #[derive(Default)]
 pub struct Cache {
-    rows: HashMap<Row, (Paragraph<'static>, usize)>,
+    rows: HashMap<Row, Prepared>,
     stamp: Option<Stamp>,
 }
 
@@ -41,9 +58,9 @@ fn surface_padding(area: Rect, horizontal: u16, vertical: u16) -> Padding {
     Padding::symmetric(x, y)
 }
 
-fn surface(area: Rect, horizontal: u16, vertical: u16) -> Block<'static> {
-    let padding = surface_padding(area, horizontal, vertical);
-    Block::default().padding(padding)
+fn plain(text: &str) -> Vec<Line<'static>> {
+    let owned = text.to_owned();
+    Text::from(owned).lines
 }
 
 fn markdown(
@@ -52,15 +69,15 @@ fn markdown(
     colors: &Palette,
     width: u16,
     padding: u16,
-) -> Paragraph<'static> {
+) -> Vec<Line<'static>> {
     let margin = padding.saturating_mul(2);
     let inner = width.saturating_sub(margin);
     let available = usize::from(inner);
     match extensions::markdown(renderer, source, colors, available) {
-        Ok(lines) => Paragraph::new(lines),
+        Ok(lines) => lines,
         Err(error) => {
             let notice = error.to_string();
-            Paragraph::new(notice)
+            plain(&notice)
         }
     }
 }
@@ -72,7 +89,7 @@ fn user(
     labels: &Labels,
     colors: &Palette,
     area: Rect,
-) -> (Paragraph<'static>, u16) {
+) -> Message {
     let padding = 2;
     let failure = match delivery {
         Delivery::Failed(reason) => {
@@ -85,62 +102,84 @@ fn user(
         Delivery::Queued | Delivery::Sending => labels.pending,
         Delivery::Failed(_) | Delivery::Sent => ratatui::style::Modifier::empty(),
     };
-    let margin = padding * 2;
-    let inner = area.width.saturating_sub(margin);
-    let available = usize::from(inner);
-    let mut lines = match extensions::markdown(renderer, value, colors, available) {
-        Ok(lines) => lines,
-        Err(error) => {
-            let notice = error.to_string();
-            vec![notice.into()]
-        }
-    };
-    let status = failure.map(|text| ratatui::text::Line::from(text).fg(labels.error));
+    let mut lines = markdown(renderer, value, colors, area.width, padding);
+    let status = failure.map(|text| Line::from(text).fg(labels.error));
     let failed = status.is_some();
     lines.extend(status);
     let mut inset = surface_padding(area, padding, 1);
     if failed {
         inset.bottom = 0;
     }
-    let panel = Block::default().padding(inset).bg(colors.code);
-    let body = Paragraph::new(lines)
+    let style = Style::new()
         .fg(colors.text)
         .bg(colors.code)
-        .add_modifier(modifier)
-        .block(panel);
-    (body, padding)
+        .add_modifier(modifier);
+    Message {
+        inset,
+        lines,
+        style,
+    }
 }
 
-fn response(
-    message: &str,
-    colors: &Palette,
-    area: Rect,
-    renderer: &mut Renderer,
-) -> (Paragraph<'static>, u16) {
+fn response(message: &str, colors: &Palette, area: Rect, renderer: &mut Renderer) -> Message {
     let width = area.width.to_string();
     let value = extensions::text(renderer, &[message, &width]);
     let spec = match layout(&value) {
         Ok(spec) => spec,
         Err(error) => {
-            let notice = error.to_string();
-            let body = Paragraph::new(notice);
-            return (body, 0);
+            let reason = error.to_string();
+            return notice(&reason);
         }
     };
-    let body = if spec.highlight {
+    let lines = if spec.highlight {
         markdown(renderer, spec.body, colors, area.width, spec.horizontal)
     } else {
-        let plain = spec.body.to_owned();
-        Paragraph::new(plain)
+        plain(spec.body)
     };
-    let surface = surface(area, spec.horizontal, spec.vertical);
-    let block = if spec.panel {
-        let panel = surface.bg(colors.panel);
-        body.fg(colors.text).bg(colors.panel).block(panel)
+    let style = if spec.panel {
+        Style::new().fg(colors.text).bg(colors.panel)
     } else {
-        body.block(surface)
+        Style::new()
     };
-    (block, spec.horizontal)
+    Message {
+        inset: surface_padding(area, spec.horizontal, spec.vertical),
+        lines,
+        style,
+    }
+}
+
+fn notice(value: &str) -> Message {
+    let text = value.trim_end_matches('\n');
+    Message {
+        inset: Padding::ZERO,
+        lines: plain(text),
+        style: Style::new(),
+    }
+}
+
+fn prepare(message: Message, width: u16) -> Prepared {
+    let Message {
+        inset,
+        lines,
+        style,
+    } = message;
+    let inner = width.saturating_sub(inset.left + inset.right);
+    let mut height = usize::from(inset.top);
+    let mut sections = Vec::new();
+    for chunk in lines.chunks(SECTION_LINES) {
+        let content = chunk.to_vec();
+        let body = wrapped(content).style(style);
+        let count = body.line_count(inner);
+        sections.push((height, count, body));
+        height += count;
+    }
+    height += usize::from(inset.bottom);
+    Prepared {
+        height,
+        inset,
+        sections,
+        style,
+    }
 }
 
 fn widget(
@@ -149,21 +188,34 @@ fn widget(
     colors: &Palette,
     area: Rect,
     renderer: &mut Renderer,
-) -> (Paragraph<'static>, usize) {
-    let (body, padding) = match row {
-        Row::Notice(value) => {
-            let text = value.trim_end_matches('\n').to_owned();
-            let notice = Paragraph::new(text);
-            (notice, 0)
-        }
+) -> Prepared {
+    let message = match row {
+        Row::Notice(value) => notice(value),
         Row::User(value, delivery) => user(renderer, value, delivery, labels, colors, area),
         Row::Assistant(value) => response(value, colors, area, renderer),
     };
-    let limit = area.width.saturating_sub(1).midpoint(0);
-    let inset = padding.min(limit) * 2;
-    let wrapped = body.wrap(Wrap { trim: false });
-    let lines = wrapped.line_count(area.width - inset);
-    (wrapped, lines)
+    prepare(message, area.width)
+}
+
+fn paint_messages(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    messages: Vec<(usize, usize, Prepared)>,
+    top: usize,
+) {
+    for (start, height, message) in messages {
+        let background = Block::new().style(message.style);
+        render::block(frame, area, (start, height, background), top);
+        let inset = message.inset;
+        let width = area.width.saturating_sub(inset.left + inset.right);
+        let inner = Rect::new(area.x + inset.left, area.y, width, area.height);
+        let sections = message
+            .sections
+            .into_iter()
+            .map(|(offset, count, body)| (start + offset, count, body))
+            .collect();
+        render::stack(frame, inner, sections, top);
+    }
 }
 
 fn refresh(cache: &mut Cache, renderer: &Renderer, labels: &Labels, colors: &Palette, area: Rect) {
@@ -228,7 +280,7 @@ pub fn render(
             total += usize::from(spacing.conversation);
         }
         previous = panel;
-        let (block, count) = if let Some(prepared) = cache.rows.get(row) {
+        let prepared = if let Some(prepared) = cache.rows.get(row) {
             prepared.clone()
         } else {
             let prepared = widget(row, labels, colors, area, renderer);
@@ -237,8 +289,9 @@ pub fn render(
             cache.rows.insert(key, stored);
             prepared
         };
-        blocks.push((total, count, block));
-        total += count;
+        let height = prepared.height;
+        blocks.push((total, height, prepared));
+        total += height;
     }
     let bottom = total.saturating_sub(page);
     let position = match scroll.position {
@@ -261,10 +314,10 @@ pub fn render(
             scroll.anchor = window_start + index;
         }
     }
-    render::stack(frame, area, blocks, top);
+    paint_messages(frame, area, blocks, top);
 }
 
-fn locate(blocks: &[(usize, usize, Paragraph<'_>)], top: usize) -> Option<(usize, usize)> {
+fn locate(blocks: &[(usize, usize, Prepared)], top: usize) -> Option<(usize, usize)> {
     let index = blocks
         .iter()
         .position(|(start, count, _)| start + count > top)?;

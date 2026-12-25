@@ -249,27 +249,42 @@ where
     }
 }
 
+fn visible(area: Rect, start: usize, count: usize, top: usize) -> Option<Rect> {
+    let page = usize::from(area.height);
+    let first = start.max(top);
+    let last = (start + count).min(top + page);
+    if first >= last {
+        return None;
+    }
+    let (Ok(y), Ok(height)) = (u16::try_from(first - top), u16::try_from(last - first)) else {
+        return None;
+    };
+    let rect = Rect::new(area.x, area.y + y, area.width, height);
+    Some(rect)
+}
+
+pub fn block(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    (start, count, block): (usize, usize, Block<'_>),
+    top: usize,
+) {
+    if let Some(rect) = visible(area, start, count, top) {
+        frame.render_widget(block, rect);
+    }
+}
+
 pub fn stack(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     blocks: Vec<(usize, usize, Paragraph<'_>)>,
     top: usize,
 ) {
-    let page = usize::from(area.height);
     for (start, count, block) in blocks {
-        if start >= top + page {
-            break;
-        }
-        if start + count <= top {
+        let Some(rect) = visible(area, start, count, top) else {
             continue;
-        }
-        let offset = top.saturating_sub(start);
-        let y = start.saturating_sub(top);
-        let height = (count - offset).min(page - y);
-        let (Ok(y), Ok(height)) = (u16::try_from(y), u16::try_from(height)) else {
-            break;
         };
-        let rect = Rect::new(area.x, area.y + y, area.width, height);
+        let offset = top.saturating_sub(start);
         match u16::try_from(offset) {
             Ok(value) => {
                 let visible = block.scroll((value, 0));

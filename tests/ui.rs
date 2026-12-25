@@ -191,6 +191,12 @@ async fn scheme_blocks() {
 }
 
 #[tokio::test]
+async fn scrolling_reaches_every_line() {
+    let reachable = blocks::reachable();
+    Box::pin(reachable).await;
+}
+
+#[tokio::test]
 async fn scroll_anchors_survive_layout_changes() {
     let anchored = blocks::anchored();
     Box::pin(anchored).await;
