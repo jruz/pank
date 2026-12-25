@@ -21,7 +21,7 @@ async fn picks_one_nonblank_file_per_level_in_order() {
     fs::write(&ignored, "ignored").await.expect("root fallback");
     let blank = project.with_file_name("AGENTS.override.md");
     fs::write(&blank, " \n").await.expect("blank");
-    let load = || instructions::discover(&home, &codex, &cwd, &policy);
+    let load = || instructions::discover(instructions::Scope::All, &home, &codex, &cwd, &policy);
     let snapshot = load().await.expect("discover");
     assert_eq!(snapshot.files, [global, parent, project, nested]);
     assert!(!snapshot.prompt.contains("ignored"));

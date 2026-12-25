@@ -72,6 +72,12 @@ Elsewhere, it starts at the nearest Git root, or just the working directory if t
 Only use trusted workspaces: selected files become model instructions, with deeper rules taking precedence.
 The combined prompt addition is limited to 64 KiB and stays stable between reloads.
 
+Set `load-agents-md` in a subagent role to choose what it receives:
+
+- `#t` loads global and project instructions.
+- `"project"` loads project instructions only.
+- `#f` loads none.
+
 Use `pank eject instructions` to customize lookup order in `instructions.scm`.
 The two lines returned by `instruction-order` can reorder or omit the bundled sources.
 

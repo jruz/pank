@@ -276,7 +276,7 @@ try {
     screen "• test"
     screen "│ testing"
     screen "something checkpoint marker"
-    screen "Context: ━━━━━───── 50%"
+    screen "Context: ━━──────── 16%"
     puts [screen "fresh state"]
     file delete $directory/input.scm
     set log [open $home/terminal.log rb]
@@ -685,10 +685,10 @@ try {
     screen "Model: gpt-6.1-sol"
     screen "Thinking: medium"
     screen "5h: ━━━━────── 40%"
-    screen "Context: ━━──────── 20% (100k)"
+    screen "Context: ━━──────── 11% (100k)"
     screen "Cache:   ━━━─────── 25% (50k)"
     binding C-p "Model: gpt-6.3-astra"
-    screen "Context: ━━━━────── 37% (100k)"
+    screen "Context: ━━──────── 11% (100k)"
     absent "25% (50k)"
     binding C-p "Model: gpt-6.1-terra"
     screen "MISS"
@@ -706,7 +706,7 @@ try {
     set dashboard [screen "7d: ━━━━━━━━━─ 90%"]
     puts $dashboard
     set dashboardColors [capture -e]
-    if {![regexp {(33|38;5;3)[^m]*m━━━━━} $dashboardColors]} {error "Missing dashboard warning color: $dashboardColors"}
+    if {![regexp {(33|38;5;3)[^m]*m━━━━} $dashboardColors]} {error "Missing dashboard warning color: $dashboardColors"}
     if {![regexp {(36|38;5;6)[^m]*m━━━━━━━━━} $dashboardColors]} {error "Missing cyan healthy bar: $dashboardColors"}
     file delete $home/extensions/statusline.scm
     screen "codex/gpt-6.3-astra:persistent"
@@ -834,13 +834,13 @@ try {
     screen "unknown provider acme"
     models {(define models '("codex/gpt-6.1-sol:medium"))}
     screen "codex/gpt-6.1-sol:medium"
-    screen "Context: ━━──────── 14%"
+    screen "Context: ━───────── 8%"
     screen "5h: ━━━━────── 40%"
     extension providers/codex {(register-provider "codex" (list (cons 'models (cons '("gpt-6.1-sol" 0 "medium") codex-models))))}
     screen "invalid model context window 0"
     file delete $home/extensions/providers/codex.scm
     absent "Provider error:"
-    puts [screen "Context: ━━──────── 14%"]
+    puts [screen "Context: ━───────── 8%"]
     exec tmux send-keys -t $pane C-u /new Enter
     absent "Context:"
     screen "5h: ━━━━────── 40%"
@@ -872,7 +872,7 @@ try {
     if {[string first "notice steering" $restarted] < 0 || [string first "result-b" $restarted] >= 0} {error "Incorrect notice replay: $restarted"}
     set states {idle working idle clear idle working done clear}
     } elseif {$argv eq "subagents"} {
-    configured {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
+    configured {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read"))) ((name "reviewer") (load-agents-md "project") (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
     exec tmux send-keys -t $pane delegate Enter
     screen "both delegated"
     screen "Agents: 2"
@@ -1191,6 +1191,10 @@ try {
     puts [screen "codex/gpt-7-nova:swift"]
     absent "unknown model"
     if {[file attributes $saved -permissions] != 0o600} {error "Saved models are readable by others"}
+    set catalog [open $saved]
+    set windows [regexp -all -inline {[0-9]{6}} [read $catalog]]
+    close $catalog
+    if {$windows ne {272000 300000}} {error "Expected the largest reported windows, got: $windows"}
     exec tmux send-keys -t $pane hello Enter
     settled "gpt-7-nova at swift heard hello"
     exec tmux send-keys -t $pane BTab
@@ -1383,7 +1387,7 @@ try {
     file delete $home/extensions/input.scm
     screen "│    "
     file delete $home/extensions/statusline.scm
-    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
+    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━─────── 23%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 200000, cached 50000, written --"
     exec tmux send-keys -t $pane /usage Enter
@@ -1410,10 +1414,10 @@ try {
     quit
     screen "Cache:   ━━━━━━━━── 75% (75k)"
     absent "MISS"
-    puts [screen "Context: ━━━━────── 37% (100k)"]
+    puts [screen "Context: ━━──────── 11% (100k)"]
     absent "restored"
     file delete $home/extensions/statusline.scm
-    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━────── 37%"]
+    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━──────── 11%"]
     absent "restored"
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 100000, cached 0, written -- \[saved\]"
@@ -1862,7 +1866,7 @@ try {
     set colors [capture -e]
     if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red"}
     file delete $home/extensions/statusline.scm
-    set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
+    set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━─────── 23%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
     if {[string first "5h:" $weekly] < 0} {error "Lost same-account five-hour quota"}
     puts $weekly
     exec tmux send-keys -t $pane "/job 1" Enter
@@ -1893,7 +1897,7 @@ try {
     exec tmux send-keys -t $pane C-u
     extension config {(define spinner 0) (define system-prompt "Main fixture") (define load-agents-md #t)}
     screen "Config error"
-    extension config {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #t) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read" "edit"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
+    extension config {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #t) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read" "edit"))) ((name "reviewer") (load-agents-md "project") (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
     absent "Config error"
     extension instructions {(define (instruction-order) "invalid")}
     exec tmux send-keys -t $pane /reload Enter

@@ -7,9 +7,15 @@ use tokio::{fs, io::AsyncReadExt as _};
 
 const LIMIT: usize = 0x0001_0000;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Scope {
+    All,
+    Project,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Profile {
-    pub load_agents_md: bool,
+    pub agents_md: Option<Scope>,
     pub prompt: String,
 }
 
@@ -35,10 +41,10 @@ pub enum Error {
 }
 
 pub async fn load(profile: &Profile, policy: &Path) -> Result<Snapshot, Error> {
-    let mut snapshot = if profile.load_agents_md {
+    let mut snapshot = if let Some(scope) = profile.agents_md {
         let (home, codex) = crate::config::instruction_roots()?;
         let cwd = std::env::current_dir()?;
-        discover(&home, &codex, &cwd, policy).await?
+        discover(scope, &home, &codex, &cwd, policy).await?
     } else {
         Snapshot::default()
     };
@@ -117,6 +123,7 @@ async fn first(snapshot: &mut Snapshot, directories: &[PathBuf]) -> Result<(), E
 }
 
 pub async fn discover(
+    scope: Scope,
     home: &Path,
     codex: &Path,
     cwd: &Path,
@@ -161,7 +168,9 @@ pub async fn discover(
         };
     }
     let mut snapshot = Snapshot::default();
-    first(&mut snapshot, &roots).await?;
+    if scope == Scope::All {
+        first(&mut snapshot, &roots).await?;
+    }
     // Never inherit instructions from shared ancestors like /tmp or /.
     let mut ancestors = Vec::new();
     let mut bounded = cwd.starts_with(home);

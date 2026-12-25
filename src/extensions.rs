@@ -107,7 +107,7 @@ fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
         }
     };
     Ok(crate::instructions::Profile {
-        load_agents_md,
+        agents_md: load_agents_md.then_some(crate::instructions::Scope::All),
         prompt,
     })
 }

@@ -265,7 +265,8 @@ fn verify_role(body: &serde_json::Value) {
         assert_eq!(names, ["edit", "read"]);
     } else {
         assert!(!prompt.contains("fixture-global-pank"));
-        assert!(!prompt.contains("fixture-resumed"));
+        assert!(!prompt.contains("fixture-shadowed"));
+        assert!(prompt.ends_with("fixture-resumed"));
         assert_eq!(body.get("model").expect("model"), "review-model");
         assert!(prompt.contains("Review task"));
         assert_eq!(names, ["read"]);
@@ -336,6 +337,9 @@ async fn staggered_workers(server: &net::TcpListener) {
             .and_then(serde_json::Value::as_str)
             .expect("model")
             .to_owned();
+        if model == "review-model" {
+            verify_role(&body);
+        }
         connections.insert(model, connection);
     }
     let builder = connections.remove("builder-model").expect("builder");

@@ -16,7 +16,7 @@ pub fn prepare(home: &path::Path, port: u16) {
     std::fs::write(file, settings).expect("discovery settings");
 }
 
-fn model(slug: &str, window: u32, efforts: &[&str]) -> serde_json::Value {
+fn model(slug: &str, window: u32, largest: u32, efforts: &[&str]) -> serde_json::Value {
     let levels = efforts
         .iter()
         .map(|effort| json!({"effort":effort,"description":effort}))
@@ -24,6 +24,7 @@ fn model(slug: &str, window: u32, efforts: &[&str]) -> serde_json::Value {
     json!({
         "slug":slug,
         "context_window":window,
+        "max_context_window":largest,
         "supported_in_api":true,
         "supported_reasoning_levels":levels,
         "visibility":"list"
@@ -31,10 +32,10 @@ fn model(slug: &str, window: u32, efforts: &[&str]) -> serde_json::Value {
 }
 
 fn catalog(updated: bool) -> String {
-    let window = if updated { 400_000 } else { 300_000 };
+    let largest = if updated { 400_000 } else { 300_000 };
     let mut models = vec![
-        model("gpt-6.3-astra", 272_000, &["low", "medium"]),
-        model("gpt-7-nova", window, &["swift", "deep"]),
+        model("gpt-6.3-astra", 272_000, 128_000, &["low", "medium"]),
+        model("gpt-7-nova", 272_000, largest, &["swift", "deep"]),
         json!({"slug":"gpt-broken","supported_in_api":true}),
         json!({"slug":"gpt-private","supported_in_api":false}),
     ];

@@ -335,6 +335,12 @@ async fn handlers_cancel_the_running_turn() {
 #[tokio::test]
 async fn worker_stops_within_its_context_window() {
     let fixture = fixture("window", &[("shout.scm", SHOUT)]).await;
+    let config = format!(
+        r#"(register-provider "codex" (list (cons 'models (cons '("gpt-6.3-astra" 272000 "medium") codex-models))))
+{CONFIG}"#
+    );
+    let settings = fixture.root.join("config.scm");
+    fs::write(settings, config).await.expect("model window");
     let file = fixture.root.join("large.txt");
     let large = "x".repeat(60_000);
     fs::write(&file, large).await.expect("file");

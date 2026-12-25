@@ -66,14 +66,20 @@
 
 ;; Models are rows of name, context window and thinking levels.
 
+(define (largest-window entry)
+  (define windows
+    (filter int?
+      (map (lambda (text) (and (string? text) (string->number text)))
+        (list (ui-field entry "context_window") (ui-field entry "max_context_window")))))
+  (and (pair? windows) (number->string (apply max windows))))
+
 (define (discovered-row entry)
-  (append (list (ui-field entry "slug") (ui-field entry "context_window"))
+  (append (list (ui-field entry "slug") (largest-window entry))
     (map (lambda (level) (ui-field level "effort"))
       (or (ui-field entry "supported_reasoning_levels") '()))))
 
 (define (usable-row? row)
   (and (null? (filter (lambda (field) (not (string? field))) row))
-       (int? (string->number (cadr row)))
        (pair? (cddr row))))
 
 (define (saved-rows)

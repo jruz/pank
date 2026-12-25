@@ -54,6 +54,21 @@ fn tools(value: &rvals::SteelVal) -> Result<collections::BTreeSet<String>, Error
     Ok(keys)
 }
 
+fn scope(value: &rvals::SteelVal) -> Result<Option<instructions::Scope>, Error> {
+    if let rvals::SteelVal::BoolV(load) = value {
+        let global = load.then_some(instructions::Scope::All);
+        return Ok(global);
+    }
+    if let rvals::SteelVal::StringV(text) = value
+        && text.as_str() == "project"
+    {
+        let project = Some(instructions::Scope::Project);
+        return Ok(project);
+    }
+    let error = Error::Field("load-agents-md");
+    Err(error)
+}
+
 fn fields(
     data: &rvals::SteelVal,
 ) -> Result<collections::BTreeMap<String, &rvals::SteelVal>, Error> {
@@ -81,11 +96,9 @@ fn fields(
 
 fn decode(entry: &rvals::SteelVal) -> Result<(String, Definition), Error> {
     let mut values = fields(entry)?;
-    let Some(rvals::SteelVal::BoolV(load)) = values.remove("load-agents-md") else {
-        let error = Error::Field("load-agents-md");
-        return Err(error);
-    };
-    let load_agents_md = *load;
+    let missing_scope = Error::Field("load-agents-md");
+    let selected = values.remove("load-agents-md").ok_or(missing_scope)?;
+    let agents_md = scope(selected)?;
     let missing = Error::Field("tools");
     let list = values.remove("tools").ok_or(missing)?;
     let tools = tools(list)?;
@@ -106,10 +119,7 @@ fn decode(entry: &rvals::SteelVal) -> Result<(String, Definition), Error> {
         let error = Error::UnknownField { role: name, key };
         return Err(error);
     }
-    let profile = instructions::Profile {
-        load_agents_md,
-        prompt,
-    };
+    let profile = instructions::Profile { agents_md, prompt };
     let definition = Definition {
         model,
         profile,
