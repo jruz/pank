@@ -82,6 +82,7 @@ pub enum Capability {
 pub struct Registry {
     pub actions: std::collections::BTreeMap<String, Capability>,
     pub definitions: serde_json::Value,
+    pub unavailable: std::collections::BTreeSet<String>,
 }
 
 pub async fn registry(path: Option<&std::path::Path>) -> Result<Registry, Error> {
@@ -108,6 +109,7 @@ pub async fn registry(path: Option<&std::path::Path>) -> Result<Registry, Error>
     Ok(Registry {
         actions,
         definitions,
+        unavailable: std::collections::BTreeSet::new(),
     })
 }
 

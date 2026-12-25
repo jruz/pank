@@ -30,6 +30,7 @@ pub enum Route {
 }
 
 pub struct Fetch {
+    pub body: Option<String>,
     pub key: String,
     pub route: Route,
     pub transport: transport::Transport,
@@ -109,7 +110,17 @@ async fn request(
     let url = transport::address(&fetch.transport.endpoint, local_port)?;
     let request = |headers| {
         let target = url.clone();
-        client.get(target).headers(headers)
+        match &fetch.body {
+            Some(json) => {
+                let content = json.clone();
+                client
+                    .post(target)
+                    .headers(headers)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(content)
+            }
+            None => client.get(target).headers(headers),
+        }
     };
     let response = transport::send(client, local_port, &fetch.transport, request).await?;
     let status = response.status();
@@ -178,17 +189,28 @@ fn replace(pending: &mut Pending, key: String, work: impl Future<Output = ()> + 
     }
 }
 
-pub fn fetch(pending: &mut Pending, source: &Emitter, fetch: Fetch) -> Result<(), Error> {
+pub fn exchange(
+    pending: &mut Pending,
+    fetch: Fetch,
+) -> Result<impl Future<Output = Event> + Send + use<>, Error> {
     let http = client(pending)?;
     let local_port = match fetch.route {
         Route::Direct => None,
         Route::Provider => pending.local_port,
     };
+    let work = async move {
+        let result = request(&http, local_port, &fetch).await;
+        answered(fetch.key, result)
+    };
+    Ok(work)
+}
+
+pub fn fetch(pending: &mut Pending, source: &Emitter, fetch: Fetch) -> Result<(), Error> {
     let emitter = source.clone();
     let key = fetch.key.clone();
+    let response = exchange(pending, fetch)?;
     replace(pending, key, async move {
-        let result = request(&http, local_port, &fetch).await;
-        let event = answered(fetch.key, result);
+        let event = response.await;
         events::emit(&emitter, &event);
     });
     Ok(())

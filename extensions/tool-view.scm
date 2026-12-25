@@ -129,7 +129,7 @@
           (apply ui-column (operation-rows event 0 "read" "text" paths))
           (operation-row event (length paths) "script" "scheme" source)))
       (else (tool-row state label
-              (or (ui-field args "action") (ui-field args "path") (ui-field event "raw")) time)))
+              (or (ui-field args "action") (ui-field args "path") (ui-field args "query") (ui-field event "raw")) time)))
     (if (and full (ui-field args "edits")) (ui-highlight "json" (ui-field event "raw")) (ui-column))
     (if (and full result)
       (ui-column (ui-style "muted" "  ── Result")

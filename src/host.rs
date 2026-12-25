@@ -1,22 +1,24 @@
 use crate::{
     capabilities::{
-        api::{self, Registrations},
+        api::{self, Behavior, Registrations, Tool},
         render,
     },
     config::{self, Script},
     diagnostics, endpoint,
-    events::{self, Action, Bus, Command, Delivery, Notice},
+    events::{self, Action, Bus, Command, Delivery, Event, Notice, Offer},
     logs,
     modules::{self, Extension},
     peers::Status,
     pending::{self, Fetch, Pending, Route},
+    transport::{self, Authentication, Transport},
     watch::{self as files, Changes},
     watchdog,
 };
 use clap::ValueEnum as _;
+use futures_util::future::BoxFuture;
 use std::{collections::BTreeMap, io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 const RESULT_LIMIT: usize = 0x0001_0000;
 
@@ -27,12 +29,16 @@ type Sources = BTreeMap<String, Result<Vec<Script>, String>>;
 enum Error {
     #[error("Expected #f, an action or a list of actions")]
     Action,
+    #[error("Invalid request: {0}")]
+    Arguments(#[from] serde_json::Error),
     #[error(transparent)]
     Endpoint(#[from] endpoint::Error),
     #[error("Expected text of at most 65536 bytes")]
     Output,
     #[error(transparent)]
     Pending(#[from] pending::Error),
+    #[error("Expected a tool-request")]
+    Request,
     #[error("{0}")]
     Script(String),
     #[error(transparent)]
@@ -59,6 +65,11 @@ enum Request {
     Timer { delay: Duration, key: String },
 }
 
+enum Call {
+    Finished(String),
+    Sent(BoxFuture<'static, Event>),
+}
+
 struct Resources {
     endpoint: Option<endpoint::Endpoint>,
     pending: Pending,
@@ -74,6 +85,7 @@ struct Host {
 const fn failure(error: &Error) -> &'static str {
     match error {
         Error::Action => "invalid action",
+        Error::Arguments(_) | Error::Request => "invalid request",
         Error::Endpoint(_) => "peer endpoint failed",
         Error::Output => "invalid output",
         Error::Pending(_) => "request failed",
@@ -249,20 +261,24 @@ fn presence(name: &str) -> Result<Status, Error> {
     })
 }
 
-fn action(value: &SteelVal) -> Result<Request, Error> {
+fn fields(value: &SteelVal) -> Option<Vec<&str>> {
     let SteelVal::ListV(items) = value else {
-        return Err(Error::Action);
+        return None;
     };
-    let fields = items
+    items
         .iter()
         .map(|item| {
             let SteelVal::StringV(field) = item else {
-                return Err(Error::Action);
+                return None;
             };
             let text = field.as_str();
-            Ok(text)
+            Some(text)
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+fn action(value: &SteelVal) -> Result<Request, Error> {
+    let fields = fields(value).ok_or(Error::Action)?;
     let parsed = match *fields {
         ["cancel"] => Action::Cancel,
         ["peer-close"] => return Ok(Request::Close),
@@ -288,6 +304,7 @@ fn action(value: &SteelVal) -> Result<Request, Error> {
             })?;
             let key = key.to_owned();
             let request = Request::Fetch(Fetch {
+                body: None,
                 key,
                 route,
                 transport,
@@ -441,53 +458,161 @@ async fn deliver(host: &mut Host, delivery: &Delivery) {
     }
 }
 
-fn definitions(host: &Host) -> Vec<(String, serde_json::Value)> {
-    host.units
-        .values()
-        .filter_map(|unit| unit.loaded.as_ref())
+fn registered(unit: &Unit) -> impl Iterator<Item = &Tool> {
+    unit.loaded
+        .iter()
         .flat_map(|loaded| &loaded.registrations.tools)
-        .map(|tool| (tool.name.clone(), tool.definition.clone()))
-        .collect()
 }
 
-fn provided(unit: &Unit, name: &str) -> Option<SteelVal> {
-    let loaded = unit.loaded.as_ref()?;
-    let mut tools = loaded.registrations.tools.iter();
-    tools
+async fn offer(tool: &Tool) -> Result<Offer, transport::Error> {
+    let available = match &tool.behavior {
+        Behavior::Local(_) => true,
+        Behavior::Remote { authentication, .. } => transport::available(authentication).await?,
+    };
+    let name = tool.name.clone();
+    let definition = available.then(|| tool.definition.clone());
+    Ok((name, definition))
+}
+
+async fn offers(host: &Host) -> Vec<Offer> {
+    let mut offers = Vec::new();
+    for (file, unit) in &host.units {
+        for tool in registered(unit) {
+            match offer(tool).await {
+                Ok(offered) => offers.push(offered),
+                Err(error) => {
+                    diagnostics::extension(file, "tool", "cannot read key");
+                    let reason = error.to_string();
+                    report(&host.bus, file, &reason);
+                    let hidden = (tool.name.clone(), None);
+                    offers.push(hidden);
+                }
+            }
+        }
+    }
+    offers
+}
+
+fn provided(unit: &Unit, name: &str) -> Option<Behavior> {
+    registered(unit)
         .find(|tool| tool.name == name)
-        .map(|tool| tool.function.clone())
+        .map(|tool| tool.behavior.clone())
 }
 
-async fn call(host: &mut Host, name: &str, arguments: &str) -> Result<String, Error> {
+fn provider<'host>(
+    units: &'host mut BTreeMap<String, Unit>,
+    name: &str,
+) -> Result<(&'host mut Unit, Behavior), Error> {
+    units
+        .values_mut()
+        .rev()
+        .find_map(|unit| provided(unit, name).map(|behavior| (unit, behavior)))
+        .ok_or_else(|| {
+            let reason = format!("unknown tool {name}");
+            Error::Script(reason)
+        })
+}
+
+fn post(name: &str, authentication: Authentication, value: &SteelVal) -> Result<Fetch, Error> {
+    let fields = fields(value).ok_or(Error::Request)?;
+    let ["post", url, headers, body] = *fields else {
+        return Err(Error::Request);
+    };
+    let transport = Transport {
+        authentication,
+        endpoint: url.to_owned(),
+        headers: serde_json::from_str(headers)?,
+        session_headers: Vec::new(),
+    };
+    let content = body.to_owned();
+    Ok(Fetch {
+        body: Some(content),
+        key: name.to_owned(),
+        route: Route::Direct,
+        transport,
+    })
+}
+
+async fn call(host: &mut Host, name: &str, arguments: &str) -> Result<Call, Error> {
     let parsed = serde_json::from_str(arguments).map_err(|error| {
         let reason = format!("Invalid arguments: {error}");
         Error::Script(reason)
     })?;
     let data = render::data(&parsed);
-    let provider = host
-        .units
-        .values_mut()
-        .rev()
-        .find_map(|unit| provided(unit, name).map(|function| (unit, function)));
-    let Some((unit, function)) = provider else {
-        let reason = format!("unknown tool {name}");
-        let error = Error::Script(reason);
-        return Err(error);
+    let (unit, behavior) = provider(&mut host.units, name)?;
+    match behavior {
+        Behavior::Local(function) => {
+            let value = invoke(unit, function, data).await?;
+            let text = output(value)?;
+            let finished = Call::Finished(text);
+            Ok(finished)
+        }
+        Behavior::Remote {
+            authentication,
+            prepare,
+            ..
+        } => {
+            let value = invoke(unit, prepare, data).await?;
+            let request = post(name, authentication, &value)?;
+            let response = pending::exchange(&mut host.resources.pending, request)?;
+            let pending = Box::pin(response);
+            let sent = Call::Sent(pending);
+            Ok(sent)
+        }
+    }
+}
+
+async fn receive(host: &mut Host, name: &str, response: &Event) -> Result<String, Error> {
+    let encoded = serde_json::to_value(response)?;
+    let data = render::data(&encoded);
+    let (unit, behavior) = provider(&mut host.units, name)?;
+    let Behavior::Remote { receive, .. } = behavior else {
+        return Err(Error::Request);
     };
-    let value = invoke(unit, function, data).await?;
+    let value = invoke(unit, receive, data).await?;
+    output(value)
+}
+
+fn output(value: SteelVal) -> Result<String, Error> {
     let SteelVal::StringV(content) = value else {
         return Err(Error::Output);
     };
     if content.len() > RESULT_LIMIT {
         return Err(Error::Output);
     }
-    let output = content.to_string();
-    Ok(output)
+    let text = content.to_string();
+    Ok(text)
 }
 
-fn answer<T>(reply: tokio::sync::oneshot::Sender<T>, value: T) {
+fn answer<T>(reply: oneshot::Sender<T>, value: T) {
     if let Err(_abandoned) = reply.send(value) {
         tracing::debug!("Extension request abandoned");
+    }
+}
+
+fn explained(error: &Error) -> String {
+    let cause = failure(error);
+    diagnostics::handler("tool", cause);
+    error.to_string()
+}
+
+async fn relay(
+    commands: mpsc::UnboundedSender<Command>,
+    name: String,
+    response: BoxFuture<'static, Event>,
+    mut reply: oneshot::Sender<Result<String, String>>,
+) {
+    let event = tokio::select! {
+        () = reply.closed() => return,
+        event = response => event,
+    };
+    let command = Command::Receive {
+        name,
+        reply,
+        response: event,
+    };
+    if let Err(error) = commands.send(command) {
+        tracing::error!(%error);
     }
 }
 
@@ -497,21 +622,38 @@ async fn execute(host: &mut Host, command: Command) {
             arguments,
             name,
             reply,
+        } => match call(host, &name, &arguments).await {
+            Ok(Call::Finished(text)) => {
+                let result = Ok(text);
+                answer(reply, result);
+            }
+            Ok(Call::Sent(response)) => {
+                let commands = host.bus.commands.clone();
+                let delivery = relay(commands, name, response, reply);
+                tokio::spawn(delivery);
+            }
+            Err(error) => {
+                let reason = explained(&error);
+                let result = Err(reason);
+                answer(reply, result);
+            }
+        },
+        Command::Event(delivery) => deliver(host, &delivery).await,
+        Command::Receive {
+            name,
+            reply,
+            response,
         } => {
-            let result = call(host, &name, &arguments).await.map_err(|error| {
-                let cause = failure(&error);
-                diagnostics::handler("tool", cause);
-                error.to_string()
-            });
+            let outcome = receive(host, &name, &response).await;
+            let result = outcome.map_err(|error| explained(&error));
             answer(reply, result);
         }
-        Command::Event(delivery) => deliver(host, &delivery).await,
         Command::Settle(reply) => {
             let settled = ();
             answer(reply, settled);
         }
         Command::Tools(reply) => {
-            let tools = definitions(host);
+            let tools = offers(host).await;
             answer(reply, tools);
         }
     }

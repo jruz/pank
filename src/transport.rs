@@ -1,6 +1,7 @@
 use crate::{
-    auth, config,
+    auth,
     diagnostics::{self, Diagnosis, Failure, Stage},
+    secrets,
 };
 use reqwest::header;
 use std::time;
@@ -19,9 +20,11 @@ pub enum Error {
     Http(#[from] reqwest::Error),
     #[error("Set {0} to use this provider")]
     Key(String),
+    #[error(transparent)]
+    Secret(#[from] secrets::Error),
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Authentication {
     Bearer(String),
@@ -62,15 +65,23 @@ pub fn address(endpoint: &str, local_port: Option<u16>) -> Result<reqwest::Url, 
     Ok(local)
 }
 
-fn secret(variable: &str) -> Result<String, Error> {
-    match config::secret(variable) {
-        Ok(value) if !value.trim().is_empty() => Ok(value),
-        Ok(_) | Err(_) => {
-            let name = variable.to_owned();
-            let error = Error::Key(name);
-            Err(error)
+pub async fn available(authentication: &Authentication) -> Result<bool, Error> {
+    match authentication {
+        Authentication::Bearer(variable) | Authentication::Header { variable, .. } => {
+            let key = secrets::find(variable).await?;
+            let found = key.is_some();
+            Ok(found)
         }
+        Authentication::Chatgpt | Authentication::None => Ok(true),
     }
+}
+
+async fn secret(variable: &str) -> Result<String, Error> {
+    let key = secrets::find(variable).await?;
+    key.ok_or_else(|| {
+        let name = variable.to_owned();
+        Error::Key(name)
+    })
 }
 
 fn credential(name: header::HeaderName, text: &str) -> Result<header::HeaderMap, Error> {
@@ -81,16 +92,16 @@ fn credential(name: header::HeaderName, text: &str) -> Result<header::HeaderMap,
     Ok(headers)
 }
 
-fn bearer(variable: &str) -> Result<header::HeaderMap, Error> {
-    let token = secret(variable)?;
+async fn bearer(variable: &str) -> Result<header::HeaderMap, Error> {
+    let token = secret(variable).await?;
     let text = format!("Bearer {token}");
     credential(header::AUTHORIZATION, &text)
 }
 
-fn keyed(name: &str, variable: &str) -> Result<header::HeaderMap, Error> {
+async fn keyed(name: &str, variable: &str) -> Result<header::HeaderMap, Error> {
     let bytes = name.as_bytes();
     let key = header::HeaderName::from_bytes(bytes)?;
-    let token = secret(variable)?;
+    let token = secret(variable).await?;
     credential(key, &token)
 }
 
@@ -103,9 +114,9 @@ async fn headers(
     let mut headers = match &transport.authentication {
         _ if local => header::HeaderMap::new(),
         Authentication::None => header::HeaderMap::new(),
-        Authentication::Bearer(variable) => bearer(variable)?,
+        Authentication::Bearer(variable) => bearer(variable).await?,
         Authentication::Chatgpt => auth::chatgpt(client, refresh).await?,
-        Authentication::Header { name, variable } => keyed(name, variable)?,
+        Authentication::Header { name, variable } => keyed(name, variable).await?,
     };
     for (name, text) in &transport.headers {
         let bytes = name.as_bytes();
@@ -134,7 +145,9 @@ pub fn diagnose(error: &Error) -> Diagnosis {
             let status = Some(number);
             (Failure::Authentication, Stage::Authenticate, status)
         }
-        Error::Auth(_) | Error::Key(_) => (Failure::Authentication, Stage::Authenticate, None),
+        Error::Auth(_) | Error::Key(_) | Error::Secret(_) => {
+            (Failure::Authentication, Stage::Authenticate, None)
+        }
         Error::Endpoint { .. } | Error::HeaderName(_) | Error::HeaderValue(_) => {
             (Failure::Configuration, Stage::Prepare, None)
         }

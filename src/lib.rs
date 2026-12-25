@@ -41,6 +41,7 @@ pub mod provider;
 pub mod requests;
 pub mod roles;
 pub mod runtime;
+mod secrets;
 pub mod selection;
 pub mod session;
 pub mod sessions;

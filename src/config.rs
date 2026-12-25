@@ -249,7 +249,7 @@ fn calls_host(source: &str) -> bool {
     source
         .split('(')
         .filter_map(|form| form.split_whitespace().next())
-        .any(|name| matches!(name, "on" | "register-tool"))
+        .any(|name| matches!(name, "on" | "register-request-tool" | "register-tool"))
 }
 
 #[must_use]
@@ -388,12 +388,18 @@ pub fn herdr() -> bool {
     env::var_os("HC_TERMINAL_ID").is_some()
 }
 
-pub fn secret(variable: &str) -> Result<String, env::VarError> {
-    env::var(variable)
+#[must_use]
+pub fn secret(variable: &str) -> Option<ffi::OsString> {
+    env::var_os(variable)
 }
 
 pub fn credentials() -> Result<path::PathBuf, env::VarError> {
     let file = directory()?.join("auth.json");
+    Ok(file)
+}
+
+pub fn keys() -> Result<path::PathBuf, env::VarError> {
+    let file = directory()?.join("keys.json");
     Ok(file)
 }
 

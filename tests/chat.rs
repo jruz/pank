@@ -7,6 +7,9 @@ mod cache;
 #[path = "utils/discovery.rs"]
 mod discovery;
 
+#[path = "utils/exa.rs"]
+mod exa;
+
 #[path = "utils/messenger.rs"]
 mod messenger;
 
@@ -1343,6 +1346,23 @@ async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
     }
 }
 
+async fn search(server: &net::TcpListener, child: &mut process::Command, port: u16) {
+    let listener = net::TcpListener::bind("127.0.0.1:0").await.expect("exa");
+    let address = listener.local_addr().expect("exa address");
+    exa::prepare(address);
+    child.env("EXA_API_KEY", exa::KEY);
+    let sessions = async {
+        interactive(child, "exa", port).await;
+        child.env_remove("EXA_API_KEY");
+        interactive(child, "exa", port).await;
+    };
+    tokio::select! {
+        never = exa::server(&listener) => never,
+        () = exa::fixture(server) => {}
+        () = sessions => {}
+    }
+}
+
 async fn play(server: &net::TcpListener, child: &mut process::Command, mode: &str, port: u16) {
     if mode == "provider" {
         interactive(child, mode, port).await;
@@ -1359,6 +1379,10 @@ async fn play(server: &net::TcpListener, child: &mut process::Command, mode: &st
             () = woodpecker::fixture(server) => {}
             () = interactive(child, mode, port) => {}
         }
+        return;
+    }
+    if mode == "exa" {
+        search(server, child, port).await;
         return;
     }
     if mode == "account" {
@@ -1413,6 +1437,7 @@ async fn terminal_chat() {
     let absolute = std::path::absolute(binary).expect("absolute path");
     let mut child = process::Command::new(absolute);
     child
+        .env_remove("EXA_API_KEY")
         .env_remove("PANK_CONFIG_DIR")
         .env_remove("PANK_EXTENSIONS_DIR");
     if let Some(home) = std::env::var_os("PANK_TEST_HOME") {

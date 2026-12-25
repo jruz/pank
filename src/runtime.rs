@@ -1,6 +1,7 @@
 use crate::{
     capabilities::api,
     config, diagnostics,
+    events::Offer,
     modules::{self, Extension},
     process,
     provider::{self, Provider},
@@ -155,7 +156,7 @@ pub fn restrict(
 ) -> Result<(), Error> {
     let tools = &mut runtime.tools;
     for name in names {
-        if !tools.actions.contains_key(name) {
+        if !tools.actions.contains_key(name) && !tools.unavailable.contains(name) {
             let key = name.clone();
             let error = Error::Tool(key);
             return Err(error);
@@ -173,11 +174,15 @@ pub fn restrict(
     Ok(())
 }
 
-pub fn extend(runtime: &mut Runtime, tools: Vec<(String, Value)>) -> Result<(), Error> {
+pub fn extend(runtime: &mut Runtime, offers: Vec<Offer>) -> Result<(), Error> {
     let invalid = Error::Action("tool-registry");
     let registry = &mut runtime.tools;
     let definitions = registry.definitions.as_array_mut().ok_or(invalid)?;
-    for (name, definition) in tools {
+    for (name, offered) in offers {
+        let Some(definition) = offered else {
+            registry.unavailable.insert(name);
+            continue;
+        };
         definitions.retain(|schema| {
             let existing = schema.get("name").and_then(Value::as_str);
             existing.is_none_or(|known| known != name)

@@ -2,7 +2,7 @@ use crate::config::{self, Script, embedded};
 use clap::ValueEnum as _;
 use std::{ffi, io, path};
 
-const DISPATCHERS: [(Extension, &str); 5] = [
+const DISPATCHERS: [(Extension, &str); 6] = [
     (
         Extension::Accounts,
         include_str!("../extensions/accounts-dispatch.scm"),
@@ -10,6 +10,10 @@ const DISPATCHERS: [(Extension, &str); 5] = [
     (
         Extension::CodexModels,
         include_str!("../extensions/codex-models-dispatch.scm"),
+    ),
+    (
+        Extension::Exa,
+        include_str!("../extensions/exa-dispatch.scm"),
     ),
     (
         Extension::Messenger,
@@ -49,6 +53,7 @@ pub enum Extension {
     Config,
     Conversation,
     Deepseek,
+    Exa,
     Facts,
     Handoff,
     Help,
@@ -89,6 +94,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Config => "config.scm",
         Extension::Conversation => "conversation.scm",
         Extension::Deepseek => "providers/deepseek.scm",
+        Extension::Exa => "exa.scm",
         Extension::Facts => "facts.scm",
         Extension::Handoff => "handoff.scm",
         Extension::Help => "help.scm",
@@ -130,6 +136,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Config => include_str!("../extensions/config.scm"),
         Extension::Conversation => include_str!("../extensions/conversation.scm"),
         Extension::Deepseek => include_str!("../extensions/providers/deepseek.scm"),
+        Extension::Exa => include_str!("../extensions/exa.scm"),
         Extension::Facts => include_str!("../extensions/facts.scm"),
         Extension::Handoff => include_str!("../extensions/handoff.scm"),
         Extension::Help => include_str!("../extensions/help.scm"),

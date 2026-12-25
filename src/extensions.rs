@@ -348,6 +348,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::CodexModels
         | Extension::Commands
         | Extension::Deepseek
+        | Extension::Exa
         | Extension::Facts
         | Extension::Handoff
         | Extension::Instructions
@@ -435,6 +436,7 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::Commands
         | Extension::Config
         | Extension::Deepseek
+        | Extension::Exa
         | Extension::Facts
         | Extension::Handoff
         | Extension::Help

@@ -23,6 +23,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
     } >@stdout 2>@stderr
     exec expect tests/reload.exp tools >@stdout 2>@stderr
     exec expect tests/reload.exp woodpecker >@stdout 2>@stderr
+    exec expect tests/reload.exp exa >@stdout 2>@stderr
     exec expect tests/reload.exp account >@stdout 2>@stderr
     exec expect tests/reload.exp models >@stdout 2>@stderr
     exec expect tests/reload.exp recovery >@stdout 2>@stderr
@@ -35,7 +36,7 @@ if {$argv eq "performance" || $benchmark} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs claude reload provider presets cache input delegation subagents notice interrupt messenger account models woodpecker tools recovery}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs claude reload provider presets cache input delegation subagents notice interrupt messenger account models woodpecker exa tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -1369,6 +1370,43 @@ try {
     exec tmux send-keys -t $pane "watch branch" Enter
     settled "noted: Woodpecker CI: Could not watch owner/repo branch main: HTTP 503"
     until {[regexp {^idle( working done)+$} [states]]} {Expected finished turns: [states]}
+    set states [concat [states] clear]
+    } elseif {$argv eq "exa"} {
+    set researcher {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "researcher") (load-agents-md #f) (model "codex/gpt-6.3-astra:medium") (system-prompt "Search task") (tools ("read" "exa_search"))))))}
+    exec tmux send-keys -t $pane "search steel" Enter
+    puts [settled "found: About steel"]
+    exec tmux send-keys -t $pane "/tools 1" Enter C-o
+    screen "exa_search  steel"
+    screen "Steel guide"
+    if {[regexp -all {https://untitled.example/} [capture]] != 1} {error "Repeated URL: [capture]"}
+    puts [screen "https://steel.example/guide"]
+    exec tmux send-keys -t $pane "/tools 0" Enter
+    exec tmux send-keys -t $pane "search limited" Enter
+    settled "noted: Tool failed: "
+    screen "✗ exa_search  limited"
+    puts [screen "exa: search failed: HTTP 429"]
+    configured $researcher
+    exec tmux send-keys -t $pane "delegate search worker" Enter
+    puts [screen "noted: Subagent 1 (researcher): found: About worker"]
+    settled "noted: Subagent 1"
+    quit
+    screen "Session ID:"
+    screen "codex/gpt-6.3-astra:medium"
+    exec tmux send-keys -t $pane offered Enter
+    settled "exa offered: false"
+    exec tmux send-keys -t $pane "delegate offered" Enter
+    settled "(researcher): exa offered: false"
+    file mkdir $home/.config/pank
+    set keys [open $home/.config/pank/keys.json w]
+    puts $keys {{"EXA_API_KEY":"fixture-saved-key"}}
+    close $keys
+    exec tmux send-keys -t $pane "search saved" Enter
+    puts [settled "found: About saved"]
+    file delete $home/.config/pank/keys.json
+    foreach secret {fixture-exa-key fixture-saved-key} {
+        if {![catch {exec grep --recursive --text --files-with-matches $secret $home} leaked]} {error "Key found in $leaked"}
+    }
+    until {[lindex [states] end] eq "done"} {Expected a finished turn: [states]}
     set states [concat [states] clear]
     } elseif {$argv eq "provider"} {
     screen "repo:"

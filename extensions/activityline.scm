@@ -32,7 +32,7 @@
   (cond ((pair? commands) (list "shell" (car commands)))
         ((ui-field args "command") (list "shell" (ui-field args "command")))
         ((ui-field args "source") (list "scheme" (ui-field args "source")))
-        (else (list "text" (or (ui-field args "action") (ui-field args "path") (ui-field event "raw"))))))
+        (else (list "text" (or (ui-field args "action") (ui-field args "path") (ui-field args "query") (ui-field event "raw"))))))
 
 (define (more-commands args)
   (define count (length (or (ui-field args "commands") '())))

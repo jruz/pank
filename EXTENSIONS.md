@@ -48,6 +48,7 @@ Bundled functions use your constants, lists and helpers.
 | [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
 | [messenger](extensions/messenger.scm)       | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
 | [woodpecker](extensions/woodpecker.scm)     | `woodpecker-event`                   | Session events, responses and timers   |
+| [exa](extensions/exa.scm)                   | `exa-request`, `exa-response`        | `exa_search` calls                     |
 | [accounts](extensions/accounts.scm)         | `account-event`                      | Session events and `/account`          |
 | [codex-models](extensions/codex-models.scm) | `discovery-event`                    | `/codex-models`, responses and timers  |
 | [input](extensions/input.scm)               | `render-prompt`                      | Editor redraw                          |
@@ -205,6 +206,42 @@ Return `#f`, one action or a list of actions.
 - Pass the name, description, JSON schema and handler.
 - Return text of at most 65,536 bytes within two seconds.
 - List the name in a subagent role's `tools` to offer it there.
+
+Call `register-request-tool` when the tool needs an HTTP response:
+
+```scheme
+(register-request-tool "lookup" "Look up a word"
+  "{\"type\":\"object\",\"properties\":{\"word\":{\"type\":\"string\"}},\"required\":[\"word\"]}"
+  '("header" "x-api-key" "LOOKUP_API_KEY")
+  (lambda (arguments)
+    (tool-request "https://lookup.example/v1" '()
+      (string-append "{\"word\":" (json-string (ui-field arguments "word")) "}")))
+  (lambda (response) (ui-field (ui-field response "body") "meaning")))
+```
+
+- Pass an `authentication` value as in [Providers](#providers).
+- Return `tool-request` with a URL, a list of `(name value)` headers and a JSON body to POST.
+- Read `status`, `body` and `failure` in the last function as in a `response` event.
+- Call `error` there to report a failed tool call.
+- Pank hides the tool while its key is not set.
+
+### Keys
+
+- Set a key as an environment variable before starting Pank.
+- Or save it by variable name in `~/.config/pank/keys.json`.
+- The environment variable takes precedence.
+
+```json
+{ "EXA_API_KEY": "..." }
+```
+
+### Exa
+
+The agent searches the web through `exa_search`.
+
+- Set `EXA_API_KEY` as described in [Keys](#keys).
+- Set `exa-results` to the number of results per search.
+- Set `exa-result-characters` to the text length of each result.
 
 ### Messenger
 

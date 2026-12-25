@@ -1,5 +1,5 @@
 use super::{json, render};
-use crate::{accounts, catalogs, config, events, peers};
+use crate::{accounts, catalogs, config, events, peers, transport::Authentication};
 use serde_json::Value;
 use std::{io, sync};
 use steel::{
@@ -20,9 +20,19 @@ pub struct Handler {
 }
 
 #[derive(Clone)]
+pub enum Behavior {
+    Local(SteelVal),
+    Remote {
+        authentication: Authentication,
+        prepare: SteelVal,
+        receive: SteelVal,
+    },
+}
+
+#[derive(Clone)]
 pub struct Tool {
+    pub behavior: Behavior,
     pub definition: Value,
-    pub function: SteelVal,
     pub name: String,
 }
 
@@ -48,7 +58,7 @@ fn handler(event: String, function: SteelVal) -> Result<Handler, String> {
     Ok(Handler { event, function })
 }
 
-fn tool(name: String, raw: &str, function: SteelVal) -> Result<Tool, String> {
+fn tool(name: String, raw: &str, behavior: Behavior) -> Result<Tool, String> {
     if name.is_empty() {
         let reason = "Expected a tool name".to_owned();
         return Err(reason);
@@ -56,10 +66,49 @@ fn tool(name: String, raw: &str, function: SteelVal) -> Result<Tool, String> {
     let definition = serde_json::from_str(raw)
         .map_err(|error| format!("Invalid parameters for tool {name}: {error}"))?;
     Ok(Tool {
+        behavior,
         definition,
-        function,
         name,
     })
+}
+
+fn authentication(name: &str, raw: &str) -> Result<Authentication, String> {
+    serde_json::from_str(raw)
+        .map_err(|error| format!("Invalid authentication for tool {name}: {error}"))
+}
+
+fn add_tool(registrations: &watch::Sender<Registrations>, definition: Tool) {
+    registrations.send_modify(|current| {
+        current.tools.retain(|known| known.name != definition.name);
+        current.tools.push(definition);
+    });
+}
+
+fn register_tools(engine: &mut Engine, registrations: &watch::Sender<Registrations>) {
+    let local = registrations.clone();
+    engine.register_fn(
+        "register-tool-definition",
+        move |name: String, raw: String, function: SteelVal| {
+            let behavior = Behavior::Local(function);
+            let definition = tool(name, &raw, behavior)?;
+            add_tool(&local, definition);
+            Ok::<bool, String>(true)
+        },
+    );
+    let remote = registrations.clone();
+    engine.register_fn(
+        "register-request-tool-definition",
+        move |name: String, raw: String, strategy: String, prepare: SteelVal, receive: SteelVal| {
+            let behavior = Behavior::Remote {
+                authentication: authentication(&name, &strategy)?,
+                prepare,
+                receive,
+            };
+            let definition = tool(name, &raw, behavior)?;
+            add_tool(&remote, definition);
+            Ok::<bool, String>(true)
+        },
+    );
 }
 
 fn local_peers(name: &str) -> Result<SteelVal, peers::Error> {
@@ -143,23 +192,12 @@ pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>
     engine.register_fn("ui-measurements", || FACTS.borrow().clone());
     let empty = Registrations::default();
     let (handlers, registrations) = watch::channel(empty);
-    let tools = handlers.clone();
+    register_tools(engine, &handlers);
     engine.register_fn("on", move |event: String, function: SteelVal| {
         let subscription = handler(event, function)?;
         handlers.send_modify(|current| current.handlers.push(subscription));
         Ok::<bool, String>(true)
     });
-    engine.register_fn(
-        "register-tool-definition",
-        move |name: String, raw: String, function: SteelVal| {
-            let definition = tool(name, &raw, function)?;
-            tools.send_modify(|current| {
-                current.tools.retain(|known| known.name != definition.name);
-                current.tools.push(definition);
-            });
-            Ok::<bool, String>(true)
-        },
-    );
     for text in [
         include_str!("ui.scm"),
         include_str!("../../extensions/measurements.scm"),

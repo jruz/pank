@@ -125,6 +125,8 @@ pub struct Delivery {
     pub turn: u64,
 }
 
+pub type Offer = (String, Option<Value>);
+
 pub enum Command {
     Call {
         arguments: String,
@@ -132,8 +134,13 @@ pub enum Command {
         reply: oneshot::Sender<Result<String, String>>,
     },
     Event(Box<Delivery>),
+    Receive {
+        name: String,
+        reply: oneshot::Sender<Result<String, String>>,
+        response: Event,
+    },
     Settle(oneshot::Sender<()>),
-    Tools(oneshot::Sender<Vec<(String, Value)>>),
+    Tools(oneshot::Sender<Vec<Offer>>),
 }
 
 #[derive(Clone)]
@@ -336,7 +343,7 @@ pub async fn settle(emitter: &Emitter) -> Result<(), Error> {
     Ok(())
 }
 
-pub async fn tools(emitter: &Emitter) -> Result<Vec<(String, Value)>, Error> {
+pub async fn tools(emitter: &Emitter) -> Result<Vec<Offer>, Error> {
     let registered = ask(emitter, Command::Tools).await?;
     let definitions = registered.into_iter().flatten().collect();
     Ok(definitions)
