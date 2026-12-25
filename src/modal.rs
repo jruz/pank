@@ -13,6 +13,7 @@ use std::io;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     Call(usize),
+    Help,
     Worker(usize, Option<usize>),
 }
 
@@ -34,6 +35,7 @@ pub struct Scroll {
 #[derive(Default)]
 pub struct History {
     pub expanded: bool,
+    pub help: Option<Scroll>,
     pub log: tool_log::History,
     pub mode: Mode,
     pub scroll: Scroll,
@@ -47,6 +49,12 @@ pub enum Mode {
     Chat,
     Compact,
     Full,
+}
+
+pub struct Renderers<'views> {
+    pub help: &'views mut Renderer,
+    pub interface: &'views mut Renderer,
+    pub tools: &'views mut Renderer,
 }
 
 #[derive(serde::Serialize)]
@@ -64,11 +72,37 @@ struct ToolEvent<'entry> {
 }
 
 fn show(history: &mut History, mode: Mode) {
+    history.help = None;
     history.mode = mode;
     history.scroll = Scroll::default();
 }
 
+pub fn placement(history: &History) -> Scroll {
+    match history.help {
+        Some(scroll) => scroll,
+        None => history.scroll,
+    }
+}
+
+fn active(history: &mut History) -> &mut Scroll {
+    match &mut history.help {
+        Some(scroll) => scroll,
+        None => &mut history.scroll,
+    }
+}
+
+pub fn arrange(history: &mut History, scroll: Scroll) {
+    *active(history) = scroll;
+}
+
+pub fn shows_workers(history: &History) -> bool {
+    history.mode == Mode::Full
+}
+
 pub fn mode(history: &History) -> &'static str {
+    if history.help.is_some() {
+        return "help";
+    }
     match history.mode {
         Mode::Chat => "chat",
         Mode::Compact => "compact",
@@ -81,14 +115,19 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         Binding::Chat => show(history, Mode::Chat),
         Binding::Compact => show(history, Mode::Compact),
         Binding::Full => show(history, Mode::Full),
-        _ if history.mode == Mode::Chat => return false,
-        Binding::Up => history.scroll.up += 1,
-        Binding::Down => history.scroll.down += 1,
-        Binding::PageUp => history.scroll.up += 10,
-        Binding::PageDown => history.scroll.down += 10,
-        Binding::Top => history.scroll = Scroll::default(),
+        Binding::Help => {
+            let top = Scroll::default();
+            history.help = Some(top);
+        }
+        Binding::Back => history.help = None,
+        _ if !open(history) => return false,
+        Binding::Up => active(history).up += 1,
+        Binding::Down => active(history).down += 1,
+        Binding::PageUp => active(history).up += 10,
+        Binding::PageDown => active(history).down += 10,
+        Binding::Top => *active(history) = Scroll::default(),
         Binding::Bottom => {
-            history.scroll = Scroll {
+            *active(history) = Scroll {
                 place: Place::Bottom,
                 ..Scroll::default()
             };
@@ -207,6 +246,7 @@ fn card(
     width: usize,
 ) -> io::Result<Vec<Line<'static>>> {
     let (log, expanded, index) = match item {
+        Item::Help => return extensions::help_card(drawing.0, drawing.1, width),
         Item::Call(index) => (&history.log, history.expanded, index),
         Item::Worker(position, call) => {
             let Some(worker) = history.workers.get(position) else {
@@ -228,6 +268,9 @@ fn recent(history: &tool_log::History) -> impl Iterator<Item = usize> {
 }
 
 fn items(history: &History, interface: &mut Renderer) -> Option<Vec<Item>> {
+    if history.help.is_some() {
+        return Some(vec![Item::Help]);
+    }
     if history.mode != Mode::Full {
         let calls = recent(&history.log).map(Item::Call).collect();
         return Some(calls);
@@ -268,7 +311,7 @@ fn locate(items: &[Item], place: Place) -> Start {
                     let nearest = items.iter().position(|item| *item == header);
                     nearest.map_or(top, |item| Row { item, offset: 0 })
                 }
-                (None, Item::Call(_)) => top,
+                (None, Item::Call(_) | Item::Help) => top,
             }
         }
     };
@@ -290,15 +333,19 @@ pub fn render(
     frame: &mut Frame<'_>,
     history: &History,
     colors: &Palette,
-    renderer: &mut Renderer,
-    interface: &mut Renderer,
+    renderers: Renderers<'_>,
 ) -> Scroll {
-    let scroll = history.scroll;
+    let scroll = placement(history);
     if !open(history) {
         return scroll;
     }
-    let name = mode(history);
-    let layout = extensions::text(renderer, &[name]);
+    let name = [mode(history)];
+    let (renderer, args) = if history.help.is_some() {
+        (renderers.help, &[][..])
+    } else {
+        (renderers.tools, &name[..])
+    };
+    let layout = extensions::text(renderer, args);
     let fields = layout.lines().collect::<Vec<_>>();
     let [title, help, empty, spacing] = fields.as_slice() else {
         return scroll;
@@ -308,7 +355,7 @@ pub fn render(
         spacing,
         title,
     };
-    let Some(items) = items(history, interface) else {
+    let Some(items) = items(history, renderers.interface) else {
         return scroll;
     };
     let width = usize::from(frame.area().width).saturating_sub(6);
@@ -334,8 +381,8 @@ pub fn render(
 pub fn wheel(history: &mut History, kind: crossterm::event::MouseEventKind) {
     use crossterm::event::MouseEventKind;
     match kind {
-        MouseEventKind::ScrollUp => history.scroll.up += 3,
-        MouseEventKind::ScrollDown => history.scroll.down += 3,
+        MouseEventKind::ScrollUp => active(history).up += 3,
+        MouseEventKind::ScrollDown => active(history).down += 3,
         MouseEventKind::Down(_)
         | MouseEventKind::Up(_)
         | MouseEventKind::Drag(_)
@@ -346,5 +393,5 @@ pub fn wheel(history: &mut History, kind: crossterm::event::MouseEventKind) {
 }
 
 pub fn open(history: &History) -> bool {
-    history.mode != Mode::Chat
+    history.help.is_some() || history.mode != Mode::Chat
 }

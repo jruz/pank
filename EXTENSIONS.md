@@ -34,6 +34,7 @@ Define only what you want to change.
 | [handoff](extensions/handoff.scm)           | `handoff`                            | Instruction loading and summary text   |
 | [handoff](extensions/handoff.scm)           | `summary-prompt`                     | After worker shutdown for handoff      |
 | [handoff](extensions/handoff.scm)           | `agent-action`                       | Non-summary main replies               |
+| [help](extensions/help.scm)                 | `help-view`, `help-card`             | Help redraw                            |
 | [instructions](extensions/instructions.scm) | `instruction-order`                  | Startup, session changes and `/reload` |
 | [preview](extensions/preview.scm)           | `render-preview`                     | `/preview` or `chat_preview`           |
 | [activityline](extensions/activityline.scm) | `render-activityline`                | Activity redraw                        |
@@ -303,6 +304,7 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 | Shift+Enter, Ctrl+J, Alt+Enter      | Insert a newline; some terminals cannot distinguish Shift+Enter from Enter                 |
 | Enter                               | Send or queue in order; up to four previews appear above the editor                        |
 | Ctrl+C                              | Cancel the active turn, not the queue; exit when idle                                      |
+| `?`                                 | List shortcuts by view from an empty draft or a tool view; Esc returns                     |
 | `/help`                             | Show available commands                                                                    |
 | `/new`, `/clear`, `/clw`            | Start fresh without deleting checkpoints                                                   |
 | `/sessions`, `/resume [id]`         | List ten recent native checkpoints or restore by ID; plain `/resume` includes legacy chats |

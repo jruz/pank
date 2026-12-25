@@ -162,6 +162,7 @@ struct Views {
     facts: tokio::sync::watch::Receiver<serde_json::Value>,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
+    help: Renderer,
     initial_layout: Option<extensions::Layout>,
     instructions: std::path::PathBuf,
     interface: Renderer,
@@ -322,6 +323,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         config,
         mouse,
         prompt,
+        help,
         tool_view,
         responses,
         status,
@@ -335,6 +337,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         load(Extension::Config),
         load(Extension::Mouse),
         load(Extension::Input),
+        load(Extension::Help),
         load(Extension::ToolView),
         load(Extension::Conversation),
         load(Extension::Statusline),
@@ -356,6 +359,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         interface,
         handlers: path(Extension::Tools),
         handoff: path(Extension::Handoff),
+        help,
         initial_layout: Some(initial_layout),
         builtins,
         commands: path(Extension::Commands),
@@ -664,6 +668,7 @@ fn renderer_errors(views: &Views) -> Vec<String> {
         (&views.layout, "Layout error"),
         (&views.config, "Config error"),
         (&views.theme, "Theme error"),
+        (&views.help, "Help error"),
         (&views.tool_view, "Tool view error"),
     ];
     handlers
@@ -978,7 +983,7 @@ fn view(
     let modifier = interface_style(views, "selection-style")?;
     let labels = delivery_labels(views)?;
     let mut scroll = model.transcript.scroll;
-    let mut tools = model.transcript.tools.scroll;
+    let mut tools = modal::placement(&model.transcript.tools);
     let mut surface = Ok(None);
     let mut messages = crate::feedback::Viewport {
         offset: model.feedback.viewport.offset,
@@ -1038,13 +1043,12 @@ fn view(
                 }
             }
             if !loading {
-                tools = modal::render(
-                    frame,
-                    &model.transcript.tools,
-                    &colors,
-                    &mut views.tool_view,
-                    &mut views.interface,
-                );
+                let renderers = modal::Renderers {
+                    help: &mut views.help,
+                    interface: &mut views.interface,
+                    tools: &mut views.tool_view,
+                };
+                tools = modal::render(frame, &model.transcript.tools, &colors, renderers);
             }
         })
         .map_err(io::Error::other)?;
@@ -1110,6 +1114,13 @@ async fn requested<T>(request: Option<&mut futures_util::future::BoxFuture<'stat
     }
 }
 
+async fn modals_changed(help: &mut Renderer, tools: &mut Renderer) {
+    tokio::select! {
+        () = extensions::changed(help, &[]) => {},
+        () = extensions::changed(tools, &["compact"]) => {},
+    }
+}
+
 async fn background(
     screen: &mut Screen,
     execution: &mut session::Execution,
@@ -1166,7 +1177,7 @@ async fn background(
         () = extensions::changed(&mut screen.views.interface,&["loading"]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.layout,&[]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => Ok(refresh),
-        () = extensions::changed(&mut screen.views.tool_view,&["compact"]) => Ok(refresh),
+        () = modals_changed(&mut screen.views.help, &mut screen.views.tool_view) => Ok(refresh),
         () = extensions::changed(&mut screen.views.theme,&[]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.status,&[]), if is_visible(&screen.views, Extension::Statusline) => Ok(refresh),
         () = extensions::changed(&mut screen.views.prompt,&prompt_args), if is_visible(&screen.views, Extension::Input) => Ok(refresh),
@@ -1187,7 +1198,7 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<
         }
     };
     let mode = modal::mode(&screen.model.transcript.tools);
-    let draft = editor::draft(&screen.model.editor).trim();
+    let draft = editor::draft(&screen.model.editor);
     let character = matches!(key.code, event::KeyCode::Char(_)).to_string();
     let now = tokio::time::Instant::now();
     let armed = if screen.model.stop_until.is_some_and(|time| now < time) {
@@ -1992,8 +2003,8 @@ fn paint(
     screen: &mut Screen,
     execution: &mut session::Execution,
 ) -> Result<(), Error> {
-    let mode = modal::mode(&screen.model.transcript.tools);
-    let activity = session::activity(execution, mode == "full");
+    let detailed = modal::shows_workers(&screen.model.transcript.tools);
+    let activity = session::activity(execution, detailed);
     let snapshot = activity.now_or_never();
     let counted = snapshot.is_some();
     if let Some(snapshot) = snapshot {

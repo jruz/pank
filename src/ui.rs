@@ -322,7 +322,7 @@ fn arrange(model: &mut Model, arrangement: Arrangement) {
     }
     model.feedback.viewport = arrangement.messages;
     model.transcript.scroll = arrangement.scroll;
-    model.transcript.tools.scroll = arrangement.tools;
+    modal::arrange(&mut model.transcript.tools, arrangement.tools);
 }
 
 fn wheel(model: &mut Model, kind: event::MouseEventKind, point: ratatui::layout::Position) {

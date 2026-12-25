@@ -19,6 +19,7 @@ pub struct SelectionAction(String);
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Binding {
+    Back,
     Backspace,
     Bottom,
     Cancel,
@@ -34,6 +35,7 @@ pub enum Binding {
     End,
     Exit,
     Full,
+    Help,
     Home,
     Ignore,
     Insert,
@@ -163,7 +165,8 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
             let end = next(editor);
             editor.text.replace_range(editor.cursor..end, "");
         }
-        Binding::Bottom
+        Binding::Back
+        | Binding::Bottom
         | Binding::Cancel
         | Binding::Chat
         | Binding::Compact
@@ -173,6 +176,7 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::StopWorkers
         | Binding::Exit
         | Binding::Full
+        | Binding::Help
         | Binding::Ignore
         | Binding::MessagesDown
         | Binding::MessagesUp

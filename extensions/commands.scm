@@ -6,6 +6,7 @@
     ((equal? command "/continue") "/resume")
     ((equal? command "/help")
      (string-append
+       "Shortcuts: ? on an empty draft or in tool views\n"
        "Sessions: /new  /clear  /clw  /sessions  /resume [id[@entry]]  /continue  /handoff\n"
        "Instructions: /instructions  /reload\n"
        "Context: /context  /omit N  /restore N  /usage  /cache\n"

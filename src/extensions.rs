@@ -292,6 +292,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         Extension::Input => ("render-prompt", args),
         Extension::Conversation => ("render-response", args),
         Extension::ToolView => ("tool-view", args),
+        Extension::Help => ("help-view", args),
         Extension::Theme => ("theme", args),
         Extension::Statusline => ("render-statusline", &[][..]),
     };
@@ -356,6 +357,7 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::Config
         | Extension::Facts
         | Extension::Handoff
+        | Extension::Help
         | Extension::Instructions
         | Extension::Interface
         | Extension::Models
@@ -531,6 +533,32 @@ fn connected_sources(
     })
 }
 
+fn drawn(
+    renderer: &mut Renderer,
+    function: &str,
+    args: Vec<SteelVal>,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+    let result = renderer
+        .active
+        .call_function_by_name_with_args(function, args)
+        .map_err(|error| {
+            let reason = error.to_string();
+            io::Error::other(reason)
+        })?;
+    crate::capabilities::render::draw(&result, colors, width).map_err(io::Error::other)
+}
+
+pub fn help_card(
+    renderer: &mut Renderer,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+    let args = Vec::new();
+    drawn(renderer, "help-card", args, colors, width)
+}
+
 pub fn markdown(
     renderer: &mut Renderer,
     source: &str,
@@ -540,14 +568,7 @@ pub fn markdown(
     let content = source.to_owned();
     let value = content.into();
     let args = vec![SteelVal::StringV(value)];
-    let result = renderer
-        .active
-        .call_function_by_name_with_args("render-markdown", args)
-        .map_err(|error| {
-            let reason = error.to_string();
-            io::Error::other(reason)
-        })?;
-    crate::capabilities::render::draw(&result, colors, width).map_err(io::Error::other)
+    drawn(renderer, "render-markdown", args, colors, width)
 }
 
 pub fn tool_card(
@@ -557,14 +578,7 @@ pub fn tool_card(
     width: usize,
 ) -> Result<Vec<ratatui::text::Line<'static>>, io::Error> {
     let value = crate::capabilities::render::data(event);
-    let result = renderer
-        .active
-        .call_function_by_name_with_args("tool-card", vec![value])
-        .map_err(|error| {
-            let reason = error.to_string();
-            io::Error::other(reason)
-        })?;
-    crate::capabilities::render::draw(&result, colors, width).map_err(io::Error::other)
+    drawn(renderer, "tool-card", vec![value], colors, width)
 }
 
 fn blocks_value(engine: &mut Engine) -> io::Result<Vec<crate::capabilities::blocks::Block>> {

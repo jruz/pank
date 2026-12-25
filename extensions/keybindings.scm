@@ -1,4 +1,4 @@
-(define (toggle mode) (if (equal? mode "chat") "compact" "chat"))
+(define (toggle mode) (if (member mode '("chat" "help")) "compact" "chat"))
 (define (switch mode target) (if (equal? mode target) "chat" target))
 
 (define (submit draft mode state)
@@ -10,9 +10,20 @@
     ((equal? state "streaming") "steer")
     (else "submit")))
 
+(define (scroll key)
+  (cond
+    ((equal? key "Up") "up")
+    ((equal? key "Down") "down")
+    ((equal? key "PageUp") "page-up")
+    ((equal? key "PageDown") "page-down")
+    ((equal? key "Home") "top")
+    ((equal? key "End") "bottom")
+    (else "ignore")))
+
 (define (on-input key control alt shift mode state draft character armed)
   (define ctrl (equal? control "true"))
   (define meta (equal? alt "true"))
+  (define command (ui-trim draft))
   (cond
     ((and ctrl (equal? key "c"))
      (cond
@@ -22,21 +33,17 @@
     ((equal? key "BackTab") "select-model:thinking")
     ((and (equal? key "Tab") (equal? shift "true")) "select-model:thinking")
     ((and ctrl (equal? key "p")) "select-model:preset")
-    ((and ctrl (equal? key "o")) "toggle-output")
+    ((and ctrl (equal? key "o")) (if (equal? mode "help") "ignore" "toggle-output"))
     ((and ctrl (equal? key "1")) (switch mode "compact"))
     ((and ctrl (equal? key "2")) (switch mode "full"))
     ((and meta (equal? key "m")) "toggle-mouse")
     ((and meta (equal? key "o")) (toggle mode))
+    ((equal? mode "help") (if (equal? key "Esc") "back" (scroll key)))
     ((and (not (equal? mode "chat")) (member key '("Esc" "Up" "Down" "PageUp" "PageDown" "Home" "End")))
-     (cond
-       ((equal? key "Esc") "chat")
-       ((equal? key "Up") "up")
-       ((equal? key "Down") "down")
-       ((equal? key "PageUp") "page-up")
-       ((equal? key "PageDown") "page-down")
-       ((equal? key "Home") "top")
-       ((equal? key "End") "bottom")
-       (else "ignore")))
+     (if (equal? key "Esc") "chat" (scroll key)))
+    ((and (equal? key "?") (not ctrl) (not meta)
+          (or (not (equal? mode "chat")) (equal? draft "")))
+     "help")
     ((equal? key "Esc")
      (cond
        ((equal? armed "workers") "stop-workers")
@@ -59,7 +66,7 @@
     ((and meta (equal? key "f")) "word-right")
     ((and meta (equal? key "d")) "delete-word-right")
     ((and (equal? key "Enter") (or meta (equal? shift "true"))) "newline")
-    ((equal? key "Enter") (if (equal? draft "") "ignore" (submit draft mode state)))
+    ((equal? key "Enter") (if (equal? command "") "ignore" (submit command mode state)))
     ((equal? key "Up") "up")
     ((equal? key "Down") "down")
     ((equal? key "Left") "left")

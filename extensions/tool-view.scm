@@ -1,4 +1,4 @@
-(define (tool-view mode) (string-append " Tools · " (if (equal? mode "full") "Subagents" "Main") " \n ↑↓ scroll · Ctrl+O output · Esc close \nNo tool calls yet\n2 1"))
+(define (tool-view mode) (string-append " Tools · " (if (equal? mode "full") "Subagents" "Main") " \n ↑↓ scroll · Ctrl+O output · Esc close · ? help \nNo tool calls yet\n2 1"))
 
 (define (icon state)
   (cond ((equal? state "running") (ui-style "number" "● "))

@@ -678,6 +678,44 @@ try {
     press $agents "alpha" 500
     press $main "Tools · Main" 500
     press {1b} "alpha" 500
+    set question {3f}
+    proc help {view} {
+        global pane question
+        exec tmux send-keys -t $pane Down Down
+        after 200
+        set before [exec tmux capture-pane -pt $pane]
+        set shown [press $question "Help · Keyboard shortcuts" 500]
+        foreach text {"Any view" "Ctrl+1" "Chat"} {
+            if {[string first $text $shown] < 0} {error "Missing $text: $shown"}
+        }
+        exec tmux send-keys -t $pane End
+        screen "Return to the previous view"
+        absent "Any view"
+        exec tmux send-keys -t $pane C-o
+        press {1b} $view 500
+        absent "Help · Keyboard shortcuts"
+        set after [exec tmux capture-pane -pt $pane]
+        if {$before ne $after} {error "Help changed $view: $before\n$after"}
+    }
+    help "alpha"
+    press $main "Tools · Main" 500
+    help "Tools · Main"
+    press $agents "Tools · Subagents" 500
+    help "Tools · Subagents"
+    press $question "Help · Keyboard shortcuts" 500
+    press $main "Tools · Main" 500
+    press {1b} "alpha" 500
+    exec tmux send-keys -t $pane -l "why?"
+    screen "│ why? "
+    press $main "Tools · Main" 500
+    help "Tools · Main"
+    press {1b} "│ why? " 500
+    exec tmux send-keys -t $pane C-u
+    absent "why?"
+    exec tmux send-keys -t $pane -l " ?"
+    screen "│  ? "
+    exec tmux send-keys -t $pane C-u
+    absent "│  ? "
     press $main "Tools · Main" 500
     exec tmux resize-window -t $pane -x 120 -y 40
     exec tmux send-keys -t $pane launch Enter
