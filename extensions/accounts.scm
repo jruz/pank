@@ -2,9 +2,6 @@
 (define account-provider "codex")
 (define account-follow-up "continue")
 (define account-active #f)
-(define account-message account-follow-up)
-
-(define (configure-accounts! message) (set! account-message message))
 
 (define (account-fact active)
   (action-fact "account"
@@ -28,7 +25,7 @@
   (if (null? later) (car names) (car later)))
 
 (define (account-continuation)
-  (if account-message (list (action-submit account-message)) '()))
+  (if account-follow-up (list (action-submit account-follow-up)) '()))
 
 (define (switch-account active target)
   (chatgpt-select-account target)

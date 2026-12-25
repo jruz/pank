@@ -29,13 +29,6 @@
     "private key" "private-key" "private_key" "privatekey"
     "api key" "api-key" "api_key" "apikey"))
 
-(define woodpecker-interval woodpecker-poll)
-(define woodpecker-delays woodpecker-retries)
-
-(define (configure-woodpecker! interval delays)
-  (set! woodpecker-interval interval)
-  (set! woodpecker-delays delays))
-
 (define woodpecker-idle #t)
 (define woodpecker-watches '())
 (define woodpecker-diagnoses '())
@@ -156,7 +149,7 @@
 
 (define (retry-delay event attempt)
   (define requested (ui-field event "retry_after"))
-  (max (list-ref woodpecker-delays attempt)
+  (max (list-ref woodpecker-retries attempt)
        (if requested (* 1000 (string->number requested)) 0)))
 
 (define (stop-watch watch problem)
@@ -171,7 +164,7 @@
 (define (retry-watch watch event problem)
   (define attempt (hash-ref watch 'attempt))
   (cond
-    ((and (retryable? event) (< attempt (length woodpecker-delays)))
+    ((and (retryable? event) (< attempt (length woodpecker-retries)))
      (update-watch! (hash-insert (hash-insert watch 'attempt (+ attempt 1)) 'problem problem))
      (list (action-timer (watch-key watch) (retry-delay event attempt))))
     (else (stop-watch watch problem))))
@@ -245,7 +238,7 @@
         (apply append
           (map (lambda (pipeline) (publish-change active pipeline))
             (changed-pipelines (hash-ref watch 'pipelines) pipelines))))
-    (list (action-timer (watch-key active) woodpecker-interval))))
+    (list (action-timer (watch-key active) woodpecker-poll))))
 
 (define (receive-repository watch id)
   (define found (hash-insert (move-watch watch "baseline") 'id id))
@@ -481,7 +474,7 @@
   (cond
     (problem
       (string-append "retrying " (number->string (hash-ref watch 'attempt)) "/"
-        (number->string (length woodpecker-delays)) " after " problem))
+        (number->string (length woodpecker-retries)) " after " problem))
     ((not (equal? (watch-stage watch) "active")) "starting")
     ((find-row (same-label? (watch-label watch)) woodpecker-diagnoses) "reading failure logs")
     (else "watching")))

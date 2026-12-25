@@ -8,26 +8,18 @@
 (define discovery-tag-prefix "rust-v")
 (define discovery-retryable '("connection" "dns" "timeout"))
 
-(define release-endpoint discovery-release-url)
-(define catalog-endpoint discovery-catalog-url)
-(define retry-delays discovery-delays)
 (define client-version #f)
 (define discovery-attempt #f)
-
-(define (configure-discovery! release catalog delays)
-  (set! release-endpoint release)
-  (set! catalog-endpoint catalog)
-  (set! retry-delays delays))
 
 ;; Requests
 
 (define (request-release)
-  (action-request discovery-key release-endpoint '("none")
+  (action-request discovery-key discovery-release-url '("none")
     (list (list "Accept" "application/vnd.github+json")
           (list "User-Agent" discovery-client))))
 
 (define (request-catalog)
-  (action-request discovery-key (string-append catalog-endpoint client-version) '("chatgpt")
+  (action-request discovery-key (string-append discovery-catalog-url client-version) '("chatgpt")
     (list (list "User-Agent" (string-append discovery-client "/" client-version))
           (list "originator" discovery-client))))
 
@@ -61,12 +53,12 @@
 
 (define (discovery-delay event)
   (define requested (ui-field event "retry_after"))
-  (max (list-ref retry-delays discovery-attempt)
+  (max (list-ref discovery-delays discovery-attempt)
        (if requested (* 1000 (string->number requested)) 0)))
 
 (define (retry-discovery event)
   (cond
-    ((and (transient? event) (< discovery-attempt (length retry-delays)))
+    ((and (transient? event) (< discovery-attempt (length discovery-delays)))
      (let ((milliseconds (discovery-delay event)))
        (set! discovery-attempt (+ discovery-attempt 1))
        (action-timer discovery-key milliseconds)))

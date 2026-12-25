@@ -32,6 +32,7 @@ pub mod modules;
 pub mod operation;
 pub mod orchestration;
 mod outcome;
+mod overrides;
 mod peers;
 mod pending;
 pub mod provider;

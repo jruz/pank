@@ -1,13 +1,19 @@
 (define provider-registry '())
 
-(define (registered-fields name)
+(define (registered-sources name)
   (define entry (assoc name provider-registry))
   (if entry (cdr entry) '()))
 
-(define (register-provider name fields)
-  (define combined (append fields (registered-fields name)))
+(define (registered-fields name)
+  (apply append (map (lambda (source) (source)) (registered-sources name))))
+
+(define (register-provider-source name source)
+  (define sources (cons source (registered-sources name)))
   (define others (filter (lambda (entry) (not (equal? (car entry) name))) provider-registry))
-  (set! provider-registry (append others (list (cons name combined)))))
+  (set! provider-registry (append others (list (cons name sources)))))
+
+(define (register-provider name fields)
+  (register-provider-source name (lambda () fields)))
 
 (define (provider-fields name)
   (define fields (registered-fields name))
@@ -30,11 +36,17 @@
 (define (saved-model row)
   (cons (car row) (cons (string->number (cadr row)) (cddr row))))
 
+(define restored-models '())
+
+(define (provider-models name bundled)
+  (define restored (assoc name restored-models))
+  (if restored (cdr restored) bundled))
+
 (define (restore-models name raw)
   (define rows (ui-json raw))
   (unless (pair? rows)
     (error (string-append "invalid saved models for " name)))
-  (register-provider name (list (cons 'models (map saved-model rows)))))
+  (set! restored-models (cons (cons name (map saved-model rows)) restored-models)))
 
 (define (provider-transport name)
   (transport-policy (provider-field name 'endpoint) (provider-field name 'authentication)

@@ -1,5 +1,3 @@
-(configure-woodpecker! woodpecker-poll woodpecker-retries)
-
 (for-each (lambda (name) (on name woodpecker-event))
   '("session_start" "session_end" "turn_start" "turn_end" "tool_end" "response" "timer"))
 

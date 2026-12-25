@@ -1,4 +1,4 @@
-(define codex-models
+(define codex-models (provider-models "codex"
   '(("gpt-6.3-astra" 272000 "low" "medium" "high" "xhigh" "max" "ultra" "persistent")
     ("gpt-6.2-astra" 272000 "low" "medium" "high" "xhigh" "max" "ultra")
     ("gpt-6.2-sol" 500000 "low" "medium" "high" "xhigh" "max" "ultra")
@@ -11,7 +11,7 @@
     ("gpt-5.6-sol" 272000 "low" "medium" "high" "xhigh" "max" "ultra")
     ("gpt-5.6-terra" 272000 "low" "medium" "high" "xhigh" "max" "ultra")
     ("gpt-5.6-luna" 272000 "low" "medium" "high" "xhigh" "max")
-    ("codex-auto-review" 272000 "low" "medium" "high" "xhigh" "max")))
+    ("codex-auto-review" 272000 "low" "medium" "high" "xhigh" "max"))))
 
 (define (codex-response-event type)
   (if (equal? type "codex.rate_limits") "limits /rate_limits" (response-event type)))
@@ -36,7 +36,7 @@
     (list (codex-status-window raw "/rate_limit/primary_window")
           (codex-status-window raw "/rate_limit/secondary_window")))))
 
-(register-provider "codex"
+(define (codex-fields)
   (list
     (cons 'label "Codex")
     (cons 'models codex-models)
@@ -57,3 +57,5 @@
     (cons 'quota-slot codex-quota-slot)
     (cons 'status-endpoint "https://chatgpt.com/backend-api/wham/usage")
     (cons 'status-windows codex-status-windows)))
+
+(register-provider-source "codex" (lambda () (codex-fields)))

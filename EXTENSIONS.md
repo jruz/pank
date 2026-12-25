@@ -26,6 +26,7 @@ Deleting the override restores the embedded implementation.
 
 Pank evaluates the embedded file first, then your override, for every module.
 Define only what you want to change.
+Bundled functions use your constants, lists and helpers.
 
 | Module                                      | Entry point                          | When evaluated                         |
 | ------------------------------------------- | ------------------------------------ | -------------------------------------- |

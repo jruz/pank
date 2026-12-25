@@ -389,6 +389,7 @@ try {
             (define woodpecker-retries '(1500 1500))}
     }
     if {$argv eq "messenger"} {
+        extension messenger {(define messenger-directory "team")}
         extension hook {(require-builtin steel/time)
             (on "message" (lambda (event)
                 (when (equal? (ui-field event "text") "hold late") (time/sleep-ms 1500))
@@ -738,6 +739,16 @@ try {
     screen "│  ? "
     exec tmux send-keys -t $pane C-u
     absent "│  ? "
+    press $question "Any view" 500
+    extension help {(define shortcuts '(("Team" ("F9" "Team action"))))}
+    puts [screen "Team action"]
+    absent "Any view"
+    extension help {(define (shortcut-row shortcut) (string-append "helper " (car shortcut)))}
+    puts [screen "helper Ctrl+1"]
+    absent "Team action"
+    file delete $home/extensions/help.scm
+    screen "Show or hide main tools"
+    press {1b} "alpha" 500
     press $main "Tools · Main" 500
     exec tmux resize-window -t $pane -x 120 -y 40
     exec tmux send-keys -t $pane launch Enter
@@ -844,7 +855,7 @@ try {
     proc sockets {count} {
         global home
         for {set i 0} {$i < 500} {incr i} {
-            set files [glob -nocomplain $home/.config/pank/messenger/*.sock]
+            set files [glob -nocomplain $home/.config/pank/team/*.sock]
             if {[llength $files] == $count} {return [lmap file $files {file rootname [file tail $file]}]}
             after 10
         }
@@ -864,7 +875,7 @@ try {
     foreach id [sockets 2] {if {$id ne $sender} {set recipient $id}}
     set pane $first:0
     exec tmux send-keys -t $pane /messenger Enter
-    screen "Messenger: online"
+    screen "Messenger: online in team"
     puts [screen "$recipient  idle"]
     exec tmux send-keys -t $pane "send $recipient normal run the tests" Enter
     settled "queued: run the tests"
@@ -951,11 +962,13 @@ try {
     screen "Account switched: work -> home"
     settled "home heard continue"
     screen "5h: ━━━━━━━━── 75%  Account: home"
+    extension accounts {(define account-follow-up "carry on")}
+    after 500
     exec tmux send-keys -t $pane /new Enter
     absent "home heard continue"
     exec tmux send-keys -t $pane /account Enter
     screen "Account switched: home -> work"
-    settled "work heard continue"
+    settled "work heard carry on"
     screen "5h: ━━━━────── 40%  Account: work"
     file rename -force $home/auth-home.json $credentials
     exec tmux send-keys -t $pane "changed elsewhere" Enter

@@ -4,8 +4,9 @@ use std::{
     sync::OnceLock,
 };
 
-use crate::diagnostics;
+use crate::{diagnostics, overrides};
 use steel::{
+    SteelErr,
     rvals::SteelVal,
     steel_vm::{engine::Engine, register_fn::RegisterFn as _},
 };
@@ -22,6 +23,12 @@ pub enum Script {
     Catalog(String, String),
     Embedded(String),
     Local(path::PathBuf, String),
+    Overridden(String),
+    Override {
+        bundled: String,
+        file: path::PathBuf,
+        text: String,
+    },
 }
 
 pub struct Sources {
@@ -76,6 +83,28 @@ fn register_state(engine: &mut Engine, file: &path::Path) -> io::Result<()> {
     Ok(())
 }
 
+fn run_local(engine: &mut Engine, file: &path::Path, text: String) -> Result<(), SteelErr> {
+    let path = file.to_owned();
+    engine
+        .compile_and_run_raw_program_with_path(text, path)
+        .map(drop)
+}
+
+fn run_overridden(engine: &mut Engine, text: &str) -> Result<(), SteelErr> {
+    let source = overrides::assignable(text)?;
+    engine.run(source).map(drop)
+}
+
+fn run_override(
+    engine: &mut Engine,
+    bundled: &str,
+    file: &path::Path,
+    text: &str,
+) -> Result<(), SteelErr> {
+    let source = overrides::assigned(bundled, text)?;
+    run_local(engine, file, source)
+}
+
 pub fn evaluate(engine: &mut Engine, script: Script) -> io::Result<()> {
     let (name, result) = match script {
         Script::Catalog(provider, models) => {
@@ -94,8 +123,18 @@ pub fn evaluate(engine: &mut Engine, script: Script) -> io::Result<()> {
             let path = path::absolute(file)?;
             register_state(engine, &path)?;
             let name = path.file_name().map(ffi::OsStr::to_os_string);
-            let result = engine.compile_and_run_raw_program_with_path(text, path);
-            (name, result.map(drop))
+            (name, run_local(engine, &path, text))
+        }
+        Script::Overridden(text) => (None, run_overridden(engine, &text)),
+        Script::Override {
+            bundled,
+            file,
+            text,
+        } => {
+            let path = path::absolute(file)?;
+            register_state(engine, &path)?;
+            let name = path.file_name().map(ffi::OsStr::to_os_string);
+            (name, run_override(engine, &bundled, &path, &text))
         }
     };
     result.map_err(|error| {
@@ -197,9 +236,13 @@ fn calls_host(source: &str) -> bool {
 
 #[must_use]
 pub fn registers(scripts: &[Script]) -> bool {
-    scripts
-        .iter()
-        .any(|script| matches!(script, Script::Embedded(text) | Script::Local(_, text) if calls_host(text)))
+    scripts.iter().any(|script| match script {
+        Script::Catalog(..) => false,
+        Script::Embedded(text)
+        | Script::Local(_, text)
+        | Script::Overridden(text)
+        | Script::Override { text, .. } => calls_host(text),
+    })
 }
 
 #[must_use]
@@ -219,10 +262,30 @@ async fn required(path: &path::Path) -> io::Result<Script> {
     Ok(script)
 }
 
-pub fn overrides(scripts: Vec<Script>, bundled: &str) -> impl Iterator<Item = Script> {
-    let repeated = matches!(scripts.first(),Some(Script::Local(_, first)) if first == bundled);
+#[must_use]
+pub fn layers(bundled: &str, local: Vec<Script>) -> Vec<Script> {
+    let repeated = matches!(local.first(), Some(Script::Local(_, first)) if first == bundled);
     let skip = usize::from(repeated);
-    scripts.into_iter().skip(skip)
+    let overrides = local
+        .into_iter()
+        .skip(skip)
+        .map(|script| {
+            let Script::Local(file, text) = script else {
+                return script;
+            };
+            Script::Override {
+                bundled: bundled.to_owned(),
+                file,
+                text,
+            }
+        })
+        .collect::<Vec<_>>();
+    if overrides.is_empty() {
+        return vec![embedded(bundled)];
+    }
+    let text = bundled.to_owned();
+    let base = Script::Overridden(text);
+    [vec![base], overrides].concat()
 }
 
 pub async fn source(path: &path::Path, name: &str) -> io::Result<Vec<Script>> {

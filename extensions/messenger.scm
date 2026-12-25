@@ -15,9 +15,6 @@
 (define messenger-withheld
   "Message NOT sent. Read these waiting messages, reconsider your draft, then call messenger again.\n\n")
 
-(define messenger-meeting messenger-directory)
-(define (configure-messenger! directory) (set! messenger-meeting directory))
-
 (define messenger-session #f)
 (define messenger-idle #t)
 (define messenger-introduced #f)
@@ -99,7 +96,7 @@
   (cond
     ((equal? name "session_start")
      (reset-messenger!)
-     (list (action-peer-listen messenger-meeting "idle")))
+     (list (action-peer-listen messenger-directory "idle")))
     ((equal? name "session_end")
      (reset-messenger!)
      (list (action-peer-close)))
@@ -194,7 +191,7 @@
 
 (define (messenger-fact)
   (string-append "{\"session\":" (json-string messenger-session)
-    ",\"directory\":" (json-string messenger-meeting)
+    ",\"directory\":" (json-string messenger-directory)
     (count-field "unread" (filter entry-unread? messenger-inbox))
     (count-field "received" messenger-inbox)
     (count-field "sent" messenger-sent)
@@ -215,7 +212,7 @@
           "\nstatus: " (ui-field peer "status")))))
 
 (define (messenger-self)
-  (or (and messenger-session (peer-find messenger-meeting messenger-session))
+  (or (and messenger-session (peer-find messenger-directory messenger-session))
       (error "messenger: this session is offline")))
 
 (define (messenger-me)
@@ -225,7 +222,7 @@
 (define (messenger-peers)
   (define peers
     (filter (lambda (peer) (not (equal? (ui-field peer "id") messenger-session)))
-      (peer-list messenger-meeting)))
+      (peer-list messenger-directory)))
   (if (null? peers) "No online peers." (string-join (map peer-text peers) "\n\n")))
 
 (define (history-row message)
@@ -272,7 +269,7 @@
     ((pair? unread) (deliver-batch! unread messenger-withheld "withheld"))
     (else
       (when reply (check-reply recipient reply))
-      (let ((message (peer-send messenger-meeting
+      (let ((message (peer-send messenger-directory
               (messenger-draft recipient text priority reply))))
         (set! messenger-sent (cons message messenger-sent))
         (string-append "Queued " (ui-field message "id") " for " recipient ".")))))

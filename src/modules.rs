@@ -170,9 +170,7 @@ pub fn location(extension: Extension, directory: &path::Path) -> io::Result<path
 
 fn assemble(extension: Extension, local: Vec<Script>) -> Vec<Script> {
     let bundled = source(extension);
-    let mut scripts = vec![embedded(bundled)];
-    let overrides = config::overrides(local, bundled);
-    scripts.extend(overrides);
+    let mut scripts = config::layers(bundled, local);
     for (module, dispatch) in DISPATCHERS {
         if module == extension {
             let dispatcher = embedded(dispatch);
@@ -233,7 +231,7 @@ pub async fn scripts(extension: Extension, directory: &path::Path) -> io::Result
         if let Some(name) = provider(item) {
             let restoration = config::models(name);
             let saved = Box::pin(restoration).await?;
-            layers.splice(1..1, saved);
+            layers.splice(0..0, saved);
         }
         scripts.extend(layers);
         if PROVIDERS.last() == Some(&item) {

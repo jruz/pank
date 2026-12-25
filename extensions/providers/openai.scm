@@ -1,4 +1,4 @@
-(define openai-models
+(define openai-models (provider-models "openai"
   '(("gpt-6.3-astra" 1050000 "low" "medium" "high" "xhigh" "max")
     ("gpt-6.2-astra" 1050000 "low" "medium" "high" "xhigh" "max")
     ("gpt-6.2-sol" 1050000 "low" "medium" "high" "xhigh" "max")
@@ -15,9 +15,9 @@
     ("gpt-5.4-pro" 1050000 "medium" "high" "xhigh")
     ("gpt-5.4-mini" 400000 "none" "low" "medium" "high" "xhigh")
     ("gpt-5.2" 400000 "none" "low" "medium" "high" "xhigh")
-    ("gpt-5.2-pro" 400000 "medium" "high" "xhigh")))
+    ("gpt-5.2-pro" 400000 "medium" "high" "xhigh"))))
 
-(register-provider "openai"
+(define (openai-fields)
   (list
     (cons 'label "OpenAI")
     (cons 'models openai-models)
@@ -33,3 +33,5 @@
     (cons 'quota-headers '())
     (cons 'quota-paths '())
     (cons 'status-endpoint #f)))
+
+(register-provider-source "openai" (lambda () (openai-fields)))
