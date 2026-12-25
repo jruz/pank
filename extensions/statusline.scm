@@ -23,6 +23,13 @@
         (meter label left (cond ((< left 20) "red") ((<= left 40) "yellow") (else "cyan"))))
       ""))
 
+(define (unread-messages facts)
+  (define status (ui-field (ui-field facts "extensions") "messenger"))
+  (define unread (and status (ui-field status "unread")))
+  (if (and unread (not (equal? unread "0")))
+      (string-append "  [[yellow]]Messages: " unread " unread[[reset]]")
+      ""))
+
 (define (render-statusline)
   (define facts (ui-snapshot))
   (define model (ui-field facts "model"))
@@ -31,4 +38,5 @@
     (ui-field model "name") ":" (ui-field model "effort")
     (context-meter (ui-field facts "usage") model)
     (quota-meter limits "short" "5h")
-    (quota-meter limits "long" "7d")))
+    (quota-meter limits "long" "7d")
+    (unread-messages facts)))

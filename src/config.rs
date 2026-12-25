@@ -184,7 +184,7 @@ fn calls_host(source: &str) -> bool {
 pub fn registers(scripts: &[Script]) -> bool {
     scripts
         .iter()
-        .any(|script| matches!(script, Script::Local(_, text) if calls_host(text)))
+        .any(|script| matches!(script, Script::Embedded(text) | Script::Local(_, text) if calls_host(text)))
 }
 
 #[must_use]

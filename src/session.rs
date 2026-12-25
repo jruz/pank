@@ -1,7 +1,7 @@
 use crate::{
     chat, context,
     events::{self, Bus},
-    jobs, operation, orchestration, outcome, provider, runtime, sessions,
+    identity, jobs, operation, orchestration, outcome, provider, runtime, sessions,
     steering::{self, Steering},
     tool_log,
     workers::{model, pool as workers, snapshot},
@@ -141,7 +141,7 @@ fn attach(
 ) -> Result<String, Error> {
     let id = match &conversation.journal.target {
         Some(location) => location.id.clone(),
-        None => sessions::identity()?,
+        None => identity::create().map_err(sessions::Error::from)?,
     };
     let location = sessions::target(root, project, &id);
     conversation.journal.target = Some(location);

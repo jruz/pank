@@ -6,7 +6,7 @@ use crate::{
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const NAMES: [&str; 11] = [
+const NAMES: [&str; 13] = [
     "session_start",
     "session_end",
     "turn_start",
@@ -16,6 +16,8 @@ const NAMES: [&str; 11] = [
     "tool_end",
     "tool_progress",
     "model_change",
+    "peer_message",
+    "request_accepted",
     "job_start",
     "job_end",
 ];
@@ -53,6 +55,10 @@ pub enum Event {
         provider: String,
         thinking: String,
     },
+    PeerMessage {
+        message: Value,
+    },
+    RequestAccepted,
     SessionEnd,
     SessionStart,
     ToolEnd {
@@ -81,7 +87,9 @@ pub enum Event {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Notice {
+    Fact(String, Value),
     Feedback(String),
+    Submit(String),
     Tool(String),
 }
 
@@ -89,6 +97,7 @@ pub enum Action {
     Cancel,
     Notice(Notice),
     Steer(String),
+    SteerTurn(String),
 }
 
 pub struct Delivery {
@@ -147,6 +156,11 @@ pub fn emitter(bus: Option<Bus>, agent: String, session: String, steering: Steer
         steering,
         ..Emitter::default()
     }
+}
+
+#[must_use]
+pub fn session(emitter: &Emitter) -> &str {
+    &emitter.session
 }
 
 #[must_use]
@@ -226,11 +240,14 @@ pub fn select_model(emitter: &Emitter, provider: &provider::Provider) {
 
 fn conclude(progress: Progress) {
     let Progress { emitter, outcome } = progress;
+    steering::end_turn(&emitter.steering);
     emit(&emitter, &Event::TurnEnd { outcome });
 }
 
 pub fn begin_turn(emitter: &Emitter) -> Turn {
     emitter.turn.send_modify(|current| *current += 1);
+    let turn = *emitter.turn.borrow();
+    steering::begin_turn(&emitter.steering, turn);
     emit(emitter, &Event::TurnStart);
     let progress = Progress {
         emitter: emitter.clone(),
@@ -264,6 +281,9 @@ pub fn apply(delivery: &Delivery, action: Action) {
             }
         }
         Action::Steer(message) => steering::push(&source.steering, message),
+        Action::SteerTurn(message) => {
+            steering::push_to_turn(&source.steering, delivery.turn, message);
+        }
     }
 }
 

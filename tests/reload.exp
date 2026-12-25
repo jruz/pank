@@ -13,7 +13,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         exit
     }
     exec nu --commands {
-        [startup logs reload provider presets cache input delegation subagents notice interrupt] | par-each {|scenario|
+        [startup logs reload provider presets cache input delegation subagents notice interrupt messenger] | par-each {|scenario|
             ^expect tests/reload.exp $scenario out>> /dev/stdout
         }
     } >@stdout 2>@stderr
@@ -26,9 +26,9 @@ if {$argv eq "performance"} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs reload provider presets cache input delegation subagents notice interrupt tools}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs reload provider presets cache input delegation subagents notice interrupt messenger tools}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
-set home [file normalize [exec mktemp -d tmp/pank-test-XXXXXXXX]]
+set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
 exec git -C $home/fixture init -q
 set example [open $home/fixture/example.txt w]
@@ -371,6 +371,12 @@ try {
         measure typing 25 "│ draft " draft
         puts [exec tmux capture-pane -pt $pane]
         return
+    }
+    if {$argv eq "messenger"} {
+        extension hook {(require-builtin steel/time)
+            (on "message" (lambda (event)
+                (when (equal? (ui-field event "text") "hold late") (time/sleep-ms 1500))
+                #f))}
     }
     if {$argv in {provider reload}} {extension input {(define (render-prompt draft) (string-append "repo: " draft))}}
     if {$argv eq "presets"} {
@@ -818,6 +824,94 @@ try {
     screen "history verified"
     screen "changed: idle"
     set states {idle working idle working idle working error idle working done clear}
+    } elseif {$argv eq "messenger"} {
+    proc sockets {count} {
+        global home
+        for {set i 0} {$i < 500} {incr i} {
+            set files [glob -nocomplain $home/.config/pank/messenger/*.sock]
+            if {[llength $files] == $count} {return [lmap file $files {file rootname [file tail $file]}]}
+            after 10
+        }
+        error "Expected $count sessions online, got: $files"
+    }
+    proc settled {reply} {
+        screen $reply
+        absent "Working"
+    }
+    set first $pane
+    set second $pane:peer
+    set sender [sockets 1]
+    exec tmux new-window -d -t $first -n peer -e PANK_TEST_HOME=$home -e PANK_TEST_BINARY=$binary /bin/sh
+    exec tmux send-keys -t $second "PANK_SCENARIO=messenger $fixture terminal_chat --nocapture --test-threads=1" Enter
+    set pane $second
+    screen "codex/gpt-6.3-astra:medium"
+    foreach id [sockets 2] {if {$id ne $sender} {set recipient $id}}
+    set pane $first:0
+    exec tmux send-keys -t $pane /messenger Enter
+    screen "Messenger: online"
+    puts [screen "$recipient  idle"]
+    exec tmux send-keys -t $pane "send $recipient normal run the tests" Enter
+    settled "queued: run the tests"
+    set pane $second
+    screen "from: $sender"
+    set pane $first:0
+    exec tmux send-keys -t $pane "send $recipient normal also check errors" Enter
+    set pane $second
+    puts [screen "Messages: 1 unread"]
+    set pane $first:0
+    settled "queued: also check errors"
+    exec tmux send-keys -t $pane /messenger Enter
+    screen "$recipient  busy"
+    close [open $home/messenger-draft w]
+    settled "peer answered"
+    set pane $second
+    settled "queued: revised report"
+    absent "unread"
+    exec tmux send-keys -t $pane /messenger Enter
+    puts [screen "Mailbox: 0 unread, 2 received, 1 sent, 0 acknowledged"]
+    exec tmux send-keys -t $pane wait Enter
+    screen "Working"
+    set pane $first:0
+    exec tmux send-keys -t $pane /messenger Enter
+    puts [screen "Mailbox: 0 unread, 1 received, 2 sent, 1 acknowledged"]
+    exec tmux send-keys -t $pane "send $recipient urgent stop now" Enter
+    set pane $second
+    screen "Messages: 1 unread"
+    close [open $home/messenger-wait w]
+    settled "urgent received: stop now"
+    exec tmux send-keys -t $pane hold Enter
+    screen "Working"
+    set pane $first:0
+    settled "queued: stop now"
+    exec tmux send-keys -t $pane "send $recipient urgent cancel hold" Enter
+    set pane $second
+    screen "Messages: 1 unread"
+    exec tmux send-keys -t $pane Escape
+    close [open $home/messenger-hold w]
+    settled "urgent received: cancel hold"
+    set pane $first:0
+    settled "queued: cancel hold"
+    set pane $second
+    exec tmux send-keys -t $pane "hold late" Enter
+    screen "Working"
+    set pane $first:0
+    exec tmux send-keys -t $pane "send $recipient urgent cancel late" Enter
+    screen "queued: cancel late"
+    set pane $second
+    exec tmux send-keys -t $pane Escape
+    settled "urgent received: cancel late"
+    puts [exec tmux capture-pane -pt $pane]
+    absent "unread"
+    exec tmux send-keys -t $pane C-c
+    screen "Press Ctrl-C again to exit"
+    exec tmux send-keys -t $pane C-c
+    screen "1 passed"
+    sockets 1
+    set pane $first:0
+    settled "queued: cancel late"
+    exec tmux send-keys -t $pane "send $recipient normal too late" Enter
+    puts [screen "peer is offline"]
+    set states {idle working done working done working done working done working done working done working done clear}
     } elseif {$argv eq "provider"} {
     screen "repo:"
     exec tmux send-keys -t $pane first

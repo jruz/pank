@@ -1293,6 +1293,11 @@ fn provider_ready(screen: &Screen) -> bool {
 
 fn report_notice(screen: &mut Screen, notice: Notice) {
     match notice {
+        Notice::Fact(name, fact) => {
+            let published = ui::Message::Published(name, fact);
+            ui::update(&mut screen.model, published);
+        }
+        Notice::Submit(text) => enqueue(screen, text),
         Notice::Feedback(text) => {
             let line = format!("\n{text}\n");
             show_text(screen, &line);

@@ -1,5 +1,6 @@
 use crate::context::{self, Conversation};
 use crate::digest;
+use crate::identity;
 use crate::journal::{self, Pending, Stamp, Target};
 use crate::operation::{self, Calls, Change, Operation};
 use crate::runtime;
@@ -47,24 +48,6 @@ pub fn journal(root: &Path, project: &str, id: &str) -> Journal {
         target: Some(location),
         ..Journal::default()
     }
-}
-
-pub fn identity() -> Result<String, Error> {
-    let high = getrandom::u64()?;
-    let low = getrandom::u64()?;
-    let random = (u128::from(high) << 64_u32) | u128::from(low);
-    let uuid = (random & !(0xf000_0000_0000_0000_0000 | 0xc000_0000_0000_0000))
-        | 0x4000_8000_0000_0000_0000;
-    let hex = format!("{uuid:032x}");
-    let id = format!(
-        "{}-{}-{}-{}-{}",
-        hex.get(..8).ok_or(Error::InvalidId)?,
-        hex.get(8..12).ok_or(Error::InvalidId)?,
-        hex.get(12..16).ok_or(Error::InvalidId)?,
-        hex.get(16..20).ok_or(Error::InvalidId)?,
-        hex.get(20..).ok_or(Error::InvalidId)?
-    );
-    Ok(id)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -545,7 +528,7 @@ fn encode(mut batch: Batch) -> Result<(String, Vec<u8>), Error> {
         let id = if parent.is_none() {
             batch.location.id.clone()
         } else {
-            identity()?
+            identity::create()?
         };
         let timestamp = time::SystemTime::now()
             .duration_since(time::UNIX_EPOCH)?

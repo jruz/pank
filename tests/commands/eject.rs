@@ -25,6 +25,7 @@ async fn copies_bundled_sources_without_overwriting_edits() {
         "statusline",
         "layout",
         "messages",
+        "messenger",
         "activityline",
         "conversation",
     ] {

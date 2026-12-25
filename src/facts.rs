@@ -21,6 +21,15 @@ pub enum Error {
     Watch(#[from] files::Error),
 }
 
+fn extension_facts(model: &ui::Model) -> Value {
+    let mut facts = model.published.clone();
+    if let Some(custom) = model.facts.as_object() {
+        let fields = custom.clone();
+        facts.extend(fields);
+    }
+    Value::Object(facts)
+}
+
 pub fn snapshot(
     model: &ui::Model,
     provider: &provider::Provider,
@@ -52,7 +61,7 @@ pub fn snapshot(
         "time":clock,
         "main":{"jobs":model.processes,"tools":model.transcript.tools.log.running},
         "workers":{"active":model.agents,"jobs":model.worker_jobs,"tools":model.worker_tools},
-        "extensions":model.facts
+        "extensions":extension_facts(model)
     })
 }
 

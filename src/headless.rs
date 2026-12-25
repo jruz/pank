@@ -97,7 +97,10 @@ fn report(notices: &mut host::Notices) -> io::Result<()> {
     let mut errors = io::stderr().lock();
     loop {
         match notices.try_recv() {
-            Ok(Notice::Feedback(text) | Notice::Tool(text)) => writeln!(errors, "{text}")?,
+            Ok(Notice::Fact(name, _)) => tracing::trace!(%name),
+            Ok(Notice::Feedback(text) | Notice::Submit(text) | Notice::Tool(text)) => {
+                writeln!(errors, "{text}")?;
+            }
             Err(error) => {
                 tracing::trace!(%error);
                 break;

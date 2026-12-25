@@ -41,6 +41,7 @@ Define only what you want to change.
 | [conversation](extensions/conversation.scm) | `render-response`, `render-markdown` | Conversation redraw                    |
 | [layout](extensions/layout.scm)             | `layout`, `layout-blocks`            | Terminal redraw                        |
 | [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
+| [messenger](extensions/messenger.scm)       | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
 | [input](extensions/input.scm)               | `render-prompt`                      | Editor redraw                          |
 | [models](extensions/models.scm)             | `select-model`                       | Startup and extension changes          |
 | [providers](extensions/providers.scm)       | `register-provider`                  | Startup and extension changes          |
@@ -114,28 +115,36 @@ A bundled module's override can use the same functions.
 - Every event has `name`, `agent` and `session`.
 - `agent` is `main` or the subagent's role.
 
-| Event           | Fields                                       |
-| --------------- | -------------------------------------------- |
-| `session_start` |                                              |
-| `session_end`   |                                              |
-| `turn_start`    |                                              |
-| `turn_end`      | `outcome`: `done`, `error` or `cancelled`    |
-| `message`       | `role`: `user` or `assistant`, `text`        |
-| `tool_start`    | `tool`, `call`, `arguments`                  |
-| `tool_progress` | `tool`, `call`, `index`, `status`, `elapsed` |
-| `tool_end`      | `tool`, `call`, `output`, `status`           |
-| `model_change`  | `provider`, `model`, `thinking`              |
-| `job_start`     | `id`, `command`                              |
-| `job_end`       | `id`, `outcome`, `notice` (`#f` when silent) |
+| Event              | Fields                                       |
+| ------------------ | -------------------------------------------- |
+| `session_start`    |                                              |
+| `session_end`      |                                              |
+| `turn_start`       |                                              |
+| `turn_end`         | `outcome`: `done`, `error` or `cancelled`    |
+| `message`          | `role`: `user` or `assistant`, `text`        |
+| `tool_start`       | `tool`, `call`, `arguments`                  |
+| `tool_progress`    | `tool`, `call`, `index`, `status`, `elapsed` |
+| `tool_end`         | `tool`, `call`, `output`, `status`           |
+| `model_change`     | `provider`, `model`, `thinking`              |
+| `request_accepted` |                                              |
+| `peer_message`     | `message`: a message from another session    |
+| `job_start`        | `id`, `command`                              |
+| `job_end`          | `id`, `outcome`, `notice` (`#f` when silent) |
 
 Return `#f`, one action or a list of actions.
 
-| Action                      | Effect                                        |
-| --------------------------- | --------------------------------------------- |
-| `(action-notice text)`      | Show text in the messages block               |
-| `(action-tool-notice text)` | Show text in the tool views                   |
-| `(action-steer text)`       | Send a user message to the session that fired |
-| `(action-cancel)`           | Cancel the turn that fired                    |
+| Action                                  | Effect                                                          |
+| --------------------------------------- | --------------------------------------------------------------- |
+| `(action-notice text)`                  | Show text in the messages block                                 |
+| `(action-tool-notice text)`             | Show text in the tool views                                     |
+| `(action-steer text)`                   | Send a user message to the session that fired                   |
+| `(action-steer-turn text)`              | Send a user message to the turn that fired                      |
+| `(action-cancel)`                       | Cancel the turn that fired                                      |
+| `(action-submit text)`                  | Queue text as if typed, starting a turn when idle               |
+| `(action-fact name json)`               | Publish a live value in the `extensions` field of `ui-snapshot` |
+| `(action-peer-listen directory status)` | Bring the session online for other sessions                     |
+| `(action-peer-status status)`           | Report `idle` or `busy` to other sessions                       |
+| `(action-peer-close)`                   | Take the session offline                                        |
 
 - Handlers run in file name order, then in the order they were registered.
 - Each file keeps its own state until it is edited.
@@ -143,12 +152,15 @@ Return `#f`, one action or a list of actions.
 - A failed handler shows its file and event while the others still run.
 - A turn waits for its handlers before the next model request.
 - Steering from `turn_end` reaches the next turn.
+- `action-steer-turn` text is dropped when its turn ends first.
+- Delivered steering emits a `message` event before `turn_end`.
 - A cancelled tool emits no `tool_end`.
 - `tool_progress` reports each codemode read, codemode script and background command.
 - `index` is the position of that operation in the call.
 - `status` is `running`, `success` or `error`.
 - Background commands report progress after `tool_end`.
-- With `-p`, notices go to stderr.
+- With `-p`, notices and submitted text go to stderr.
+- `request_accepted` means the model received everything delivered so far.
 
 ### Registered tools
 
@@ -161,6 +173,22 @@ Return `#f`, one action or a list of actions.
 - Pass the name, description, JSON schema and handler.
 - Return text of at most 65,536 bytes within two seconds.
 - List the name in a subagent role's `tools` to offer it there.
+
+### Messenger
+
+Sessions on this machine exchange messages through the `messenger` tool.
+
+- Run `/messenger` to check the connection, mailbox, reachable sessions and recent messages.
+- Watch the status line for unread messages.
+- Normal messages wait until the recipient is idle.
+- Urgent messages steer a busy recipient.
+- An urgent message left over when a turn ends starts the next one.
+- Sending with unread messages returns them instead of sending the draft.
+- Only a reply acknowledges a message.
+- Messages disappear when the session ends or `messenger.scm` changes.
+- Subagents do not receive messages.
+- Set `messenger-directory` to choose where sessions meet, relative to the configuration directory.
+- Call `peer-list`, `peer-find` and `peer-send` with that directory from any extension.
 
 ### Provider and cache
 
@@ -310,6 +338,7 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 | `/sessions`, `/resume [id]`         | List ten recent native checkpoints or restore by ID; plain `/resume` includes legacy chats |
 | `/context`, `/omit N`, `/restore N` | Inspect or reversibly filter whole turns including tools, numbered from one                |
 | `/usage`, `/cache`                  | Inspect the last successful turn, or cache reads, writes and prefix changes per request    |
+| `/messenger`                        | Inspect messages between sessions and who is online                                        |
 | `/handoff`                          | Summarize and continue in a fresh session                                                  |
 | `/continue`                         | Resume the latest session for this project                                                 |
 | `/jobs`, `/job N`, `/stop-job N`    | List, inspect or cancel process-owned jobs                                                 |

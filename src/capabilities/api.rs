@@ -1,5 +1,5 @@
 use super::{json, render};
-use crate::{config, events};
+use crate::{config, events, peers};
 use serde_json::Value;
 use std::{io, sync};
 use steel::{
@@ -62,9 +62,47 @@ fn tool(name: String, raw: &str, function: SteelVal) -> Result<Tool, String> {
     })
 }
 
+fn local_peers(name: &str) -> Result<SteelVal, peers::Error> {
+    let directory = peers::directory(name)?;
+    let found = peers::list(&directory)?;
+    let value = serde_json::to_value(found)?;
+    let data = render::data(&value);
+    Ok(data)
+}
+
+fn local_peer(name: &str, session: String) -> Result<SteelVal, peers::Error> {
+    let directory = peers::directory(name)?;
+    let id = peers::id(session)?;
+    let found = peers::find(&directory, &id)?;
+    let value = serde_json::to_value(found)?;
+    let data = render::data(&value);
+    Ok(data)
+}
+
+fn send_peer(name: &str, draft: &str) -> Result<SteelVal, peers::Error> {
+    let directory = peers::directory(name)?;
+    let message = peers::send(&directory, draft)?;
+    let value = serde_json::to_value(message)?;
+    let data = render::data(&value);
+    Ok(data)
+}
+
+fn register_peers(engine: &mut Engine) {
+    engine.register_fn("peer-list", |directory: String| {
+        local_peers(&directory).map_err(|error| error.to_string())
+    });
+    engine.register_fn("peer-find", |directory: String, session: String| {
+        local_peer(&directory, session).map_err(|error| error.to_string())
+    });
+    engine.register_fn("peer-send", |directory: String, draft: String| {
+        send_peer(&directory, &draft).map_err(|error| error.to_string())
+    });
+}
+
 pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>> {
     json::register(engine);
     render::register(engine);
+    register_peers(engine);
     engine.register_fn("ui-measurements", || FACTS.borrow().clone());
     let empty = Registrations::default();
     let (handlers, registrations) = watch::channel(empty);

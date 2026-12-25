@@ -25,6 +25,7 @@ pub struct Model {
     pub path: String,
     pub processes: usize,
     pub provider_revision: usize,
+    pub published: serde_json::Map<String, serde_json::Value>,
     pub refreshing: Option<crate::provider::Provider>,
     pub request_revision: usize,
     pub requesting: Option<crate::provider::Provider>,
@@ -70,6 +71,7 @@ pub enum Message<'data> {
     Mouse(event::MouseEventKind, ratatui::layout::Position),
     Paste(String),
     ProviderChanged,
+    Published(String, serde_json::Value),
     Queue(&'data str),
     Refresh,
     Replay(&'data [serde_json::Value], &'data str),
@@ -113,6 +115,7 @@ pub fn init(cwd: &path::Path) -> Model {
     Model {
         status: Status::Unavailable,
         provider_revision: 0,
+        published: serde_json::Map::new(),
         request_revision: 0,
         requesting: None,
         refreshing: None,
@@ -389,6 +392,9 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             editor::insert(&mut model.editor, &value);
         }
         Message::Facts(facts) => model.facts = facts,
+        Message::Published(name, fact) => {
+            model.published.insert(name, fact);
+        }
         Message::StatusPending(provider) => {
             let owner = provider.clone();
             model.refreshing = Some(owner);

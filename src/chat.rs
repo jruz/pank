@@ -1221,6 +1221,7 @@ async fn converse(
         let (reply, record) = observe(&mut trace, Stage::Send, pending).await?;
         let progress = turn.progress.as_ref();
         report_accepted(progress, output).await?;
+        events::emit(emitter, &events::Event::RequestAccepted);
         let start = input.history.len();
         let history = &mut input.history;
         let receiving = stream(runtime, provider, reply, &mut metrics, output, history);

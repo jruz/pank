@@ -1,6 +1,9 @@
 #[path = "utils/cache.rs"]
 mod cache;
 
+#[path = "utils/messenger.rs"]
+mod messenger;
+
 #[path = "utils/presets.rs"]
 mod presets;
 
@@ -1322,6 +1325,22 @@ async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
     }
 }
 
+async fn play(server: &net::TcpListener, child: &mut process::Command, mode: &str, port: u16) {
+    let session = interactive(child, mode, port);
+    if mode == "provider" {
+        session.await;
+        return;
+    }
+    if mode == "messenger" {
+        tokio::select! {
+            () = messenger::fixture(server) => {}
+            () = session => {}
+        }
+        return;
+    }
+    tokio::join!(fixture(server, mode), session);
+}
+
 #[tokio::test]
 async fn terminal_chat() {
     use std::io::IsTerminal as _;
@@ -1404,16 +1423,7 @@ async fn terminal_chat() {
                 .expect("checkpoint");
             child.arg("--continue");
         }
-        let scenario = async {
-            if mode == "provider" {
-                interactive(&mut child, &mode, port).await;
-            } else {
-                tokio::join!(
-                    fixture(&server, &mode),
-                    interactive(&mut child, &mode, port)
-                );
-            }
-        };
+        let scenario = play(&server, &mut child, &mode, port);
         let deadline = std::time::Duration::from_secs(180);
         tokio::time::timeout(deadline, scenario)
             .await

@@ -2,7 +2,16 @@ use crate::config::{self, Script, embedded};
 use clap::ValueEnum as _;
 use std::{ffi, io, path};
 
-const DISPATCH: &str = include_str!("../extensions/tool-dispatch.scm");
+const DISPATCHERS: [(Extension, &str); 2] = [
+    (
+        Extension::Messenger,
+        include_str!("../extensions/messenger-dispatch.scm"),
+    ),
+    (
+        Extension::Tools,
+        include_str!("../extensions/tool-dispatch.scm"),
+    ),
+];
 
 const PROVIDERS: &[Extension] = &[
     Extension::Providers,
@@ -31,6 +40,7 @@ pub enum Extension {
     Keybindings,
     Layout,
     Messages,
+    Messenger,
     Models,
     Mouse,
     Openai,
@@ -65,6 +75,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Keybindings => "keybindings.scm",
         Extension::Layout => "layout.scm",
         Extension::Messages => "messages.scm",
+        Extension::Messenger => "messenger.scm",
         Extension::Models => "models.scm",
         Extension::Mouse => "mouse.scm",
         Extension::Openai => "providers/openai.scm",
@@ -100,6 +111,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Keybindings => include_str!("../extensions/keybindings.scm"),
         Extension::Layout => include_str!("../extensions/layout.scm"),
         Extension::Messages => include_str!("../extensions/messages.scm"),
+        Extension::Messenger => include_str!("../extensions/messenger.scm"),
         Extension::Models => include_str!("../extensions/models.scm"),
         Extension::Mouse => include_str!("../extensions/mouse.scm"),
         Extension::Openai => include_str!("../extensions/providers/openai.scm"),
@@ -140,9 +152,11 @@ fn assemble(extension: Extension, local: Vec<Script>) -> Vec<Script> {
     let mut scripts = vec![embedded(bundled)];
     let overrides = config::overrides(local, bundled);
     scripts.extend(overrides);
-    if matches!(extension, Extension::Tools) {
-        let dispatcher = embedded(DISPATCH);
-        scripts.push(dispatcher);
+    for (module, dispatch) in DISPATCHERS {
+        if module == extension {
+            let dispatcher = embedded(dispatch);
+            scripts.push(dispatcher);
+        }
     }
     scripts
 }

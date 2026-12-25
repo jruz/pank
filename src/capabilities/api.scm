@@ -1,7 +1,13 @@
 (define (action-notice text) (list "notice" text))
 (define (action-tool-notice text) (list "tool-notice" text))
 (define (action-steer text) (list "steer" text))
+(define (action-steer-turn text) (list "steer-turn" text))
 (define (action-cancel) (list "cancel"))
+(define (action-submit text) (list "submit" text))
+(define (action-fact name value) (list "fact" name value))
+(define (action-peer-listen directory status) (list "peer-listen" directory status))
+(define (action-peer-status status) (list "peer-status" status))
+(define (action-peer-close) (list "peer-close"))
 (define (register-tool name description parameters handler)
   (register-tool-definition name
     (string-append "{\"type\":\"function\",\"name\":" (json-string name)

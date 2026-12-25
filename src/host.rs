@@ -4,10 +4,11 @@ use crate::{
         render,
     },
     config::{self, Script},
-    diagnostics,
+    diagnostics, endpoint,
     events::{self, Action, Bus, Command, Delivery, Notice},
     logs,
     modules::{self, Extension},
+    peers::Status,
     watch::{self as files, Changes},
 };
 use clap::ValueEnum as _;
@@ -25,6 +26,8 @@ type Sources = BTreeMap<String, Result<Vec<Script>, String>>;
 enum Error {
     #[error("Expected #f, an action or a list of actions")]
     Action,
+    #[error(transparent)]
+    Endpoint(#[from] endpoint::Error),
     #[error("Expected text of at most 65536 bytes")]
     Output,
     #[error("{0}")]
@@ -45,15 +48,24 @@ struct Unit {
     source: Result<Vec<Script>, String>,
 }
 
+enum Request {
+    Close,
+    Listen { directory: String, status: Status },
+    Report(Status),
+    Session(Action),
+}
+
 struct Host {
     bus: Bus,
     directory: path::PathBuf,
+    endpoint: Option<endpoint::Endpoint>,
     units: BTreeMap<String, Unit>,
 }
 
 const fn failure(error: &Error) -> &'static str {
     match error {
         Error::Action => "invalid action",
+        Error::Endpoint(_) => "peer endpoint failed",
         Error::Output => "invalid output",
         Error::Script(_) => "script failed",
         Error::Task(_) => "extension task failed",
@@ -223,7 +235,14 @@ async fn invoke(
     }
 }
 
-fn action(value: &SteelVal) -> Result<Action, Error> {
+fn presence(name: &str) -> Result<Status, Error> {
+    clap::ValueEnum::from_str(name, false).map_err(|reason| {
+        tracing::error!(%reason);
+        Error::Action
+    })
+}
+
+fn action(value: &SteelVal) -> Result<Request, Error> {
     let SteelVal::ListV(items) = value else {
         return Err(Error::Action);
     };
@@ -239,6 +258,31 @@ fn action(value: &SteelVal) -> Result<Action, Error> {
         .collect::<Result<Vec<_>, _>>()?;
     let parsed = match *fields {
         ["cancel"] => Action::Cancel,
+        ["peer-close"] => return Ok(Request::Close),
+        ["peer-listen", directory, name] => {
+            let status = presence(name)?;
+            let directory = directory.to_owned();
+            return Ok(Request::Listen { directory, status });
+        }
+        ["peer-status", name] => {
+            let status = presence(name)?;
+            let request = Request::Report(status);
+            return Ok(request);
+        }
+        ["fact", name, raw] => {
+            let fact = serde_json::from_str(raw).map_err(|error| {
+                tracing::error!(%error);
+                Error::Action
+            })?;
+            let key = name.to_owned();
+            let notice = Notice::Fact(key, fact);
+            Action::Notice(notice)
+        }
+        ["submit", content] if !content.trim().is_empty() => {
+            let message = content.to_owned();
+            let notice = Notice::Submit(message);
+            Action::Notice(notice)
+        }
         ["notice", content] => {
             let text = content.to_owned();
             let notice = Notice::Feedback(text);
@@ -253,12 +297,17 @@ fn action(value: &SteelVal) -> Result<Action, Error> {
             let message = content.to_owned();
             Action::Steer(message)
         }
+        ["steer-turn", content] if !content.trim().is_empty() => {
+            let message = content.to_owned();
+            Action::SteerTurn(message)
+        }
         _ => return Err(Error::Action),
     };
-    Ok(parsed)
+    let request = Request::Session(parsed);
+    Ok(request)
 }
 
-fn actions(value: &SteelVal) -> Result<Vec<Action>, Error> {
+fn actions(value: &SteelVal) -> Result<Vec<Request>, Error> {
     if matches!(value, SteelVal::BoolV(false) | SteelVal::Void) {
         let none = Vec::new();
         return Ok(none);
@@ -273,11 +322,44 @@ fn actions(value: &SteelVal) -> Result<Vec<Action>, Error> {
     items.iter().map(action).collect()
 }
 
-async fn handle(unit: &mut Unit, delivery: &Delivery, function: SteelVal) -> Result<(), Error> {
+async fn perform(
+    active: &mut Option<endpoint::Endpoint>,
+    delivery: &Delivery,
+    request: Request,
+) -> Result<(), Error> {
+    match request {
+        Request::Close => {
+            if let Some(current) = active.take() {
+                endpoint::close(current)?;
+            }
+        }
+        Request::Listen { directory, status } => {
+            if let Some(previous) = active.take() {
+                endpoint::close(previous)?;
+            }
+            let current = endpoint::listen(&delivery.source, directory, status).await?;
+            *active = Some(current);
+        }
+        Request::Report(status) => {
+            if let Some(current) = active {
+                endpoint::report(current, status);
+            }
+        }
+        Request::Session(action) => events::apply(delivery, action),
+    }
+    Ok(())
+}
+
+async fn handle(
+    unit: &mut Unit,
+    active: &mut Option<endpoint::Endpoint>,
+    delivery: &Delivery,
+    function: SteelVal,
+) -> Result<(), Error> {
     let payload = render::data(&delivery.payload);
     let value = invoke(unit, function, payload).await?;
     for requested in actions(&value)? {
-        events::apply(delivery, requested);
+        perform(active, delivery, requested).await?;
     }
     Ok(())
 }
@@ -304,7 +386,7 @@ async fn deliver(host: &mut Host, delivery: &Delivery) {
             let Some(function) = subscriber(unit, index) else {
                 continue;
             };
-            if let Err(error) = handle(unit, delivery, function).await {
+            if let Err(error) = handle(unit, &mut host.endpoint, delivery, function).await {
                 let cause = failure(&error);
                 diagnostics::extension(name, &delivery.name, cause);
                 let reason = format!("{}: {error}", delivery.name);
@@ -426,6 +508,7 @@ pub fn start(directory: &path::Path, changes: &Changes) -> (Bus, Notices) {
     let host = Host {
         bus: bus.clone(),
         directory: directory.to_owned(),
+        endpoint: None,
         units: BTreeMap::new(),
     };
     let reporter = bus.clone();
