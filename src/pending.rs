@@ -1,0 +1,180 @@
+use crate::{
+    diagnostics::{self, Failure},
+    events::{self, Emitter, Event},
+    transport,
+};
+use reqwest::header;
+use serde_json::Value;
+use std::{collections::BTreeMap, time::Duration};
+use tokio::{task, time};
+
+const LIMIT: usize = 0x0040_0000;
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Http(#[from] reqwest::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("Response exceeds 4 MiB")]
+    Limit,
+    #[error(transparent)]
+    Token(#[from] transport::Error),
+}
+
+pub struct Fetch {
+    pub key: String,
+    pub token: String,
+    pub url: String,
+}
+
+struct Reply {
+    body: Value,
+    retry_after: Option<u64>,
+    status: reqwest::StatusCode,
+}
+
+#[derive(Default)]
+pub struct Pending {
+    client: Option<reqwest::Client>,
+    tasks: BTreeMap<String, task::AbortHandle>,
+}
+
+fn failure(error: &Error) -> Failure {
+    match error {
+        Error::Http(cause) => diagnostics::network(cause),
+        Error::Json(_) | Error::Limit => Failure::Protocol,
+        Error::Token(cause) => transport::diagnose(cause).failure,
+    }
+}
+
+fn is_json(headers: &header::HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"))
+}
+
+fn retry_after(headers: &header::HeaderMap) -> Option<u64> {
+    let value = headers.get(header::RETRY_AFTER)?;
+    let bytes = value.as_bytes();
+    match serde_json::from_slice(bytes) {
+        Ok(seconds) => Some(seconds),
+        Err(error) => {
+            tracing::debug!(%error);
+            None
+        }
+    }
+}
+
+async fn read(mut response: reqwest::Response) -> Result<Value, Error> {
+    let headers = response.headers();
+    let json = is_json(headers);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err(Error::Limit);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if json {
+        let parsed = serde_json::from_slice(&bytes)?;
+        return Ok(parsed);
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let body = Value::String(text);
+    Ok(body)
+}
+
+async fn request(client: &reqwest::Client, fetch: &Fetch) -> Result<Reply, Error> {
+    let authorization = transport::bearer(&fetch.token)?;
+    let response = client
+        .get(&fetch.url)
+        .headers(authorization)
+        .timeout(TIMEOUT)
+        .send()
+        .await?;
+    let status = response.status();
+    let headers = response.headers();
+    let delay = retry_after(headers);
+    let body = if status.is_success() {
+        read(response).await?
+    } else {
+        Value::Null
+    };
+    Ok(Reply {
+        body,
+        retry_after: delay,
+        status,
+    })
+}
+
+fn answered(key: String, result: Result<Reply, Error>) -> Event {
+    match result {
+        Ok(reply) => {
+            let rejected = (!reply.status.is_success()).then_some(Failure::Http);
+            let status = reply.status.as_u16();
+            Event::Response {
+                body: reply.body,
+                failure: rejected.map(diagnostics::failure_name),
+                key,
+                retry_after: reply.retry_after,
+                status: Some(status),
+            }
+        }
+        Err(error) => {
+            let kind = failure(&error);
+            let name = diagnostics::failure_name(kind);
+            diagnostics::handler("fetch", name);
+            Event::Response {
+                body: Value::Null,
+                failure: Some(name),
+                key,
+                retry_after: None,
+                status: None,
+            }
+        }
+    }
+}
+
+fn client(pending: &mut Pending) -> Result<reqwest::Client, Error> {
+    if let Some(existing) = &pending.client {
+        let shared = existing.clone();
+        return Ok(shared);
+    }
+    let policy = reqwest::redirect::Policy::none();
+    let created = reqwest::Client::builder().redirect(policy).build()?;
+    let shared = created.clone();
+    pending.client = Some(shared);
+    Ok(created)
+}
+
+fn replace(pending: &mut Pending, key: String, work: impl Future<Output = ()> + Send + 'static) {
+    pending.tasks.retain(|_, task| !task.is_finished());
+    let task = tokio::spawn(work).abort_handle();
+    if let Some(previous) = pending.tasks.insert(key, task) {
+        previous.abort();
+    }
+}
+
+pub fn fetch(pending: &mut Pending, source: &Emitter, fetch: Fetch) -> Result<(), Error> {
+    let http = client(pending)?;
+    let emitter = source.clone();
+    let key = fetch.key.clone();
+    replace(pending, key, async move {
+        let result = request(&http, &fetch).await;
+        let event = answered(fetch.key, result);
+        events::emit(&emitter, &event);
+    });
+    Ok(())
+}
+
+pub fn timer(pending: &mut Pending, source: &Emitter, key: String, delay: Duration) {
+    let emitter = source.clone();
+    let name = key.clone();
+    let event = Event::Timer { key: name };
+    replace(pending, key, async move {
+        time::sleep(delay).await;
+        events::emit(&emitter, &event);
+    });
+}

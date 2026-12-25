@@ -24,6 +24,31 @@
   (define status (ui-field (ui-field (ui-snapshot) "extensions") "messenger"))
   (if status (messenger-status status) "Messenger has not started."))
 
+(define (woodpecker-ago time)
+  (define now (ui-field (ui-snapshot) "time"))
+  (string-append (number->string (max 0 (- (string->number now) (string->number time)))) "s ago"))
+
+(define (woodpecker-indent rows prefix)
+  (apply string-append (map (lambda (row) (string-append prefix row)) rows)))
+
+(define (woodpecker-watch-row watch)
+  (define checked (ui-field watch "checked"))
+  (string-append (ui-field watch "label") "  " (ui-field watch "state")
+    (if checked (string-append "  checked " (woodpecker-ago checked)) "")
+    (woodpecker-indent (ui-field watch "pipelines") "\n    ")))
+
+(define (woodpecker-recent-row row)
+  (string-append (woodpecker-ago (ui-field row "time")) "  " (ui-field row "text")))
+
+(define (woodpecker-report)
+  (define status (ui-field (ui-field (ui-snapshot) "extensions") "woodpecker"))
+  (define watches (if status (ui-field status "watches") '()))
+  (define recent (if status (ui-field status "recent") '()))
+  (string-append "Woodpecker watches:"
+    (if (null? watches) " none" (woodpecker-indent (map woodpecker-watch-row watches) "\n  "))
+    "\nRecent:"
+    (if (null? recent) " none" (woodpecker-indent (map woodpecker-recent-row recent) "\n  "))))
+
 ;; Match whole commands only. #f delegates to Pank. Strings starting with /
 ;; are aliases of native commands. Other strings are local notices.
 (define (base-alias command)
@@ -31,6 +56,7 @@
     ((or (equal? command "/clear") (equal? command "/clw")) "/new")
     ((equal? command "/continue") "/resume")
     ((equal? command "/messenger") (messenger-report))
+    ((equal? command "/woodpecker") (woodpecker-report))
     ((equal? command "/help")
      (string-append
        "Shortcuts: ? on an empty draft or in tool views\n"
@@ -38,6 +64,7 @@
        "Instructions: /instructions  /reload\n"
        "Context: /context  /omit N  /restore N  /usage  /cache\n"
        "Messages between sessions: /messenger\n"
+       "CI watches: /woodpecker\n"
        "Jobs: /jobs  /job N  /stop-job N\n"
        "Scroll: mouse wheel or PgUp/PgDn  Ctrl+Home oldest  Ctrl+End latest  Alt+PgUp/PgDn messages\n"
        "Mouse: Drag selects and copies. Wheel scrolls. Shift+drag selects natively. Alt+M toggles capture.\n"

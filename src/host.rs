@@ -9,6 +9,7 @@ use crate::{
     logs,
     modules::{self, Extension},
     peers::Status,
+    pending::{self, Fetch, Pending},
     watch::{self as files, Changes},
 };
 use clap::ValueEnum as _;
@@ -30,6 +31,8 @@ enum Error {
     Endpoint(#[from] endpoint::Error),
     #[error("Expected text of at most 65536 bytes")]
     Output,
+    #[error(transparent)]
+    Pending(#[from] pending::Error),
     #[error("{0}")]
     Script(String),
     #[error(transparent)]
@@ -50,15 +53,23 @@ struct Unit {
 
 enum Request {
     Close,
+    Fetch(Fetch),
     Listen { directory: String, status: Status },
     Report(Status),
     Session(Action),
+    Timer { delay: Duration, key: String },
+}
+
+#[derive(Default)]
+struct Resources {
+    endpoint: Option<endpoint::Endpoint>,
+    pending: Pending,
 }
 
 struct Host {
     bus: Bus,
     directory: path::PathBuf,
-    endpoint: Option<endpoint::Endpoint>,
+    resources: Resources,
     units: BTreeMap<String, Unit>,
 }
 
@@ -67,6 +78,7 @@ const fn failure(error: &Error) -> &'static str {
         Error::Action => "invalid action",
         Error::Endpoint(_) => "peer endpoint failed",
         Error::Output => "invalid output",
+        Error::Pending(_) => "request failed",
         Error::Script(_) => "script failed",
         Error::Task(_) => "extension task failed",
         Error::Timeout => "extension timed out",
@@ -269,6 +281,23 @@ fn action(value: &SteelVal) -> Result<Request, Error> {
             let request = Request::Report(status);
             return Ok(request);
         }
+        ["fetch", key, url, token] => {
+            let request = Request::Fetch(Fetch {
+                key: key.to_owned(),
+                token: token.to_owned(),
+                url: url.to_owned(),
+            });
+            return Ok(request);
+        }
+        ["timer", key, milliseconds] => {
+            let wait = milliseconds.parse().map_err(|error| {
+                tracing::error!(%error);
+                Error::Action
+            })?;
+            let delay = Duration::from_millis(wait);
+            let key = key.to_owned();
+            return Ok(Request::Timer { delay, key });
+        }
         ["fact", name, raw] => {
             let fact = serde_json::from_str(raw).map_err(|error| {
                 tracing::error!(%error);
@@ -323,25 +352,31 @@ fn actions(value: &SteelVal) -> Result<Vec<Request>, Error> {
 }
 
 async fn perform(
-    active: &mut Option<endpoint::Endpoint>,
+    resources: &mut Resources,
     delivery: &Delivery,
     request: Request,
 ) -> Result<(), Error> {
     match request {
         Request::Close => {
-            if let Some(current) = active.take() {
+            if let Some(current) = resources.endpoint.take() {
                 endpoint::close(current)?;
             }
         }
         Request::Listen { directory, status } => {
-            if let Some(previous) = active.take() {
+            if let Some(previous) = resources.endpoint.take() {
                 endpoint::close(previous)?;
             }
             let current = endpoint::listen(&delivery.source, directory, status).await?;
-            *active = Some(current);
+            resources.endpoint = Some(current);
+        }
+        Request::Fetch(fetch) => {
+            pending::fetch(&mut resources.pending, &delivery.source, fetch)?;
+        }
+        Request::Timer { delay, key } => {
+            pending::timer(&mut resources.pending, &delivery.source, key, delay);
         }
         Request::Report(status) => {
-            if let Some(current) = active {
+            if let Some(current) = &resources.endpoint {
                 endpoint::report(current, status);
             }
         }
@@ -352,14 +387,14 @@ async fn perform(
 
 async fn handle(
     unit: &mut Unit,
-    active: &mut Option<endpoint::Endpoint>,
+    resources: &mut Resources,
     delivery: &Delivery,
     function: SteelVal,
 ) -> Result<(), Error> {
     let payload = render::data(&delivery.payload);
     let value = invoke(unit, function, payload).await?;
     for requested in actions(&value)? {
-        perform(active, delivery, requested).await?;
+        perform(resources, delivery, requested).await?;
     }
     Ok(())
 }
@@ -386,7 +421,7 @@ async fn deliver(host: &mut Host, delivery: &Delivery) {
             let Some(function) = subscriber(unit, index) else {
                 continue;
             };
-            if let Err(error) = handle(unit, &mut host.endpoint, delivery, function).await {
+            if let Err(error) = handle(unit, &mut host.resources, delivery, function).await {
                 let cause = failure(&error);
                 diagnostics::extension(name, &delivery.name, cause);
                 let reason = format!("{}: {error}", delivery.name);
@@ -508,7 +543,7 @@ pub fn start(directory: &path::Path, changes: &Changes) -> (Bus, Notices) {
     let host = Host {
         bus: bus.clone(),
         directory: directory.to_owned(),
-        endpoint: None,
+        resources: Resources::default(),
         units: BTreeMap::new(),
     };
     let reporter = bus.clone();

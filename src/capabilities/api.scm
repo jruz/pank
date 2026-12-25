@@ -8,6 +8,8 @@
 (define (action-peer-listen directory status) (list "peer-listen" directory status))
 (define (action-peer-status status) (list "peer-status" status))
 (define (action-peer-close) (list "peer-close"))
+(define (action-fetch key url token-variable) (list "fetch" key url token-variable))
+(define (action-timer key milliseconds) (list "timer" key (number->string milliseconds)))
 (define (register-tool name description parameters handler)
   (register-tool-definition name
     (string-append "{\"type\":\"function\",\"name\":" (json-string name)

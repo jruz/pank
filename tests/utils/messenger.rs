@@ -47,7 +47,7 @@ async fn request(mut socket: net::TcpStream, id: usize, arguments: &serde_json::
     socket.write_all(bytes).await.expect("messenger call");
 }
 
-fn latest(body: &serde_json::Value) -> String {
+pub fn latest(body: &serde_json::Value) -> String {
     let items = body.get("input").and_then(serde_json::Value::as_array);
     let item = items.expect("input").last().expect("latest item");
     let text = item.get("content").or_else(|| item.get("output"));

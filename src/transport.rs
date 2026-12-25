@@ -61,7 +61,7 @@ pub fn address(endpoint: &str, local_port: Option<u16>) -> Result<reqwest::Url, 
     Ok(local)
 }
 
-fn bearer(variable: &str) -> Result<header::HeaderMap, Error> {
+pub fn bearer(variable: &str) -> Result<header::HeaderMap, Error> {
     let token = match config::secret(variable) {
         Ok(value) if !value.trim().is_empty() => value,
         Ok(_) | Err(_) => {

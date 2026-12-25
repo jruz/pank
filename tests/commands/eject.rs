@@ -26,6 +26,7 @@ async fn copies_bundled_sources_without_overwriting_edits() {
         "layout",
         "messages",
         "messenger",
+        "woodpecker",
         "activityline",
         "conversation",
     ] {

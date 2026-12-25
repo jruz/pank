@@ -6,7 +6,7 @@ use crate::{
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 15] = [
     "session_start",
     "session_end",
     "turn_start",
@@ -20,6 +20,8 @@ const NAMES: [&str; 13] = [
     "request_accepted",
     "job_start",
     "job_end",
+    "response",
+    "timer",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -59,8 +61,18 @@ pub enum Event {
         message: Value,
     },
     RequestAccepted,
+    Response {
+        body: Value,
+        failure: Option<&'static str>,
+        key: String,
+        retry_after: Option<u64>,
+        status: Option<u16>,
+    },
     SessionEnd,
     SessionStart,
+    Timer {
+        key: String,
+    },
     ToolEnd {
         call: String,
         output: String,

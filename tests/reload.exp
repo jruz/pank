@@ -18,6 +18,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         }
     } >@stdout 2>@stderr
     exec expect tests/reload.exp tools >@stdout 2>@stderr
+    exec expect tests/reload.exp woodpecker >@stdout 2>@stderr
     exit
 }
 set fixture $env(PANK_CHAT_FIXTURE)
@@ -26,7 +27,7 @@ if {$argv eq "performance"} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs reload provider presets cache input delegation subagents notice interrupt messenger tools}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs reload provider presets cache input delegation subagents notice interrupt messenger woodpecker tools}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -371,6 +372,19 @@ try {
         measure typing 25 "│ draft " draft
         puts [exec tmux capture-pane -pt $pane]
         return
+    }
+    proc pipeline {state} {
+        global home
+        set file [open $home/ci-state.tmp w]
+        puts $file $state
+        close $file
+        file rename -force $home/ci-state.tmp $home/ci-state
+    }
+    if {$argv eq "woodpecker"} {
+        pipeline running
+        extension woodpecker {
+            (define woodpecker-poll 100)
+            (define woodpecker-retries '(1500 1500))}
     }
     if {$argv eq "messenger"} {
         extension hook {(require-builtin steel/time)
@@ -912,6 +926,61 @@ try {
     exec tmux send-keys -t $pane "send $recipient normal too late" Enter
     puts [screen "peer is offline"]
     set states {idle working done working done working done working done working done working done working done clear}
+    } elseif {$argv eq "woodpecker"} {
+    proc settled {reply} {
+        screen $reply
+        absent "Working"
+    }
+    exec tmux send-keys -t $pane /woodpecker Enter
+    screen "Woodpecker watches: none"
+    exec tmux send-keys -t $pane "watch both" Enter
+    settled "provide exactly one branch or full lowercase"
+    exec tmux send-keys -t $pane "watch commit" Enter
+    settled "noted: Starting to watch owner/repo commit 0123456789"
+    screen "CI: 1 watched"
+    screen "Current pipelines"
+    exec tmux send-keys -t $pane /woodpecker Enter
+    puts [screen "owner/repo main push #41 running"]
+    pipeline failed
+    settled "failure received"
+    exec tmux send-keys -t $pane hold Enter
+    screen "Working"
+    pipeline released
+    after 1000
+    if {[string first "status update" [screen "Working"]] >= 0} {error "Update interrupted a running turn"}
+    close [open $home/ci-hold w]
+    settled "release received"
+    exec tmux send-keys -t $pane /woodpecker Enter
+    screen "s ago  owner/repo tag v1.0.0 #42 success"
+    pipeline outage
+    screen "CI: retrying"
+    exec tmux send-keys -t $pane /woodpecker Enter
+    puts [screen "retrying 1/2 after HTTP 503"]
+    pipeline released
+    screen "CI: 1 watched"
+    exec tmux send-keys -t $pane "status all" Enter
+    settled "noted: owner/repo commit 0123456789abcdef0123456789abcdef01234567: watching"
+    pipeline denied
+    settled "noted: Woodpecker CI: Monitoring stopped for owner/repo commit"
+    absent "CI: 1 watched"
+    exec tmux send-keys -t $pane "watch branch" Enter
+    settled "noted: Woodpecker CI: Could not watch owner/repo branch main: HTTP 403"
+    exec tmux send-keys -t $pane /woodpecker Enter
+    puts [screen "Woodpecker watches: none"]
+    pipeline released
+    exec tmux send-keys -t $pane "watch branch" Enter
+    settled "noted: Watching Woodpecker CI for owner/repo branch main."
+    exec tmux send-keys -t $pane "unwatch branch" Enter
+    settled "noted: Stopped watching owner/repo branch main."
+    absent "CI: 1 watched"
+    exec tmux send-keys -t $pane "watch branch" Enter
+    screen "CI: 1 watched"
+    pipeline malformed
+    settled "Monitoring stopped for owner/repo branch main: invalid API response"
+    pipeline outage
+    exec tmux send-keys -t $pane "watch branch" Enter
+    settled "noted: Woodpecker CI: Could not watch owner/repo branch main: HTTP 503"
+    set states {idle working done working done working done working done working done working done working done working done working done working done working done working done working done working done working done working done working done clear}
     } elseif {$argv eq "provider"} {
     screen "repo:"
     exec tmux send-keys -t $pane first

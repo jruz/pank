@@ -30,6 +30,14 @@
       (string-append "  [[yellow]]Messages: " unread " unread[[reset]]")
       ""))
 
+(define (watched-pipelines facts)
+  (define status (ui-field (ui-field facts "extensions") "woodpecker"))
+  (define watches (if status (ui-field status "watches") '()))
+  (define retrying (filter (lambda (watch) (ui-field watch "problem")) watches))
+  (cond ((null? watches) "")
+        ((pair? retrying) "  [[red]]CI: retrying[[reset]]")
+        (else (string-append "  [[darkgray]]CI:[[reset]] " (number->string (length watches)) " watched"))))
+
 (define (render-statusline)
   (define facts (ui-snapshot))
   (define model (ui-field facts "model"))
@@ -39,4 +47,5 @@
     (context-meter (ui-field facts "usage") model)
     (quota-meter limits "short" "5h")
     (quota-meter limits "long" "7d")
-    (unread-messages facts)))
+    (unread-messages facts)
+    (watched-pipelines facts)))

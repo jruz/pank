@@ -42,6 +42,7 @@ Define only what you want to change.
 | [layout](extensions/layout.scm)             | `layout`, `layout-blocks`            | Terminal redraw                        |
 | [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
 | [messenger](extensions/messenger.scm)       | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
+| [woodpecker](extensions/woodpecker.scm)     | `woodpecker-event`                   | Session events, responses and timers   |
 | [input](extensions/input.scm)               | `render-prompt`                      | Editor redraw                          |
 | [models](extensions/models.scm)             | `select-model`                       | Startup and extension changes          |
 | [providers](extensions/providers.scm)       | `register-provider`                  | Startup and extension changes          |
@@ -115,36 +116,40 @@ A bundled module's override can use the same functions.
 - Every event has `name`, `agent` and `session`.
 - `agent` is `main` or the subagent's role.
 
-| Event              | Fields                                       |
-| ------------------ | -------------------------------------------- |
-| `session_start`    |                                              |
-| `session_end`      |                                              |
-| `turn_start`       |                                              |
-| `turn_end`         | `outcome`: `done`, `error` or `cancelled`    |
-| `message`          | `role`: `user` or `assistant`, `text`        |
-| `tool_start`       | `tool`, `call`, `arguments`                  |
-| `tool_progress`    | `tool`, `call`, `index`, `status`, `elapsed` |
-| `tool_end`         | `tool`, `call`, `output`, `status`           |
-| `model_change`     | `provider`, `model`, `thinking`              |
-| `request_accepted` |                                              |
-| `peer_message`     | `message`: a message from another session    |
-| `job_start`        | `id`, `command`                              |
-| `job_end`          | `id`, `outcome`, `notice` (`#f` when silent) |
+| Event              | Fields                                            |
+| ------------------ | ------------------------------------------------- |
+| `session_start`    |                                                   |
+| `session_end`      |                                                   |
+| `turn_start`       |                                                   |
+| `turn_end`         | `outcome`: `done`, `error` or `cancelled`         |
+| `message`          | `role`: `user` or `assistant`, `text`             |
+| `tool_start`       | `tool`, `call`, `arguments`                       |
+| `tool_progress`    | `tool`, `call`, `index`, `status`, `elapsed`      |
+| `tool_end`         | `tool`, `call`, `output`, `status`                |
+| `model_change`     | `provider`, `model`, `thinking`                   |
+| `request_accepted` |                                                   |
+| `peer_message`     | `message`: a message from another session         |
+| `job_start`        | `id`, `command`                                   |
+| `job_end`          | `id`, `outcome`, `notice` (`#f` when silent)      |
+| `response`         | `key`, `status`, `body`, `failure`, `retry_after` |
+| `timer`            | `key`                                             |
 
 Return `#f`, one action or a list of actions.
 
-| Action                                  | Effect                                                          |
-| --------------------------------------- | --------------------------------------------------------------- |
-| `(action-notice text)`                  | Show text in the messages block                                 |
-| `(action-tool-notice text)`             | Show text in the tool views                                     |
-| `(action-steer text)`                   | Send a user message to the session that fired                   |
-| `(action-steer-turn text)`              | Send a user message to the turn that fired                      |
-| `(action-cancel)`                       | Cancel the turn that fired                                      |
-| `(action-submit text)`                  | Queue text as if typed, starting a turn when idle               |
-| `(action-fact name json)`               | Publish a live value in the `extensions` field of `ui-snapshot` |
-| `(action-peer-listen directory status)` | Bring the session online for other sessions                     |
-| `(action-peer-status status)`           | Report `idle` or `busy` to other sessions                       |
-| `(action-peer-close)`                   | Take the session offline                                        |
+| Action                                  | Effect                                                           |
+| --------------------------------------- | ---------------------------------------------------------------- |
+| `(action-notice text)`                  | Show text in the messages block                                  |
+| `(action-tool-notice text)`             | Show text in the tool views                                      |
+| `(action-steer text)`                   | Send a user message to the session that fired                    |
+| `(action-steer-turn text)`              | Send a user message to the turn that fired                       |
+| `(action-cancel)`                       | Cancel the turn that fired                                       |
+| `(action-submit text)`                  | Queue text as if typed, starting a turn when idle                |
+| `(action-fact name json)`               | Publish a live value in the `extensions` field of `ui-snapshot`  |
+| `(action-peer-listen directory status)` | Bring the session online for other sessions                      |
+| `(action-peer-status status)`           | Report `idle` or `busy` to other sessions                        |
+| `(action-peer-close)`                   | Take the session offline                                         |
+| `(action-fetch key url token-variable)` | Request a URL with the bearer token in that environment variable |
+| `(action-timer key milliseconds)`       | Wait without blocking                                            |
 
 - Handlers run in file name order, then in the order they were registered.
 - Each file keeps its own state until it is edited.
@@ -161,6 +166,12 @@ Return `#f`, one action or a list of actions.
 - Background commands report progress after `tool_end`.
 - With `-p`, notices and submitted text go to stderr.
 - `request_accepted` means the model received everything delivered so far.
+- `action-fetch` answers with a `response` event carrying the same `key`.
+- `action-timer` answers with a `timer` event carrying the same `key`.
+- Reusing a pending `key` replaces the earlier fetch or timer.
+- Start each `key` with the extension name because every extension receives these events.
+- `body` is parsed JSON or text of at most 4 MiB.
+- `failure` is `#f` after a successful response.
 
 ### Registered tools
 
@@ -189,6 +200,22 @@ Sessions on this machine exchange messages through the `messenger` tool.
 - Subagents do not receive messages.
 - Set `messenger-directory` to choose where sessions meet, relative to the configuration directory.
 - Call `peer-list`, `peer-find` and `peer-send` with that directory from any extension.
+
+### Woodpecker
+
+The agent follows CI pipelines through `woodpecker_watch`, `woodpecker_status` and `woodpecker_unwatch`.
+
+- Set `WOODPECKER_SERVER` and `WOODPECKER_TOKEN` before starting Pank.
+- Run `/woodpecker` to check each watch, its last poll and recent updates.
+- Watch the status line for active watches and failing connections.
+- Updates wait until the agent is idle.
+- Failed pipelines arrive with excerpts from the failed steps.
+- Lines that look sensitive are left out of those excerpts.
+- Network failures, HTTP 429 and HTTP 5xx are retried before a watch stops.
+- A stopped watch sends its reason to the agent.
+- Watches end with the session or when `woodpecker.scm` changes.
+- Set `woodpecker-poll` to the milliseconds between checks.
+- Set `woodpecker-retries` to the milliseconds before each retry.
 
 ### Provider and cache
 
@@ -339,6 +366,7 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 | `/context`, `/omit N`, `/restore N` | Inspect or reversibly filter whole turns including tools, numbered from one                |
 | `/usage`, `/cache`                  | Inspect the last successful turn, or cache reads, writes and prefix changes per request    |
 | `/messenger`                        | Inspect messages between sessions and who is online                                        |
+| `/woodpecker`                       | Inspect CI watches, their last poll and recent updates                                     |
 | `/handoff`                          | Summarize and continue in a fresh session                                                  |
 | `/continue`                         | Resume the latest session for this project                                                 |
 | `/jobs`, `/job N`, `/stop-job N`    | List, inspect or cancel process-owned jobs                                                 |

@@ -2,7 +2,7 @@ use crate::config::{self, Script, embedded};
 use clap::ValueEnum as _;
 use std::{ffi, io, path};
 
-const DISPATCHERS: [(Extension, &str); 2] = [
+const DISPATCHERS: [(Extension, &str); 3] = [
     (
         Extension::Messenger,
         include_str!("../extensions/messenger-dispatch.scm"),
@@ -10,6 +10,10 @@ const DISPATCHERS: [(Extension, &str); 2] = [
     (
         Extension::Tools,
         include_str!("../extensions/tool-dispatch.scm"),
+    ),
+    (
+        Extension::Woodpecker,
+        include_str!("../extensions/woodpecker-dispatch.scm"),
     ),
 ];
 
@@ -52,6 +56,7 @@ pub enum Extension {
     ToolView,
     Tools,
     Usage,
+    Woodpecker,
 }
 
 #[must_use]
@@ -87,6 +92,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::ToolView => "tool-view.scm",
         Extension::Tools => "tools.scm",
         Extension::Usage => "usage.scm",
+        Extension::Woodpecker => "woodpecker.scm",
     }
 }
 
@@ -123,6 +129,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::ToolView => include_str!("../extensions/tool-view.scm"),
         Extension::Tools => include_str!("../extensions/tools.scm"),
         Extension::Usage => include_str!("../extensions/usage.scm"),
+        Extension::Woodpecker => include_str!("../extensions/woodpecker.scm"),
     }
 }
 

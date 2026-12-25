@@ -31,6 +31,7 @@ pub mod operation;
 pub mod orchestration;
 mod outcome;
 mod peers;
+mod pending;
 pub mod provider;
 pub mod requests;
 pub mod roles;

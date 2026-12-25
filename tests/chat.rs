@@ -13,6 +13,9 @@ mod progress;
 #[path = "utils/recovery.rs"]
 mod recovery;
 
+#[path = "utils/woodpecker.rs"]
+mod woodpecker;
+
 use pank::{
     chat,
     context::{self, Conversation},
@@ -1326,19 +1329,31 @@ async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
 }
 
 async fn play(server: &net::TcpListener, child: &mut process::Command, mode: &str, port: u16) {
-    let session = interactive(child, mode, port);
     if mode == "provider" {
-        session.await;
+        interactive(child, mode, port).await;
+        return;
+    }
+    if mode == "woodpecker" {
+        let listener = net::TcpListener::bind("127.0.0.1:0").await.expect("ci");
+        let address = listener.local_addr().expect("ci address");
+        child
+            .env("WOODPECKER_SERVER", format!("http://{address}/"))
+            .env("WOODPECKER_TOKEN", woodpecker::TOKEN);
+        tokio::select! {
+            never = woodpecker::server(&listener) => never,
+            () = woodpecker::fixture(server) => {}
+            () = interactive(child, mode, port) => {}
+        }
         return;
     }
     if mode == "messenger" {
         tokio::select! {
             () = messenger::fixture(server) => {}
-            () = session => {}
+            () = interactive(child, mode, port) => {}
         }
         return;
     }
-    tokio::join!(fixture(server, mode), session);
+    tokio::join!(fixture(server, mode), interactive(child, mode, port));
 }
 
 #[tokio::test]

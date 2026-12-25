@@ -277,7 +277,8 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::Providers
         | Extension::Stop
         | Extension::Tools
-        | Extension::Usage => {
+        | Extension::Usage
+        | Extension::Woodpecker => {
             let reason = format!("{} does not render", modules::file(extension));
             let error = io::Error::other(reason);
             return Err(error);
@@ -370,7 +371,8 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::Stop
         | Extension::ToolView
         | Extension::Tools
-        | Extension::Usage => {}
+        | Extension::Usage
+        | Extension::Woodpecker => {}
     }
     Ok(())
 }
