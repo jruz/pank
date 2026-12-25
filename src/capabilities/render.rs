@@ -31,6 +31,7 @@ pub struct Panel<'text> {
 #[derive(Clone, Copy)]
 pub enum Start {
     Bottom,
+    Reveal { item: usize, top: Row },
     Row(Row),
 }
 
@@ -239,6 +240,25 @@ where
     row
 }
 
+fn reveal<Card>(list: &mut List<Card>, item: usize, top: Row, page: usize) -> Row
+where
+    Card: FnMut(usize) -> Vec<Line<'static>>,
+{
+    if item <= top.item {
+        return Row { item, offset: 0 };
+    }
+    let end = Row {
+        item: item + 1,
+        offset: 0,
+    };
+    let lowest = raise(list, end, page);
+    if (lowest.item, lowest.offset) > (top.item, top.offset) {
+        lowest
+    } else {
+        top
+    }
+}
+
 fn position<Card>(
     list: &mut List<Card>,
     start: Start,
@@ -255,6 +275,7 @@ where
     let limit = raise(list, end, page);
     let origin = match start {
         Start::Bottom => limit,
+        Start::Reveal { item, top } => reveal(list, item, top, page),
         Start::Row(row) => lower(list, row, 0),
     };
     let raised = raise(list, origin, up);

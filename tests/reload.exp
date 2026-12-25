@@ -14,7 +14,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         exit
     }
     exec nu --commands {
-        let failed = [startup logs claude reload provider presets cache input delegation subagents notice interrupt messenger]
+        let failed = [startup logs claude reload provider presets cache context input delegation subagents notice interrupt messenger]
             | par-each {|scenario|
                 try { ^expect tests/reload.exp $scenario out>> /dev/stdout; null } catch { $scenario }
             }
@@ -36,7 +36,7 @@ if {$argv eq "performance" || $benchmark} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs claude reload provider presets cache input delegation subagents notice interrupt messenger account models woodpecker exa tools recovery}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs claude reload provider presets cache context input delegation subagents notice interrupt messenger account models woodpecker exa tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -123,10 +123,17 @@ proc quit {} {
     global pane
     exec tmux send-keys -t $pane C-c C-c
 }
-proc configured {code} {
+proc managed {turns} {
     global pane
     exec tmux send-keys -t $pane /context Enter
-    screen "turns active"
+    puts [screen "Context: $turns turns active"]
+    exec tmux send-keys -t $pane Escape
+    absent "turns active"
+}
+proc configured {code} {
+    global pane
+    exec tmux send-keys -t $pane /help Enter
+    screen "Sessions: /new"
     extension config {(define spinner 0)}
     screen "Config error"
     extension config $code
@@ -216,8 +223,8 @@ try {
     set idle [screen "codex/gpt-6.3-astra:medium"]
     if {[regexp {5h:|7d:|Cache:|Process:} $idle]} {error "Unexpected status fields: $idle"}
     screen "Status error: Cannot access authentication credentials"
-    exec tmux send-keys -t $pane /context Enter
-    set before [screen "Context: 0 of 0 turns active"]
+    managed "0 of 0"
+    set before [still]
     exec tmux send-keys -t $pane C-c
     set confirmation [screen "Press Ctrl-C again to exit"]
     puts $confirmation
@@ -346,12 +353,13 @@ try {
     close $theme
     until {[regexp {(31|38;5;1)[^m]*mfn} [set colors [capture -e]]]} {Missing live keyword color: $colors}
     exec tmux send-keys -t $pane /context Enter
-    screen "Context: 0 of 1 turns active. Omitted: \[1\]"
+    screen "Context: 0 of 1 turns active"
     set savedDir $home/.config/pank/sessions
     file rename $savedDir $savedDir.bak
     close [open $savedDir w]
-    exec tmux send-keys -t $pane "/restore 1" Enter
-    screen "Cannot save selection:"
+    exec tmux send-keys -t $pane Space
+    screen "Context: 1 of 1 turns active"
+    puts [screen "Cannot save selection:"]
     quit
     restored continued
     puts [screen "Session ID: continue\ncontinued-exited:0"]
@@ -359,8 +367,9 @@ try {
     file rename $savedDir.bak $savedDir
     exec tmux send-keys -t $pane "($launch -c; $finish; echo saved-exited:\$result)" Enter
     screen "checkpoint marker"
-    exec tmux send-keys -t $pane "/restore 1" Enter /context Enter
-    screen "Context: 1 of 1 turns active"
+    exec tmux send-keys -t $pane "/restore 1" Enter
+    screen "Restored turn 1"
+    managed "1 of 1"
     quit
     restored saved
     set files [glob $savedDir/*/*.json*]
@@ -1457,8 +1466,8 @@ try {
     exec tmux send-keys -t $pane /hello Enter
     screen "custom response"
     file delete $home/extensions/commands.scm
-    exec tmux send-keys -t $pane /clear Enter /context Enter
-    screen "0 of 0 turns active"
+    exec tmux send-keys -t $pane /clear Enter
+    managed "0 of 0"
     rule $home/fixture/.pank/AGENTS.md fixture-reloaded
     exec tmux send-keys -t $pane /reload Enter
     screen "Instructions reloaded"
@@ -1579,6 +1588,53 @@ try {
     puts [screen "Cache:   ────────── MISS"]
     absent "restored"
     set states {idle working done clear idle working done working done idle working done working done idle clear}
+    } elseif {$argv eq "context"} {
+    foreach turn {first second} {
+        exec tmux send-keys -t $pane "$turn prompt" Enter
+        settled "$turn answered"
+    }
+    exec tmux send-keys -t $pane /context Enter
+    screen "Context: 2 of 2 turns active · 200k of 400k tokens left after the last request"
+    puts [screen "› ✓ 1  first prompt"]
+    screen "✓ 2  second prompt"
+    exec tmux send-keys -t $pane Down
+    screen "› ✓ 2  second prompt"
+    exec tmux send-keys -t $pane ?
+    screen "Help · Keyboard shortcuts"
+    exec tmux send-keys -t $pane Escape
+    absent "Help · Keyboard shortcuts"
+    exec tmux send-keys -t $pane Up Space
+    screen "Context: 1 of 2 turns active"
+    puts [screen "› ○ 1  first prompt"]
+    exec tmux send-keys -t $pane Escape
+    absent "turns active"
+    screen "first answered"
+    exec tmux send-keys -t $pane "third prompt" Enter
+    settled "third answered"
+    quit
+    screen "Session ID:"
+    screen "third answered"
+    screen "first answered"
+    exec tmux send-keys -t $pane /context Enter
+    screen "Context: 2 of 3 turns active"
+    puts [screen "› ○ 1  first prompt"]
+    exec tmux send-keys -t $pane Enter
+    puts [screen "Context: 3 of 3 turns active"]
+    exec tmux send-keys -t $pane Escape
+    absent "turns active"
+    exec tmux send-keys -t $pane "fourth prompt" Enter
+    settled "fourth answered"
+    proc transcript {} {
+        global home
+        set stored [open [glob $home/.config/pank/sessions/project-*/*.jsonl]]
+        set content [read $stored]
+        close $stored
+        return $content
+    }
+    foreach text {"first prompt" "fixture-stage" "first answered" "second answered" "third answered" "fourth answered"} {
+        until {[string first $text [transcript]] >= 0} {Missing $text in the saved transcript}
+    }
+    set states {idle working done working done working done clear idle working done clear}
     } elseif {$argv eq "input"} {
     screen " alpha"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "new: " state))}
@@ -1793,8 +1849,8 @@ try {
     screen "│ draft "
     touch steer-release
     settled "overridden"
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /context Enter
-    puts [screen "Context: 7 of 7 turns active"]
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace
+    managed "7 of 7"
     screen "steer fixture"
     screen "overridden"
     set hidden [screen "overridden"]
@@ -1818,8 +1874,7 @@ try {
     screen "─────┼──────"
     settled "live │ ok"
     file delete $home/extensions/adapter.scm
-    exec tmux send-keys -t $pane /context Enter
-    until {[string last "Context: 8 of 8 turns active" [set view [capture]]] > [string last "live │ ok" $view]} {Missing fresh context after table: $view}
+    managed "8 of 8"
     set states {idle working idle working done working done working done clear}
     } else {
     proc persisted {pattern} {
@@ -2034,8 +2089,7 @@ try {
     file delete $home/extensions/instructions.scm
     models {(define models (quote ("invalid")))}
     screen "Provider error:"
-    exec tmux send-keys -t $pane /context Enter
-    screen "Context: 5 of 5 turns active"
+    managed "5 of 5"
     exec tmux send-keys -t $pane /sessions Enter
     screen "/resume "
     models {(define models (quote ("codex/gpt-6.3-astra:medium")))}

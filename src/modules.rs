@@ -51,6 +51,7 @@ pub enum Extension {
     CodexModels,
     Commands,
     Config,
+    Context,
     Conversation,
     Deepseek,
     Exa,
@@ -92,6 +93,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::CodexModels => "codex-models.scm",
         Extension::Commands => "commands.scm",
         Extension::Config => "config.scm",
+        Extension::Context => "context.scm",
         Extension::Conversation => "conversation.scm",
         Extension::Deepseek => "providers/deepseek.scm",
         Extension::Exa => "exa.scm",
@@ -134,6 +136,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::CodexModels => include_str!("../extensions/codex-models.scm"),
         Extension::Commands => include_str!("../extensions/commands.scm"),
         Extension::Config => include_str!("../extensions/config.scm"),
+        Extension::Context => include_str!("../extensions/context.scm"),
         Extension::Conversation => include_str!("../extensions/conversation.scm"),
         Extension::Deepseek => include_str!("../extensions/providers/deepseek.scm"),
         Extension::Exa => include_str!("../extensions/exa.scm"),
@@ -171,6 +174,9 @@ fn chain(extension: Extension) -> Vec<Extension> {
     }
     if matches!(extension, Extension::Activityline) {
         return vec![Extension::ToolView, Extension::Activityline];
+    }
+    if matches!(extension, Extension::Context) {
+        return vec![Extension::Usage, Extension::Context];
     }
     vec![extension]
 }

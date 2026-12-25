@@ -69,7 +69,7 @@ async fn command_loop(resume: bool) {
             ("/sessions", "(1 turn)"),
             ("/clw", "codex/gpt-6.3-astra:medium"),
             ("/resume", " alpha"),
-            ("/context", "Context: 0 of 1 turns active. Omitted: [1]"),
+            ("/context", "Context: 0 of 1 turns active"),
             ("/restore 1", "Restored turn 1"),
         ];
         run_commands(&commands, true).await;
@@ -115,7 +115,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     let mut initialized = false;
     let mut joined = "feedback-continuity".to_owned();
     let mut advance = |text: &str, screen: &mut terminal::Screen| {
-        if !resume {
+        if !resume && !text.contains("turns active") {
             assert!(text.contains(&joined), "{text}");
         }
         if verified == commands.len() {
@@ -149,6 +149,10 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
             keys.send(input).expect("command input");
         };
         if let Some((command, _)) = commands.get(verified) {
+            if text.contains("turns active") {
+                let escape = super::press(event::KeyCode::Esc);
+                send(escape);
+            }
             let paste = super::paste(command);
             let enter = super::press(event::KeyCode::Enter);
             send(paste);

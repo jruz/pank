@@ -39,6 +39,14 @@ pub struct Conversation {
     pub saved_id: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct Turn {
+    pub bytes: usize,
+    pub included: bool,
+    pub number: usize,
+    pub text: String,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
@@ -121,6 +129,53 @@ pub fn turns(conversation: &Conversation) -> usize {
         .iter()
         .filter(|item| user(item))
         .count()
+}
+
+#[must_use]
+pub fn text(content: &Value) -> String {
+    if let Some(value) = content.as_str() {
+        return value.to_owned();
+    }
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part.get("text")?.as_str())
+        .collect()
+}
+
+fn headline(item: &Value) -> String {
+    let message = item
+        .get("content")
+        .map(text)
+        .into_iter()
+        .collect::<String>();
+    message.trim_start().lines().take(1).collect()
+}
+
+#[must_use]
+pub fn outline(conversation: &Conversation) -> Vec<Turn> {
+    let mut rows = Vec::<Turn>::new();
+    let mut attached = false;
+    for (index, item) in conversation.history.iter().enumerate() {
+        if user(item) {
+            let number = rows.len() + 1;
+            rows.push(Turn {
+                bytes: 0,
+                included: !conversation.omitted.contains(&number),
+                number,
+                text: headline(item),
+            });
+            attached = true;
+        }
+        if conversation.notice_starts.contains(&index) {
+            attached = false;
+        }
+        if attached && let Some(turn) = rows.last_mut() {
+            turn.bytes += item.to_string().len();
+        }
+    }
+    rows
 }
 
 // Number against the archive, never the filtered request. A call and its

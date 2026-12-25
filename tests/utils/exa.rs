@@ -58,7 +58,12 @@ pub async fn server(listener: &net::TcpListener) -> ! {
     }
 }
 
-async fn call(mut socket: net::TcpStream, id: usize, name: &str, arguments: &serde_json::Value) {
+pub async fn call(
+    mut socket: net::TcpStream,
+    id: usize,
+    name: &str,
+    arguments: &serde_json::Value,
+) {
     let item = json!({"type":"function_call","name":name,"call_id":format!("exa-{id}"),"arguments":arguments.to_string()});
     let completed = json!({"type":"response.completed","response":{"output":[item]}});
     let response = format!(

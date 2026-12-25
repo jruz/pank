@@ -1,4 +1,5 @@
 use crate::chat::Update;
+use crate::context;
 use crate::editor::Binding;
 use crate::tool_log;
 use crossterm::event::MouseEventKind;
@@ -147,18 +148,6 @@ pub fn fail(view: &mut Transcript, reason: &str) -> bool {
     failed
 }
 
-fn message(content: &Value) -> String {
-    if let Some(value) = content.as_str() {
-        return value.to_owned();
-    }
-    content
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|part| part.get("text")?.as_str())
-        .collect()
-}
-
 pub fn replay(items: &[Value], internal_role: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     for item in items {
@@ -171,7 +160,7 @@ pub fn replay(items: &[Value], internal_role: &str) -> Vec<Row> {
         let Some(content) = item.get("content") else {
             continue;
         };
-        let value = message(content);
+        let value = context::text(content);
         let row = match role {
             "assistant" if value.is_empty() => continue,
             "assistant" => Row::Assistant(value),

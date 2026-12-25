@@ -151,6 +151,12 @@ pub struct Screen {
     views: Views,
 }
 
+struct Overlays {
+    context: Renderer,
+    help: Renderer,
+    tools: Renderer,
+}
+
 struct Views {
     activity: Renderer,
     activity_until: Option<tokio::time::Instant>,
@@ -167,7 +173,6 @@ struct Views {
     facts: tokio::sync::watch::Receiver<serde_json::Value>,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
-    help: Renderer,
     initial_layout: Option<extensions::Layout>,
     instructions: std::path::PathBuf,
     interface: Renderer,
@@ -175,6 +180,7 @@ struct Views {
     messages: Renderer,
     mouse: Renderer,
     notices: Notices,
+    overlays: Box<Overlays>,
     prompt: Renderer,
     refresh: tokio::time::Interval,
     reporter: Reporter,
@@ -185,7 +191,6 @@ struct Views {
     status_provider: Option<crate::provider::Provider>,
     status_request: Option<futures_util::future::BoxFuture<'static, Result<chat::Metrics, String>>>,
     theme: Renderer,
-    tool_view: Renderer,
     visible: Vec<Extension>,
 }
 
@@ -296,6 +301,25 @@ async fn initial_layout(
     .map_err(io::Error::other)?
 }
 
+async fn load_overlays(
+    directory: &std::path::Path,
+    changes: &Changes,
+) -> io::Result<Box<Overlays>> {
+    let load = |extension| load_renderer(directory, extension, changes, true);
+    let (context, help, tools) = tokio::try_join!(
+        load(Extension::Context),
+        load(Extension::Help),
+        load(Extension::ToolView),
+    )?;
+    let overlays = Overlays {
+        context,
+        help,
+        tools,
+    };
+    let boxed = Box::new(overlays);
+    Ok(boxed)
+}
+
 pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::Result<Screen> {
     let cwd = std::env::current_dir()?;
     let path = |extension| {
@@ -313,6 +337,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
     let (bus, notices) = host::start(extensions, &changes, port);
     let (layout, initial_layout) = initial_layout(extensions, &changes).await?;
     let visible = visible_blocks(&initial_layout.blocks);
+    let overlays = load_overlays(extensions, &changes);
     let load = |extension| {
         let replacement =
             !matches!(extension, Extension::Statusline) || visible.contains(&Extension::Statusline);
@@ -327,8 +352,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         config,
         mouse,
         prompt,
-        help,
-        tool_view,
+        overlays,
         responses,
         status,
         theme,
@@ -341,8 +365,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         load(Extension::Config),
         load(Extension::Mouse),
         load(Extension::Input),
-        load(Extension::Help),
-        load(Extension::ToolView),
+        Box::pin(overlays),
         load(Extension::Conversation),
         load(Extension::Statusline),
         load(Extension::Theme),
@@ -364,7 +387,6 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         interface,
         handlers: path(Extension::Tools),
         handoff: path(Extension::Handoff),
-        help,
         initial_layout: Some(initial_layout),
         builtins,
         commands: path(Extension::Commands),
@@ -374,8 +396,8 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         conversation: layout::Cache::default(),
         layout,
         mouse,
+        overlays,
         prompt,
-        tool_view,
         settings,
         reporter: Reporter::default(),
         responses,
@@ -655,13 +677,10 @@ async fn context_command(
             let report = chat::cache_report(&journal.requests, journal.restored, path).await;
             return Some(report);
         }
-        Command::Context => {
-            let report = context::report(conversation);
-            return Some(report);
-        }
         Command::Omit => false,
         Command::Restore => true,
         Command::Workflow
+        | Command::Context
         | Command::Extension
         | Command::Instructions
         | Command::Job
@@ -717,9 +736,10 @@ fn renderer_errors(views: &Views) -> Vec<String> {
         (&views.bindings, "Keybindings error"),
         (&views.layout, "Layout error"),
         (&views.config, "Config error"),
+        (&views.overlays.context, "Context error"),
         (&views.theme, "Theme error"),
-        (&views.help, "Help error"),
-        (&views.tool_view, "Tool view error"),
+        (&views.overlays.help, "Help error"),
+        (&views.overlays.tools, "Tool view error"),
     ];
     handlers
         .into_iter()
@@ -1057,6 +1077,15 @@ fn paint_text(
     layout::paint(frame, pane, widget);
 }
 
+fn modal_renderers(views: &mut Views) -> modal::Renderers<'_> {
+    modal::Renderers {
+        context: &mut views.overlays.context,
+        help: &mut views.overlays.help,
+        interface: &mut views.interface,
+        tools: &mut views.overlays.tools,
+    }
+}
+
 fn view(
     terminal: &mut ratatui::Terminal<impl ratatui::backend::Backend<Error: Send + Sync + 'static>>,
     views: &mut Views,
@@ -1144,11 +1173,7 @@ fn view(
                 scroll_label = paint_captions(frame, region, line, reading, drawing);
             }
             if !loading {
-                let renderers = modal::Renderers {
-                    help: &mut views.help,
-                    interface: &mut views.interface,
-                    tools: &mut views.tool_view,
-                };
+                let renderers = modal_renderers(views);
                 tools = modal::render(frame, &model.transcript.tools, &colors, renderers);
             }
         })
@@ -1219,10 +1244,11 @@ async fn requested<T>(request: Option<&mut futures_util::future::BoxFuture<'stat
     }
 }
 
-async fn modals_changed(help: &mut Renderer, tools: &mut Renderer) {
+async fn overlays_changed(overlays: &mut Overlays) {
     tokio::select! {
-        () = extensions::changed(help, &[]) => {},
-        () = extensions::changed(tools, &["compact"]) => {},
+        () = extensions::changed(&mut overlays.context, &["0", "0", ""]) => {},
+        () = extensions::changed(&mut overlays.help, &[]) => {},
+        () = extensions::changed(&mut overlays.tools, &["compact"]) => {},
     }
 }
 
@@ -1283,7 +1309,7 @@ async fn background(
         () = extensions::changed(&mut screen.views.interface,&["loading"]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.layout,&[]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => Ok(refresh),
-        () = modals_changed(&mut screen.views.help, &mut screen.views.tool_view) => Ok(refresh),
+        () = overlays_changed(&mut screen.views.overlays) => Ok(refresh),
         () = extensions::changed(&mut screen.views.theme,&[]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.status,&[]), if is_visible(&screen.views, Extension::Statusline) => Ok(refresh),
         () = extensions::changed(&mut screen.views.prompt,&prompt_args), if is_visible(&screen.views, Extension::Input) => Ok(refresh),
@@ -1366,6 +1392,11 @@ async fn local_action(
 ) -> Result<bool, Error> {
     let (command, route, name, arguments) = request;
     match command {
+        Command::Context => {
+            let turns = context::outline(&state.conversation);
+            let opened = ui::Message::ContextOpened(turns);
+            ui::update(&mut screen.model, opened);
+        }
         Command::Extension => session::command(&state.execution, name, arguments),
         Command::Preview => {
             let directory = screen.views.handlers.parent();
@@ -1379,7 +1410,6 @@ async fn local_action(
         }
         Command::Cache
         | Command::Workflow
-        | Command::Context
         | Command::Instructions
         | Command::New
         | Command::Omit
@@ -1943,6 +1973,57 @@ fn draw_initial(resume: bool, terminal: &mut Render<'_>, screen: &mut Screen) ->
     Ok(())
 }
 
+fn show_turns(screen: &mut Screen, conversation: &Conversation) {
+    if modal::managing(&screen.model.transcript.tools) {
+        let turns = context::outline(conversation);
+        let changed = ui::Message::ContextChanged(turns);
+        ui::update(&mut screen.model, changed);
+    }
+}
+
+async fn save_selection(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+) -> Result<Option<String>, Error> {
+    let saving = session::checkpoint(
+        &state.root,
+        &state.project,
+        &state.id,
+        &mut state.conversation,
+    );
+    let saved = responsive(terminal, events, screen, &mut state.execution, saving).await?;
+    let Err(error) = saved else {
+        return Ok(None);
+    };
+    let warning = feedback(&screen.views.handlers, "selection", &error).await;
+    let failure = Some(warning);
+    Ok(failure)
+}
+
+async fn apply_selections(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+) -> Result<bool, Error> {
+    let selections = modal::selections(&screen.model.transcript.tools);
+    if selections.is_empty() {
+        return Ok(false);
+    }
+    let completed = context::turns(&state.conversation);
+    for (turn, include) in selections {
+        context::select(&mut state.conversation, turn, include, completed);
+    }
+    show_turns(screen, &state.conversation);
+    if let Some(warning) = save_selection(terminal, events, screen, state).await? {
+        let failed = ui::Message::ContextFailed(warning);
+        ui::update(&mut screen.model, failed);
+    }
+    Ok(true)
+}
+
 async fn handle_context(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
@@ -1963,16 +2044,8 @@ async fn handle_context(
     {
         show_text(screen, &notice);
         if previous != state.conversation.omitted {
-            let saving = session::checkpoint(
-                &state.root,
-                &state.project,
-                &state.id,
-                &mut state.conversation,
-            );
-            if let Err(error) =
-                responsive(terminal, events, screen, &mut state.execution, saving).await?
-            {
-                let warning = feedback(&screen.views.handlers, "selection", &error).await;
+            let failure = save_selection(terminal, events, screen, state).await?;
+            if let Some(warning) = failure {
                 show_text(screen, &warning);
             }
         }
@@ -2368,8 +2441,16 @@ async fn next_message(
         Flow::Exit | Flow::Idle | Flow::Steered => None,
     };
     reload_provider(screen);
+    show_turns(screen, &state.conversation);
     loop {
         if action.is_none() {
+            let applied = apply_selections(terminal, events, screen, state).await?;
+            if matches!(screen.flow, Flow::Exit) {
+                return Ok(None);
+            }
+            if applied {
+                continue;
+            }
             if !extensions::loading(&screen.views.settings)
                 && let Some(message) = screen.submissions.pop_front()
             {

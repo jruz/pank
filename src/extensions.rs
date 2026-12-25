@@ -375,6 +375,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         Extension::Input => ("render-prompt", args),
         Extension::Conversation => ("render-response", args),
         Extension::ToolView => ("tool-view", args),
+        Extension::Context => ("context-view", args),
         Extension::Help => ("help-view", args),
         Extension::Theme => ("theme", args),
         Extension::Statusline => ("render-statusline", &[][..]),
@@ -435,6 +436,7 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::CodexModels
         | Extension::Commands
         | Extension::Config
+        | Extension::Context
         | Extension::Deepseek
         | Extension::Exa
         | Extension::Facts
@@ -791,6 +793,17 @@ pub fn tool_card(
 ) -> Result<Vec<ratatui::text::Line<'static>>, io::Error> {
     let value = crate::capabilities::render::data(event);
     let card = drawing("tool-card", vec![value], colors, width);
+    attempt(renderer, &card)
+}
+
+pub fn context_card(
+    renderer: &mut Renderer,
+    turn: &serde_json::Value,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+    let value = crate::capabilities::render::data(turn);
+    let card = drawing("context-card", vec![value], colors, width);
     attempt(renderer, &card)
 }
 

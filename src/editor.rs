@@ -53,6 +53,7 @@ pub enum Binding {
     Submit,
     ToggleMouse,
     ToggleOutput,
+    ToggleTurn,
     Top,
     Up,
     WordLeft,
@@ -185,6 +186,7 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::Steer
         | Binding::ToggleMouse
         | Binding::ToggleOutput
+        | Binding::ToggleTurn
         | Binding::Submit
         | Binding::Top => {}
     }

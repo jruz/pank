@@ -28,6 +28,11 @@
      ("Up, Down, PgUp, PgDn" "Scroll")
      ("Home, End" "Jump to the top or bottom")
      ("Esc" "Return to chat"))
+    ("Context manager"
+     ("Up, Down, PgUp, PgDn" "Select a turn")
+     ("Home, End" "Select the first or last turn")
+     ("Space, Enter" "Omit or restore the turn")
+     ("Esc" "Return to chat"))
     ("Help"
      ("Up, Down, PgUp, PgDn" "Scroll")
      ("Home, End" "Jump to the top or bottom")

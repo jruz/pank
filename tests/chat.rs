@@ -22,6 +22,9 @@ mod progress;
 #[path = "utils/recovery.rs"]
 mod recovery;
 
+#[path = "utils/turns.rs"]
+mod turns;
+
 #[path = "utils/woodpecker.rs"]
 mod woodpecker;
 
@@ -702,18 +705,16 @@ async fn stalled_tool(socket: &mut net::TcpStream) {
 }
 
 async fn fixture(server: &net::TcpListener, scenario: &str) {
-    if scenario == "presets" {
-        presets::fixture(server).await;
-        return;
+    match scenario {
+        "presets" => presets::fixture(server).await,
+        "cache" => cache::fixture(server).await,
+        "context" => turns::fixture(server).await,
+        "tools" => progress::fixture(server).await,
+        _ => scripted(server, scenario).await,
     }
-    if scenario == "cache" {
-        cache::fixture(server).await;
-        return;
-    }
-    if scenario == "tools" {
-        progress::fixture(server).await;
-        return;
-    }
+}
+
+async fn scripted(server: &net::TcpListener, scenario: &str) {
     if scenario == "performance" {
         let (mut socket, _, _) = capture(server).await;
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"waiting\"}\n\n").await.expect("stream");
@@ -1326,7 +1327,7 @@ async fn verify_pending(port: u16) {
 
 async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
     assert!(child.status().await.expect("exit").success());
-    if matches!(mode, "cache" | "models") {
+    if matches!(mode, "cache" | "context" | "models") {
         child.arg("--continue");
         assert!(child.status().await.expect("restart").success());
     }

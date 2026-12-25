@@ -1,5 +1,6 @@
 use crate::{
-    chat, editor, feedback, herdr, measurements, modal, requests, session, tool_log, transcript,
+    chat, context, editor, feedback, herdr, measurements, modal, requests, session, tool_log,
+    transcript,
 };
 use crossterm::event;
 use std::{path, time};
@@ -64,6 +65,9 @@ pub enum Message<'data> {
     Animate,
     Begin(&'data crate::provider::Provider),
     Cancelled(String),
+    ContextChanged(Vec<context::Turn>),
+    ContextFailed(String),
+    ContextOpened(Vec<context::Turn>),
     CopyExpired,
     Dequeue(&'data str),
     ExitExpired,
@@ -401,6 +405,9 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             let text = message.to_owned();
             transcript::user(&mut model.transcript, text, transcript::Delivery::Sending);
         }
+        Message::ContextChanged(turns) => modal::refresh(&mut model.transcript.tools, turns),
+        Message::ContextFailed(reason) => modal::warn(&mut model.transcript.tools, reason),
+        Message::ContextOpened(turns) => modal::manage(&mut model.transcript.tools, turns),
         Message::CopyExpired => model.copied_until = None,
         Message::ExitExpired => model.exit_until = None,
         Message::Key(pressed) => return key(model, pressed),
