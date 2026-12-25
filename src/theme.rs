@@ -14,11 +14,13 @@ pub struct Palette {
     pub border: Color,
     pub code: Color,
     pub keyword: Color,
+    pub message: Color,
     pub muted: Color,
     pub number: Color,
     pub panel: Color,
     pub string: Color,
     pub text: Color,
+    pub warning: Color,
 }
 
 pub struct Spacing {
@@ -31,7 +33,7 @@ pub struct Spacing {
 pub enum Error {
     #[error("invalid theme color: {0}")]
     Color(#[from] ratatui::style::ParseColorError),
-    #[error("theme must return nine colors, received {0}")]
+    #[error("theme must return eleven colors, received {0}")]
     Count(usize),
     #[error("Invalid response layout")]
     Layout,
@@ -69,6 +71,8 @@ pub fn parse(value: &str) -> Result<Palette, Error> {
         string,
         number,
         muted,
+        message,
+        warning,
     ] = colors.try_into().map_err(|values: Vec<Color>| {
         let count = values.len();
         Error::Count(count)
@@ -78,11 +82,13 @@ pub fn parse(value: &str) -> Result<Palette, Error> {
         border,
         code,
         keyword,
+        message,
         muted,
         number,
         panel,
         string,
         text,
+        warning,
     })
 }
 

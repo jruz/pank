@@ -115,7 +115,7 @@ fn user(
     }
     let style = Style::new()
         .fg(colors.text)
-        .bg(colors.code)
+        .bg(colors.message)
         .patch(decoration);
     Message {
         inset,

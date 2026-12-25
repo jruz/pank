@@ -20,7 +20,7 @@
     ((equal? kind "heading") (ui-style "bold" (ui-style "accent" (prose value))))
     ((equal? kind "item") (ui-row (caddr node) (ui-style "accent" "• ") (prose value)))
     ((equal? kind "quote") (ui-style "italic" (ui-style "muted" (ui-row "│ " (prose value)))))
-    ((equal? kind "open") (if (equal? value "") (ui-column) (ui-fill (ui-style "code" (ui-style "accent" value)))))
+    ((equal? kind "open") (if (equal? value "") (ui-column) (ui-fill (ui-style "code" (ui-style "muted" (ui-style "italic" value))))))
     ((equal? kind "code") (ui-fill (ui-style "code" (ui-highlight (caddr node) value))))
     ((equal? kind "close") (ui-column))
     ((equal? kind "table") (list "grid" 28 " │ " "─" "─┼─" ": " (map (lambda (row) (map prose row)) value)))

@@ -145,8 +145,9 @@ proc styles {text} {
         muted {38;2;161;161;161[;m]}
         normal {38;2;228;228;228[;m]}
         accent {38;2;138;180;248[;m]}
-        italic {\x1b\[([0-9]+;)*3[;m]}
+        italic {\x1b\[(0;)?([1249];)*3[;m]}
         underline {\x1b\[([0-9]+;)*4[;m]}
+        warning {\x1b\[([0-9;]+;)?(33|38;5;3)[;m]}
     } {
         if {[regexp $pattern $line]} {lappend found $name}
     }
@@ -292,6 +293,8 @@ try {
     set styled [capture -e -N]
     puts $styled
     if {![regexp {38;2;138;180;248mUse main} $styled]} {error "Expected inline code on the chat background: $styled"}
+    if {![regexp {3m[^\n]*38;2;161;161;161m[^\n]*rust} $styled] && ![regexp {38;2;161;161;161m[^\n]*3m[^\n]*rust} $styled]} {error "Code language is not muted italic: $styled"}
+    if {![regexp {48;2;45;51;64m[^\n]*rust} $styled]} {error "Code block matches the message box: $styled"}
     if {![regexp {rust {20,}} $styled] || ![regexp {m; \} {20,}} $styled]} {error "Short code background: $styled"}
     exec tmux send-keys -t $pane BSpace
     exec tmux send-keys -t $pane "/tools 1" Enter C-o
@@ -329,7 +332,7 @@ try {
     set themePath $home/.config/pank/theme.scm
     file mkdir [file dirname $themePath]
     set theme [open $themePath w]
-    puts $theme {(define (theme) "blue black white black cyan red green yellow gray")}
+    puts $theme {(define (theme) "blue black white black cyan red green yellow gray black yellow")}
     close $theme
     until {[regexp {(31|38;5;1)[^m]*mfn} [set colors [capture -e]]]} {Missing live keyword color: $colors}
     exec tmux send-keys -t $pane /context Enter
@@ -1580,7 +1583,7 @@ try {
     screen "│ draft "
     statuses {idle working idle working}
     puts [screen "─ ↓ Scrolled up · Ctrl+End ─╮"]
-    styled "Scrolled up" {muted accent}
+    styled "Scrolled up" {accent warning}
     exec tmux resize-window -t $pane -x 36 -y 14
     puts [screen "╭─ Working ──────── ↓ Scrolled up ─╮"]
     puts [capture -e]

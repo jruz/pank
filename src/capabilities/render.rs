@@ -54,6 +54,7 @@ pub enum Role {
     String,
     Text,
     Underline,
+    Warning,
 }
 
 struct List<Card> {
@@ -401,6 +402,7 @@ fn role(name: &str) -> Result<Role, Error> {
         "string" => Ok(Role::String),
         "text" => Ok(Role::Text),
         "underline" => Ok(Role::Underline),
+        "warning" => Ok(Role::Warning),
         _ => {
             let unknown = name.to_owned();
             let error = Error::Action(unknown);
@@ -428,6 +430,7 @@ fn style(role: Role, colors: &Palette) -> Style {
         Role::String => base.fg(colors.string),
         Role::Text => base.fg(colors.text),
         Role::Underline => base.underlined(),
+        Role::Warning => base.fg(colors.warning),
     }
 }
 

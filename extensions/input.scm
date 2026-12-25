@@ -17,5 +17,5 @@
 (define (render-scroll-label messages columns)
   (define text (scroll-text messages))
   (define full (string-append text " · Ctrl+End"))
-  (ui-style (if (equal? messages "0") "muted" "accent")
+  (ui-style (if (equal? messages "0") "warning" "accent")
     (if (<= (string-length full) (string->number columns)) full text)))
