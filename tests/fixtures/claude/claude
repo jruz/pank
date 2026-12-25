@@ -50,6 +50,13 @@ while IFS= read -r line; do
                     say '{"type":"assistant","uuid":"synthetic","error":"authentication_failed","message":{"content":[{"type":"text","text":"Not logged in"}]}}'
                     fail '"api_error":"no_credential","result":"Not logged in"' ;;
                 *hang*) delta "Partial reply" ;;
+                *blocks*)
+                    say '{"type":"stream_event","event":{"type":"content_block_start"}}'
+                    delta "First block"
+                    say '{"type":"stream_event","event":{"type":"content_block_start"}}'
+                    delta "Second block"
+                    say '{"type":"assistant","uuid":"blocks","message":{"content":[{"type":"text","text":"First block"},{"type":"text","text":"Second block"}]}}'
+                    say "{\"type\":\"result\",\"is_error\":false,\"queued_turn_count\":0,\"session_id\":\"$session\",\"result\":\"Second block\"}" ;;
                 *tools*)
                     delta "Checking files. "
                     say '{"type":"assistant","uuid":"calls","message":{"content":[{"type":"text","text":"Checking files. "},{"type":"tool_use","id":"call-1","name":"mcp__pank__read","input":{"path":"example.txt"}},{"type":"tool_use","id":"call-2","name":"mcp__pank__read","input":{"path":"example.txt"}}]}}'

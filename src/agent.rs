@@ -97,6 +97,7 @@ pub async fn advance(
             Activity::Calls { .. }
             | Activity::Failed { .. }
             | Activity::Limits { .. }
+            | Activity::Message
             | Activity::Ready
             | Activity::Text { .. } => {}
         }
@@ -144,6 +145,7 @@ async fn launch(
             | Activity::Finished { .. }
             | Activity::Ignore
             | Activity::Limits { .. }
+            | Activity::Message
             | Activity::Reply { .. }
             | Activity::Started
             | Activity::Text { .. } => {}

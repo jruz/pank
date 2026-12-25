@@ -28,6 +28,7 @@ pub struct Transcript {
     pub queued: Vec<Row>,
     pub rows: Vec<Row>,
     pub scroll: Scroll,
+    pub speaking: bool,
     pub tools: crate::modal::History,
 }
 
@@ -49,31 +50,43 @@ pub fn tool(log: &mut tool_log::History, update: Update) {
             name,
         } => tool_log::start(log, call, name, arguments),
         Update::Tool { call, label } => tool_log::label(log, &call, label),
-        Update::Accepted | Update::Steered(_) | Update::Text(_) => {}
+        Update::Accepted | Update::Message | Update::Steered(_) | Update::Text(_) => {}
     }
 }
 
 pub fn append(view: &mut Transcript, row: Update) {
     match row {
-        Update::Accepted => accept(view),
+        Update::Accepted => {
+            accept(view);
+            view.speaking = false;
+        }
+        Update::Message => view.speaking = false,
         Update::Steered(message) => {
             dequeue(view, &message);
             user(view, message, Delivery::Sending);
         }
-        Update::Text(value) => {
-            if let Some(Row::Assistant(last)) = view.rows.last_mut() {
-                last.push_str(&value);
-            } else {
-                let assistant = Row::Assistant(value);
-                view.rows.push(assistant);
-            }
-        }
+        Update::Text(value) => speak(view, value),
         Update::Failed { .. }
         | Update::Finished { .. }
         | Update::Progress(_)
         | Update::Started { .. }
         | Update::Tool { .. } => tool(&mut view.tools.log, row),
     }
+}
+
+fn speak(view: &mut Transcript, value: String) {
+    if value.is_empty() {
+        return;
+    }
+    if view.speaking
+        && let Some(Row::Assistant(last)) = view.rows.last_mut()
+    {
+        last.push_str(&value);
+        return;
+    }
+    let assistant = Row::Assistant(value);
+    view.rows.push(assistant);
+    view.speaking = true;
 }
 
 pub fn user(view: &mut Transcript, value: String, delivery: Delivery) {
@@ -160,6 +173,7 @@ pub fn replay(items: &[Value], internal_role: &str) -> Vec<Row> {
         };
         let value = message(content);
         let row = match role {
+            "assistant" if value.is_empty() => continue,
             "assistant" => Row::Assistant(value),
             "user" => Row::User(value, Delivery::Sent),
             _ => Row::Notice(format!("{role}: {value}\n")),

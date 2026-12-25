@@ -80,6 +80,7 @@ pub enum Update {
         call: String,
         output: String,
     },
+    Message,
     Progress(Change),
     Started {
         arguments: String,
@@ -453,6 +454,18 @@ async fn speak(
     Ok(())
 }
 
+async fn separate(
+    history: &[serde_json::Value],
+    start: usize,
+    output: &mpsc::Sender<Update>,
+) -> Result<usize, Error> {
+    let end = history.len();
+    if end > start {
+        output.send(Update::Message).await?;
+    }
+    Ok(end)
+}
+
 fn account(metrics: &mut Metrics, reported: Option<serde_json::Value>) {
     metrics.reported.clone_from(&reported);
     match reported.map(Usage::deserialize).transpose() {
@@ -472,10 +485,11 @@ async fn follow(
     output: &mpsc::Sender<Update>,
     input: &mut Conversation,
 ) -> Result<Round, Error> {
-    let start = input.history.len();
+    let mut start = input.history.len();
     loop {
         let attachment = input.attachment.as_mut().ok_or(Error::Interrupted)?;
         match agent::advance(runtime, provider, attachment, guard).await? {
+            Activity::Message => start = separate(&input.history, start, output).await?,
             Activity::Text { delta } => speak(&mut input.history, start, delta, output).await?,
             Activity::Limits { windows } => {
                 for value in windows {
@@ -542,7 +556,7 @@ async fn stream(
     output: &mpsc::Sender<Update>,
     history: &mut Vec<serde_json::Value>,
 ) -> Result<Vec<serde_json::Value>, Error> {
-    let index = history.len();
+    let mut start = history.len();
     let headers = reply.headers();
     let definition = runtime::policy(runtime);
     let quota = runtime::quota(definition, provider)?;
@@ -564,8 +578,9 @@ async fn stream(
         let policy = runtime::policy(runtime);
         match runtime::event(policy, provider, &event.data)? {
             Event::Delta { delta } => {
-                speak(history, index, delta, output).await?;
+                speak(history, start, delta, output).await?;
             }
+            Event::Message => start = separate(history, start, output).await?,
             Event::Completed { response } => {
                 if let Some((path, observed)) = capture {
                     let counts = response.usage.as_ref();
@@ -1000,13 +1015,32 @@ async fn round_text(
         let text = completed_text(streamed);
         return Ok(text);
     }
+    if streamed.is_empty() {
+        deliver_messages(items, output).await?;
+    }
     let text = completed_text(items);
-    if streamed.is_empty() && !text.is_empty() {
-        let copy = text.clone();
-        let update = Update::Text(copy);
+    Ok(text)
+}
+
+async fn deliver_messages(
+    items: &[serde_json::Value],
+    output: &mpsc::Sender<Update>,
+) -> Result<(), Error> {
+    let messages = items
+        .iter()
+        .map(|item| {
+            let single = std::slice::from_ref(item);
+            completed_text(single)
+        })
+        .filter(|text| !text.is_empty());
+    for (index, text) in messages.enumerate() {
+        if index > 0 {
+            output.send(Update::Message).await?;
+        }
+        let update = Update::Text(text);
         output.send(update).await?;
     }
-    Ok(text)
+    Ok(())
 }
 
 fn completed_text(items: &[serde_json::Value]) -> String {

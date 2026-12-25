@@ -40,6 +40,7 @@ pub enum Event {
     Failed { response: Value },
     Failure { message: String },
     Limits { rate_limits: Value },
+    Message,
     Metadata,
 }
 
@@ -63,6 +64,7 @@ pub enum Activity {
     Limits {
         windows: Vec<Value>,
     },
+    Message,
     Ready,
     Reply {
         input: Vec<String>,
@@ -86,6 +88,7 @@ enum ResponseAction {
     Failed,
     Ignore,
     Limits,
+    Message,
     Text,
 }
 
@@ -438,6 +441,9 @@ pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<E
     if matches!(action, ResponseAction::Ignore) {
         return Ok(Event::Metadata);
     }
+    if matches!(action, ResponseAction::Message) {
+        return Ok(Event::Message);
+    }
     if path.is_empty() {
         let reason = Error::Action("response-event");
         return Err(reason);
@@ -461,6 +467,7 @@ pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<E
             let rate_limits = translate(adapter, provider, "normalize-limits", content)?;
             Event::Limits { rate_limits }
         }
+        ResponseAction::Message => Event::Message,
         ResponseAction::Ignore => Event::Metadata,
     };
     Ok(event)

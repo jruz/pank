@@ -82,6 +82,15 @@ proc settled {reply} {
     screen $reply
     absent "Working"
 }
+proc apart {first second} {
+    screen $first
+    set lines [split [screen $second] "\n"]
+    set above [lsearch -glob $lines *$first*]
+    set below [lsearch -glob $lines *$second*]
+    set between [lrange $lines $above+1 $below-1]
+    if {$below <= $above || [string trim [join $between ""]] ne "" || [llength $between] == 0} {error "Expected $first apart from $second: [join $lines "\n"]"}
+    puts [join [lrange $lines $above $below] "\n"]
+}
 proc still {} {
     until {[set view [capture]] eq [after 200; capture]} {Screen keeps changing: $view}
     return $view
@@ -567,7 +576,10 @@ try {
     puts [screen "5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
     exec tmux send-keys -t $pane tools Enter
     settled "Tools answered"
-    puts [screen "Checking files."]
+    apart "Checking files." "Tools answered"
+    exec tmux send-keys -t $pane blocks Enter
+    settled "Second block"
+    apart "First block" "Second block"
     exec tmux send-keys -t $pane "/tools 1" Enter
     screen "Tools · Main"
     screen "read"
@@ -592,6 +604,10 @@ try {
     restored claude
     exec tmux send-keys -t $pane "($launch -c; $finish; echo resumed-exited:\$result)" Enter
     screen "Partial reply"
+    exec tmux resize-window -t $pane -x 240 -y 60
+    apart "Checking files." "Tools answered"
+    apart "First block" "Second block"
+    exec tmux resize-window -t $pane -x 240 -y 24
     exec tmux send-keys -t $pane again Enter
     settled "again"
     until {[string first {"text":"again"} [recorded received]] >= 0} {Prompt was not sent after resuming}
@@ -1066,7 +1082,7 @@ try {
     exec tmux resize-window -t $pane -x 120 -y 40
     screen "builder  ✓ shell  printf shared"
     touch worker-reply
-    screen "all reviewed"
+    apart "all launched" "all reviewed"
     statuses {idle working done working done}
     file delete $home/extensions/activityline.scm
     absent "builder  ✓ shell  printf shared"
@@ -1085,7 +1101,7 @@ try {
     exec tmux send-keys -t $pane /new Enter
     absent "all launched"
     exec tmux send-keys -t $pane /resume Enter
-    screen "all reviewed"
+    apart "all launched" "all reviewed"
     set resumed [still]
     if {[string first "late-job" $resumed] >= 0} {error "Resumed call above the input: $resumed"}
     press $main "✗ shell  until test -f ../fail-job" 1000

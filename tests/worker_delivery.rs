@@ -89,10 +89,16 @@ async fn worker(
 #[tokio::test]
 async fn worker_emits_completed_assistant_text_once_with_or_without_deltas() {
     let registry = jobs::Registry::default();
-    for delta in [None, Some("worker reply.")] {
+    let text = |value: &str| {
+        let content = value.to_owned();
+        chat::Update::Text(content)
+    };
+    let whole = vec![text("worker reply.")];
+    let separate = vec![text("worker "), chat::Update::Message, text("reply.")];
+    for (delta, expected) in [(None, separate), (Some("worker reply."), whole)] {
         let (result, updates) = worker(&registry, None, delta).await;
         result.expect("completed worker");
-        assert_eq!(updates, [chat::Update::Text(String::from("worker reply."))]);
+        assert_eq!(updates, expected);
     }
 }
 

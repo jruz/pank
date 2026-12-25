@@ -17,6 +17,7 @@
 (define (response-event type)
   (cond
     ((equal? type "response.output_text.delta") "text /delta")
+    ((equal? type "response.output_item.added") "message")
     ((equal? type "response.completed") "complete /response")
     ((equal? type "error") "error /message")
     ((or (equal? type "response.failed") (equal? type "response.incomplete")) "failed /response")

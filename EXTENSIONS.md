@@ -352,9 +352,10 @@ Define these fields instead of the request fields to run a local process that ex
 | `process-input`  | Function of mode, new history items, note and job notice to input lines          |
 | `process-event`  | Function from an output line to an activity                                      |
 
-- Return `text`, `calls`, `finished`, `failed`, `limits`, `reply`, `ready`, `started` or `ignore` as the activity `type`.
-- Return `text`, `complete`, `limits`, `error`, `failed` or `ignore` from `response-event`.
-- Follow every action except `ignore` with a space and a JSON pointer.
+- Return `text`, `calls`, `finished`, `failed`, `limits`, `message`, `reply`, `ready`, `started` or `ignore` as the activity `type`.
+- Return `text`, `message`, `complete`, `limits`, `error`, `failed` or `ignore` from `response-event`.
+- Return `message` when the text that follows belongs to a new message.
+- Follow every action except `ignore` and `message` with a space and a JSON pointer.
 - Translate history from Responses items in `request-body`.
 - Return Responses items from `normalize-item`.
 - Wrap content only your provider understands as a `provider_block` item with `provider` and `block` strings.

@@ -259,6 +259,7 @@
     ((equal? type "\"message_delta\"")
       (set! claude-agent-output-tokens (json-at raw "/event/usage/output_tokens"))
       claude-agent-ignored)
+    ((equal? type "\"content_block_start\"") "{\"type\":\"message\"}")
     ((equal? (json-at raw "/event/delta/type") "\"text_delta\"")
       (string-append "{\"type\":\"text\",\"delta\":" (json-at raw "/event/delta/text") "}"))
     (else claude-agent-ignored)))
