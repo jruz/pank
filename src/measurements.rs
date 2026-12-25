@@ -64,6 +64,10 @@ pub fn answered(data: &mut Measurements, owner: &provider::Provider, metrics: &c
     limits(data, owner, metrics);
 }
 
+pub fn expire(data: &mut Measurements, provider: &str) {
+    data.quotas.retain(|quota| quota.provider != provider);
+}
+
 pub fn limits(data: &mut Measurements, owner: &provider::Provider, metrics: &chat::Metrics) {
     let provider = &owner.name;
     if metrics.five_hour.is_none() && metrics.weekly.is_none() {

@@ -312,6 +312,11 @@ fn action(value: &SteelVal) -> Result<Request, Error> {
             let notice = Notice::Submit(message);
             Action::Notice(notice)
         }
+        ["refresh-quotas", name] => {
+            let provider = name.to_owned();
+            let notice = Notice::Quotas(provider);
+            Action::Notice(notice)
+        }
         ["notice", content] => {
             let text = content.to_owned();
             let notice = Notice::Feedback(text);

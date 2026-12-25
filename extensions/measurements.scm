@@ -36,10 +36,16 @@
             (and reset now
               (number->string (exact (ceiling (/ (max 0 (- (string->number reset) (string->number now))) 60)))))))))
 
+(define (measurement-account facts)
+  (define selected (ui-field (ui-field facts "extensions") "account"))
+  (if (and selected (equal? (ui-field selected "provider") (ui-field facts "provider")))
+      (ui-field selected "active")
+      (ui-field facts "account")))
+
 (define (ui-snapshot)
   (define facts (ui-measurements))
   (if facts
-      (append facts
+      (append (list (list "account" (measurement-account facts))) facts
         (list (list "usage" (measurement-usage facts))
               (list "limits" (list (list "short" (measurement-limit facts "short"))
                                    (list "long" (measurement-limit facts "long"))))))

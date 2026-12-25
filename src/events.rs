@@ -6,7 +6,8 @@ use crate::{
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const NAMES: [&str; 15] = [
+const NAMES: [&str; 16] = [
+    "command",
     "session_start",
     "session_end",
     "turn_start",
@@ -39,6 +40,10 @@ pub enum Outcome {
 #[derive(serde::Serialize)]
 #[serde(tag = "name", rename_all = "snake_case")]
 pub enum Event {
+    Command {
+        arguments: String,
+        command: String,
+    },
     JobEnd {
         id: u64,
         notice: Option<String>,
@@ -101,6 +106,7 @@ pub enum Event {
 pub enum Notice {
     Fact(String, Value),
     Feedback(String),
+    Quotas(String),
     Submit(String),
     Tool(String),
 }

@@ -50,7 +50,7 @@ struct Account {
     chatgpt_account_id: String,
 }
 
-fn decode_json<T>(data: &[u8]) -> Result<T, Error>
+pub fn decode_json<T>(data: &[u8]) -> Result<T, Error>
 where
     T: serde::de::DeserializeOwned,
 {
@@ -64,7 +64,7 @@ where
     }
 }
 
-fn required<'tokens>(
+pub fn required<'tokens>(
     tokens: &'tokens serde_json::Map<String, serde_json::Value>,
     field: &str,
 ) -> Result<&'tokens str, Error> {
@@ -87,14 +87,19 @@ fn claims(tokens: &serde_json::Map<String, serde_json::Value>) -> Result<Claims,
     Ok(claims)
 }
 
+pub fn account(tokens: &serde_json::Map<String, serde_json::Value>) -> Result<String, Error> {
+    let id = claims(tokens)?.auth.chatgpt_account_id;
+    Ok(id)
+}
+
 fn headers(
     tokens: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<reqwest::header::HeaderMap, Error> {
-    let account = claims(tokens)?.auth.chatgpt_account_id;
+    let id = account(tokens)?;
     let access = required(tokens, "access_token")?;
     let mut bearer = reqwest::header::HeaderValue::from_str(&format!("Bearer {access}"))?;
     bearer.set_sensitive(true);
-    let mut account = reqwest::header::HeaderValue::from_str(&account)?;
+    let mut account = reqwest::header::HeaderValue::from_str(&id)?;
     account.set_sensitive(true);
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(reqwest::header::AUTHORIZATION, bearer);
@@ -102,7 +107,7 @@ fn headers(
     Ok(headers)
 }
 
-fn persist_bytes(file: &path::Path, data: &[u8]) -> Result<(), Error> {
+pub fn persist_bytes(file: &path::Path, data: &[u8]) -> Result<(), Error> {
     let parent = file.parent().ok_or(Error::Credentials)?;
     let permissions = std::fs::Permissions::from_mode(0o700);
     std::fs::set_permissions(parent, permissions)?;

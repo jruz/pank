@@ -1,5 +1,5 @@
 use super::{json, render};
-use crate::{config, events, peers};
+use crate::{accounts, config, events, peers};
 use serde_json::Value;
 use std::{io, sync};
 use steel::{
@@ -99,9 +99,26 @@ fn register_peers(engine: &mut Engine) {
     });
 }
 
+fn saved_accounts() -> Result<SteelVal, accounts::Error> {
+    let found = accounts::list()?;
+    let value = serde_json::json!(found);
+    let data = render::data(&value);
+    Ok(data)
+}
+
+fn register_accounts(engine: &mut Engine) {
+    engine.register_fn("chatgpt-accounts", || {
+        saved_accounts().map_err(|error| error.to_string())
+    });
+    engine.register_fn("chatgpt-select-account", |name: String| {
+        accounts::select(&name).map_err(|error| error.to_string())
+    });
+}
+
 pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>> {
     json::register(engine);
     render::register(engine);
+    register_accounts(engine);
     register_peers(engine);
     engine.register_fn("ui-measurements", || FACTS.borrow().clone());
     let empty = Registrations::default();

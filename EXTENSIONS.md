@@ -43,6 +43,7 @@ Define only what you want to change.
 | [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
 | [messenger](extensions/messenger.scm)       | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
 | [woodpecker](extensions/woodpecker.scm)     | `woodpecker-event`                   | Session events, responses and timers   |
+| [accounts](extensions/accounts.scm)         | `account-event`                      | Session events and `/account`          |
 | [input](extensions/input.scm)               | `render-prompt`                      | Editor redraw                          |
 | [models](extensions/models.scm)             | `select-model`                       | Startup and extension changes          |
 | [providers](extensions/providers.scm)       | `register-provider`                  | Startup and extension changes          |
@@ -133,6 +134,7 @@ A bundled module's override can use the same functions.
 | `job_end`          | `id`, `outcome`, `notice` (`#f` when silent)      |
 | `response`         | `key`, `status`, `body`, `failure`, `retry_after` |
 | `timer`            | `key`                                             |
+| `command`          | `command`, `arguments`                            |
 
 Return `#f`, one action or a list of actions.
 
@@ -150,6 +152,7 @@ Return `#f`, one action or a list of actions.
 | `(action-peer-close)`                   | Take the session offline                                         |
 | `(action-fetch key url token-variable)` | Request a URL with the bearer token in that environment variable |
 | `(action-timer key milliseconds)`       | Wait without blocking                                            |
+| `(action-refresh-quotas provider)`      | Discard a provider's displayed quotas and request them again     |
 
 - Handlers run in file name order, then in the order they were registered.
 - Each file keeps its own state until it is edited.
@@ -170,6 +173,7 @@ Return `#f`, one action or a list of actions.
 - `action-timer` answers with a `timer` event carrying the same `key`.
 - Reusing a pending `key` replaces the earlier fetch or timer.
 - Start each `key` with the extension name because every extension receives these events.
+- `command` fires for each slash command that `route-command` maps to `extension`.
 - `body` is parsed JSON or text of at most 4 MiB.
 - `failure` is `#f` after a successful response.
 
@@ -216,6 +220,29 @@ The agent follows CI pipelines through `woodpecker_watch`, `woodpecker_status` a
 - Watches end with the session or when `woodpecker.scm` changes.
 - Set `woodpecker-poll` to the milliseconds between checks.
 - Set `woodpecker-retries` to the milliseconds before each retry.
+
+### Codex accounts
+
+`/account` switches Codex to the next saved login and sends `continue`.
+
+- Run `/account name` to choose a login.
+- Watch the status line for the active account.
+- Every Pank session shares the selected account.
+- Save each login by name under `accounts` in `~/.config/pank/auth.json`.
+- Copy the login at the top level of that file into one of those entries.
+- Set `account-follow-up` to `#f` to switch without sending a message.
+- Call `chatgpt-accounts` and `chatgpt-select-account` from any extension.
+
+```json
+{
+  "access_token": "...",
+  "refresh_token": "...",
+  "accounts": {
+    "personal": { "access_token": "...", "refresh_token": "..." },
+    "work": { "access_token": "...", "refresh_token": "..." }
+  }
+}
+```
 
 ### Provider and cache
 

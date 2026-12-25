@@ -10,6 +10,7 @@
 (define (action-peer-close) (list "peer-close"))
 (define (action-fetch key url token-variable) (list "fetch" key url token-variable))
 (define (action-timer key milliseconds) (list "timer" key (number->string milliseconds)))
+(define (action-refresh-quotas provider) (list "refresh-quotas" provider))
 (define (register-tool name description parameters handler)
   (register-tool-definition name
     (string-append "{\"type\":\"function\",\"name\":" (json-string name)

@@ -65,6 +65,7 @@
        "Context: /context  /omit N  /restore N  /usage  /cache\n"
        "Messages between sessions: /messenger\n"
        "CI watches: /woodpecker\n"
+       "Codex accounts: /account [name]\n"
        "Jobs: /jobs  /job N  /stop-job N\n"
        "Scroll: mouse wheel or PgUp/PgDn  Ctrl+Home oldest  Ctrl+End latest  Alt+PgUp/PgDn messages\n"
        "Mouse: Drag selects and copies. Wheel scrolls. Shift+drag selects natively. Alt+M toggles capture.\n"

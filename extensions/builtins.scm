@@ -1,5 +1,6 @@
 (define (base-command name args)
   (cond
+    ((equal? name "/account") "extension")
     ((equal? name "/preview") "preview")
     ((equal? name "/job") "job")
     ((equal? name "/stop-job") "stop-job")

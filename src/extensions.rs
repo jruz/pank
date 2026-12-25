@@ -263,7 +263,8 @@ fn spinner(engine: &Engine) -> io::Result<String> {
 fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result<String> {
     let (function, args) = match extension {
         Extension::Config => return spinner(engine),
-        Extension::Adapter
+        Extension::Accounts
+        | Extension::Adapter
         | Extension::Agent
         | Extension::Codex
         | Extension::Commands
@@ -351,7 +352,8 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
             let error = io::Error::other(reason);
             return Err(error);
         }
-        Extension::Adapter
+        Extension::Accounts
+        | Extension::Adapter
         | Extension::Agent
         | Extension::Builtins
         | Extension::Codex

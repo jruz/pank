@@ -2,7 +2,11 @@ use crate::config::{self, Script, embedded};
 use clap::ValueEnum as _;
 use std::{ffi, io, path};
 
-const DISPATCHERS: [(Extension, &str); 3] = [
+const DISPATCHERS: [(Extension, &str); 4] = [
+    (
+        Extension::Accounts,
+        include_str!("../extensions/accounts-dispatch.scm"),
+    ),
     (
         Extension::Messenger,
         include_str!("../extensions/messenger-dispatch.scm"),
@@ -26,6 +30,7 @@ const PROVIDERS: &[Extension] = &[
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Extension {
+    Accounts,
     Activityline,
     Adapter,
     Agent,
@@ -63,6 +68,7 @@ pub enum Extension {
 pub fn file(extension: Extension) -> &'static str {
     match extension {
         Extension::Activityline => "activityline.scm",
+        Extension::Accounts => "accounts.scm",
         Extension::Adapter => "adapter.scm",
         Extension::Agent => "agent.scm",
         Extension::Block => "block.scm",
@@ -100,6 +106,7 @@ pub fn file(extension: Extension) -> &'static str {
 pub fn source(extension: Extension) -> &'static str {
     match extension {
         Extension::Activityline => include_str!("../extensions/activityline.scm"),
+        Extension::Accounts => include_str!("../extensions/accounts.scm"),
         Extension::Adapter => include_str!("../extensions/adapter.scm"),
         Extension::Agent => include_str!("../extensions/agent.scm"),
         Extension::Block => "(define (render-block) \"\")",

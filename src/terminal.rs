@@ -40,6 +40,7 @@ enum Destination {
 enum Command {
     Cache,
     Context,
+    Extension,
     Instructions,
     Job,
     Jobs,
@@ -430,6 +431,14 @@ fn refresh_status(screen: &mut Screen) {
     screen.views.status_request = Some(request);
 }
 
+fn replace_quotas(screen: &mut Screen, provider: &str) {
+    let expired = ui::Message::QuotasExpired(provider);
+    ui::update(&mut screen.model, expired);
+    if extensions::active(&screen.views.settings).name == provider {
+        refresh_status(screen);
+    }
+}
+
 fn activity(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<'static>> {
     let frame = if model.spinner_enabled {
         model.spinner.to_string()
@@ -552,6 +561,7 @@ async fn instruction_command(
         Command::Cache
         | Command::Workflow
         | Command::Context
+        | Command::Extension
         | Command::Job
         | Command::Jobs
         | Command::New
@@ -613,6 +623,7 @@ async fn context_command(
         Command::Omit => false,
         Command::Restore => true,
         Command::Workflow
+        | Command::Extension
         | Command::Instructions
         | Command::Job
         | Command::Jobs
@@ -1254,12 +1265,13 @@ fn invalid_action(screen: &mut Screen, file: &str, action: &str) {
 }
 
 async fn local_action(
-    request: (Command, &str, &str),
+    request: (Command, &str, &str, &str),
     state: &session::Session,
     screen: &mut Screen,
 ) -> Result<bool, Error> {
-    let (command, route, arguments) = request;
+    let (command, route, name, arguments) = request;
     match command {
+        Command::Extension => session::command(&state.execution, name, arguments),
         Command::Preview => {
             let directory = screen.views.handlers.parent();
             let card = chat::preview(directory, arguments).await;
@@ -1297,6 +1309,7 @@ fn report_notice(screen: &mut Screen, notice: Notice) {
             let published = ui::Message::Published(name, fact);
             ui::update(&mut screen.model, published);
         }
+        Notice::Quotas(provider) => replace_quotas(screen, &provider),
         Notice::Submit(text) => enqueue(screen, text),
         Notice::Feedback(text) => {
             let line = format!("\n{text}\n");
@@ -1761,7 +1774,10 @@ async fn startup(
     Ok(conversation)
 }
 
-fn route_message<'draft>(screen: &mut Screen, draft: &'draft str) -> (String, &'draft str) {
+fn route_message<'draft>(
+    screen: &mut Screen,
+    draft: &'draft str,
+) -> (String, &'draft str, &'draft str) {
     let raw = draft.trim();
     let (name, args) = match raw.split_once(char::is_whitespace) {
         Some((name, args)) => (name, args.trim()),
@@ -1772,7 +1788,7 @@ fn route_message<'draft>(screen: &mut Screen, draft: &'draft str) -> (String, &'
     } else {
         "send".to_owned()
     };
-    (route, args)
+    (route, name, args)
 }
 
 fn locations(
@@ -1853,7 +1869,7 @@ async fn handle_draft(
             return Ok(None);
         }
     };
-    let (route, args) = route_message(screen, &draft);
+    let (route, name, args) = route_message(screen, &draft);
     let command: Command = clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
     if command == Command::Send && !provider_ready(screen) {
         restore(screen, draft);
@@ -1861,7 +1877,7 @@ async fn handle_draft(
     }
     if instruction_command(terminal, events, screen, state, command).await?
         || handle_context(terminal, events, screen, state, command, args).await?
-        || local_action((command, &route, args), state, screen).await?
+        || local_action((command, &route, name, args), state, screen).await?
     {
         return Ok(None);
     }

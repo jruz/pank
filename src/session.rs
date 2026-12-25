@@ -184,6 +184,14 @@ pub fn connect(session: &mut Session, bus: Bus) {
     emit(&session.execution, &events::Event::SessionStart);
 }
 
+pub fn command(execution: &Execution, name: &str, arguments: &str) {
+    let event = events::Event::Command {
+        arguments: arguments.to_owned(),
+        command: name.to_owned(),
+    };
+    emit(execution, &event);
+}
+
 pub fn select_model(execution: &Execution, provider: &provider::Provider) {
     let emitter = jobs::emitter(&execution.workers.jobs);
     events::select_model(emitter, provider);

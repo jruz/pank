@@ -73,6 +73,7 @@ pub enum Message<'data> {
     ProviderChanged,
     Published(String, serde_json::Value),
     Queue(&'data str),
+    QuotasExpired(&'data str),
     Refresh,
     Replay(&'data [serde_json::Value], &'data str),
     Reset,
@@ -390,6 +391,9 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             model.exit_until = None;
             let value = text.replace("\r\n", "\n").replace('\r', "\n");
             editor::insert(&mut model.editor, &value);
+        }
+        Message::QuotasExpired(provider) => {
+            measurements::expire(&mut model.measurements, provider);
         }
         Message::Facts(facts) => model.facts = facts,
         Message::Published(name, fact) => {

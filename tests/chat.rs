@@ -1,3 +1,6 @@
+#[path = "utils/accounts.rs"]
+mod accounts;
+
 #[path = "utils/cache.rs"]
 mod cache;
 
@@ -1346,6 +1349,13 @@ async fn play(server: &net::TcpListener, child: &mut process::Command, mode: &st
         }
         return;
     }
+    if mode == "account" {
+        tokio::select! {
+            never = accounts::fixture(server) => never,
+            () = interactive(child, mode, port) => {}
+        }
+        return;
+    }
     if mode == "messenger" {
         tokio::select! {
             () = messenger::fixture(server) => {}
@@ -1386,7 +1396,14 @@ async fn terminal_chat() {
             .arg("--extensions-dir")
             .arg(extensions);
     }
-    child.args(["--local-port", &value]).kill_on_drop(true);
+    child.kill_on_drop(true);
+    if std::env::var_os("PANK_SCENARIO").is_some_and(|name| name == "account") {
+        let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+        let root = std::path::PathBuf::from(home);
+        accounts::prepare(&root, port);
+    } else {
+        child.args(["--local-port", &value]);
+    }
     if std::io::stdin().is_terminal() && std::env::args().any(|arg| arg == "--nocapture") {
         let mode = std::env::var_os("PANK_SCENARIO")
             .expect("scenario")

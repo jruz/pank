@@ -38,6 +38,12 @@
         ((pair? retrying) "  [[red]]CI: retrying[[reset]]")
         (else (string-append "  [[darkgray]]CI:[[reset]] " (number->string (length watches)) " watched"))))
 
+(define (selected-account facts)
+  (define selected (ui-field (ui-field facts "extensions") "account"))
+  (if (and selected (equal? (ui-field selected "provider") (ui-field facts "provider")))
+      (string-append "  [[darkgray]]Account:[[reset]] " (ui-field facts "account"))
+      ""))
+
 (define (render-statusline)
   (define facts (ui-snapshot))
   (define model (ui-field facts "model"))
@@ -47,5 +53,6 @@
     (context-meter (ui-field facts "usage") model)
     (quota-meter limits "short" "5h")
     (quota-meter limits "long" "7d")
+    (selected-account facts)
     (unread-messages facts)
     (watched-pipelines facts)))
