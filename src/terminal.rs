@@ -246,19 +246,11 @@ async fn load_renderer(
     changes: &Changes,
     replacement: bool,
 ) -> io::Result<Renderer> {
-    let root = directory.to_owned();
-    let updates = changes.clone();
     if replacement && matches!(extension, Extension::Statusline | Extension::Layout) {
         let sources = modules::scripts(extension, directory).await;
-        return tokio::task::spawn_blocking(move || {
-            extensions::replacement(&root, extension, &updates, sources)
-        })
-        .await
-        .map_err(io::Error::other)?;
+        return extensions::replacement(directory, extension, changes, sources).await;
     }
-    tokio::task::spawn_blocking(move || extensions::connected(&root, extension, &updates))
-        .await
-        .map_err(io::Error::other)?
+    extensions::bundled(directory, extension, changes).await
 }
 
 fn block_extension(block: &blocks::Block) -> Extension {
@@ -1585,6 +1577,33 @@ async fn summary_request(
     }
 }
 
+async fn attend<T>(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    foreground: &mut session::Execution,
+    mut task: std::pin::Pin<&mut (impl std::future::Future<Output = T> + ?Sized)>,
+) -> Result<Option<T>, Error> {
+    loop {
+        paint(terminal, screen, foreground)?;
+        let message = tokio::select! {
+            result = &mut task => {
+                let finished = Some(result);
+                return Ok(finished);
+            }
+            result = input(events, screen, foreground, None) => result?,
+        };
+        match effect(screen, foreground, None, message).await? {
+            Outcome::Refresh | Outcome::End(_) => {}
+            Outcome::Exit => {
+                screen.flow = Flow::Exit;
+                return Ok(None);
+            }
+            Outcome::Submit(submission) => enqueue(screen, submission),
+        }
+    }
+}
+
 async fn responsive<T>(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
@@ -1593,40 +1612,17 @@ async fn responsive<T>(
     task: impl std::future::Future<Output = T>,
 ) -> Result<T, Error> {
     let mut preparation = std::pin::pin!(task);
-    loop {
-        if let Err(error) = paint(terminal, screen, foreground) {
+    let pinned = preparation.as_mut();
+    match attend(terminal, events, screen, foreground, pinned).await {
+        Ok(Some(result)) => Ok(result),
+        Ok(None) => {
+            let settled = preparation.await;
+            Ok(settled)
+        }
+        Err(error) => {
             let settled = preparation.await;
             drop(settled);
-            return Err(error);
-        }
-        let incoming = tokio::select! {
-            result = &mut preparation => return Ok(result),
-            result = input(events, screen, foreground, None) => result,
-        };
-        let message = match incoming {
-            Ok(message) => message,
-            Err(error) => {
-                let settled = preparation.await;
-                drop(settled);
-                return Err(error);
-            }
-        };
-        let outcome = match effect(screen, foreground, None, message).await {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                let settled = preparation.await;
-                drop(settled);
-                return Err(error);
-            }
-        };
-        match outcome {
-            Outcome::Refresh | Outcome::End(_) => {}
-            Outcome::Exit => {
-                screen.flow = Flow::Exit;
-                let settled = preparation.await;
-                return Ok(settled);
-            }
-            Outcome::Submit(submission) => enqueue(screen, submission),
+            Err(error)
         }
     }
 }
@@ -1766,10 +1762,14 @@ async fn startup(
     continue_session: bool,
 ) -> Result<Conversation, Error> {
     screen.views.config_loading = true;
-    let preparation = extensions::initialization(&screen.views.config);
+    let mut preparation = extensions::initialization(&screen.views.config);
     let mut foreground = session::execution(false);
-    let prepared = responsive(terminal, events, screen, &mut foreground, preparation).await??;
-    extensions::initialized(&mut screen.views.config, prepared);
+    let pinned = preparation.as_mut();
+    let Some(prepared) = attend(terminal, events, screen, &mut foreground, pinned).await? else {
+        let conversation = Conversation::default();
+        return Ok(conversation);
+    };
+    extensions::initialized(&mut screen.views.config, prepared?);
     screen.views.config_loading = false;
     let enabled = extensions::text(&mut screen.views.config, &[]) == "true";
     let spinner = ui::Message::Spinner(enabled);

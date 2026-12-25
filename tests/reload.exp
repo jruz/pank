@@ -346,6 +346,26 @@ try {
     screen "delayed-exited:1"
     if {[exec cmp $home/before $home/after] ne ""} {error "Terminal settings changed"}
     file delete $directory/handoff.scm
+    proc looping {name} {
+        global home
+        file delete $home/looping
+        local $name "[signal looping] (let loop () (loop))"
+    }
+    exec tmux send-keys -t $pane "($launch; $finish; echo reloading-exited:\$result)" Enter
+    screen "codex/gpt-6.3-astra:medium"
+    looping statusline
+    marker looping
+    quit
+    restored reloading
+    foreach {name failure} {statusline "Statusline error" layout "Layout error" config "╭─"} {
+        looping $name
+        exec tmux send-keys -t $pane "($launch; $finish; echo $name-exited:\$result)" Enter
+        marker looping
+        puts [screen $failure]
+        quit
+        restored $name
+        file delete $directory/$name.scm
+    }
     } elseif {$argv eq "logs"} {
     file copy target/docker/debug/pank $home/pank
     set directory $home/.config/pank/logs

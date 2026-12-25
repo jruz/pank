@@ -3,8 +3,10 @@ use crate::diagnostics;
 use crate::modules::{self, Extension};
 use crate::provider::{self, Provider};
 use crate::watch::{self, Changes};
-use std::{io, path};
+use std::{io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
+
+const LIMIT: Duration = Duration::from_secs(2);
 
 pub struct Renderer {
     active: Engine,
@@ -240,14 +242,29 @@ pub fn error(settings: &Settings) -> Option<&str> {
     }
 }
 
-fn compile(scripts: &[Script]) -> io::Result<Engine> {
-    let mut engine = Engine::new();
-    crate::capabilities::api::prepare(&mut engine)?;
+fn load(engine: &mut Engine, scripts: &[Script]) -> io::Result<()> {
+    crate::capabilities::api::prepare(engine)?;
     for script in scripts {
         let source = script.clone();
-        evaluate(&mut engine, source)?;
+        evaluate(engine, source)?;
     }
+    Ok(())
+}
+
+fn compile(scripts: &[Script]) -> io::Result<Engine> {
+    let mut engine = Engine::new();
+    load(&mut engine, scripts)?;
     Ok(engine)
+}
+
+fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result<()> {
+    if matches!(extension, Extension::Layout) {
+        return layout_value(engine).map(drop);
+    }
+    if matches!(extension, Extension::Block) {
+        return block_value(engine).map(drop);
+    }
+    render(extension, engine, args).map(drop)
 }
 
 fn spinner(engine: &Engine) -> io::Result<String> {
@@ -453,15 +470,7 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
         let task = tokio::task::spawn_blocking(move || {
             let mut candidate = compile(&scripts)?;
             let values = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-            if matches!(extension, Extension::Layout) {
-                layout_value(&mut candidate)?;
-                return Ok(candidate);
-            }
-            if matches!(extension, Extension::Block) {
-                block_value(&mut candidate)?;
-                return Ok(candidate);
-            }
-            render(extension, &mut candidate, &values)?;
+            probe(extension, &mut candidate, &values)?;
             Ok(candidate)
         });
         renderer.pending = Some(task);
@@ -479,14 +488,27 @@ pub fn connected(
     changes: &Changes,
 ) -> io::Result<Renderer> {
     let scripts = modules::bundled(extension);
-    connected_sources(directory, extension, changes, scripts)
+    let active = compile(&scripts)?;
+    connected_sources(directory, extension, changes, scripts, active)
+}
+
+pub async fn bundled(
+    directory: &path::Path,
+    extension: Extension,
+    changes: &Changes,
+) -> io::Result<Renderer> {
+    let root = directory.to_owned();
+    let updates = changes.clone();
+    tokio::task::spawn_blocking(move || connected(&root, extension, &updates))
+        .await
+        .map_err(io::Error::other)?
 }
 
 fn source_failure(file: &path::Path, error: &io::Error) -> String {
     format!("{}: {error}", file.display())
 }
 
-pub fn replacement(
+pub async fn replacement(
     directory: &path::Path,
     extension: Extension,
     changes: &Changes,
@@ -494,15 +516,14 @@ pub fn replacement(
 ) -> io::Result<Renderer> {
     let (reason, observed) = match sources {
         Ok(scripts) if !modules::customized(&scripts) => {
-            return connected(directory, extension, changes);
+            return bundled(directory, extension, changes).await;
         }
-        Ok(scripts) => {
-            let candidate = scripts.clone();
-            match connected_sources(directory, extension, changes, candidate) {
-                Ok(renderer) => return Ok(renderer),
-                Err(error) => (error.to_string(), Ok(scripts)),
+        Ok(scripts) => match trial(extension, &scripts).await {
+            Ok(active) => {
+                return connected_sources(directory, extension, changes, scripts, active);
             }
-        }
+            Err(error) => (error.to_string(), Ok(scripts)),
+        },
         Err(error) => {
             let path = modules::location(extension, directory)?;
             let reason = source_failure(&path, &error);
@@ -511,12 +532,31 @@ pub fn replacement(
     };
     let name = modules::file(extension);
     diagnostics::extension(name, "load", "extension rejected");
-    let bundled = connected(directory, extension, changes)?;
+    let fallback = bundled(directory, extension, changes).await?;
     Ok(Renderer {
         failure: Some(reason),
         observed,
-        ..bundled
+        ..fallback
     })
+}
+
+async fn trial(extension: Extension, scripts: &[Script]) -> io::Result<Engine> {
+    let sources = scripts.to_vec();
+    let mut engine = Engine::new();
+    let control = engine.get_thread_state_controller();
+    let mut evaluation = tokio::task::spawn_blocking(move || {
+        load(&mut engine, &sources)?;
+        probe(extension, &mut engine, &[])?;
+        Ok(engine)
+    });
+    tokio::select! {
+        done = &mut evaluation => done.map_err(io::Error::other)?,
+        () = tokio::time::sleep(LIMIT) => {
+            control.interrupt();
+            let error = io::Error::other("extension timed out");
+            Err(error)
+        }
+    }
 }
 
 fn connected_sources(
@@ -524,8 +564,8 @@ fn connected_sources(
     extension: Extension,
     changes: &Changes,
     scripts: Vec<Script>,
+    active: Engine,
 ) -> io::Result<Renderer> {
-    let active = compile(&scripts)?;
     Ok(Renderer {
         active,
         changes: changes.clone(),

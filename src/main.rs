@@ -11,6 +11,8 @@ use pank::{logs, modules, terminal};
 use tracing::level_filters::LevelFilter;
 use utils::output::Output;
 
+const EXIT_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
+
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[error(transparent)]
@@ -160,34 +162,43 @@ async fn converse(mut arguments: Arguments) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    let Some(command) = arguments.command else {
-        let journal = match logs::start(arguments.log_level) {
-            Ok(journal) => journal,
-            Err(error) => {
-                eprintln!("{error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let session = converse(arguments);
-        let result = Box::pin(session).await;
-        if let Err(error) = logs::finish(&journal) {
-            eprintln!("{error}");
+    if let Some(command) = arguments.command {
+        let output = run(command);
+        print!("{}", output.text);
+        if output.success {
+            return ExitCode::SUCCESS;
         }
-        return match result {
-            Ok(code) => code,
-            Err(error) => {
-                eprintln!("{error}");
-                ExitCode::FAILURE
-            }
-        };
-    };
-    let output = run(command);
-    print!("{}", output.text);
-    if output.success {
-        return ExitCode::SUCCESS;
+        return ExitCode::FAILURE;
     }
-    ExitCode::FAILURE
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let context = runtime.enter();
+    let journal = match logs::start(arguments.log_level) {
+        Ok(journal) => journal,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let session = converse(arguments);
+    let result = runtime.block_on(session);
+    if let Err(error) = logs::finish(&journal) {
+        eprintln!("{error}");
+    }
+    drop(context);
+    runtime.shutdown_timeout(EXIT_LIMIT);
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
 }
