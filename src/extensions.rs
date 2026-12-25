@@ -4,21 +4,30 @@ use crate::modules::{self, Extension};
 use crate::provider::{self, Provider};
 use crate::watch::{self, Changes};
 use crate::watchdog;
-use std::{io, path};
+use std::{io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 
+const PATIENCE: Duration = Duration::from_millis(200);
+
+struct Version {
+    customized: bool,
+    engine: Engine,
+}
+
 pub struct Renderer {
-    active: Engine,
+    active: Option<Version>,
     changes: Changes,
     directory: path::PathBuf,
     extension: Extension,
     failure: Option<String>,
-    fallback: Option<Engine>,
+    fallback: Option<Version>,
     generation: usize,
     observed: Result<Vec<Script>, String>,
     path: path::PathBuf,
+    patience: Duration,
     pending: Option<tokio::task::JoinHandle<io::Result<Prepared>>>,
     revision: Option<u64>,
+    suspended: Option<watchdog::Supervision<Engine>>,
     working: Vec<Script>,
 }
 
@@ -80,8 +89,12 @@ pub struct Prepared {
     sources: Vec<Script>,
 }
 
-pub fn roles(renderer: &mut Renderer) -> Result<crate::roles::Roles, crate::roles::Error> {
-    let engine = &mut renderer.active;
+pub struct Initialization {
+    outcome: io::Result<Prepared>,
+    sources: Vec<Script>,
+}
+
+fn declared_roles(engine: &mut Engine) -> Result<crate::roles::Roles, crate::roles::Error> {
     let value = engine.extract_value("subagents").map_err(|error| {
         let reason = error.to_string();
         crate::roles::Error::Config(reason)
@@ -92,6 +105,14 @@ pub fn roles(renderer: &mut Renderer) -> Result<crate::roles::Roles, crate::role
             crate::roles::Error::Config(reason)
         })
     })
+}
+
+pub fn roles(renderer: &mut Renderer) -> Result<crate::roles::Roles, crate::roles::Error> {
+    let version = renderer.active.as_mut().ok_or_else(|| {
+        let reason = "extension is not loaded".to_owned();
+        crate::roles::Error::Config(reason)
+    })?;
+    declared_roles(&mut version.engine)
 }
 
 fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
@@ -113,47 +134,51 @@ fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
 }
 
 pub fn profile(config: &Renderer) -> io::Result<crate::instructions::Profile> {
-    read_profile(&config.active)
+    let version = config
+        .active
+        .as_ref()
+        .ok_or_else(|| io::Error::other("config.scm: extension is not loaded"))?;
+    read_profile(&version.engine)
 }
 
 pub fn initialization(
     config: &Renderer,
-) -> futures_util::future::BoxFuture<'static, io::Result<Option<Prepared>>> {
+) -> futures_util::future::BoxFuture<'static, io::Result<Option<Initialization>>> {
     let directory = config.directory.clone();
     let extension = config.extension;
     Box::pin(async move {
-        let code = modules::scripts(extension, &directory).await?;
-        if !modules::customized(&code) {
+        let sources = modules::scripts(extension, &directory).await?;
+        if !modules::customized(&sources) {
             return Ok(None);
         }
-        tokio::task::spawn_blocking(move || {
-            let mut active = compile(&code)?;
-            render(Extension::Config, &mut active, &[])?;
-            let prepared = Prepared {
-                engine: active,
-                sources: code,
-            };
-            let ready = Some(prepared);
-            Ok(ready)
-        })
-        .await
-        .map_err(io::Error::other)?
+        let outcome = startup(extension, &sources).await;
+        let ready = Some(Initialization { outcome, sources });
+        Ok(ready)
     })
 }
 
-pub fn initialized(config: &mut Renderer, prepared: Option<Prepared>) {
-    if let Some(prepared) = prepared {
-        config.active = prepared.engine;
-        config.generation += 1;
-        config.working.clone_from(&prepared.sources);
-        config.observed = Ok(prepared.sources);
+pub fn initialized(config: &mut Renderer, initialization: Option<Initialization>) {
+    let Some(Initialization { outcome, sources }) = initialization else {
+        return;
+    };
+    config.observed = Ok(sources);
+    match outcome {
+        Ok(prepared) => accept(config, prepared),
+        Err(error) => reject(config, "load", &error),
     }
 }
 
 pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
-    let prepared = initialization(config).await?;
-    initialized(config, prepared);
-    Ok(())
+    let initialization = initialization(config).await?;
+    initialized(config, initialization);
+    match failure(config) {
+        Some(reason) => {
+            let description = reason.to_owned();
+            let error = io::Error::other(description);
+            Err(error)
+        }
+        None => Ok(()),
+    }
 }
 
 #[must_use]
@@ -291,7 +316,13 @@ fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result
         let label = strings(&["1", "80"]);
         probe_view(engine, "render-scroll-label", label)?;
     }
-    render(extension, engine, args).map(drop)
+    render(extension, engine, args)?;
+    if matches!(extension, Extension::Config)
+        && let Err(error) = declared_roles(engine)
+    {
+        tracing::debug!(%error, "Invalid subagents");
+    }
+    Ok(())
 }
 
 fn spinner(engine: &Engine) -> io::Result<String> {
@@ -447,35 +478,91 @@ async fn observe(renderer: &Renderer) -> Result<Vec<Script>, String> {
     }
 }
 
+fn accept(renderer: &mut Renderer, candidate: Prepared) {
+    let version = Version {
+        customized: modules::customized(&candidate.sources),
+        engine: candidate.engine,
+    };
+    renderer.fallback = renderer.active.replace(version);
+    renderer.generation += 1;
+    renderer.failure = None;
+    renderer.patience = PATIENCE;
+    renderer.suspended = None;
+    renderer.working = candidate.sources;
+}
+
+fn reject(renderer: &mut Renderer, phase: &str, error: &io::Error) {
+    let name = modules::file(renderer.extension);
+    diagnostics::extension(name, phase, "extension rejected");
+    let reason = error.to_string();
+    renderer.failure = Some(reason);
+}
+
+fn resume(renderer: &mut Renderer, outcome: Result<Engine, watchdog::Error>) {
+    renderer.suspended = None;
+    renderer.generation += 1;
+    match outcome {
+        Ok(engine) => {
+            renderer.patience *= 2;
+            renderer.active = Some(Version {
+                customized: true,
+                engine,
+            });
+        }
+        Err(error) => {
+            let bundled = modules::bundled(renderer.extension);
+            let files = suspects(renderer.extension, &renderer.working, &bundled);
+            let failure = io::Error::other(format!("{files}: {error}"));
+            reject(renderer, "render", &failure);
+            if let Some(previous) = renderer.fallback.take() {
+                renderer.active = Some(previous);
+            }
+        }
+    }
+}
+
+async fn resumed(
+    suspended: Option<&mut watchdog::Supervision<Engine>>,
+) -> Result<Engine, watchdog::Error> {
+    match suspended {
+        Some(supervision) => watchdog::settled(supervision).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn evaluated(
+    pending: Option<&mut tokio::task::JoinHandle<io::Result<Prepared>>>,
+) -> io::Result<Prepared> {
+    match pending {
+        Some(task) => task.await.map_err(io::Error::other)?,
+        None => std::future::pending().await,
+    }
+}
+
+#[must_use]
+pub fn evaluating(renderer: &Renderer) -> bool {
+    renderer.pending.is_some()
+}
+
 pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
     loop {
-        if let Some(task) = &mut renderer.pending {
-            let outcome = match task.await {
-                Ok(result) => result,
-                Err(error) => {
-                    let failure = io::Error::other(error);
-                    Err(failure)
+        let idle = renderer.pending.is_none();
+        let revision = tokio::select! {
+            biased;
+            outcome = evaluated(renderer.pending.as_mut()) => {
+                renderer.pending = None;
+                match outcome {
+                    Ok(candidate) => accept(renderer, candidate),
+                    Err(error) => reject(renderer, "reload", &error),
                 }
-            };
-            renderer.pending = None;
-            match outcome {
-                Ok(candidate) => {
-                    let previous = std::mem::replace(&mut renderer.active, candidate.engine);
-                    renderer.fallback = Some(previous);
-                    renderer.generation += 1;
-                    renderer.failure = None;
-                    renderer.working = candidate.sources;
-                }
-                Err(error) => {
-                    let name = modules::file(renderer.extension);
-                    diagnostics::extension(name, "reload", "extension rejected");
-                    let reason = error.to_string();
-                    renderer.failure = Some(reason);
-                }
+                return;
             }
-            return;
-        }
-        let revision = watch::after(&mut renderer.changes, renderer.revision).await;
+            outcome = resumed(renderer.suspended.as_mut()) => {
+                resume(renderer, outcome);
+                return;
+            }
+            revision = watch::after(&mut renderer.changes, renderer.revision), if idle => revision,
+        };
         let observed = observe(renderer).await;
         renderer.revision = Some(revision);
         if observed == renderer.observed {
@@ -618,8 +705,12 @@ fn connected_sources(
     scripts: Vec<Script>,
     active: Engine,
 ) -> io::Result<Renderer> {
+    let version = Version {
+        customized: modules::customized(&scripts),
+        engine: active,
+    };
     Ok(Renderer {
-        active,
+        active: Some(version),
         changes: changes.clone(),
         directory: directory.to_owned(),
         extension,
@@ -629,8 +720,10 @@ fn connected_sources(
         working: scripts.clone(),
         observed: Ok(scripts),
         path: modules::location(extension, directory)?,
+        patience: PATIENCE,
         pending: None,
         revision: None,
+        suspended: None,
     })
 }
 
@@ -650,13 +743,28 @@ fn drawn(
     crate::capabilities::render::draw(&result, colors, width).map_err(io::Error::other)
 }
 
+fn drawing(
+    function: &'static str,
+    args: Vec<SteelVal>,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> impl Fn(&mut Engine) -> io::Result<Vec<ratatui::text::Line<'static>>> + Clone + Send + 'static
+{
+    let palette = colors.clone();
+    move |engine| {
+        let values = args.clone();
+        drawn(engine, function, values, &palette, width)
+    }
+}
+
 pub fn help_card(
     renderer: &mut Renderer,
     colors: &crate::theme::Palette,
     width: usize,
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
     let args = Vec::new();
-    drawn(&mut renderer.active, "help-card", args, colors, width)
+    let card = drawing("help-card", args, colors, width);
+    attempt(renderer, &card)
 }
 
 pub fn markdown(
@@ -668,7 +776,8 @@ pub fn markdown(
     let content = source.to_owned();
     let value = content.into();
     let args = vec![SteelVal::StringV(value)];
-    drawn(&mut renderer.active, "render-markdown", args, colors, width)
+    let body = drawing("render-markdown", args, colors, width);
+    attempt(renderer, &body)
 }
 
 pub fn tool_card(
@@ -678,13 +787,8 @@ pub fn tool_card(
     width: usize,
 ) -> Result<Vec<ratatui::text::Line<'static>>, io::Error> {
     let value = crate::capabilities::render::data(event);
-    drawn(
-        &mut renderer.active,
-        "tool-card",
-        vec![value],
-        colors,
-        width,
-    )
+    let card = drawing("tool-card", vec![value], colors, width);
+    attempt(renderer, &card)
 }
 
 pub fn activity(
@@ -694,27 +798,27 @@ pub fn activity(
     width: usize,
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
     let value = crate::capabilities::render::data(event);
-    recover(renderer, |engine| {
-        let args = vec![value.clone()];
-        drawn(engine, "render-activityline", args, colors, width)
-    })
+    let rows = drawing("render-activityline", vec![value], colors, width);
+    recover(renderer, &rows)
 }
 
 fn caption(
     renderer: &mut Renderer,
-    function: &str,
+    function: &'static str,
     values: &[&str],
     colors: &crate::theme::Palette,
     width: usize,
 ) -> io::Result<ratatui::text::Line<'static>> {
-    recover(renderer, |engine| {
-        let args = strings(values);
-        let lines = drawn(engine, function, args, colors, width)?;
+    let args = strings(values);
+    let rows = drawing(function, args, colors, width);
+    let first = move |engine: &mut Engine| {
+        let lines = rows(engine)?;
         lines
             .into_iter()
             .next()
             .ok_or_else(|| io::Error::other(format!("{function}: expected one row")))
-    })
+    };
+    recover(renderer, &first)
 }
 
 pub fn working(
@@ -773,7 +877,7 @@ fn layout_value(engine: &mut Engine) -> io::Result<Layout> {
 }
 
 pub fn layout(renderer: &mut Renderer) -> io::Result<Layout> {
-    recover(renderer, layout_value)
+    recover(renderer, &layout_value)
 }
 
 pub fn custom(layout: &Renderer, name: &str) -> io::Result<BlockRenderer> {
@@ -830,44 +934,87 @@ pub async fn changed_blocks(renderers: &mut [(String, BlockRenderer)]) -> io::Re
     }
 }
 
-fn recover<Output, Evaluate>(renderer: &mut Renderer, evaluate: Evaluate) -> io::Result<Output>
+fn original(extension: Extension) -> io::Result<Version> {
+    let scripts = modules::bundled(extension);
+    let engine = compile(&scripts)?;
+    Ok(Version {
+        customized: false,
+        engine,
+    })
+}
+
+fn attempt<Output, Evaluate>(renderer: &mut Renderer, evaluate: &Evaluate) -> io::Result<Output>
 where
-    Evaluate: Fn(&mut Engine) -> io::Result<Output>,
+    Output: Send + 'static,
+    Evaluate: Fn(&mut Engine) -> io::Result<Output> + Clone + Send + 'static,
 {
-    match evaluate(&mut renderer.active) {
-        Ok(value) => return Ok(value),
-        Err(error) => {
-            let name = modules::file(renderer.extension);
-            diagnostics::extension(name, "render", "extension rejected");
-            let reason = error.to_string();
-            renderer.failure = Some(reason);
+    let version = match renderer.active.take() {
+        Some(version) => version,
+        None => original(renderer.extension)?,
+    };
+    if !version.customized {
+        let bundled = renderer.active.insert(version);
+        return evaluate(&mut bundled.engine);
+    }
+    let mut active = version.engine;
+    let control = active.get_thread_state_controller();
+    let evaluation = evaluate.clone();
+    let work = move || {
+        let output = evaluation(&mut active);
+        (active, output)
+    };
+    match watchdog::attempt(control, renderer.patience, work) {
+        watchdog::Attempt::Finished(engine, output) => {
+            renderer.active = Some(Version {
+                customized: true,
+                engine,
+            });
+            output
+        }
+        watchdog::Attempt::Running(supervision) => {
+            renderer.suspended = Some(supervision);
+            renderer.generation += 1;
+            let replacement = original(renderer.extension)?;
+            let bundled = renderer.active.insert(replacement);
+            evaluate(&mut bundled.engine)
         }
     }
-    if let Some(mut previous) = renderer.fallback.take() {
-        match evaluate(&mut previous) {
-            Ok(value) => {
-                renderer.active = previous;
-                renderer.generation += 1;
-                return Ok(value);
-            }
+}
+
+fn recover<Output, Evaluate>(renderer: &mut Renderer, evaluate: &Evaluate) -> io::Result<Output>
+where
+    Output: Send + 'static,
+    Evaluate: Fn(&mut Engine) -> io::Result<Output> + Clone + Send + 'static,
+{
+    match attempt(renderer, evaluate) {
+        Ok(value) => return Ok(value),
+        Err(error) => reject(renderer, "render", &error),
+    }
+    if let Some(previous) = renderer.fallback.take() {
+        renderer.active = Some(previous);
+        renderer.generation += 1;
+        match attempt(renderer, evaluate) {
+            Ok(value) => return Ok(value),
             Err(error) => tracing::warn!(%error),
         }
     }
-    let scripts = modules::bundled(renderer.extension);
-    let mut bundled = compile(&scripts)?;
-    let value = evaluate(&mut bundled)?;
-    renderer.active = bundled;
+    let bundled = original(renderer.extension)?;
+    renderer.active = Some(bundled);
     renderer.generation += 1;
-    Ok(value)
+    attempt(renderer, evaluate)
 }
 
 pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
     let extension = renderer.extension;
-    let evaluate = |engine: &mut Engine| render(extension, engine, args);
+    let owned = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    let evaluate = move |engine: &mut Engine| {
+        let values = owned.iter().map(String::as_str).collect::<Vec<_>>();
+        render(extension, engine, &values)
+    };
     let outcome = if matches!(extension, Extension::Block) {
-        recover(renderer, block_value)
+        recover(renderer, &block_value)
     } else {
-        recover(renderer, evaluate)
+        recover(renderer, &evaluate)
     };
     match outcome {
         Ok(value) => value,

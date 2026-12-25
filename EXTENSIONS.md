@@ -16,9 +16,11 @@ The build container does **not** isolate the running agent.
 
 Never put keys in Scheme files or prompts.
 Extensions are executable code, not a security boundary.
-Provider and renderer code runs in process and an infinite loop while drawing can freeze the interface.
+Provider code runs in process and an infinite loop while handling a request can freeze the interface.
 
-Pank stops a file that loops while reloading, keeps the last working version and names the file.
+Pank stops a file that loops while starting, reloading or drawing and names it.
+The interface keeps working with the bundled version until the file is stopped, then returns to the last working version.
+`pank -p` exits with an error when `config.scm` loops.
 
 ## Customize
 

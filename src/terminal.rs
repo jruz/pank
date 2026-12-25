@@ -161,6 +161,7 @@ struct Views {
     commands: std::path::PathBuf,
     config: Renderer,
     config_loading: bool,
+    config_recovering: bool,
     conversation: layout::Cache,
     facts: tokio::sync::watch::Receiver<serde_json::Value>,
     handlers: std::path::PathBuf,
@@ -367,6 +368,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         commands: path(Extension::Commands),
         config,
         config_loading: false,
+        config_recovering: false,
         conversation: layout::Cache::default(),
         layout,
         mouse,
@@ -1373,6 +1375,7 @@ async fn local_action(
 fn provider_ready(screen: &Screen) -> bool {
     !extensions::loading(&screen.views.settings)
         && extensions::error(&screen.views.settings).is_none()
+        && !(screen.views.config_recovering && extensions::failure(&screen.views.config).is_some())
 }
 
 async fn provider_settled(
@@ -1381,7 +1384,9 @@ async fn provider_settled(
     screen: &mut Screen,
     execution: &mut session::Execution,
 ) -> Result<bool, Error> {
-    while extensions::loading(&screen.views.settings) {
+    while extensions::loading(&screen.views.settings)
+        || extensions::evaluating(&screen.views.config)
+    {
         paint(terminal, screen, execution)?;
         let message = input(events, screen, execution, None).await?;
         match effect(screen, execution, None, message).await? {
@@ -1845,6 +1850,7 @@ async fn startup(
     };
     extensions::initialized(&mut screen.views.config, prepared?);
     screen.views.config_loading = false;
+    screen.views.config_recovering = extensions::failure(&screen.views.config).is_some();
     let enabled = extensions::text(&mut screen.views.config, &[]) == "true";
     let spinner = ui::Message::Spinner(enabled);
     ui::update(&mut screen.model, spinner);
@@ -1954,6 +1960,42 @@ async fn handle_context(
     Ok(false)
 }
 
+async fn instructions_recovered(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+) -> Result<bool, Error> {
+    if !screen.views.config_recovering {
+        return Ok(true);
+    }
+    let load = load_instructions(&screen.views);
+    match responsive(terminal, events, screen, &mut state.execution, load).await? {
+        Ok(snapshot) => {
+            state.conversation.instructions = snapshot;
+            screen.views.config_recovering = false;
+        }
+        Err(error) => {
+            let execution = &mut state.execution;
+            report_feedback(terminal, events, screen, execution, "reload", &error).await?;
+        }
+    }
+    let ready = !screen.views.config_recovering && !matches!(screen.flow, Flow::Exit);
+    Ok(ready)
+}
+
+async fn sendable(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+) -> Result<bool, Error> {
+    if !provider_settled(terminal, events, screen, &mut state.execution).await? {
+        return Ok(false);
+    }
+    instructions_recovered(terminal, events, screen, state).await
+}
+
 async fn handle_draft(
     events: &mut Input<'_>,
     screen: &mut Screen,
@@ -1973,9 +2015,7 @@ async fn handle_draft(
     };
     let (route, name, args) = route_message(screen, &draft);
     let command: Command = clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
-    if command == Command::Send
-        && !provider_settled(terminal, events, screen, &mut state.execution).await?
-    {
+    if command == Command::Send && !sendable(terminal, events, screen, state).await? {
         restore(screen, draft);
         return Ok(None);
     }
@@ -2430,7 +2470,8 @@ async fn after_reply(
             return Ok(None);
         }
         Request::Summarize(_) => {
-            return transfer(terminal, events, screen, state, response).await;
+            let handoff = transfer(terminal, events, screen, state, response);
+            return Box::pin(handoff).await;
         }
         Request::Message(_) => "message",
         Request::WorkerNotice => "notice",

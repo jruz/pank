@@ -1,5 +1,5 @@
 use nix::{errno::Errno, time::ClockId};
-use std::{pin::Pin, time::Duration};
+use std::{pin::Pin, sync::mpsc, time::Duration};
 use steel::steel_vm::ThreadStateController;
 use tokio::{sync::oneshot, task, time};
 
@@ -13,12 +13,24 @@ pub enum Error {
     Cancelled,
     #[error("Cannot measure processor time: {0}")]
     Clock(#[from] Errno),
+    #[error("extension result was lost")]
+    Lost(#[from] mpsc::RecvError),
     #[error("Processor time measurement stopped")]
     Measurement(#[from] oneshot::error::RecvError),
     #[error(transparent)]
     Task(#[from] task::JoinError),
     #[error("extension timed out")]
     Timeout,
+}
+
+pub struct Supervision<T> {
+    _guard: oneshot::Sender<()>,
+    outcome: task::JoinHandle<Result<T, Error>>,
+}
+
+pub enum Attempt<Kept, Output> {
+    Finished(Kept, Output),
+    Running(Supervision<Kept>),
 }
 
 fn processor_time() -> Result<Duration, Errno> {
@@ -78,6 +90,44 @@ where
     let stopping = halt(control, worker);
     tokio::spawn(stopping);
     Err(reason)
+}
+
+pub async fn settled<T>(supervision: &mut Supervision<T>) -> Result<T, Error> {
+    (&mut supervision.outcome).await?
+}
+
+pub fn attempt<Kept, Output, Work>(
+    control: ThreadStateController,
+    patience: Duration,
+    work: Work,
+) -> Attempt<Kept, Output>
+where
+    Kept: Send + 'static,
+    Output: Send + 'static,
+    Work: FnOnce() -> (Kept, Output) + Send + 'static,
+{
+    let (sender, results) = mpsc::channel();
+    let worker = task::spawn_blocking(move || {
+        let result = work();
+        if let Err(_abandoned) = sender.send(result) {
+            tracing::trace!("Extension result abandoned");
+        }
+    });
+    match results.recv_timeout(patience) {
+        Ok((kept, output)) => return Attempt::Finished(kept, output),
+        Err(error) => tracing::debug!(%error, "Extension still running"),
+    }
+    let (guard, cancelled) = oneshot::channel();
+    let supervision = supervise(control, worker, cancelled);
+    let outcome = tokio::spawn(async move {
+        supervision.await?;
+        let (kept, _output) = results.recv()?;
+        Ok(kept)
+    });
+    Attempt::Running(Supervision {
+        _guard: guard,
+        outcome,
+    })
 }
 
 pub fn run<T, Work>(

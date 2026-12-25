@@ -403,12 +403,14 @@ try {
         scan $clock %d:%d:%d hours minutes seconds
         return [expr {$hours * 3600 + $minutes * 60 + $seconds}]
     }
-    proc idle {name} {
-        after 500
+    proc spent {} {
         set before [used]
         after 4000
-        set spent [expr {[used] - $before}]
-        if {$spent > 1} {error "$name still uses the processor: $spent of 4 seconds"}
+        return [expr {[used] - $before}]
+    }
+    proc idle {name} {
+        after 500
+        until {[set spent [spent]] <= 1} {$name still uses the processor: $spent of 4 seconds}
     }
     set loop "(let loop () (box (vector 1)) (loop))"
     proc bar {text} {local statusline "(define (render-statusline) \"$text\")"}
@@ -416,8 +418,55 @@ try {
         local providers/acme "(register-provider \"acme\" (list (cons 'label \"$label\"))) $code"
     }
     proc hook {name code} {local hook "[signal $name] (on \"turn_start\" (lambda (event) #f)) $code"}
+    proc headless {file} {
+        global home
+        if {![catch {exec -ignorestderr env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u CODEX_HOME HOME=$home timeout 60 $home/pank -p hello 2>@1} result options]} {
+            error "pank -p accepted a looping $file: $result"
+        }
+        if {[lindex [dict get $options -errorcode] 2] != 1} {error "pank -p did not exit with an error: $options"}
+        if {[string first "$file: extension timed out" $result] < 0} {error "pank -p did not name $file: $result"}
+        puts $result
+    }
+    proc prompt {code} {local input "(define (render-prompt draft) $code)"}
+    local config $loop
+    headless config.scm
+    local config "(define (model-context provider model) $loop)"
+    headless config.scm
+    local config $loop
+    set guide [open $home/fixture/AGENTS.md w]
+    puts $guide "Project guide"
+    close $guide
     exec tmux send-keys -t $pane "cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u CODEX_HOME HOME='$home' '$home/pank'" Enter
     screen "codex/gpt-6.3-astra:medium"
+    types early "timed out"
+    puts [screen "Config error: config.scm: extension timed out"]
+    screen "Provider error: config.scm: extension timed out"
+    idle config.scm
+    exec tmux send-keys -t $pane C-u /instructions Enter
+    screen "fixture/AGENTS.md"
+    local config {(define models '("codex/gpt-6.3-astra:low")) (define load-agents-md #f)}
+    screen "codex/gpt-6.3-astra:low"
+    absent "Config error"
+    absent "Provider error"
+    exec tmux send-keys -t $pane hello Enter
+    settled "hello"
+    exec tmux send-keys -t $pane /instructions Enter
+    absent "fixture/AGENTS.md"
+    prompt "(if (equal? draft \"spin\") $loop (string-append draft \"<\"))"
+    screen "│ < "
+    exec tmux send-keys -t $pane spin
+    screen "│ spin "
+    exec tmux send-keys -t $pane ning
+    if {[string first "timed out" [screen "│ spinning "]] >= 0} {error "Editing waited for input.scm"}
+    puts [screen "Input error: input.scm: extension timed out"]
+    idle input.scm
+    prompt "(string-append draft \">\")"
+    screen "│ spinning> "
+    absent "Input error"
+    exec tmux send-keys -t $pane C-u
+    screen "│ > "
+    file delete $directory/input.scm
+    absent "│ > "
     bar "first version"
     screen "first version"
     local statusline "(define (render-statusline) $loop)"
