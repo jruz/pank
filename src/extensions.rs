@@ -13,10 +13,18 @@ pub struct Renderer {
     extension: Extension,
     failure: Option<String>,
     fallback: Option<Engine>,
+    generation: usize,
     observed: Result<Vec<Script>, String>,
     path: path::PathBuf,
     pending: Option<tokio::task::JoinHandle<io::Result<Engine>>>,
     revision: Option<u64>,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct Inputs {
+    facts: Option<SteelVal>,
+    generation: usize,
+    state: Option<String>,
 }
 
 pub struct Layout {
@@ -133,6 +141,7 @@ pub fn initialization(
 pub fn initialized(config: &mut Renderer, prepared: Option<Prepared>) {
     if let Some(prepared) = prepared {
         config.active = prepared.engine;
+        config.generation += 1;
         config.observed = Ok(prepared.sources);
     }
 }
@@ -141,6 +150,25 @@ pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
     let prepared = initialization(config).await?;
     initialized(config, prepared);
     Ok(())
+}
+
+#[must_use]
+pub fn inputs(renderer: &Renderer) -> Inputs {
+    let bundled = renderer
+        .observed
+        .as_ref()
+        .is_ok_and(|scripts| !modules::customized(scripts));
+    let (facts, state) = if bundled {
+        (None, None)
+    } else {
+        let current = crate::capabilities::api::facts();
+        (Some(current), config::state(&renderer.path))
+    };
+    Inputs {
+        facts,
+        generation: renderer.generation,
+        state,
+    }
 }
 
 #[must_use]
@@ -382,6 +410,7 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
                 Ok(candidate) => {
                     let previous = std::mem::replace(&mut renderer.active, candidate);
                     renderer.fallback = Some(previous);
+                    renderer.generation += 1;
                     renderer.failure = None;
                 }
                 Err(error) => {
@@ -494,6 +523,7 @@ fn connected_sources(
         extension,
         failure: None,
         fallback: None,
+        generation: 0,
         observed: Ok(scripts),
         path: modules::location(extension, directory)?,
         pending: None,
@@ -645,6 +675,7 @@ where
         match evaluate(&mut previous) {
             Ok(value) => {
                 renderer.active = previous;
+                renderer.generation += 1;
                 return Ok(value);
             }
             Err(error) => tracing::warn!(%error),
@@ -654,6 +685,7 @@ where
     let mut bundled = compile(&scripts)?;
     let value = evaluate(&mut bundled)?;
     renderer.active = bundled;
+    renderer.generation += 1;
     Ok(value)
 }
 

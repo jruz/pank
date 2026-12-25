@@ -1,4 +1,5 @@
 (define (toggle mode) (if (equal? mode "chat") "compact" "chat"))
+(define (switch mode target) (if (equal? mode target) "chat" target))
 
 (define (submit draft mode state)
   (cond
@@ -22,8 +23,8 @@
     ((and (equal? key "Tab") (equal? shift "true")) "select-model:thinking")
     ((and ctrl (equal? key "p")) "select-model:preset")
     ((and ctrl (equal? key "o")) "toggle-output")
-    ((and ctrl (equal? key "1")) "compact")
-    ((and ctrl (equal? key "2")) "full")
+    ((and ctrl (equal? key "1")) (switch mode "compact"))
+    ((and ctrl (equal? key "2")) (switch mode "full"))
     ((and meta (equal? key "m")) "toggle-mouse")
     ((and meta (equal? key "o")) (toggle mode))
     ((and (not (equal? mode "chat")) (member key '("Esc" "Up" "Down" "PageUp" "PageDown" "Home" "End")))

@@ -1,9 +1,18 @@
-use crate::{bounded, hooks, modules::Extension, shell};
+use crate::{
+    bounded, hooks,
+    modules::Extension,
+    operation::{self, Operation, Outcome},
+    shell,
+};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::{fs, io};
+use tokio::sync::mpsc;
 
 const WRITE_LIMIT: usize = 0x0010_0000;
+
+pub type Step = (usize, Operation);
+pub type Progress = mpsc::UnboundedSender<Step>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -19,6 +28,8 @@ pub enum Error {
     NotFile,
     #[error(transparent)]
     Output(#[from] bounded::Error),
+    #[error("Tool progress stopped: {0}")]
+    Progress(#[from] mpsc::error::SendError<Step>),
     #[error("Invalid tools.scm registry")]
     Registry,
     #[error(transparent)]
@@ -143,8 +154,10 @@ pub async fn execute(name: &str, arguments: &str) -> Result<String, Error> {
             Ok(result)
         }
         "codemode" => {
-            let code = serde_json::from_str(arguments)?;
-            codemode(code).await
+            let (progress, steps) = mpsc::unbounded_channel();
+            let result = codemode(arguments, &progress).await;
+            drop(steps);
+            result
         }
         "shell" => {
             let output = shell::text(None, arguments).await?;
@@ -166,15 +179,34 @@ pub async fn execute(name: &str, arguments: &str) -> Result<String, Error> {
     }
 }
 
-async fn codemode(code: Code) -> Result<String, Error> {
+async fn track<T, E>(
+    progress: &Progress,
+    index: usize,
+    task: impl Future<Output = Result<T, E>>,
+) -> Result<Result<T, E>, Error> {
+    let started = operation::start();
+    progress.send((index, started))?;
+    let result = task.await;
+    let outcome = result.as_ref().map_or(Outcome::Error, |_| Outcome::Success);
+    let settled = operation::settle(started, outcome);
+    progress.send((index, settled))?;
+    Ok(result)
+}
+
+async fn load(path: String) -> Result<String, Error> {
+    tokio::task::spawn_blocking(move || read_file(&path)).await?
+}
+
+pub async fn codemode(arguments: &str, progress: &Progress) -> Result<String, Error> {
+    let code: Code = serde_json::from_str(arguments)?;
     if code.paths.len() > 8 || code.source.len() > 0x0001_0000 {
         let error = Error::Code("expected up to eight paths and 65536 source bytes");
         return Err(error);
     }
-    let reads = code
-        .paths
-        .into_iter()
-        .map(|path| tokio::task::spawn_blocking(move || read_file(&path)));
+    let reads = code.paths.into_iter().enumerate().map(|(index, path)| {
+        let task = load(path);
+        track(progress, index, task)
+    });
     let results = futures_util::future::join_all(reads).await;
     let mut files = Vec::new();
     let mut report = String::new();
@@ -192,7 +224,11 @@ async fn codemode(code: Code) -> Result<String, Error> {
             }
         }
     }
-    let text = hooks::code(code.source, files).await.map_err(Error::Code)?;
+    let script = files.len();
+    let evaluation = hooks::code(code.source, files);
+    let text = track(progress, script, evaluation)
+        .await?
+        .map_err(Error::Code)?;
     report.push_str(&text);
     let bytes = report.as_bytes();
     let output = bounded::text(bytes)?;

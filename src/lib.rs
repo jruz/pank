@@ -24,6 +24,7 @@ pub mod logs;
 mod measurements;
 mod modal;
 pub mod modules;
+pub mod operation;
 pub mod orchestration;
 mod outcome;
 pub mod provider;

@@ -1,9 +1,12 @@
 use crate::{highlight, theme::Palette};
 use ratatui::{
+    layout::{Margin, Rect},
     style::Style,
     text::{Line, Span},
+    widgets::{Block, Clear, Paragraph, Wrap},
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use steel::{
     rvals::SteelVal,
     steel_vm::{engine::Engine, register_fn::RegisterFn as _},
@@ -17,6 +20,31 @@ pub enum Error {
     Dimension(#[from] std::num::TryFromIntError),
     #[error("Expected a UI action or text")]
     Shape,
+}
+
+pub struct Panel<'text> {
+    pub help: &'text str,
+    pub spacing: &'text str,
+    pub title: &'text str,
+}
+
+#[derive(Clone, Copy)]
+pub enum Start {
+    Bottom,
+    Row(Row),
+}
+
+#[derive(Clone, Copy)]
+pub struct Row {
+    pub item: usize,
+    pub offset: usize,
+}
+
+struct List<Card> {
+    card: Card,
+    cards: BTreeMap<usize, (Paragraph<'static>, usize)>,
+    count: usize,
+    width: u16,
 }
 
 fn string(value: &str) -> SteelVal {
@@ -147,21 +175,128 @@ fn inline(mut rest: &str) -> SteelVal {
     });
     list(values)
 }
-pub fn overlay(
-    frame: &mut ratatui::Frame<'_>,
-    lines: Vec<Line<'_>>,
-    offset: &mut u16,
-    title: &str,
-    help: &str,
-    spacing: &str,
-) {
-    use ratatui::{
-        layout::Margin,
-        widgets::{Block, Clear, Paragraph, Wrap},
+
+fn measured<Card>(list: &mut List<Card>, item: usize) -> usize
+where
+    Card: FnMut(usize) -> Vec<Line<'static>>,
+{
+    if let Some((_, height)) = list.cards.get(&item) {
+        return *height;
+    }
+    let lines = (list.card)(item);
+    let body = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let height = body.line_count(list.width);
+    list.cards.insert(item, (body, height));
+    height
+}
+
+fn raise<Card>(list: &mut List<Card>, mut row: Row, mut distance: usize) -> Row
+where
+    Card: FnMut(usize) -> Vec<Line<'static>>,
+{
+    while distance > row.offset && row.item > 0 {
+        distance -= row.offset;
+        row.item -= 1;
+        row.offset = measured(list, row.item);
+    }
+    row.offset = row.offset.saturating_sub(distance);
+    row
+}
+
+fn lower<Card>(list: &mut List<Card>, mut row: Row, mut distance: usize) -> Row
+where
+    Card: FnMut(usize) -> Vec<Line<'static>>,
+{
+    while row.item < list.count {
+        let remaining = measured(list, row.item).saturating_sub(row.offset);
+        if distance < remaining {
+            row.offset += distance;
+            return row;
+        }
+        distance -= remaining;
+        row = Row {
+            item: row.item + 1,
+            offset: 0,
+        };
+    }
+    row
+}
+
+fn position<Card>(
+    list: &mut List<Card>,
+    start: Start,
+    (up, down): (usize, usize),
+    page: usize,
+) -> Row
+where
+    Card: FnMut(usize) -> Vec<Line<'static>>,
+{
+    let end = Row {
+        item: list.count,
+        offset: 0,
     };
-    let mut values = spacing.split_whitespace().map(str::parse::<u16>);
+    let limit = raise(list, end, page);
+    let origin = match start {
+        Start::Bottom => limit,
+        Start::Row(row) => lower(list, row, 0),
+    };
+    let raised = raise(list, origin, up);
+    let moved = lower(list, raised, down);
+    if (moved.item, moved.offset) < (limit.item, limit.offset) {
+        moved
+    } else {
+        limit
+    }
+}
+
+pub fn stack(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    blocks: Vec<(usize, usize, Paragraph<'_>)>,
+    top: usize,
+) {
+    let page = usize::from(area.height);
+    for (start, count, block) in blocks {
+        if start >= top + page {
+            break;
+        }
+        if start + count <= top {
+            continue;
+        }
+        let offset = top.saturating_sub(start);
+        let y = start.saturating_sub(top);
+        let height = (count - offset).min(page - y);
+        let (Ok(y), Ok(height)) = (u16::try_from(y), u16::try_from(height)) else {
+            break;
+        };
+        let rect = Rect::new(area.x, area.y + y, area.width, height);
+        match u16::try_from(offset) {
+            Ok(value) => {
+                let visible = block.scroll((value, 0));
+                frame.render_widget(visible, rect);
+            }
+            Err(error) => {
+                let notice = format!("Message exceeds terminal scroll limit: {error}");
+                let warning = Paragraph::new(notice);
+                frame.render_widget(warning, rect);
+            }
+        }
+    }
+}
+
+pub fn overlay<Card>(
+    frame: &mut ratatui::Frame<'_>,
+    panel: &Panel<'_>,
+    count: usize,
+    (start, moves): (Start, (usize, usize)),
+    card: Card,
+) -> Option<Row>
+where
+    Card: FnMut(usize) -> Vec<Line<'static>>,
+{
+    let mut values = panel.spacing.split_whitespace().map(str::parse::<u16>);
     let (Some(Ok(horizontal)), Some(Ok(vertical))) = (values.next(), values.next()) else {
-        return;
+        return None;
     };
     let margin = Margin {
         horizontal,
@@ -169,21 +304,34 @@ pub fn overlay(
     };
     let canvas = frame.area();
     let area = canvas.inner(margin);
-    let border = Block::bordered().title(title).title_bottom(help);
-    let pane = Paragraph::new(lines)
-        .block(border)
-        .wrap(Wrap { trim: false });
-    let count = pane.line_count(area.width);
-    let height = usize::from(area.height);
-    let last = count.saturating_sub(height);
-    if let Ok(limit) = u16::try_from(last) {
-        *offset = (*offset).min(limit);
-    } else {
-        tracing::debug!(last, "scroll range exceeds u16");
-    }
-    let visible = pane.scroll((*offset, 0));
+    let border = Block::bordered()
+        .title(panel.title)
+        .title_bottom(panel.help);
+    let inner = border.inner(area);
     frame.render_widget(Clear, canvas);
-    frame.render_widget(visible, area);
+    frame.render_widget(border, area);
+    let page = usize::from(inner.height);
+    let mut list = List {
+        card,
+        cards: BTreeMap::new(),
+        count,
+        width: inner.width,
+    };
+    let row = position(&mut list, start, moves, page);
+    let mut blocks = Vec::new();
+    let mut total = 0;
+    for item in row.item..count {
+        if total >= row.offset + page {
+            break;
+        }
+        measured(&mut list, item);
+        if let Some((body, height)) = list.cards.remove(&item) {
+            blocks.push((total, height, body));
+            total += height;
+        }
+    }
+    stack(frame, inner, blocks, row.offset);
+    Some(row)
 }
 
 pub fn register(engine: &mut Engine) {

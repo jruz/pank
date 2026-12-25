@@ -37,6 +37,10 @@ pub fn publish(facts: &Value) {
     FACTS.send_replace(data);
 }
 
+pub fn facts() -> SteelVal {
+    FACTS.borrow().clone()
+}
+
 fn handler(event: String, function: SteelVal) -> Result<Handler, String> {
     if !events::known(&event) {
         return Err(format!("Unknown event: {event}"));

@@ -1,11 +1,12 @@
 use crate::{
+    operation::{self, Change},
     provider,
     steering::{self, Steering},
 };
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 11] = [
     "session_start",
     "session_end",
     "turn_start",
@@ -13,6 +14,7 @@ const NAMES: [&str; 10] = [
     "message",
     "tool_start",
     "tool_end",
+    "tool_progress",
     "model_change",
     "job_start",
     "job_end",
@@ -57,6 +59,13 @@ pub enum Event {
         call: String,
         output: String,
         status: Value,
+        tool: String,
+    },
+    ToolProgress {
+        call: String,
+        elapsed: f32,
+        index: usize,
+        status: &'static str,
         tool: String,
     },
     ToolStart {
@@ -183,6 +192,17 @@ pub fn emit(emitter: &Emitter, event: &Event) {
     if let Err(error) = bus.commands.send(command) {
         tracing::error!(%error);
     }
+}
+
+pub fn progress(emitter: &Emitter, tool: &str, change: &Change) {
+    let event = Event::ToolProgress {
+        call: change.call.clone(),
+        elapsed: operation::elapsed(change.operation).as_secs_f32(),
+        index: change.index,
+        status: operation::state(change.operation),
+        tool: tool.to_owned(),
+    };
+    emit(emitter, &event);
 }
 
 pub fn select_model(emitter: &Emitter, provider: &provider::Provider) {

@@ -4,6 +4,7 @@ use crate::{
     events::{self, Emitter},
     hooks, jobs,
     modules::Extension,
+    operation::{Calls, Change, Operations},
     provider::{self, Provider},
     runtime::{self, Event, Runtime},
     shell,
@@ -66,12 +67,26 @@ pub enum Error {
 #[derive(Debug, Eq, PartialEq)]
 pub enum Update {
     Accepted,
-    Failed(String),
-    Finished(String),
-    Started { arguments: String, name: String },
+    Failed {
+        call: String,
+        output: String,
+    },
+    Finished {
+        call: String,
+        output: String,
+    },
+    Progress(Change),
+    Started {
+        arguments: String,
+        call: String,
+        name: String,
+    },
     Steered(String),
     Text(String),
-    Tool(String),
+    Tool {
+        call: String,
+        label: String,
+    },
 }
 
 pub struct Reply {
@@ -537,14 +552,14 @@ fn outcome(content: String, success: bool) -> Outcome {
     }
 }
 
-fn tool_update(result: &Outcome) -> Update {
-    let copy = match &result.details {
+fn tool_update(call: String, result: &Outcome) -> Update {
+    let output = match &result.details {
         Some(detail) => detail.clone(),
         None => result.content.clone(),
     };
     match result.status {
-        Status::Success => Update::Finished(copy),
-        Status::Error | Status::Cancelled => Update::Failed(copy),
+        Status::Success => Update::Finished { call, output },
+        Status::Error | Status::Cancelled => Update::Failed { call, output },
     }
 }
 
@@ -559,12 +574,43 @@ async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
     outcome(format!("Tool failed: {failure}"), false)
 }
 
+async fn codemode(
+    emitter: &Emitter,
+    call: &Invocation,
+    input: &mut Conversation,
+    output: &mpsc::Sender<Update>,
+) -> Result<Result<String, tools::Error>, Error> {
+    let (progress, mut steps) = mpsc::unbounded_channel();
+    let work = async move { tools::codemode(&call.arguments, &progress).await };
+    let report = async {
+        let mut operations = Operations::new();
+        while let Some((index, operation)) = steps.recv().await {
+            let change = Change {
+                call: call.call_id.clone(),
+                index,
+                operation,
+            };
+            events::progress(emitter, &call.name, &change);
+            let update = Update::Progress(change);
+            output.send(update).await?;
+            operations.insert(index, operation);
+        }
+        Ok::<_, Error>(operations)
+    };
+    let (result, reported) = tokio::join!(work, report);
+    let calls = Calls::from([(call.call_id.clone(), reported?)]);
+    crate::sessions::record_operations(input, &calls)?;
+    Ok(result)
+}
+
 async fn native_tool(
     emitter: &Emitter,
     action: Option<&Capability>,
     call: &Invocation,
     handlers: Option<&std::path::Path>,
-) -> Outcome {
+    input: &mut Conversation,
+    output: &mpsc::Sender<Update>,
+) -> Result<Outcome, Error> {
     let arguments = call.arguments.as_str();
     let result = match action {
         Some(Capability::Read) => tools::execute("read", arguments).await,
@@ -573,7 +619,10 @@ async fn native_tool(
             let file = handlers.map(|path| path.with_file_name("agent.scm"));
             let path = file.as_deref();
             match shell::run(path, arguments).await {
-                Ok((text, success)) => return outcome(text, success),
+                Ok((text, success)) => {
+                    let finished = outcome(text, success);
+                    return Ok(finished);
+                }
                 Err(error) => {
                     let failure = tools::Error::Shell(error);
                     Err(failure)
@@ -581,11 +630,14 @@ async fn native_tool(
             }
         }
         Some(Capability::Edit) => tools::execute("edit", arguments).await,
-        Some(Capability::Codemode) => tools::execute("codemode", arguments).await,
-        Some(Capability::Extension) => return extension_tool(emitter, call).await,
+        Some(Capability::Codemode) => codemode(emitter, call, input, output).await?,
+        Some(Capability::Extension) => {
+            let finished = extension_tool(emitter, call).await;
+            return Ok(finished);
+        }
         _ => Err(tools::Error::Registry),
     };
-    match result {
+    let finished = match result {
         Ok(text) => outcome(text, true),
         Err(error) => {
             let mut failure = outcome(format!("Tool failed: {error}"), false);
@@ -594,7 +646,8 @@ async fn native_tool(
             }
             failure
         }
-    }
+    };
+    Ok(finished)
 }
 
 async fn override_tool(
@@ -660,15 +713,21 @@ async fn run(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<(serde_json::Value, Outcome), Error> {
+    let id = call.call_id.clone();
+    let labelled = |label: String| Update::Tool {
+        call: id.clone(),
+        label,
+    };
     let started = Update::Started {
         arguments: call.arguments.clone(),
+        call: id.clone(),
         name: call.name.clone(),
     };
     output.send(started).await?;
     let action = runtime::capability(runtime, &call.name);
     let replacement = override_tool(runtime, handlers, &call, input).await?;
     let result = if let Some(text) = replacement {
-        let event = Update::Tool(format!("{}: tools.scm", call.name));
+        let event = labelled(format!("{}: tools.scm", call.name));
         output.send(event).await?;
         text
     } else if matches!(action, Some(Capability::Preview)) {
@@ -680,7 +739,7 @@ async fn run(
             None => "Expected preview state".to_owned(),
         };
         let copy = card.clone();
-        let label = Update::Tool(copy);
+        let label = labelled(copy);
         output.send(label).await?;
         let valid = state.is_some();
         outcome(card, valid)
@@ -689,29 +748,31 @@ async fn run(
         let request = runtime::job_request(runtime, call.arguments, running)?;
         let file = handlers.map(|path| path.with_file_name("agent.scm"));
         let path = file.as_deref();
-        let result = job_outcome(registry, path, &request).await;
-        let label = Update::Tool(call.name);
-        output.send(label).await?;
-        result
+        let label = call.name.clone();
+        let event = labelled(label);
+        output.send(event).await?;
+        let scoped = jobs::invocation(registry, &call.call_id, &call.name);
+        job_outcome(&scoped, path, &request).await
     } else if matches!(action, Some(Capability::Usage)) {
-        let label = Update::Tool(call.name);
+        let label = labelled(call.name);
         output.send(label).await?;
         let report = usage_report(input, metrics, handlers).await;
         outcome(report, true)
     } else if matches!(action, Some(Capability::Selection)) {
         let (notice, valid) = context::select_tool(input, &call.arguments);
         let copy = notice.clone();
-        let label = Update::Tool(copy);
+        let label = labelled(copy);
         output.send(label).await?;
         outcome(notice, valid)
     } else {
         let name = call.name.clone();
-        let label = Update::Tool(name);
+        let label = labelled(name);
         output.send(label).await?;
         let emitter = jobs::emitter(registry);
-        native_tool(emitter, action, &call, handlers).await
+        native_tool(emitter, action, &call, handlers, input, output).await?
     };
-    let finished = tool_update(&result);
+    let identity = call.call_id.clone();
+    let finished = tool_update(identity, &result);
 
     output.send(finished).await?;
     let args = vec![
@@ -992,6 +1053,16 @@ fn announce_submission(emitter: &Emitter, input: &Conversation) {
     }
 }
 
+pub async fn record_jobs(
+    registry: &jobs::Registry,
+    input: &mut Conversation,
+) -> Result<bool, crate::sessions::Error> {
+    let snapshot = jobs::snapshot(registry).await;
+    let calls = jobs::operations(&snapshot);
+    drop(snapshot);
+    crate::sessions::record_operations(input, &calls)
+}
+
 async fn execute(
     runtime: &mut Runtime,
     call: Invocation,
@@ -1031,6 +1102,7 @@ async fn execute(
     let index = input.history.len();
     input.journal.records.insert(index, record);
     input.history.push(result);
+    record_jobs(registry, input).await?;
     crate::sessions::flush(input, false).await?;
     let ended = events::Event::ToolEnd {
         call: id,

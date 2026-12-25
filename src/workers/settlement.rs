@@ -1,5 +1,5 @@
 use super::{execution, model};
-use crate::{hooks, modules::Extension, outcome, steering};
+use crate::{hooks, modules::Extension, outcome, steering, tool_log};
 use std::{collections, path, sync};
 
 #[derive(serde::Serialize)]
@@ -57,6 +57,10 @@ pub fn complete(pool: &mut model::Pool, done: model::Completion) -> Result<(), m
     let id = done.session.id;
     let reported = if let Some(mut worker) = pool.entries.remove(&id) {
         model::drain(&mut worker);
+        if worker.tools.running > 0 {
+            let tools = sync::Arc::make_mut(&mut worker.tools);
+            tool_log::cancel(tools, "Cancelled");
+        }
         worker.tokens = done.session.history.last_input_tokens.or(worker.tokens);
         let event = settle(&worker, &done);
         let resuming = event.resuming;

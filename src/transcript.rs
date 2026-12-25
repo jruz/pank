@@ -1,5 +1,6 @@
 use crate::chat::Update;
 use crate::editor::Binding;
+use crate::tool_log;
 use crossterm::event::MouseEventKind;
 use serde_json::Value;
 
@@ -12,7 +13,7 @@ pub struct Scroll {
     pub up: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 pub enum Delivery {
     Failed(String),
     Queued,
@@ -28,11 +29,26 @@ pub struct Transcript {
     pub tools: crate::modal::History,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, Hash, PartialEq)]
 pub enum Row {
     Assistant(String),
     Notice(String),
     User(String, Delivery),
+}
+
+pub fn tool(log: &mut tool_log::History, update: Update) {
+    match update {
+        Update::Failed { call, output } => tool_log::fail(log, &call, output),
+        Update::Finished { call, output } => tool_log::finish(log, &call, output),
+        Update::Progress(change) => tool_log::progress(log, &change),
+        Update::Started {
+            arguments,
+            call,
+            name,
+        } => tool_log::start(log, call, name, arguments),
+        Update::Tool { call, label } => tool_log::label(log, &call, label),
+        Update::Accepted | Update::Steered(_) | Update::Text(_) => {}
+    }
 }
 
 pub fn append(view: &mut Transcript, row: Update) {
@@ -50,12 +66,11 @@ pub fn append(view: &mut Transcript, row: Update) {
                 view.rows.push(assistant);
             }
         }
-        Update::Started { arguments, name } => {
-            crate::tool_log::start(&mut view.tools.log, name, arguments);
-        }
-        Update::Tool(value) => crate::tool_log::label(&mut view.tools.log, value),
-        Update::Failed(value) => crate::tool_log::fail(&mut view.tools.log, value),
-        Update::Finished(value) => crate::tool_log::finish(&mut view.tools.log, value),
+        Update::Failed { .. }
+        | Update::Finished { .. }
+        | Update::Progress(_)
+        | Update::Started { .. }
+        | Update::Tool { .. } => tool(&mut view.tools.log, row),
     }
 }
 

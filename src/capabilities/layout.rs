@@ -1,3 +1,4 @@
+use super::render;
 use crate::{
     extensions::{self, Renderer},
     theme::{Palette, Spacing, layout},
@@ -9,8 +10,23 @@ use ratatui::{
     style::Stylize as _,
     widgets::{Block, Padding, Paragraph, Wrap},
 };
-use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    colors: Palette,
+    inputs: extensions::Inputs,
+    labels: Labels,
+    size: ratatui::layout::Size,
+}
+
+#[derive(Default)]
+pub struct Cache {
+    rows: HashMap<Row, (Paragraph<'static>, usize)>,
+    stamp: Option<Stamp>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct Labels {
     pub error: ratatui::style::Color,
     pub failed: String,
@@ -95,13 +111,15 @@ fn user(
     (body, padding)
 }
 
-fn response<'source>(
-    value: &'source str,
+fn response(
+    message: &str,
     colors: &Palette,
     area: Rect,
     renderer: &mut Renderer,
-) -> (Paragraph<'source>, u16) {
-    let spec = match layout(value) {
+) -> (Paragraph<'static>, u16) {
+    let width = area.width.to_string();
+    let value = extensions::text(renderer, &[message, &width]);
+    let spec = match layout(&value) {
         Ok(spec) => spec,
         Err(error) => {
             let notice = error.to_string();
@@ -112,7 +130,8 @@ fn response<'source>(
     let body = if spec.highlight {
         markdown(renderer, spec.body, colors, area.width, spec.horizontal)
     } else {
-        Paragraph::new(spec.body)
+        let plain = spec.body.to_owned();
+        Paragraph::new(plain)
     };
     let surface = surface(area, spec.horizontal, spec.vertical);
     let block = if spec.panel {
@@ -124,16 +143,16 @@ fn response<'source>(
     (block, spec.horizontal)
 }
 
-fn widget<'source>(
-    row: &'source Row,
+fn widget(
+    row: &Row,
     labels: &Labels,
     colors: &Palette,
     area: Rect,
     renderer: &mut Renderer,
-) -> (Paragraph<'source>, usize) {
+) -> (Paragraph<'static>, usize) {
     let (body, padding) = match row {
         Row::Notice(value) => {
-            let text = value.trim_end_matches('\n');
+            let text = value.trim_end_matches('\n').to_owned();
             let notice = Paragraph::new(text);
             (notice, 0)
         }
@@ -147,13 +166,26 @@ fn widget<'source>(
     (wrapped, lines)
 }
 
+fn refresh(cache: &mut Cache, renderer: &Renderer, labels: &Labels, colors: &Palette, area: Rect) {
+    let stamp = Stamp {
+        colors: colors.clone(),
+        inputs: extensions::inputs(renderer),
+        labels: labels.clone(),
+        size: area.as_size(),
+    };
+    if cache.stamp.as_ref() != Some(&stamp) {
+        cache.rows.clear();
+        cache.stamp = Some(stamp);
+    }
+}
+
 pub fn render(
     frame: &mut Frame<'_>,
     area: Rect,
     view: &Transcript,
     scroll: &mut crate::transcript::Scroll,
     colors: &Palette,
-    (renderer, labels): (&mut Renderer, &Labels),
+    (renderer, cache, labels): (&mut Renderer, &mut Cache, &Labels),
     spacing: &Spacing,
 ) {
     let limit_x = area.width.saturating_sub(1).midpoint(0);
@@ -165,7 +197,7 @@ pub fn render(
     if area.width == 0 {
         return;
     }
-    let width = area.width.to_string();
+    refresh(cache, renderer, labels, colors, area);
     let page = usize::from(area.height);
     scroll.page = page;
     let end = view.rows.len() + view.queued.len();
@@ -180,31 +212,31 @@ pub fn render(
         .chain(&view.queued)
         .skip(window_start)
         .take(anchor - window_start + limit)
-        .map(|row| match row {
-            Row::Assistant(message) => {
-                let args = [message.as_str(), width.as_str()];
-                let value = extensions::text(renderer, &args);
-                let response_row = Row::Assistant(value);
-                Cow::Owned(response_row)
-            }
-            Row::User(..) | Row::Notice(_) => Cow::Borrowed(row),
-        })
         .collect::<Vec<_>>();
+    let current = rows.iter().copied().collect::<HashSet<_>>();
+    cache.rows.retain(|row, _| current.contains(row));
     let mut blocks = Vec::new();
     let mut total = 0_usize;
     let mut previous = false;
     let mut origin = 0;
-    for (index, item) in rows.iter().enumerate() {
+    for (index, row) in rows.iter().copied().enumerate() {
         if window_start + index == anchor {
             origin = total;
         }
-        let row = item.as_ref();
         let panel = !matches!(row, Row::Notice(_));
         if panel && previous {
             total += usize::from(spacing.conversation);
         }
         previous = panel;
-        let (block, count) = widget(row, labels, colors, area, renderer);
+        let (block, count) = if let Some(prepared) = cache.rows.get(row) {
+            prepared.clone()
+        } else {
+            let prepared = widget(row, labels, colors, area, renderer);
+            let key = row.clone();
+            let stored = prepared.clone();
+            cache.rows.insert(key, stored);
+            prepared
+        };
         blocks.push((total, count, block));
         total += count;
     }
@@ -229,7 +261,7 @@ pub fn render(
             scroll.anchor = window_start + index;
         }
     }
-    paint_blocks(frame, area, blocks, top, page);
+    render::stack(frame, area, blocks, top);
 }
 
 fn locate(blocks: &[(usize, usize, Paragraph<'_>)], top: usize) -> Option<(usize, usize)> {
@@ -243,41 +275,6 @@ fn locate(blocks: &[(usize, usize, Paragraph<'_>)], top: usize) -> Option<(usize
         .map_or(0, |(start, count, _)| start + count);
     let anchor = (index, top - before);
     Some(anchor)
-}
-
-fn paint_blocks(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    blocks: Vec<(usize, usize, Paragraph<'_>)>,
-    top: usize,
-    page: usize,
-) {
-    for (start, count, block) in blocks {
-        if start >= top + page {
-            break;
-        }
-        if start + count <= top {
-            continue;
-        }
-        let offset = top.saturating_sub(start);
-        let y = start.saturating_sub(top);
-        let height = (count - offset).min(page - y);
-        let (Ok(y), Ok(height)) = (u16::try_from(y), u16::try_from(height)) else {
-            break;
-        };
-        let rect = Rect::new(area.x, area.y + y, area.width, height);
-        match u16::try_from(offset) {
-            Ok(value) => {
-                let visible = block.scroll((value, 0));
-                frame.render_widget(visible, rect);
-            }
-            Err(error) => {
-                let notice = format!("Message exceeds terminal scroll limit: {error}");
-                let warning = Paragraph::new(notice);
-                frame.render_widget(warning, rect);
-            }
-        }
-    }
 }
 
 pub fn prompt(

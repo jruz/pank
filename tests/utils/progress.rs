@@ -1,0 +1,79 @@
+use pank::context::Conversation;
+use serde_json::json;
+use tokio::{io::AsyncWriteExt as _, net};
+
+const CALLS: usize = 3000;
+
+pub fn seed(saved: &mut Conversation) {
+    for index in 0..CALLS {
+        let id = format!("old-{index}");
+        let arguments = json!({"command":format!("printf old-{index}")}).to_string();
+        let call =
+            json!({"type":"function_call","name":"shell","call_id":id,"arguments":arguments});
+        let output = json!({"status":0_u8,"stdout":format!("old-{index}"),"stderr":""}).to_string();
+        let result = json!({"type":"function_call_output","call_id":id,"output":output});
+        saved.history.extend([call, result]);
+    }
+}
+
+fn call(name: &str, id: &str, arguments: &serde_json::Value) -> serde_json::Value {
+    let text = arguments.to_string();
+    json!({"type":"function_call","name":name,"call_id":id,"arguments":text})
+}
+
+async fn request(socket: &mut net::TcpStream, calls: &[serde_json::Value]) {
+    let completed = json!({"type":"response.completed","response":{"output":calls}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
+    );
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("tool calls");
+}
+
+fn shared(prefix: &str) -> [serde_json::Value; 3] {
+    let source = "(define (run text) text)";
+    let commands = ["true", "exit 3"];
+    let batch = json!({"action":"start_batch","commands":commands});
+    let script = json!({"paths":["example.txt"],"source":source});
+    let shell = json!({"command":"printf shared"});
+    [
+        call("background", &format!("{prefix}-batch"), &batch),
+        call("codemode", &format!("{prefix}-script"), &script),
+        call("shell", &format!("{prefix}-shell"), &shell),
+    ]
+}
+
+pub async fn fixture(server: &net::TcpListener) {
+    let (mut parent, _, _) = super::capture(server).await;
+    let spawn = json!({"action":"spawn","role":"builder","message":"mirror"});
+    let commands = [
+        "until test -f ../fail-job; do sleep 0.05; done; exit 1",
+        "until test -f ../pass-job; do sleep 0.05; done",
+    ];
+    let batch = json!({"action":"start_batch","commands":commands});
+    let source = "(define (run text) (let loop () (loop)))";
+    let script = json!({"paths":["example.txt"],"source":source});
+    let mut calls = shared("main").to_vec();
+    calls.extend([
+        call("subagents", "mirror", &spawn),
+        call("background", "live-batch", &batch),
+        call("codemode", "live-script", &script),
+    ]);
+    request(&mut parent, &calls).await;
+    let mut workers = Vec::new();
+    let (mut worker, _, _) = super::capture(server).await;
+    let tools = shared("worker");
+    request(&mut worker, &tools).await;
+    let (answered, body, _) = super::capture_parent(server, &mut workers).await;
+    let history = body.get("input").expect("history").to_string();
+    assert!(history.contains("fixture-stage"));
+    super::respond(answered, "all launched").await;
+    let pending = match workers.pop() {
+        Some(socket) => socket,
+        None => super::capture(server).await.0,
+    };
+    super::wait_for_terminal("worker-reply").await;
+    super::respond(pending, "mirrored").await;
+    let (reviewed, _, _) = super::capture(server).await;
+    super::respond(reviewed, "all reviewed").await;
+}

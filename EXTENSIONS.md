@@ -121,6 +121,7 @@ A bundled module's override can use the same functions.
 | `turn_end`      | `outcome`: `done`, `error` or `cancelled`    |
 | `message`       | `role`: `user` or `assistant`, `text`        |
 | `tool_start`    | `tool`, `call`, `arguments`                  |
+| `tool_progress` | `tool`, `call`, `index`, `status`, `elapsed` |
 | `tool_end`      | `tool`, `call`, `output`, `status`           |
 | `model_change`  | `provider`, `model`, `thinking`              |
 | `job_start`     | `id`, `command`                              |
@@ -142,6 +143,10 @@ Return `#f`, one action or a list of actions.
 - A turn waits for its handlers before the next model request.
 - Steering from `turn_end` reaches the next turn.
 - A cancelled tool emits no `tool_end`.
+- `tool_progress` reports each codemode read, codemode script and background command.
+- `index` is the position of that operation in the call.
+- `status` is `running`, `success` or `error`.
+- Background commands report progress after `tool_end`.
 - With `-p`, notices go to stderr.
 
 ### Registered tools

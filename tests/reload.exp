@@ -17,6 +17,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
             ^expect tests/reload.exp $scenario out>> /dev/stdout
         }
     } >@stdout 2>@stderr
+    exec expect tests/reload.exp tools >@stdout 2>@stderr
     exit
 }
 set fixture $env(PANK_CHAT_FIXTURE)
@@ -25,7 +26,7 @@ if {$argv eq "performance"} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs reload provider presets input delegation subagents notice interrupt}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs reload provider presets input delegation subagents notice interrupt tools}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/pank-test-XXXXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -645,6 +646,92 @@ try {
     absent "subagent\n"
     statuses {idle working idle working done}
     set states {idle working idle working done clear}
+    } elseif {$argv eq "tools"} {
+    extension config {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("codemode" "background" "shell"))))))}
+    after 600
+    set main {1b 5b 34 39 3b 35 75}
+    set agents {1b 5b 35 30 3b 35 75}
+    proc press {keys expected limit} {
+        global pane
+        set start [clock milliseconds]
+        exec tmux send-keys -t $pane -H {*}$keys
+        set view [screen $expected]
+        set elapsed [expr {[clock milliseconds] - $start}]
+        puts "$expected $elapsed ms"
+        if {$elapsed > $limit} {error "$expected exceeded $limit ms"}
+        return $view
+    }
+    proc rows {view} {
+        set found {}
+        foreach line [split $view "\n"] {
+            set row [string trim $line " ││"]
+            regsub {  [0-9]+\.[0-9]s$} $row {} row
+            lappend found $row
+        }
+        return [join $found "\n"]
+    }
+    press $main "shell  printf old-2999" 1000
+    press $main "alpha" 500
+    press $agents "Tools · Subagents" 500
+    press $main "Tools · Main" 500
+    press $agents "Tools · Subagents" 500
+    press $agents "alpha" 500
+    press $main "Tools · Main" 500
+    press {1b} "alpha" 500
+    press $main "Tools · Main" 500
+    exec tmux resize-window -t $pane -x 120 -y 40
+    exec tmux send-keys -t $pane launch Enter
+    set live [screen "● script  (define (run text) (let loop () (loop)))"]
+    puts $live
+    foreach row {"● codemode" "✓ read  example.txt" "● shell  until test -f ../fail-job" "● shell  until test -f ../pass-job"} {
+        screen $row
+    }
+    close [open $home/pass-job w]
+    set live [screen "✓ shell  until test -f ../pass-job"]
+    screen "● shell  until test -f ../fail-job"
+    close [open $home/fail-job w]
+    screen "✗ shell  until test -f ../fail-job"
+    after 100
+    set live [exec tmux capture-pane -pt $pane]
+    set previous -1
+    foreach marker {codemode example.txt script background fail-job pass-job} {
+        set index [string first $marker $live]
+        if {$index <= $previous} {error "Row moved: $marker: $live"}
+        set previous $index
+    }
+    screen "✗ codemode"
+    set settled [screen "✗ script  (define (run text) (let loop () (loop)))"]
+    puts $settled
+    foreach forbidden {"at launch" "Job " "exit status"} {
+        if {[string first $forbidden $settled] >= 0} {error "Unexpected $forbidden: $settled"}
+    }
+    if {![regexp -line -indices {^.*✓ shell  printf shared  [0-9]+\.[0-9]s} $settled]} {error "Missing elapsed time: $settled"}
+    set shared [join {"✓ shell  printf shared" "" "✓ codemode" "✓ read  example.txt" "✓ script  (define (run text) text)" "" "background" "✓ shell  true" "✗ shell  exit 3"} "\n"]
+    if {[string first $shared [rows $settled]] < 0} {error "Unexpected main rows: [rows $settled]"}
+    press $agents "Tools · Subagents" 500
+    screen "✗ shell  exit 3"
+    set workers [exec tmux capture-pane -pt $pane]
+    puts $workers
+    if {[string first $shared [rows $workers]] < 0} {error "Views render calls differently: [rows $workers]"}
+    if {[regexp {48;[25];} [exec tmux capture-pane -ept $pane]]} {error "Unexpected command background"}
+    press $agents "all launched" 500
+    close [open $home/worker-reply w]
+    screen "all reviewed"
+    statuses {idle working done working done}
+    exec tmux send-keys -t $pane /new Enter
+    absent "all launched"
+    exec tmux send-keys -t $pane /resume Enter
+    screen "all reviewed"
+    press $main "✗ shell  until test -f ../fail-job" 1000
+    set replayed [screen "Ctrl+O output · Esc close"]
+    puts $replayed
+    if {[string first $shared [rows $replayed]] < 0} {error "Replay differs: [rows $replayed]"}
+    foreach row {"✗ codemode" "✗ script  (define (run text) (let loop () (loop)))" "✓ shell  until test -f ../pass-job; do sleep 0.05; done"} {
+        if {[lsearch -exact [split [rows $replayed] "\n"] $row] < 0} {error "Missing replayed row $row: $replayed"}
+    }
+    if {[regexp -all {until test} $replayed] != 2} {error "Duplicate replayed rows: $replayed"}
+    press $main "all reviewed" 500
+    set states {idle working done working done idle clear}
     } elseif {$argv eq "interrupt"} {
     extension statusline {(define (render-statusline)
         (define facts (ui-snapshot))
@@ -691,6 +778,7 @@ try {
     screen "failed submission"
     exec tmux send-keys -t $pane again Enter
     screen "history verified"
+    screen "changed: idle"
     set states {idle working idle working idle working error idle working done clear}
     } elseif {$argv eq "provider"} {
     screen "repo:"

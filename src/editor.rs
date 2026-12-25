@@ -6,7 +6,6 @@ const CARET: &str = "\u{258f}";
 pub enum Action {
     Cancel,
     Exit,
-    Job(String),
     Refresh,
     Steer(String),
     Submit(String),

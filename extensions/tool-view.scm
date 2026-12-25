@@ -2,26 +2,50 @@
 
 (define (icon state)
   (cond ((equal? state "running") (ui-style "number" "● "))
-        ((equal? state "ok") (ui-style "string" "✓ "))
-        ((equal? state "launch") (ui-style "accent" "▸ "))
+        ((equal? state "success") (ui-style "string" "✓ "))
+        ((equal? state "unknown") (ui-style "muted" "○ "))
         (else (ui-style "error" "✗ "))))
 
-(define (program language text)
-  (ui-fill (ui-style "code" (ui-highlight language text))))
+(define (tool-name label) (ui-style "accent" (ui-style "bold" label)))
 
-(define (job-line report jobs)
-  (let* ((id (car (ui-split report " [running]: ")))
-         (state (and jobs (ui-field jobs id))))
-    (if state
-        (ui-row (icon (if (equal? state "exit status: 0") "ok" state)) id "  " state)
-        (ui-style "muted" (string-append id "  at launch")))))
+(define (elapsed-seconds time)
+  (let ((tenths (exact (floor (+ (* 10 (string->number time)) 0.5)))))
+    (string-append (number->string (quotient tenths 10)) "."
+                   (number->string (modulo tenths 10)) "s")))
 
-(define (launch-lines commands reports jobs)
-  (if (null? commands) (ui-column)
-      (ui-column
-        (if (null? reports) (ui-column) (job-line (car reports) jobs))
-        (program "shell" (car commands))
-        (launch-lines (cdr commands) (if (null? reports) reports (cdr reports)) jobs))))
+(define (tool-row state label detail time)
+  (ui-row (icon state) (tool-name label) (if (equal? detail "") "" (ui-row "  " detail))
+    (if time (ui-style "muted" (string-append "  " (elapsed-seconds time))) "")))
+
+(define (source-row state label language source time)
+  (if (= 1 (length (ui-split source "\n")))
+      (tool-row state label (ui-highlight language source) time)
+      (ui-column (tool-row state label "" time) (ui-highlight language source))))
+
+(define (operation-field event index field)
+  (let ((operation (ui-field (ui-field event "operations") (number->string index))))
+    (and operation (ui-field operation field))))
+
+(define (operation-row event index label language source)
+  (source-row (or (operation-field event index "state") "unknown") label language source
+    (operation-field event index "elapsed")))
+
+(define (operation-rows event index label language sources)
+  (if (null? sources) '()
+      (cons (operation-row event index label language (car sources))
+            (operation-rows event (+ index 1) label language (cdr sources)))))
+
+(define (launch-failures result)
+  (cond ((not result) (ui-column))
+        ((ui-prefix result "Job ")
+         (apply ui-column (map (lambda (line) (ui-style "error" line))
+           (filter (lambda (line) (ui-prefix line "Job launch failed")) (ui-split result "\n")))))
+        (else (ui-style "error" result))))
+
+(define (launch-card event commands)
+  (ui-column (tool-name (ui-field event "label"))
+    (apply ui-column (operation-rows event 0 "shell" "shell" commands))
+    (launch-failures (ui-field event "result"))))
 
 (define (worker-state state)
   (cond ((equal? state "running") "running")
@@ -61,21 +85,24 @@
         (ui-column))))
 
 (define (tool-card event)
-  (define label (ui-field event "label"))
+  (if (equal? (ui-field event "label") "worker")
+      (worker-card event (ui-field event "arguments") (ui-field event "result")
+        (equal? (ui-field event "mode") "full"))
+      (ui-column (call-card event) "")))
+
+(define (call-card event)
   (define args (ui-field event "arguments"))
-  (define full (equal? (ui-field event "mode") "full"))
-  (define result (ui-field event "result"))
-  (cond ((equal? label "worker") (worker-card event args result full))
-        ((ui-prefix label "subagents")
-          (ui-column (ui-row (ui-style "accent" "Subagent ") (or (ui-field args "role") (ui-field args "id") (ui-field args "action")) "  "
-            (if result (car (ui-split result ": /")) (ui-field args "action")))
-            (if full (or (ui-field args "message") "") (ui-column))))
+  (define action (ui-field args "action"))
+  (cond ((ui-prefix (ui-field event "label") "subagents") (delegation-card event args))
+        ((equal? action "start_batch") (launch-card event (or (ui-field args "commands") '())))
+        ((and (equal? action "start") (ui-field args "command")) (launch-card event (list (ui-field args "command"))))
         (else (command-card event))))
 
-(define (elapsed-seconds time)
-  (let ((tenths (exact (floor (+ (* 10 (string->number time)) 0.5)))))
-    (string-append (number->string (quotient tenths 10)) "."
-                   (number->string (modulo tenths 10)) "s")))
+(define (delegation-card event args)
+  (define result (ui-field event "result"))
+  (ui-column (ui-row (ui-style "accent" "Subagent ") (or (ui-field args "role") (ui-field args "id") (ui-field args "action")) "  "
+      (if result (car (ui-split result ": /")) (ui-field args "action")))
+    (if (equal? (ui-field event "mode") "full") (or (ui-field args "message") "") (ui-column))))
 
 (define (command-card event)
   (define args (ui-field event "arguments"))
@@ -83,38 +110,26 @@
   (define result (ui-field event "result"))
   (define full (equal? (ui-field event "mode") "full"))
   (define command (ui-field args "command"))
-  (define action (ui-field args "action"))
-  (define launch (member action '("start" "start_batch")))
   (define shell (and result (equal? label "shell") (ui-json result)))
   (define source (ui-field args "source"))
-  (define paths (ui-field args "paths"))
   (define time (ui-field event "elapsed"))
   (define state
     (cond ((not result) "running")
-          ((equal? (ui-field event "failed") "true") "failed")
-          (launch "launch")
-          (else "ok")))
-  (define inline (and command (not launch) (= 1 (length (ui-split command "\n")))))
-  (define detail
-    (cond (inline (ui-highlight "shell" command))
-          (action action)
-          ((ui-field args "path") (ui-field args "path"))
-          ((or command source) "")
-          (else (ui-field event "raw"))))
+          ((ui-field event "failed") "error")
+          (else "success")))
+  (define paths (or (and source (ui-field args "paths")) '()))
   (ui-column
-    (ui-row (icon state) (ui-style "accent" (ui-style "bold" label)) "  " detail
-      (if time (ui-style "muted" (string-append "  " (elapsed-seconds time))) ""))
     (cond
-      (launch (launch-lines (if command (list command) (ui-field args "commands"))
-                 (if result (ui-split result "\n") '()) (ui-field event "jobs")))
-      ((and command (not inline)) (program "shell" command))
-      (source (ui-column (apply ui-column (map (lambda (path) (ui-style "muted" (string-append "  " path))) paths))
-                         (program "scheme" source)))
-      ((and full (ui-field args "edits")) (ui-highlight "json" (ui-field event "raw")))
-      (else (ui-column)))
-    (if (and full result (not (and launch (ui-field event "live") (ui-prefix result "Job "))))
+      (command (source-row state label "shell" command time))
+      (source
+        (ui-column (tool-row state label "" time)
+          (apply ui-column (operation-rows event 0 "read" "text" paths))
+          (operation-row event (length paths) "script" "scheme" source)))
+      (else (tool-row state label
+              (or (ui-field args "action") (ui-field args "path") (ui-field event "raw")) time)))
+    (if (and full (ui-field args "edits")) (ui-highlight "json" (ui-field event "raw")) (ui-column))
+    (if (and full result)
       (ui-column (ui-style "muted" "  ── Result")
         (if shell (ui-column (string-append "  Exit " (or (ui-field shell "status") "signal"))
                              (ui-field shell "stdout") (ui-style "error" (ui-field shell "stderr"))) result))
-      (ui-column))
-    (if full "" (ui-column))))
+      (ui-column))))

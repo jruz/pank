@@ -1,5 +1,6 @@
 use crate::context::{self, Conversation};
 use crate::journal::{self, Pending, Stamp, Target};
+use crate::operation::{self, Calls, Change, Operation};
 use crate::runtime;
 use serde_json::{Value, json};
 use std::{
@@ -189,6 +190,10 @@ fn restore(mut log: Log, branch: Option<&str>, location: Target) -> Result<Conve
                     .map(str::to_owned);
             }
             "extension" => journal.extensions.push(entry),
+            "operation" => {
+                let change = operation::decode(entry)?;
+                remember(&mut journal.operations, change);
+            }
             "request" => journal.requests.push(entry),
             "checkpoint" => state = entry.get_mut("state").ok_or(Error::InvalidSession)?.take(),
             "message" | "tool_call" | "tool_result" => {
@@ -214,6 +219,58 @@ fn restore(mut log: Log, branch: Option<&str>, location: Target) -> Result<Conve
     saved.journal = journal;
     finish_pending(&mut saved, "interrupted");
     Ok(saved)
+}
+
+fn remember(calls: &mut Calls, change: Change) {
+    calls
+        .entry(change.call)
+        .or_default()
+        .insert(change.index, change.operation);
+}
+
+fn unrecorded(saved: &Conversation, calls: &Calls) -> Vec<Change> {
+    let journal = &saved.journal;
+    let settled = calls
+        .iter()
+        .flat_map(|(call, operations)| {
+            operations.iter().map(move |(index, operation)| Change {
+                call: call.clone(),
+                index: *index,
+                operation: *operation,
+            })
+        })
+        .filter(|change| matches!(change.operation, Operation::Settled { .. }))
+        .filter(|change| {
+            let known = journal.operations.get(&change.call);
+            known.is_none_or(|operations| !operations.contains_key(&change.index))
+        })
+        .collect::<Vec<_>>();
+    if settled.is_empty() {
+        return settled;
+    }
+    let owned = journal
+        .records
+        .values()
+        .filter_map(|record| record.get("callId").and_then(Value::as_str))
+        .collect::<collections::HashSet<_>>();
+    settled
+        .into_iter()
+        .filter(|change| {
+            let call = change.call.as_str();
+            owned.contains(call)
+        })
+        .collect()
+}
+
+pub fn record_operations(saved: &mut Conversation, calls: &Calls) -> Result<bool, Error> {
+    let changes = unrecorded(saved, calls);
+    let recorded = !changes.is_empty();
+    for change in changes {
+        let entry = operation::encode(&change)?;
+        saved.journal.events.extend(entry);
+        remember(&mut saved.journal.operations, change);
+    }
+    Ok(recorded)
 }
 
 pub fn finish_pending(saved: &mut Conversation, status: &str) {

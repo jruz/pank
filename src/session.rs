@@ -1,7 +1,7 @@
 use crate::{
     chat, context,
     events::{self, Bus},
-    jobs, orchestration, outcome, provider, runtime, sessions,
+    jobs, operation, orchestration, outcome, provider, runtime, sessions,
     steering::{self, Steering},
     tool_log,
     workers::{model, pool as workers, snapshot},
@@ -39,6 +39,7 @@ enum NoticeState {
 }
 
 pub struct Execution {
+    changes: watch::Receiver<usize>,
     notices: NoticeState,
     steering: Steering,
     workers: model::Pool,
@@ -68,7 +69,8 @@ pub enum Transition {
 
 pub enum Event {
     Finished(Result<chat::Reply, chat::Error>),
-    Job(String),
+    Job(jobs::Notice),
+    JobsChanged,
     Progress(chat::Metrics),
     Update(chat::Update),
     WorkersChanged,
@@ -94,7 +96,7 @@ pub struct Turn<'turn> {
 
 pub struct Activity {
     pub agents: usize,
-    pub jobs: collections::BTreeMap<String, String>,
+    pub jobs: std::sync::Arc<operation::Calls>,
     pub processes: usize,
     pub worker_jobs: usize,
     pub worker_tools: usize,
@@ -111,17 +113,24 @@ fn notice_state(pending: bool) -> NoticeState {
 
 #[must_use]
 pub fn execution(wake: bool) -> Execution {
+    let workers = model::Pool::default();
     Execution {
+        changes: jobs::subscribe(&workers.jobs),
         notices: notice_state(wake),
         steering: Steering::default(),
-        workers: model::Pool::default(),
+        workers,
     }
+}
+
+fn attach_jobs(execution: &mut Execution, registry: &jobs::Registry) {
+    execution.changes = jobs::subscribe(registry);
+    execution.workers.jobs = std::sync::Arc::clone(registry);
 }
 
 pub fn retire(active: &mut Execution) -> Result<Execution, Error> {
     workers::retire(&mut active.workers)?;
     let mut foreground = execution(false);
-    foreground.workers.jobs = std::sync::Arc::clone(&active.workers.jobs);
+    attach_jobs(&mut foreground, &active.workers.jobs);
     Ok(foreground)
 }
 
@@ -194,6 +203,7 @@ pub async fn activate(session: &mut Session) -> Result<(), Error> {
 }
 
 pub async fn save(session: &mut Session) -> Result<(), sessions::Error> {
+    record_jobs(session).await?;
     checkpoint(
         &session.root,
         &session.project,
@@ -201,6 +211,18 @@ pub async fn save(session: &mut Session) -> Result<(), sessions::Error> {
         &mut session.conversation,
     )
     .await
+}
+
+async fn record_jobs(session: &mut Session) -> Result<bool, sessions::Error> {
+    let registry = registry(&session.execution);
+    chat::record_jobs(&registry, &mut session.conversation).await
+}
+
+async fn persist_jobs(session: &mut Session) -> Result<(), sessions::Error> {
+    if record_jobs(session).await? {
+        save(session).await?;
+    }
+    Ok(())
 }
 
 pub async fn checkpoint(
@@ -258,6 +280,7 @@ pub async fn replace(
     let same = current.target.is_some()
         && current.target == conversation.journal.target
         && current.revision == conversation.journal.revision;
+    persist_jobs(session).await?;
     finish_workers(session).await?;
     if same {
         conversation
@@ -267,7 +290,7 @@ pub async fn replace(
     }
     let pending = !conversation.pending_notices.is_empty();
     let mut execution = execution(pending);
-    execution.workers.jobs = std::sync::Arc::clone(&session.execution.workers.jobs);
+    attach_jobs(&mut execution, &session.execution.workers.jobs);
     let mut replacement = Session {
         id: attach(&session.root, &session.project, &mut conversation)?,
         root: session.root.clone(),
@@ -381,7 +404,9 @@ pub async fn finish_workers(session: &mut Session) -> Result<(), Error> {
 pub async fn shutdown(session: &mut Session) -> Result<(), Error> {
     let finished = finish_workers(session).await;
     let shutdown = jobs::shutdown(&session.execution.workers.jobs).await;
-    let stopped = outcome::finish(finished, shutdown, Error::Multiple);
+    let persisted = persist_jobs(session).await;
+    let recorded = outcome::finish(finished, persisted, Error::Multiple);
+    let stopped = outcome::finish(recorded, shutdown, Error::Multiple);
     emit(&session.execution, &events::Event::SessionEnd);
     let emitter = jobs::emitter(&session.execution.workers.jobs);
     let settled = events::settle(emitter).await;
@@ -493,6 +518,7 @@ pub async fn poll(
     let registry = registry(execution);
     let event = tokio::select! {
         notice = jobs::next_notice(&registry) => Event::Job(notice),
+        Ok(()) = execution.changes.changed() => Event::JobsChanged,
         event = advance(active, &mut execution.workers) => event?,
     };
     Ok(event)
@@ -533,14 +559,10 @@ pub async fn job_snapshot(execution: &Execution) -> jobs::Snapshot<'_> {
     jobs::snapshot(&execution.workers.jobs).await
 }
 
-pub async fn activity(execution: &mut Execution, tools: bool, agents: bool) -> Activity {
+pub async fn activity(execution: &mut Execution, agents: bool) -> Activity {
     let snapshot = job_snapshot(execution).await;
     let (processes, worker_jobs) = jobs::counts(&snapshot);
-    let jobs = if tools {
-        jobs::outcomes(&snapshot)
-    } else {
-        collections::BTreeMap::new()
-    };
+    let jobs = jobs::operations(&snapshot);
     drop(snapshot);
     let pool = &mut execution.workers;
     workers::refresh(pool);
@@ -644,7 +666,11 @@ async fn collect(
         match next(&mut turn, &mut pool.workers).await? {
             Event::Update(chat::Update::Text(delta)) => text.push_str(&delta),
             Event::Finished(result) => break result?,
-            Event::Job(_) | Event::WorkersChanged | Event::Progress(_) | Event::Update(_) => {}
+            Event::Job(_)
+            | Event::JobsChanged
+            | Event::WorkersChanged
+            | Event::Progress(_)
+            | Event::Update(_) => {}
         }
     };
     close(turn, |update| {

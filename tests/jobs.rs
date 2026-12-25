@@ -11,7 +11,8 @@ async fn batch_finishes_once_without_exposing_output() {
     let wait = jobs::next_notice(&registry);
     let notice = tokio::time::timeout(deadline, wait)
         .await
-        .expect("batch completion");
+        .expect("batch completion")
+        .text;
     assert!(notice.contains("Job 1 [exit status: 0]"));
     assert!(notice.contains("Job 2 [exit status: 7]"));
     assert!(!notice.contains("private"));
@@ -55,7 +56,8 @@ async fn live_completion_routing() {
     assert_eq!(
         tokio::time::timeout(deadline, jobs::next_notice(&registry))
             .await
-            .expect("UI"),
+            .expect("UI")
+            .text,
         "only UI"
     );
     let (_, report) = jobs::pending(&registry).await.expect("model");
@@ -217,6 +219,7 @@ async fn deferred_delivery_wakes_ui_and_preserves_model_notice() {
     let (_, model) = jobs::pending(&registry).await.expect("model notice");
     let ui = tokio::time::timeout(short, notice)
         .await
-        .expect("ui notice");
+        .expect("ui notice")
+        .text;
     assert_eq!(model, ui);
 }

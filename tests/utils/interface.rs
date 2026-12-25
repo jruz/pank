@@ -1,5 +1,9 @@
 use crossterm::event;
-use pank::{chat, session, terminal, tool_log, ui};
+use pank::{
+    chat,
+    operation::{self, Outcome},
+    session, terminal, tool_log, ui,
+};
 use std::{sync, time};
 use tokio::{fs, process};
 
@@ -184,11 +188,17 @@ fn activity(
     worker_processes: usize,
     workers: Vec<tool_log::Snapshot>,
 ) {
-    let jobs = std::collections::BTreeMap::from([
-        ("Job 1".to_owned(), "exit status: 0".to_owned()),
-        ("Job 2".to_owned(), "running".to_owned()),
-        ("Job 3".to_owned(), "exit status: 1".to_owned()),
-    ]);
+    let running = operation::start();
+    let succeeded = operation::settle(running, Outcome::Success);
+    let failed = operation::settle(running, Outcome::Error);
+    let calls = [("1", succeeded), ("2", running), ("3", failed)]
+        .into_iter()
+        .map(|(call, state)| {
+            let operations = operation::Operations::from([(0, state)]);
+            (call.to_owned(), operations)
+        })
+        .collect::<operation::Calls>();
+    let jobs = sync::Arc::new(calls);
     let snapshot = session::Activity {
         agents,
         jobs,
@@ -211,9 +221,11 @@ fn worker(id: u8, role: &str, assignment: &str, output: &str, state: &str) -> to
             let path = format!("review-probe-{index:02}");
             let arguments = serde_json::json!({"path":path}).to_string();
             let label = "read: tools.scm".to_owned();
-            tool_log::start(&mut history, label, arguments);
+            let call = index.to_string();
+            let started = call.clone();
+            tool_log::start(&mut history, started, label, arguments);
             let result = "custom read".to_owned();
-            tool_log::finish(&mut history, result);
+            tool_log::finish(&mut history, &call, result);
         }
     }
     tool_log::Snapshot {
@@ -319,13 +331,16 @@ pub async fn jobs() {
         } else {
             serde_json::json!({"action":"start","command":command})
         };
+        let call = id.to_string();
         let started = chat::Update::Started {
+            call: call.clone(),
             name: "background".to_owned(),
             arguments: args.to_string(),
         };
         super::update(&mut view, started);
         assert!(super::draw(&mut view).contains("Process: 4"));
-        let finished = chat::Update::Finished(format!("Job {id} [running]: {command}"));
+        let output = format!("Job {id} [running]: {command}");
+        let finished = chat::Update::Finished { call, output };
         super::update(&mut view, finished);
     }
     for detail in [
@@ -349,22 +364,27 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
             "Tools \u{b7} Main",
             "Job 1 [exit status: 0]",
             "Batch 3 complete: Job 3 [exit status: 1]",
-            "sleep 0.3; exit 1",
-            "Job 3  exit status: 1",
-            "Job 2  running",
-            "sleep 60",
+            "\u{2717} shell  sleep 0.3; exit 1  0.0s",
+            "\u{25cf} shell  sleep 60  ",
+            "\u{2713} shell  printf job-output  0.0s",
         ] {
             assert!(tools.contains(text), "{tools}");
         }
+        assert_eq!(tools.matches("background").count(), 3, "{tools}");
+        assert!(!tools.contains("[running]"), "{tools}");
     }
     let layout = root.join("tool-view.scm");
     fs::write(&layout, include_str!("../fixtures/tool-view.scm"))
         .await
         .expect("tool layout");
     let custom = reload(view, "Live layout / background").await;
-    assert!(custom.contains("start_batch / running") && custom.contains("(define live 1)"));
+    assert!(
+        custom.contains("start_batch / error")
+            && custom.contains("start / running")
+            && custom.contains("(define live 1)")
+    );
     fs::remove_file(layout).await.expect("remove layout");
-    reload(view, "Job 2  running").await;
+    reload(view, "\u{25cf} shell  sleep 60").await;
     let chat = super::escape(view).1;
     assert!(
         !chat.contains("job_complete")
@@ -393,7 +413,19 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     let history = ui::Message::ToolHistory(&items);
     terminal::update(&mut view.screen, history);
     super::shortcut(view, '1');
-    assert!(super::shortcut(view, 'o').contains("Job 1 [running]: printf job-output"));
+    let unrecorded = super::shortcut(view, 'o');
+    assert!(
+        unrecorded.contains("\u{25cb} shell  printf job-output"),
+        "{unrecorded}"
+    );
+    assert!(!unrecorded.contains("Job 1"), "{unrecorded}");
+    let running = operation::start();
+    let settled = operation::settle(running, Outcome::Success);
+    let operations = operation::Operations::from([(0, settled)]);
+    let calls = operation::Calls::from([("job".to_owned(), operations)]);
+    let recorded = ui::Message::ToolOperations(&calls);
+    terminal::update(&mut view.screen, recorded);
+    assert!(super::draw(view).contains("\u{2713} shell  printf job-output"));
     super::escape(view);
 }
 

@@ -35,7 +35,7 @@ async fn model_only_completion_wakes_worker_without_ui_notice() {
     let worker = async {
         tokio::select! {
             biased;
-            notice = jobs::next_notice(&registry) => Some(notice),
+            notice = jobs::next_notice(&registry) => Some(notice.text),
             () = jobs::wait_for_delivery(&registry) => None,
         }
     };

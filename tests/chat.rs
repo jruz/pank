@@ -1,6 +1,9 @@
 #[path = "utils/presets.rs"]
 mod presets;
 
+#[path = "utils/progress.rs"]
+mod progress;
+
 #[path = "utils/recovery.rs"]
 mod recovery;
 
@@ -681,6 +684,10 @@ async fn fixture(server: &net::TcpListener, scenario: &str) {
         presets::fixture(server).await;
         return;
     }
+    if scenario == "tools" {
+        progress::fixture(server).await;
+        return;
+    }
     if scenario == "performance" {
         let (mut socket, _, _) = capture(server).await;
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"waiting\"}\n\n").await.expect("stream");
@@ -1129,11 +1136,14 @@ async fn tool_continuation() {
     ));
     assert_eq!(
         receiver.recv().await.expect("notice"),
-        chat::Update::Tool("read".to_owned())
+        chat::Update::Tool {
+            call: "c1".to_owned(),
+            label: "read".to_owned()
+        }
     );
     assert!(matches!(
         receiver.recv().await,
-        Some(chat::Update::Finished(_))
+        Some(chat::Update::Finished { .. })
     ));
     assert_eq!(
         receiver.recv().await.expect("answer"),
@@ -1348,7 +1358,7 @@ async fn terminal_chat() {
         }
         if matches!(
             mode.as_str(),
-            "input" | "delegation" | "notice" | "performance"
+            "input" | "delegation" | "notice" | "performance" | "tools"
         ) {
             let home = std::env::var_os("PANK_TEST_HOME").expect("fixture");
             let root = std::path::PathBuf::from(home).join(".config/pank/sessions");
@@ -1360,6 +1370,9 @@ async fn terminal_chat() {
                 ],
                 ..Conversation::default()
             };
+            if mode == "tools" {
+                progress::seed(&mut saved);
+            }
             if mode == "performance" {
                 let turns: usize = 500;
                 for index in 0..turns {
@@ -1475,11 +1488,14 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
     ));
     assert_eq!(
         receiver.recv().await.expect("omit"),
-        chat::Update::Tool("Omitted turn 1".to_owned())
+        chat::Update::Tool {
+            call: "hide".to_owned(),
+            label: "Omitted turn 1".to_owned()
+        }
     );
     assert!(matches!(
         receiver.recv().await,
-        Some(chat::Update::Finished(_))
+        Some(chat::Update::Finished { .. })
     ));
     assert!(matches!(
         receiver.recv().await,
@@ -1487,7 +1503,10 @@ async fn select_turn_changes_the_next_request_without_losing_tools() {
     ));
     assert_eq!(
         receiver.recv().await.expect("restore"),
-        chat::Update::Tool("Restored turn 1".to_owned())
+        chat::Update::Tool {
+            call: "restore".to_owned(),
+            label: "Restored turn 1".to_owned()
+        }
     );
     context::select_tool(&mut conversation, r#"{"turn":2,"include":false}"#);
     assert!(conversation.omitted.is_empty());

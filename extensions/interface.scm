@@ -1,6 +1,7 @@
 (define (interface event)
   (cond
     ((equal? event "job_complete") "tools")
+    ((equal? event "job_settled") "hidden")
     ((equal? event "internal-role") "developer")
     ((equal? event "worker-tool-limit") "10")
     ((equal? event "border") "Rounded")

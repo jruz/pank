@@ -32,6 +32,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Destination {
     Chat,
+    Hidden,
     Tools,
 }
 
@@ -157,6 +158,7 @@ struct Views {
     commands: std::path::PathBuf,
     config: Renderer,
     config_loading: bool,
+    conversation: layout::Cache,
     facts: tokio::sync::watch::Receiver<serde_json::Value>,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
@@ -359,6 +361,7 @@ pub async fn new_screen(extensions: &std::path::Path) -> io::Result<Screen> {
         commands: path(Extension::Commands),
         config,
         config_loading: false,
+        conversation: layout::Cache::default(),
         layout,
         mouse,
         prompt,
@@ -973,7 +976,7 @@ fn view(
     let modifier = interface_style(views, "selection-style")?;
     let labels = delivery_labels(views)?;
     let mut scroll = model.transcript.scroll;
-    let mut offset = model.transcript.tools.offset;
+    let mut tools = model.transcript.tools.scroll;
     let mut surface = Ok(None);
     let mut messages = crate::feedback::Viewport {
         offset: model.feedback.viewport.offset,
@@ -999,7 +1002,7 @@ fn view(
                                 &model.transcript,
                                 &mut scroll,
                                 &colors,
-                                (&mut views.responses, &labels),
+                                (&mut views.responses, &mut views.conversation, &labels),
                                 &spacing,
                             );
                         }
@@ -1033,10 +1036,9 @@ fn view(
                 }
             }
             if !loading {
-                modal::render(
+                tools = modal::render(
                     frame,
                     &model.transcript.tools,
-                    &mut offset,
                     &colors,
                     &mut views.tool_view,
                     &mut views.interface,
@@ -1049,7 +1051,7 @@ fn view(
         messages,
         scroll,
         surface: surface?,
-        tools: offset,
+        tools,
     };
     let layout = ui::Message::Layout(arrangement);
     Ok(layout)
@@ -1061,81 +1063,112 @@ pub async fn input(
     execution: &mut session::Execution,
     turn: Option<&mut session::Turn<'_>>,
 ) -> Result<ui::Message<'static>, Error> {
-    let prompt_args = [editor::draft(&screen.model.editor)];
-    let deadline = screen.model.stop_until;
-    let exit = screen.model.exit_until;
-    let copied = screen.model.copied_until;
-    let refresh = ui::Message::Refresh;
     let next = tokio::select! {
-        () = async { if let Some(time) = exit { tokio::time::sleep_until(time).await; } }, if exit.is_some() => return Ok(ui::Message::ExitExpired),
-        () = async { if let Some(time) = copied { tokio::time::sleep_until(time).await; } }, if copied.is_some() => return Ok(ui::Message::CopyExpired),
+        biased;
+        event = events.next() => event,
+        message = background(screen, execution, turn) => return message,
+    };
+    let event = next.ok_or(Error::Disconnected)??;
+    translate(screen, event)
+}
+
+async fn after(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(time) => tokio::time::sleep_until(time).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn expiry(model: &ui::Model) -> impl Future<Output = ui::Message<'static>> + use<> {
+    let exit = after(model.exit_until);
+    let copied = after(model.copied_until);
+    let stop = after(model.stop_until);
+    async move {
+        tokio::select! {
+            () = exit => ui::Message::ExitExpired,
+            () = copied => ui::Message::CopyExpired,
+            () = stop => ui::Message::StopExpired,
+        }
+    }
+}
+
+fn settings_refreshed(screen: &mut Screen, changed: bool) {
+    if changed {
+        selection_changed(screen);
+    }
+    if screen.views.status_provider.is_none() {
+        refresh_status(screen);
+    }
+}
+
+async fn requested<T>(request: Option<&mut futures_util::future::BoxFuture<'static, T>>) -> T {
+    match request {
+        Some(task) => task.await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn background(
+    screen: &mut Screen,
+    execution: &mut session::Execution,
+    turn: Option<&mut session::Turn<'_>>,
+) -> Result<ui::Message<'static>, Error> {
+    let prompt_args = [editor::draft(&screen.model.editor)];
+    let expired = expiry(&screen.model);
+    let refresh = ui::Message::Refresh;
+    tokio::select! {
+        message = expired => Ok(message),
         result = session::poll(turn, execution) => {
             let event = ui::Message::Agent(result?);
-            return Ok(event);
-        },
-        () = async { if let Some(time) = deadline {tokio::time::sleep_until(time).await;} }, if deadline.is_some() => {
-            return Ok(ui::Message::StopExpired);
+            Ok(event)
         },
         result = screen.views.facts.changed() => {
             result.map_err(io::Error::other)?;
             let facts = screen.views.facts.borrow_and_update().clone();
             let update = ui::Message::Facts(facts);
-            return Ok(update);
+            Ok(update)
         },
         changed = extensions::refresh(&mut screen.views.settings), if extensions::loading(&screen.views.settings) => {
-            if changed {
-                selection_changed(screen);
-            }
-            if screen.views.status_provider.is_none() {
-                refresh_status(screen);
-            }
-            return Ok(refresh);
+            settings_refreshed(screen, changed);
+            Ok(refresh)
         },
-        result = async {
-            match &mut screen.views.status_request {
-                Some(request) => request.await,
-                None => std::future::pending().await,
-            }
-        } => {
+        result = requested(screen.views.status_request.as_mut()) => {
             screen.views.status_request = None;
-            return Ok(ui::Message::Status(result));
+            Ok(ui::Message::Status(result))
         },
         _tick = screen.views.refresh.tick() => {
-            return Ok(refresh);
+            Ok(refresh)
         },
         () = watch::changed(&mut screen.views.changes), if screen.model.state != State::Working && !extensions::loading(&screen.views.settings) => {
             reload_provider(screen);
-            return Ok(refresh);
+            Ok(refresh)
         },
         Some(notice) = screen.views.notices.recv() => {
             report_notice(screen, notice);
-            return Ok(refresh);
+            Ok(refresh)
         },
         () = extensions::changed(&mut screen.views.config,&[]), if !screen.views.config_loading => {
             let enabled = extensions::text(&mut screen.views.config, &[]) == "true";
             let spinner = ui::Message::Spinner(enabled);
-            return Ok(spinner);
+            Ok(spinner)
         },
-        () = extensions::changed(&mut screen.views.messages,&["", "", ""]), if is_visible(&screen.views, Extension::Messages) => return Ok(refresh),
+        () = extensions::changed(&mut screen.views.messages,&["", "", ""]), if is_visible(&screen.views, Extension::Messages) => Ok(refresh),
         result = extensions::changed_blocks(&mut screen.views.blocks) => {
             result?;
-            return Ok(refresh);
+            Ok(refresh)
         },
-        () = extensions::changed(&mut screen.views.activity,&["streaming","0","1","1"]), if is_visible(&screen.views, Extension::Activityline) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.builtins,&["probe", ""]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.mouse,&["press","left","false","false","false","chat","0","0"]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.interface,&["loading"]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.layout,&[]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.tool_view,&["compact"]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.theme,&[]) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.status,&[]), if is_visible(&screen.views, Extension::Statusline) => return Ok(refresh),
-        () = extensions::changed(&mut screen.views.prompt,&prompt_args), if is_visible(&screen.views, Extension::Input) => return Ok(refresh),
-        event = events.next() => event,
-    };
-    let event = next.ok_or(Error::Disconnected)??;
-    translate(screen, event)
+        () = extensions::changed(&mut screen.views.activity,&["streaming","0","1","1"]), if is_visible(&screen.views, Extension::Activityline) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.builtins,&["probe", ""]) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.mouse,&["press","left","false","false","false","chat","0","0"]) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.interface,&["loading"]) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.layout,&[]) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.tool_view,&["compact"]) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.theme,&[]) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.status,&[]), if is_visible(&screen.views, Extension::Statusline) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.prompt,&prompt_args), if is_visible(&screen.views, Extension::Input) => Ok(refresh),
+    }
 }
 
 fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<'static>, Error> {
@@ -1258,9 +1291,11 @@ fn report_notice(screen: &mut Screen, notice: Notice) {
     }
 }
 
-fn report_job(screen: &mut Screen, text: String) {
-    let destination = extensions::text(&mut screen.views.interface, &["job_complete"]);
+fn report_job(screen: &mut Screen, shown: bool, text: String) {
+    let event = if shown { "job_settled" } else { "job_complete" };
+    let destination = extensions::text(&mut screen.views.interface, &[event]);
     let notice = match clap::ValueEnum::from_str(&destination, false) {
+        Ok(Destination::Hidden) => return,
         Ok(Destination::Tools) => Notice::Tool(text),
         Ok(Destination::Chat) => Notice::Feedback(text),
         Err(reason) => Notice::Feedback(reason),
@@ -1657,6 +1692,8 @@ fn replay_session(
     let items = crate::tool_log::view(conversation);
     let tools = ui::Message::ToolHistory(&items);
     ui::update(&mut screen.model, tools);
+    let operations = ui::Message::ToolOperations(&conversation.journal.operations);
+    ui::update(&mut screen.model, operations);
     Ok(())
 }
 
@@ -1953,7 +1990,7 @@ fn paint(
     execution: &mut session::Execution,
 ) -> Result<(), Error> {
     let mode = modal::mode(&screen.model.transcript.tools);
-    let activity = session::activity(execution, mode == "compact", mode == "full");
+    let activity = session::activity(execution, mode == "full");
     let snapshot = activity.now_or_never();
     let counted = snapshot.is_some();
     if let Some(snapshot) = snapshot {
@@ -1996,6 +2033,10 @@ async fn effect(
         }
         ui::Effect::None => Outcome::Refresh,
         ui::Effect::End(completed) => Outcome::End(completed),
+        ui::Effect::JobNotice { shown, text } => {
+            report_job(screen, shown, text);
+            Outcome::Refresh
+        }
         ui::Effect::Mouse(native) => {
             if native {
                 crossterm::execute!(io::stdout(), event::DisableMouseCapture)?;
@@ -2040,7 +2081,6 @@ fn dispatch(screen: &mut Screen, turn: Option<&mut session::Turn<'_>>, action: A
                 restore(screen, message);
             }
         }
-        Action::Job(notice) => report_job(screen, notice),
         Action::Refresh => {}
     }
     Outcome::Refresh

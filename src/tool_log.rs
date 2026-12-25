@@ -1,32 +1,35 @@
+use crate::operation::{self, Calls, Change, Operations, Outcome};
 use serde_json::Value;
-use std::collections;
+use std::{collections, sync::Arc};
 
 pub struct Snapshot {
     pub arguments: Value,
     pub output: String,
     pub settlement: Value,
-    pub tools: std::sync::Arc<History>,
+    pub tools: Arc<History>,
 }
 
 #[derive(Clone)]
 pub struct Entry {
     pub arguments: String,
+    pub call: String,
     pub elapsed: Option<std::time::Duration>,
     pub failed: bool,
     pub label: String,
     pub live: bool,
+    pub operations: Operations,
     pub output: Option<String>,
     pub started: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Default)]
 pub struct History {
-    pub entries: Vec<Entry>,
-    pub jobs: collections::BTreeMap<String, String>,
+    pub entries: Vec<Arc<Entry>>,
+    pub jobs: Arc<Calls>,
     pub running: usize,
 }
 
-pub fn start(history: &mut History, label: String, arguments: String) {
+pub fn start(history: &mut History, call: String, label: String, arguments: String) {
     let now = std::time::Instant::now();
     let entry = Entry {
         elapsed: None,
@@ -34,11 +37,13 @@ pub fn start(history: &mut History, label: String, arguments: String) {
         started: Some(now),
         live: true,
         arguments,
+        call,
         label,
+        operations: Operations::new(),
         output: None,
     };
     history.running += 1;
-    history.entries.push(entry);
+    push(history, entry);
 }
 
 pub fn notice(history: &mut History, detail: String) {
@@ -49,40 +54,98 @@ pub fn notice(history: &mut History, detail: String) {
         started: None,
         live: true,
         arguments: String::new(),
+        call: String::new(),
         label: detail,
+        operations: Operations::new(),
         output: Some(empty),
     };
-    history.entries.push(entry);
+    push(history, entry);
 }
 
-fn active(history: &mut History) -> Option<&mut Entry> {
+fn push(history: &mut History, entry: Entry) {
+    let shared = Arc::new(entry);
+    history.entries.push(shared);
+}
+
+fn pending(entry: &Entry) -> bool {
+    entry.live && entry.output.is_none()
+}
+
+fn active<'history>(history: &'history mut History, call: &str) -> Option<&'history mut Entry> {
     history
         .entries
         .iter_mut()
         .rev()
-        .find(|entry| entry.live && entry.output.is_none())
+        .find(|entry| pending(entry) && entry.call == call)
+        .map(Arc::make_mut)
 }
 
-pub fn label(history: &mut History, value: String) {
-    if let Some(entry) = active(history)
+pub fn label(history: &mut History, call: &str, value: String) {
+    if let Some(entry) = active(history, call)
         && !value.contains('\n')
     {
         entry.label = value;
     }
 }
 
-pub fn fail(history: &mut History, value: String) {
-    if let Some(entry) = active(history) {
-        entry.failed = true;
+pub fn progress(history: &mut History, change: &Change) {
+    if let Some(entry) = active(history, &change.call) {
+        entry.operations.insert(change.index, change.operation);
     }
-    finish(history, value);
 }
 
-pub fn finish(history: &mut History, value: String) {
-    if let Some(entry) = active(history) {
-        entry.elapsed = entry.started.map(|time| time.elapsed());
-        entry.output = Some(value);
+fn settle(entry: &mut Entry, value: String) {
+    entry.elapsed = entry.started.map(|time| time.elapsed());
+    entry.output = Some(value);
+}
+
+pub fn fail(history: &mut History, call: &str, value: String) {
+    if let Some(entry) = active(history, call) {
+        entry.failed = true;
+        settle(entry, value);
         history.running -= 1;
+    }
+}
+
+pub fn finish(history: &mut History, call: &str, value: String) {
+    if let Some(entry) = active(history, call) {
+        settle(entry, value);
+        history.running -= 1;
+    }
+}
+
+pub fn cancel(history: &mut History, reason: &str) {
+    for shared in history.entries.iter_mut().filter(|entry| pending(entry)) {
+        let entry = Arc::make_mut(shared);
+        entry.failed = true;
+        for operation in entry.operations.values_mut() {
+            *operation = operation::settle(*operation, Outcome::Error);
+        }
+        let output = reason.to_owned();
+        settle(entry, output);
+    }
+    history.running = 0;
+}
+
+#[must_use]
+pub fn shows(history: &History, call: &str) -> bool {
+    history.entries.iter().rev().any(|entry| entry.call == call)
+}
+
+#[must_use]
+pub fn operations(history: &History, entry: &Entry) -> Operations {
+    let launched = history.jobs.get(&entry.call).into_iter().flatten();
+    let current = launched.map(|(index, operation)| (*index, *operation));
+    let mut merged = entry.operations.clone();
+    merged.extend(current);
+    merged
+}
+
+pub fn restore(history: &mut History, calls: &Calls) {
+    for shared in &mut history.entries {
+        if let Some(operations) = calls.get(&shared.call) {
+            Arc::make_mut(shared).operations.clone_from(operations);
+        }
     }
 }
 
@@ -136,8 +199,8 @@ pub fn replay(history: &mut History, items: &[Value]) {
         ) {
             let result = results.get(id);
             let label = match result.and_then(|data| data.2) {
-                Some(status) if status != "success" => format!("{name} [{status}]"),
-                _ => name.to_owned(),
+                None | Some("error" | "success") => name.to_owned(),
+                Some(status) => format!("{name} [{status}]"),
             };
             let entry = Entry {
                 elapsed: result.and_then(|data| data.1),
@@ -147,13 +210,15 @@ pub fn replay(history: &mut History, items: &[Value]) {
                     .and_then(|data| data.2)
                     .is_some_and(|status| status != "success"),
                 arguments: arguments.to_owned(),
+                call: id.to_owned(),
                 label,
+                operations: Operations::new(),
                 output: result.map(|value| match value.3 {
                     Some(detail) => detail.to_owned(),
                     None => value.0.to_owned(),
                 }),
             };
-            history.entries.push(entry);
+            push(history, entry);
         }
     }
 }

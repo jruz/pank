@@ -3,6 +3,7 @@ use crate::{
     events::{self, Emitter, Event},
     hooks,
     modules::Extension,
+    operation::{self, Calls, Change, Operation, Outcome},
     shell,
 };
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use std::{
 };
 use tokio::{
     io::AsyncReadExt as _,
-    sync::{Mutex, Notify, oneshot},
+    sync::{Mutex, Notify, oneshot, watch},
 };
 
 const LIMIT: usize = 8;
@@ -38,9 +39,30 @@ enum NotificationTarget {
     Retired,
 }
 
+#[derive(Clone)]
+struct Invocation {
+    call: String,
+    tool: String,
+}
+
+#[derive(Clone)]
+struct Tracking {
+    index: usize,
+    invocation: Invocation,
+    owner: Owner,
+}
+
+#[derive(Debug)]
+pub struct Notice {
+    pub call: Option<String>,
+    pub text: String,
+}
+
 #[derive(Default)]
 pub struct Scope {
+    changes: watch::Sender<usize>,
     events: Emitter,
+    invocation: Option<Invocation>,
     owner: Owner,
     shared: Arc<Mutex<Jobs>>,
 }
@@ -56,7 +78,7 @@ pub enum DeliveryMode {
 struct Inbox {
     delivery: VecDeque<(u64, String)>,
     mode: DeliveryMode,
-    notifications: VecDeque<Result<String, Error>>,
+    notifications: VecDeque<Result<Notice, Error>>,
     sequence: u64,
 }
 
@@ -70,6 +92,7 @@ struct Jobs {
     completed: VecDeque<Job>,
     inboxes: BTreeMap<Owner, Inbox>,
     next: u64,
+    operations: BTreeMap<Owner, Arc<Calls>>,
     ready: Arc<Notify>,
     running: Vec<Job>,
 }
@@ -92,6 +115,7 @@ struct Job {
     owner: Owner,
     tail: VecDeque<u8>,
     target: NotificationTarget,
+    tracking: Option<Tracking>,
 }
 
 #[derive(serde::Deserialize)]
@@ -144,7 +168,9 @@ pub fn worker(parent: &Registry, key: &str, events: Emitter) -> Registry {
     let name = key.to_owned();
     let id = WorkerId(name);
     let scope = Scope {
+        changes: parent.changes.clone(),
         events,
+        invocation: None,
         owner: Owner::Worker(id),
         shared: Arc::clone(&parent.shared),
     };
@@ -154,11 +180,34 @@ pub fn worker(parent: &Registry, key: &str, events: Emitter) -> Registry {
 #[must_use]
 pub fn main(jobs: &Registry, events: Emitter) -> Registry {
     let scope = Scope {
+        changes: jobs.changes.clone(),
         events,
+        invocation: None,
         owner: Owner::Main,
         shared: Arc::clone(&jobs.shared),
     };
     Arc::new(scope)
+}
+
+#[must_use]
+pub fn invocation(registry: &Registry, call: &str, tool: &str) -> Registry {
+    let source = Invocation {
+        call: call.to_owned(),
+        tool: tool.to_owned(),
+    };
+    let scope = Scope {
+        changes: registry.changes.clone(),
+        events: registry.events.clone(),
+        invocation: Some(source),
+        owner: registry.owner.clone(),
+        shared: Arc::clone(&registry.shared),
+    };
+    Arc::new(scope)
+}
+
+#[must_use]
+pub fn subscribe(registry: &Registry) -> watch::Receiver<usize> {
+    registry.changes.subscribe()
 }
 
 #[must_use]
@@ -237,11 +286,12 @@ fn background(
             Ok(())
         })
         .await;
-        let outcome = match result {
-            Ok(((), status)) => status.to_string(),
-            Err(error) => background_failure(&error),
+        let (label, outcome) = match result {
+            Ok(((), status)) if status.success() => (status.to_string(), Outcome::Success),
+            Ok(((), status)) => (status.to_string(), Outcome::Error),
+            Err(error) => (background_failure(&error), Outcome::Error),
         };
-        finish(&registry, id, outcome).await;
+        finish(&registry, id, label, outcome).await;
     });
     drop(worker);
     Ok(())
@@ -268,7 +318,41 @@ async fn completion(
     Ok(delivery)
 }
 
-pub async fn finish(registry: &Registry, id: u64, outcome: String) {
+fn track(registry: &Registry, jobs: &mut Jobs, tracking: &Tracking, operation: Operation) {
+    let Tracking {
+        index,
+        invocation,
+        owner,
+    } = tracking;
+    let change = Change {
+        call: invocation.call.clone(),
+        index: *index,
+        operation,
+    };
+    events::progress(&registry.events, &invocation.tool, &change);
+    let source = owner.clone();
+    let calls = jobs.operations.entry(source).or_default();
+    Arc::make_mut(calls)
+        .entry(change.call)
+        .or_default()
+        .insert(change.index, change.operation);
+    registry.changes.send_modify(|revision| *revision += 1);
+}
+
+fn settle(registry: &Registry, jobs: &mut Jobs, tracking: &Tracking, outcome: Outcome) {
+    let running = jobs
+        .operations
+        .get(&tracking.owner)
+        .and_then(|calls| calls.get(&tracking.invocation.call))
+        .and_then(|operations| operations.get(&tracking.index))
+        .copied();
+    if let Some(operation) = running {
+        let settled = operation::settle(operation, outcome);
+        track(registry, jobs, tracking, settled);
+    }
+}
+
+pub async fn finish(registry: &Registry, id: u64, label: String, outcome: Outcome) {
     let group = {
         let jobs = registry.shared.lock().await;
         let Some(job) = jobs.running.iter().find(|job| job.id == id) else {
@@ -287,14 +371,14 @@ pub async fn finish(registry: &Registry, id: u64, outcome: String) {
         .iter()
         .filter(|job| job.id != id && Arc::ptr_eq(&job.group, &group))
         .count();
-    let result = completion(&group, id, &outcome, remaining, &state).await;
+    let result = completion(&group, id, &label, remaining, &state).await;
     let mut jobs = registry.shared.lock().await;
     let Some(index) = jobs.running.iter().position(|job| job.id == id) else {
         return;
     };
     let mut job = jobs.running.remove(index);
     job.cancel = None;
-    job.outcome = outcome;
+    job.outcome = label;
     let notice = match &result {
         Ok(delivery) => delivery.ui.clone(),
         Err(error) => {
@@ -309,6 +393,10 @@ pub async fn finish(registry: &Registry, id: u64, outcome: String) {
     };
     events::emit(&job.events, &finished);
     let target = job.target.clone();
+    let tracking = job.tracking.clone();
+    if let Some(tracked) = &tracking {
+        settle(registry, &mut jobs, tracked, outcome);
+    }
     jobs.completed.push_front(job);
     jobs.completed.truncate(RETAIN);
     let NotificationTarget::Inbox(owner) = target else {
@@ -328,7 +416,10 @@ pub async fn finish(registry: &Registry, id: u64, outcome: String) {
                 let sequence = inbox.sequence;
                 inbox.delivery.push_back((sequence, message));
             }
-            delivery.ui.map(Ok)
+            delivery.ui.map(|text| {
+                let call = tracking.map(|tracked| tracked.invocation.call);
+                Ok(Notice { call, text })
+            })
         }
         Err(error) => {
             let failure = Err(error);
@@ -381,7 +472,7 @@ pub async fn wait_for_delivery(registry: &Registry) {
     }
 }
 
-pub async fn next_notice(registry: &Registry) -> String {
+pub async fn next_notice(registry: &Registry) -> Notice {
     loop {
         let ready = {
             let mut jobs = registry.shared.lock().await;
@@ -391,7 +482,10 @@ pub async fn next_notice(registry: &Registry) -> String {
             {
                 return match notice {
                     Ok(message) => message,
-                    Err(error) => completion_failure(&error),
+                    Err(error) => Notice {
+                        call: None,
+                        text: completion_failure(&error),
+                    },
                 };
             }
             Arc::clone(&jobs.ready).notified_owned()
@@ -441,19 +535,12 @@ pub async fn snapshot(registry: &Registry) -> Snapshot<'_> {
 }
 
 #[must_use]
-pub fn outcomes(snapshot: &Snapshot<'_>) -> BTreeMap<String, String> {
-    let jobs = &snapshot.jobs;
-    let registry = snapshot.registry;
-    jobs.running
-        .iter()
-        .chain(&jobs.completed)
-        .filter(|job| visible(registry, job))
-        .map(|job| {
-            let key = format!("Job {}", job.id);
-            let status = job.outcome.clone();
-            (key, status)
-        })
-        .collect()
+pub fn operations(snapshot: &Snapshot<'_>) -> Arc<Calls> {
+    let owner = &snapshot.registry.owner;
+    match snapshot.jobs.operations.get(owner) {
+        Some(calls) => Arc::clone(calls),
+        None => Arc::default(),
+    }
 }
 
 #[must_use]
@@ -659,12 +746,22 @@ fn launch(
         state: Mutex::default(),
     });
     let mut rows = Vec::new();
-    for command in commands {
+    for (index, command) in commands.into_iter().enumerate() {
+        let tracking = registry.invocation.clone().map(|invocation| Tracking {
+            index,
+            invocation,
+            owner: registry.owner.clone(),
+        });
+        let running = operation::start();
         jobs.next += 1;
         let id = jobs.next;
         let (cancel, stopped) = oneshot::channel();
         if let Err(error) = background(registry, id, &command, timeout, stopped) {
             rows.push(json!({"error":error.to_string()}));
+            if let Some(tracked) = &tracking {
+                let failed = operation::settle(running, Outcome::Error);
+                track(registry, jobs, tracked, failed);
+            }
             continue;
         }
         let started = Event::JobStart {
@@ -672,6 +769,9 @@ fn launch(
             id,
         };
         events::emit(&registry.events, &started);
+        if let Some(tracked) = &tracking {
+            track(registry, jobs, tracked, running);
+        }
         let recipient = registry.owner.clone();
         let job = Job {
             events: registry.events.clone(),
@@ -683,6 +783,7 @@ fn launch(
             owner: registry.owner.clone(),
             cancel: Some(cancel),
             tail: VecDeque::new(),
+            tracking,
         };
         let summary = row(&job);
         rows.push(summary);

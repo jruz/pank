@@ -13,10 +13,10 @@ pub fn running_tools(pool: &model::Pool) -> usize {
 pub async fn refresh_jobs(pool: &mut model::Pool) {
     for worker in pool.entries.values_mut() {
         let snapshot = jobs::snapshot(&worker.registry).await;
-        let outcomes = jobs::outcomes(&snapshot);
+        let operations = jobs::operations(&snapshot);
         drop(snapshot);
-        if worker.tools.jobs != outcomes {
-            sync::Arc::make_mut(&mut worker.tools).jobs = outcomes;
+        if !sync::Arc::ptr_eq(&worker.tools.jobs, &operations) {
+            sync::Arc::make_mut(&mut worker.tools).jobs = operations;
         }
     }
 }

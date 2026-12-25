@@ -1,4 +1,6 @@
-use crate::{chat, context, instructions, jobs, roles, sessions, steering::Steering, tool_log};
+use crate::{
+    chat, context, instructions, jobs, roles, sessions, steering::Steering, tool_log, transcript,
+};
 use futures_util::stream;
 use std::{collections, path, sync, time};
 use tokio::{
@@ -183,11 +185,12 @@ pub fn apply(tools: &mut sync::Arc<tool_log::History>, output: &mut String, upda
     let tools = sync::Arc::make_mut(tools);
     match update {
         chat::Update::Accepted => {}
-        chat::Update::Started { arguments, name } => tool_log::start(tools, name, arguments),
-        chat::Update::Failed(value) => tool_log::fail(tools, value),
-        chat::Update::Finished(value) => tool_log::finish(tools, value),
+        chat::Update::Failed { .. }
+        | chat::Update::Finished { .. }
+        | chat::Update::Progress(_)
+        | chat::Update::Started { .. }
+        | chat::Update::Tool { .. } => transcript::tool(tools, update),
         chat::Update::Text(value) => output.push_str(&value),
-        chat::Update::Tool(value) => tool_log::label(tools, value),
         chat::Update::Steered(_) => {
             output.clear();
         }

@@ -49,7 +49,7 @@ pub struct Arrangement {
     pub messages: feedback::Viewport,
     pub scroll: transcript::Scroll,
     pub surface: Option<ratatui::buffer::Buffer>,
-    pub tools: u16,
+    pub tools: modal::Scroll,
 }
 
 pub enum Message<'data> {
@@ -84,6 +84,7 @@ pub enum Message<'data> {
     StopExpired,
     ToolHistory(&'data [serde_json::Value]),
     ToolNotice(String),
+    ToolOperations(&'data crate::operation::Calls),
     User(&'data str),
 }
 
@@ -97,6 +98,7 @@ pub enum Effect {
     Copy(String),
     Dispatch(editor::Action),
     End(TurnOutcome),
+    JobNotice { shown: bool, text: String },
     Mouse(bool),
     None,
     SelectModel(editor::SelectionAction),
@@ -232,10 +234,16 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
     match event {
         session::Event::Update(delta) => transcript::append(&mut model.transcript, delta),
         session::Event::Progress(metrics) => record_request(model, metrics),
-        session::Event::WorkersChanged => {}
+        session::Event::JobsChanged | session::Event::WorkersChanged => {}
         session::Event::Job(notice) => {
-            let command = editor::Action::Job(notice);
-            return Effect::Dispatch(command);
+            let tools = &model.transcript.tools.log;
+            let shown = notice
+                .call
+                .is_some_and(|call| tool_log::shows(tools, &call));
+            return Effect::JobNotice {
+                shown,
+                text: notice.text,
+            };
         }
         session::Event::Finished(Ok(reply)) => {
             record_request(model, reply.metrics);
@@ -311,7 +319,7 @@ fn arrange(model: &mut Model, arrangement: Arrangement) {
     }
     model.feedback.viewport = arrangement.messages;
     model.transcript.scroll = arrangement.scroll;
-    model.transcript.tools.offset = arrangement.tools;
+    model.transcript.tools.scroll = arrangement.tools;
 }
 
 fn wheel(model: &mut Model, kind: event::MouseEventKind, point: ratatui::layout::Position) {
@@ -341,8 +349,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Begin(provider) => begin(model, provider),
         Message::Cancelled(notice) => {
             model.state = herdr::State::Idle;
-            let label = "Cancelled".to_owned();
-            tool_log::finish(&mut model.transcript.tools.log, label);
+            tool_log::cancel(&mut model.transcript.tools.log, "Cancelled");
             let reason = notice.trim();
             if !transcript::fail(&mut model.transcript, reason) {
                 feedback::prepend(&mut model.feedback, &notice);
@@ -401,6 +408,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Spinner(enabled) => model.spinner_enabled = enabled,
         Message::StopExpired => model.stop_until = None,
         Message::ToolHistory(history) => tool_log::replay(&mut model.transcript.tools.log, history),
+        Message::ToolOperations(calls) => tool_log::restore(&mut model.transcript.tools.log, calls),
         Message::ToolNotice(text) => tool_log::notice(&mut model.transcript.tools.log, text),
         Message::User(message) => {
             let text = message.to_owned();

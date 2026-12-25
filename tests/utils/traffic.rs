@@ -15,12 +15,17 @@ async fn traffic(
     let mut index: usize = 0;
     let mut id: usize = 0;
     while !channels.updates.is_closed() {
+        let call = id.to_string();
         let started = chat::Update::Started {
+            call: call.clone(),
             name: "shell".to_owned(),
             arguments: format!(r#"{{"command":"command-{id}"}}"#),
         };
         channels.updates.send(started).await.expect("start");
-        let finished = chat::Update::Finished(format!("result-{id}"));
+        let finished = chat::Update::Finished {
+            call,
+            output: format!("result-{id}"),
+        };
         channels.updates.send(finished).await.expect("finish");
         id += 1;
         count.store(id, atomic::Ordering::Relaxed);

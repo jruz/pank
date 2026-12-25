@@ -32,6 +32,24 @@ pub fn embedded(text: &str) -> Script {
     Script::Embedded(source)
 }
 
+#[must_use]
+pub fn state(file: &path::Path) -> Option<String> {
+    let absolute = match path::absolute(file) {
+        Ok(absolute) => absolute,
+        Err(error) => {
+            tracing::error!(%error);
+            return None;
+        }
+    };
+    match STATE.lock() {
+        Ok(states) => states.get(&absolute)?.borrow().clone(),
+        Err(error) => {
+            tracing::error!(%error);
+            None
+        }
+    }
+}
+
 fn register_state(engine: &mut Engine, file: &path::Path) -> io::Result<()> {
     let path = file.to_owned();
     let mut states = STATE.lock().map_err(|error| {

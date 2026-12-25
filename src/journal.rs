@@ -1,4 +1,7 @@
-use crate::runtime;
+use crate::{
+    operation::{self, Calls},
+    runtime,
+};
 use serde_json::Value;
 use std::{collections, io, path::PathBuf, time};
 
@@ -23,6 +26,8 @@ pub enum Error {
     #[error(transparent)]
     Offset(#[from] std::num::TryFromIntError),
     #[error(transparent)]
+    Operation(#[from] operation::Error),
+    #[error(transparent)]
     Random(#[from] getrandom::Error),
     #[error(transparent)]
     Runtime(#[from] runtime::Error),
@@ -41,6 +46,7 @@ pub struct Journal {
     pub events: Vec<Value>,
     pub extensions: Vec<Value>,
     pub length: usize,
+    pub operations: Calls,
     pub pending: Option<Pending>,
     pub records: collections::BTreeMap<usize, Value>,
     pub requests: Vec<Value>,

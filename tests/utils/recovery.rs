@@ -111,7 +111,7 @@ async fn tool_started() {
 }
 
 async fn worker_pair(execution: &mut session::Execution, first: &str, second: &str) -> bool {
-    let activity = session::activity(execution, false, true).await;
+    let activity = session::activity(execution, true).await;
     let seen = |label: &str| {
         activity
             .workers
@@ -138,7 +138,7 @@ async fn events(
                 assert_eq!(draft, Some("failed submission"), "{error}");
                 return Outcome::Failed;
             }
-            session::Event::Job(message) => jobs.push(message),
+            session::Event::Job(notice) => jobs.push(notice.text),
             session::Event::WorkersChanged if draft == Some("bulk") && !released => {
                 if worker_pair(execution, "interrupted-first", "interrupted-second").await {
                     signal("allow-close").await;
@@ -163,6 +163,7 @@ async fn events(
                 }
             }
             session::Event::Update(_)
+            | session::Event::JobsChanged
             | session::Event::WorkersChanged
             | session::Event::Progress(_) => {}
         }
@@ -337,8 +338,8 @@ async fn jobs(core: &mut Core, retire_completed: bool) {
         .iter()
         .any(|message| message.contains("Batch 3 complete"))
     {
-        if let session::Event::Job(message) = session::poll(None, execution).await.expect("job") {
-            notices.push(message);
+        if let session::Event::Job(notice) = session::poll(None, execution).await.expect("job") {
+            notices.push(notice.text);
         }
     }
     assert!(
@@ -351,11 +352,11 @@ async fn jobs(core: &mut Core, retire_completed: bool) {
             .iter()
             .any(|message| message.contains("Batch 3 complete: Job 3 [exit status: 1]"))
     );
-    let activity = session::activity(execution, true, false).await;
+    let activity = session::activity(execution, false).await;
     assert_eq!(activity.processes, 1);
     assert_eq!(activity.agents, 1);
     session::stop_jobs(execution).await;
-    while session::activity(execution, false, false).await.processes > 0 {
+    while session::activity(execution, false).await.processes > 0 {
         tokio::task::yield_now().await;
     }
     count_worker_server(core, retire_completed).await;
@@ -463,11 +464,11 @@ async fn retry_checkpoint(state: &mut session::Session) {
 }
 
 async fn finish_worker(execution: &mut session::Execution) {
-    while session::activity(execution, false, false).await.worker_jobs == 0 {
+    while session::activity(execution, false).await.worker_jobs == 0 {
         session::poll(None, execution).await.expect("worker launch");
     }
     signal("finish-under-contention").await;
-    while session::activity(execution, false, false).await.agents > 0 {
+    while session::activity(execution, false).await.agents > 0 {
         tokio::task::yield_now().await;
     }
 }
@@ -493,7 +494,7 @@ async fn retire_during_worker_checkpoint(core: &mut Core) {
     .expect("lock task");
     signal("finish-under-contention").await;
     loop {
-        let activity = session::activity(execution, false, true).await;
+        let activity = session::activity(execution, true).await;
         if activity.workers.iter().any(|worker| {
             worker.output.contains("worker server ready")
                 && worker
@@ -539,11 +540,11 @@ async fn retire_during_worker_checkpoint(core: &mut Core) {
     }
     session::close(turn, |_| {}).await;
     drop(locked);
-    while session::activity(execution, false, false).await.agents > 0 {
+    while session::activity(execution, false).await.agents > 0 {
         tokio::task::yield_now().await;
     }
     session::retire(execution).expect("retire before worker task joins");
-    assert_eq!(session::activity(execution, false, false).await.agents, 0);
+    assert_eq!(session::activity(execution, false).await.agents, 0);
 }
 
 async fn count_worker_server(core: &mut Core, retire_completed: bool) {
@@ -568,7 +569,7 @@ async fn count_worker_server(core: &mut Core, retire_completed: bool) {
                 .any(|notice| notice.contains("Rejected steering: late checkpoint steering"))
         );
     }
-    let settled = session::activity(&mut core.state.execution, false, false).await;
+    let settled = session::activity(&mut core.state.execution, false).await;
     if retire_completed {
         assert_eq!(
             (settled.agents, settled.worker_jobs, settled.processes),
@@ -582,10 +583,10 @@ async fn count_worker_server(core: &mut Core, retire_completed: bool) {
         let retiring = contend_release(&mut core.state.execution);
         Box::pin(retiring).await;
     }
-    let retired = session::activity(&mut core.state.execution, false, false).await;
+    let retired = session::activity(&mut core.state.execution, false).await;
     assert_eq!((retired.worker_jobs, retired.processes), (0, 1));
     session::stop_jobs(&core.state.execution).await;
-    while session::activity(&mut core.state.execution, false, false)
+    while session::activity(&mut core.state.execution, false)
         .await
         .processes
         > 0
@@ -612,10 +613,7 @@ async fn job_commands(core: &mut Core) {
     .await
     .expect("launch policy");
     session::job_command(execution, agent, "jobs", "").await;
-    assert_eq!(
-        session::activity(execution, false, false).await.processes,
-        1
-    );
+    assert_eq!(session::activity(execution, false).await.processes, 1);
     fs::remove_file(agent).await.expect("remove policy");
     resume(&mut core.state).await;
     let active = session::job_command(&core.state.execution, agent, "jobs", "").await;
