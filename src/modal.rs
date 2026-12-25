@@ -59,6 +59,7 @@ pub struct Renderers<'views> {
 
 #[derive(serde::Serialize)]
 struct ToolEvent<'entry> {
+    agent: Option<&'entry str>,
     arguments: Value,
     elapsed: Option<f32>,
     failed: bool,
@@ -171,33 +172,41 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
     true
 }
 
-fn custom_card(
-    entry: &tool_log::Entry,
-    history: &tool_log::History,
-    expanded: bool,
-    (renderer, colors): (&mut Renderer, &Palette),
-    width: usize,
-) -> io::Result<Vec<Line<'static>>> {
+fn tool_event(call: &tool_log::Call, expanded: bool, width: usize) -> io::Result<Value> {
+    let entry = &*call.entry;
     let args = serde_json::from_str::<Value>(&entry.arguments)?;
     let elapsed = entry
         .elapsed
         .or_else(|| entry.started.map(|time| time.elapsed()))
         .map(|duration| duration.as_secs_f32());
-    let operations = tool_log::operations(history, entry);
     let tool = ToolEvent {
+        agent: call.agent.as_deref(),
         arguments: args,
         elapsed,
         failed: entry.failed,
         label: &entry.label,
         live: entry.live,
         mode: detail(expanded),
-        operations: operation::view(&operations)?,
+        operations: operation::view(&call.operations)?,
         raw: &entry.arguments,
         result: entry.output.as_deref(),
         width,
     };
     let event = serde_json::to_value(tool)?;
-    extensions::tool_card(renderer, &event, colors, width)
+    Ok(event)
+}
+
+pub fn last_call(
+    call: Option<&tool_log::Call>,
+    renderer: &mut Renderer,
+    colors: &Palette,
+    width: usize,
+) -> io::Result<Vec<Line<'static>>> {
+    let event = match call {
+        Some(call) => tool_event(call, false, width)?,
+        None => Value::Null,
+    };
+    extensions::activity(renderer, &event, colors, width)
 }
 
 fn detail(expanded: bool) -> &'static str {
@@ -224,19 +233,25 @@ fn entry_card(
     history: &tool_log::History,
     index: usize,
     expanded: bool,
-    drawing: (&mut Renderer, &Palette),
+    (renderer, colors): (&mut Renderer, &Palette),
     width: usize,
 ) -> io::Result<Vec<Line<'static>>> {
     let Some(entry) = history.entries.get(index) else {
         let none = Vec::new();
         return Ok(none);
     };
-    if entry.arguments.is_empty() {
+    if tool_log::is_notice(entry) {
         let label = entry.label.clone();
         let notice = Line::from(label);
         return Ok(vec![notice, Line::default()]);
     }
-    custom_card(entry, history, expanded, drawing, width)
+    let call = tool_log::Call {
+        agent: None,
+        entry: std::sync::Arc::clone(entry),
+        operations: tool_log::operations(history, entry),
+    };
+    let event = tool_event(&call, expanded, width)?;
+    extensions::tool_card(renderer, &event, colors, width)
 }
 
 fn card(

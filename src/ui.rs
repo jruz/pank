@@ -29,6 +29,7 @@ pub struct Model {
     pub refreshing: Option<crate::provider::Provider>,
     pub request_revision: usize,
     pub requesting: Option<crate::provider::Provider>,
+    pub scroll_label: Option<ratatui::layout::Rect>,
     pub selection: crate::selection::Selection,
     pub spinner: usize,
     pub spinner_enabled: bool,
@@ -37,6 +38,7 @@ pub struct Model {
     pub stop_until: Option<clock::Instant>,
     pub stop_workers: bool,
     pub transcript: transcript::Transcript,
+    pub worker_call: Option<tool_log::Call>,
     pub worker_jobs: usize,
     pub worker_tools: usize,
 }
@@ -51,6 +53,7 @@ pub struct Arrangement {
     pub editor: editor::Geometry,
     pub messages: feedback::Viewport,
     pub scroll: transcript::Scroll,
+    pub scroll_label: Option<ratatui::layout::Rect>,
     pub surface: Option<ratatui::buffer::Buffer>,
     pub tools: modal::Scroll,
 }
@@ -67,6 +70,7 @@ pub enum Message<'data> {
     Facts(serde_json::Value),
     Feedback(&'data str),
     Key(Key),
+    Latest,
     Layout(Arrangement),
     Mouse(event::MouseEventKind, ratatui::layout::Position),
     Paste(String),
@@ -120,6 +124,7 @@ pub fn init(cwd: &path::Path) -> Model {
         request_revision: 0,
         requesting: None,
         refreshing: None,
+        scroll_label: None,
         agents: 0,
         editor: editor::Editor::default(),
         copied_until: None,
@@ -131,6 +136,7 @@ pub fn init(cwd: &path::Path) -> Model {
         path: cwd.display().to_string(),
         native_mouse: false,
         processes: 0,
+        worker_call: None,
         worker_jobs: 0,
         worker_tools: 0,
         selection: crate::selection::Selection::default(),
@@ -150,6 +156,14 @@ pub fn phase(model: &Model) -> &'static str {
     } else {
         "idle"
     }
+}
+
+#[must_use]
+pub fn last_call(model: &Model) -> Option<tool_log::Call> {
+    let main = tool_log::latest(&model.transcript.tools.log, None);
+    let worker = model.worker_call.clone();
+    let calls = main.into_iter().chain(worker);
+    tool_log::newest(calls)
 }
 
 #[must_use]
@@ -325,6 +339,7 @@ fn arrange(model: &mut Model, arrangement: Arrangement) {
         crate::selection::replace(&mut model.selection, changed);
     }
     model.feedback.viewport = arrangement.messages;
+    model.scroll_label = arrangement.scroll_label;
     model.transcript.scroll = arrangement.scroll;
     modal::arrange(&mut model.transcript.tools, arrangement.tools);
 }
@@ -346,6 +361,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Activity(snapshot) => {
             model.agents = snapshot.agents;
             model.processes = snapshot.processes;
+            model.worker_call = snapshot.worker_call;
             model.worker_jobs = snapshot.worker_jobs;
             model.worker_tools = snapshot.worker_tools;
             model.transcript.tools.workers = snapshot.workers;
@@ -383,6 +399,9 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::CopyExpired => model.copied_until = None,
         Message::ExitExpired => model.exit_until = None,
         Message::Key(pressed) => return key(model, pressed),
+        Message::Latest => {
+            transcript::scroll(&mut model.transcript, editor::Binding::Bottom, None);
+        }
         Message::Select(action, point) => return select(model, action, point),
         Message::Layout(arrangement) => arrange(model, arrangement),
         Message::Mouse(kind, point) => wheel(model, kind, point),

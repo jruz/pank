@@ -192,6 +192,7 @@ struct Draft {
     geometry: editor::Geometry,
     height: u16,
     widget: ratatui::widgets::Paragraph<'static>,
+    working: Option<ratatui::text::Line<'static>>,
 }
 
 enum Content {
@@ -439,17 +440,37 @@ fn replace_quotas(screen: &mut Screen, provider: &str) {
     }
 }
 
-fn activity(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<'static>> {
+fn activity(
+    views: &mut Views,
+    model: &ui::Model,
+    colors: &theme::Palette,
+    width: u16,
+) -> Vec<ratatui::text::Line<'static>> {
+    let latest = ui::last_call(model);
+    let call = latest.as_ref();
+    let columns = usize::from(width);
+    match modal::last_call(call, &mut views.activity, colors, columns) {
+        Ok(rows) => rows,
+        Err(error) => {
+            let message = error.to_string();
+            vec![ratatui::text::Line::from(message)]
+        }
+    }
+}
+
+fn working(
+    views: &mut Views,
+    model: &ui::Model,
+    colors: &theme::Palette,
+    width: usize,
+) -> io::Result<ratatui::text::Line<'static>> {
     let frame = if model.spinner_enabled {
         model.spinner.to_string()
     } else {
         String::new()
     };
-    let count = model.processes.to_string();
-    let agents = model.agents.to_string();
-    let args = [ui::phase(model), &frame, &count, &agents];
-    let rows = extensions::text(&mut views.activity, &args);
-    colored_rows(&rows)
+    let status = [ui::phase(model), frame.as_str()];
+    extensions::working(&mut views.prompt, status, colors, width)
 }
 
 fn colored_rows(rows: &str) -> Vec<ratatui::text::Line<'static>> {
@@ -745,6 +766,12 @@ fn system_line(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<
     colored_rows(&rendered)
 }
 
+fn selection_style(views: &mut Views) -> Result<ratatui::style::Modifier, Error> {
+    let name = extensions::text(&mut views.interface, &["selection-style"]);
+    let modifier = crate::selection::style(&name)?;
+    Ok(modifier)
+}
+
 fn delivery_labels(views: &mut Views) -> Result<layout::Labels, Error> {
     let name = extensions::text(&mut views.interface, &["error-color"]);
     let error = name.parse().map_err(io::Error::other)?;
@@ -791,6 +818,12 @@ fn draft(
     } else {
         None
     };
+    let working = if boxed && is_visible(views, Extension::Input) {
+        let line = working(views, model, colors, width)?;
+        Some(line)
+    } else {
+        None
+    };
     let widget = layout::prompt(content, editor_offset, frame_border, colors);
     let cursor = ratatui::layout::Position::new(cursor_x, cursor_y);
     Ok(Draft {
@@ -798,6 +831,7 @@ fn draft(
         geometry,
         height,
         widget,
+        working,
     })
 }
 
@@ -815,6 +849,7 @@ fn component_content(
     model: &ui::Model,
     component: blocks::Component,
     name: &str,
+    (colors, width): (&theme::Palette, u16),
 ) -> Result<Content, Error> {
     let content = match component {
         blocks::Component::Input => Content::Input,
@@ -830,8 +865,12 @@ fn component_content(
             Content::Messages(widget)
         }
         blocks::Component::Activityline => {
-            let rows = activity(views, model);
-            text_content(rows, 0)
+            let inset = 1;
+            let columns = width.saturating_sub(inset * 2);
+            let rows = activity(views, model, colors, columns);
+            let body = layout::clipped(rows);
+            let widget = Box::new(body);
+            Content::Text { inset, widget }
         }
         blocks::Component::Custom => {
             let (_, renderer) = views
@@ -852,12 +891,13 @@ fn prepare_block(
     model: &ui::Model,
     area: ratatui::layout::Size,
     draft: &Draft,
+    colors: &theme::Palette,
     spec: blocks::Block,
 ) -> Result<PreparedBlock, Error> {
     let content = match spec.body {
         blocks::Body::Conversation => Content::Conversation,
         blocks::Body::Sized(component, _) => {
-            component_content(views, model, component, &spec.name)?
+            component_content(views, model, component, &spec.name, (colors, area.width))?
         }
     };
     let height = match &content {
@@ -885,12 +925,13 @@ fn prepare_blocks(
     model: &ui::Model,
     area: ratatui::layout::Size,
     draft: &Draft,
+    colors: &theme::Palette,
     specs: Vec<blocks::Block>,
 ) -> Result<Vec<PreparedBlock>, Error> {
     specs
         .into_iter()
         .filter(|block| block.visible)
-        .map(|spec| prepare_block(views, model, area, draft, spec))
+        .map(|spec| prepare_block(views, model, area, draft, colors, spec))
         .collect()
 }
 
@@ -957,6 +998,35 @@ fn paint_input(
     }
 }
 
+fn paint_loading(
+    frame: &mut ratatui::Frame<'_>,
+    region: ratatui::layout::Rect,
+    interface: &mut Renderer,
+    colors: &theme::Palette,
+) {
+    let notice = extensions::text(interface, &["loading"]);
+    let line = ratatui::text::Line::from(notice).fg(colors.accent);
+    layout::paragraph(frame, region, line);
+}
+
+fn paint_captions(
+    frame: &mut ratatui::Frame<'_>,
+    region: ratatui::layout::Rect,
+    working: ratatui::text::Line<'static>,
+    (transcript, scroll): (&crate::transcript::Transcript, &crate::transcript::Scroll),
+    (prompt, colors): (&mut Renderer, &theme::Palette),
+) -> Result<Option<ratatui::layout::Rect>, Error> {
+    let border = layout::border_row(region);
+    let free = layout::left_caption(frame, border, working)?;
+    let Some(messages) = crate::transcript::unseen(transcript, scroll) else {
+        return Ok(None);
+    };
+    let room = layout::caption_room(free);
+    let label = extensions::scroll_label(prompt, messages, colors, room)?;
+    let painted = layout::right_caption(frame, free, label)?;
+    Ok(painted)
+}
+
 fn paint_text(
     frame: &mut ratatui::Frame<'_>,
     region: ratatui::layout::Rect,
@@ -984,14 +1054,15 @@ fn view(
     let palette = extensions::text(&mut views.theme, &[]);
     let colors = theme::parse(&palette)?;
     let draft = draft(views, model, area, &spacing, &colors)?;
-    let blocks = prepare_blocks(views, model, area, &draft, prepared.blocks)?;
+    let blocks = prepare_blocks(views, model, area, &draft, &colors, prepared.blocks)?;
     let composition = position_blocks(area, blocks);
-    let selected = extensions::text(&mut views.interface, &["selection-style"]);
-    let modifier = crate::selection::style(&selected)?;
+    let modifier = selection_style(views)?;
     let labels = delivery_labels(views)?;
     let mut scroll = model.transcript.scroll;
     let mut tools = modal::placement(&model.transcript.tools);
     let mut surface = Ok(None);
+    let mut scroll_label = Ok(None);
+    let mut border = None;
     let mut messages = crate::feedback::Viewport {
         offset: model.feedback.viewport.offset,
         ..crate::feedback::Viewport::default()
@@ -1006,9 +1077,7 @@ fn view(
                 match block.content {
                     Content::Conversation => {
                         if loading {
-                            let notice = extensions::text(&mut views.interface, &["loading"]);
-                            let loading_line = ratatui::text::Line::from(notice).fg(colors.accent);
-                            layout::paragraph(frame, region, loading_line);
+                            paint_loading(frame, region, &mut views.interface, &colors);
                         } else {
                             layout::render(
                                 frame,
@@ -1031,6 +1100,7 @@ fn view(
                     Content::Input => {
                         let focused = !modal::open(&model.transcript.tools);
                         paint_input(frame, region, &draft, focused);
+                        border = Some(region);
                     }
                     Content::Messages(widget) => {
                         let overflow =
@@ -1049,6 +1119,11 @@ fn view(
                     }
                 }
             }
+            if let (Some(region), Some(line)) = (border, draft.working.clone()) {
+                let drawing = (&mut views.prompt, &colors);
+                let reading = (&model.transcript, &scroll);
+                scroll_label = paint_captions(frame, region, line, reading, drawing);
+            }
             if !loading {
                 let renderers = modal::Renderers {
                     help: &mut views.help,
@@ -1063,6 +1138,7 @@ fn view(
         editor: draft.geometry,
         messages,
         scroll,
+        scroll_label: scroll_label?,
         surface: surface?,
         tools,
     };
@@ -1177,10 +1253,10 @@ async fn background(
             result?;
             Ok(refresh)
         },
-        () = extensions::changed(&mut screen.views.activity,&["streaming","0","1","1"]), if is_visible(&screen.views, Extension::Activityline) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.activity,&[]), if is_visible(&screen.views, Extension::Activityline) => Ok(refresh),
         () = extensions::changed(&mut screen.views.builtins,&["probe", ""]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => Ok(refresh),
-        () = extensions::changed(&mut screen.views.mouse,&["press","left","false","false","false","chat","0","0"]) => Ok(refresh),
+        () = extensions::changed(&mut screen.views.mouse,&["press","left","false","false","false","chat","0","0","none"]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.interface,&["loading"]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.layout,&[]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => Ok(refresh),
@@ -2005,6 +2081,12 @@ fn mouse_message(
     };
     let column = mouse.column.to_string();
     let row = mouse.row.to_string();
+    let point = ratatui::layout::Position::new(mouse.column, mouse.row);
+    let labelled = screen
+        .model
+        .scroll_label
+        .is_some_and(|area| area.contains(point));
+    let target = if labelled { "scroll-label" } else { "none" };
     let args = [
         kind,
         button,
@@ -2014,11 +2096,13 @@ fn mouse_message(
         modal::mode(&screen.model.transcript.tools),
         &column,
         &row,
+        target,
     ];
     let request = extensions::text(&mut screen.views.mouse, &args);
-    let action = crate::selection::action(&request)?;
-    let point = ratatui::layout::Position::new(mouse.column, mouse.row);
-    let message = ui::Message::Select(action, point);
+    let message = match crate::selection::gesture(&request)? {
+        crate::selection::Gesture::Latest => ui::Message::Latest,
+        crate::selection::Gesture::Select(action) => ui::Message::Select(action, point),
+    };
     Ok(message)
 }
 

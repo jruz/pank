@@ -257,12 +257,37 @@ fn compile(scripts: &[Script]) -> io::Result<Engine> {
     Ok(engine)
 }
 
+fn strings(values: &[&str]) -> Vec<SteelVal> {
+    values
+        .iter()
+        .map(|item| {
+            let text = (*item).to_owned();
+            let value = text.into();
+            SteelVal::StringV(value)
+        })
+        .collect()
+}
+
+fn probe_view(engine: &mut Engine, function: &str, args: Vec<SteelVal>) -> io::Result<()> {
+    let colors = crate::theme::Palette::default();
+    drawn(engine, function, args, &colors, 80).map(drop)
+}
+
 fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result<()> {
     if matches!(extension, Extension::Layout) {
         return layout_value(engine).map(drop);
     }
     if matches!(extension, Extension::Block) {
         return block_value(engine).map(drop);
+    }
+    if matches!(extension, Extension::Activityline) {
+        return probe_view(engine, "render-activityline", vec![SteelVal::BoolV(false)]);
+    }
+    if matches!(extension, Extension::Input) {
+        let working = strings(&["streaming", "0"]);
+        probe_view(engine, "render-working", working)?;
+        let label = strings(&["1", "80"]);
+        probe_view(engine, "render-scroll-label", label)?;
     }
     render(extension, engine, args).map(drop)
 }
@@ -281,6 +306,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
     let (function, args) = match extension {
         Extension::Config => return spinner(engine),
         Extension::Accounts
+        | Extension::Activityline
         | Extension::Adapter
         | Extension::Agent
         | Extension::Anthropic
@@ -303,7 +329,6 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
             let error = io::Error::other(reason);
             return Err(error);
         }
-        Extension::Activityline => ("render-activityline", args),
         Extension::Messages => ("render-messages", args),
         Extension::Block => ("render-block", &[][..]),
         Extension::Mouse => ("on-mouse", args),
@@ -318,14 +343,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         Extension::Theme => ("theme", args),
         Extension::Statusline => ("render-statusline", &[][..]),
     };
-    let values = args
-        .iter()
-        .map(|arg| {
-            let text = (*arg).to_owned();
-            let value = text.into();
-            SteelVal::StringV(value)
-        })
-        .collect();
+    let values = strings(args);
     let result = engine
         .call_function_by_name_with_args(function, values)
         .map_err(io::Error::other)?;
@@ -351,7 +369,7 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
             crate::theme::parse(input).map_err(io::Error::other)?;
         }
         Extension::Mouse => {
-            crate::selection::action(input).map_err(io::Error::other)?;
+            crate::selection::gesture(input).map_err(io::Error::other)?;
         }
         Extension::Keybindings => {
             crate::editor::binding(input).map_err(io::Error::other)?;
@@ -585,14 +603,13 @@ fn connected_sources(
 }
 
 fn drawn(
-    renderer: &mut Renderer,
+    engine: &mut Engine,
     function: &str,
     args: Vec<SteelVal>,
     colors: &crate::theme::Palette,
     width: usize,
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
-    let result = renderer
-        .active
+    let result = engine
         .call_function_by_name_with_args(function, args)
         .map_err(|error| {
             let reason = error.to_string();
@@ -607,7 +624,7 @@ pub fn help_card(
     width: usize,
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
     let args = Vec::new();
-    drawn(renderer, "help-card", args, colors, width)
+    drawn(&mut renderer.active, "help-card", args, colors, width)
 }
 
 pub fn markdown(
@@ -619,7 +636,7 @@ pub fn markdown(
     let content = source.to_owned();
     let value = content.into();
     let args = vec![SteelVal::StringV(value)];
-    drawn(renderer, "render-markdown", args, colors, width)
+    drawn(&mut renderer.active, "render-markdown", args, colors, width)
 }
 
 pub fn tool_card(
@@ -629,7 +646,65 @@ pub fn tool_card(
     width: usize,
 ) -> Result<Vec<ratatui::text::Line<'static>>, io::Error> {
     let value = crate::capabilities::render::data(event);
-    drawn(renderer, "tool-card", vec![value], colors, width)
+    drawn(
+        &mut renderer.active,
+        "tool-card",
+        vec![value],
+        colors,
+        width,
+    )
+}
+
+pub fn activity(
+    renderer: &mut Renderer,
+    event: &serde_json::Value,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+    let value = crate::capabilities::render::data(event);
+    recover(renderer, |engine| {
+        let args = vec![value.clone()];
+        drawn(engine, "render-activityline", args, colors, width)
+    })
+}
+
+fn caption(
+    renderer: &mut Renderer,
+    function: &str,
+    values: &[&str],
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> io::Result<ratatui::text::Line<'static>> {
+    recover(renderer, |engine| {
+        let args = strings(values);
+        let lines = drawn(engine, function, args, colors, width)?;
+        lines
+            .into_iter()
+            .next()
+            .ok_or_else(|| io::Error::other(format!("{function}: expected one row")))
+    })
+}
+
+pub fn working(
+    renderer: &mut Renderer,
+    status: [&str; 2],
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> io::Result<ratatui::text::Line<'static>> {
+    caption(renderer, "render-working", &status, colors, width)
+}
+
+pub fn scroll_label(
+    renderer: &mut Renderer,
+    messages: usize,
+    colors: &crate::theme::Palette,
+    room: u16,
+) -> io::Result<ratatui::text::Line<'static>> {
+    let count = messages.to_string();
+    let columns = room.to_string();
+    let values = [count.as_str(), columns.as_str()];
+    let width = usize::from(room);
+    caption(renderer, "render-scroll-label", &values, colors, width)
 }
 
 fn blocks_value(engine: &mut Engine) -> io::Result<Vec<crate::capabilities::blocks::Block>> {

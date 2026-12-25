@@ -721,18 +721,19 @@ try {
     configured {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read"))) ((name "reviewer") (load-agents-md #f) (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
     exec tmux send-keys -t $pane delegate Enter
     screen "both delegated"
-    screen "\n 2 subagents"
+    screen "Agents: 2"
+    screen "Subagent reviewer  Queued"
     statuses {idle working}
     touch first-release
     screen "one still running"
     exec tmux send-keys -t $pane C-c
     screen "cancelled"
-    puts [screen "\n 1 subagent\n"]
+    puts [screen "Agents: 1"]
     after 500
     statuses {idle working}
     touch second-release
     puts [screen "both settled"]
-    absent "subagent\n"
+    absent "Agents:"
     statuses {idle working idle working done}
     set states {idle working idle working done clear}
     } elseif {$argv eq "tools"} {
@@ -758,7 +759,8 @@ try {
         }
         return [join $found "\n"]
     }
-    press $main "shell  printf old-2999" 1000
+    puts [screen "shell  printf old-2999"]
+    press $main "Tools · Main" 1000
     press $main "alpha" 500
     press $agents "Tools · Subagents" 500
     press $main "Tools · Main" 500
@@ -847,6 +849,12 @@ try {
     if {[string first $shared [rows $workers]] < 0} {error "Views render calls differently: [rows $workers]"}
     if {[regexp {48;[25];} [capture -e]]} {error "Unexpected command background"}
     press $agents "all launched" 500
+    puts [screen "builder  ✓ shell  printf shared"]
+    exec tmux resize-window -t $pane -x 30 -y 40
+    puts [screen "\n builder  ✓ shell  pri…  "]
+    puts [capture -e]
+    exec tmux resize-window -t $pane -x 120 -y 40
+    screen "builder  ✓ shell  printf shared"
     touch worker-reply
     screen "all reviewed"
     statuses {idle working done working done}
@@ -1132,9 +1140,9 @@ try {
     } elseif {$argv eq "reload"} {
     screen "repo:"
 
-    extension activityline {(define (render-activityline state frame processes agents) "cyan Custom activity")}
+    extension activityline {(define (render-activityline event) (ui-style "accent" "Custom activity"))}
     screen "Custom activity"
-    extension activityline {(define (render-activityline state frame processes agents) 42)}
+    extension activityline {(define (render-activityline event) 42)}
     screen "Activityline error"
     file delete $home/extensions/activityline.scm
     set invalid {(define (on-input key control alt shift mode state draft character armed) 42)}
@@ -1318,12 +1326,12 @@ try {
     screen "changed: idle"
     statuses {idle working idle}
     exec tmux send-keys -t $pane second Enter
-    set working [screen "\n Working\n╭"]
+    set working [screen "\n╭─ Working ─"]
     if {[string first "Ctrl-C cancel" $working] >= 0} {error "Unexpected cancellation hint"}
     extension config {(define spinner #t) (define system-prompt "Main fixture") (define load-agents-md #t)}
-    until {[regexp {[⠀-⣿] Working} [set view [capture]]]} {Spinner did not appear: $view}
+    until {[regexp {╭─ [⠀-⣿] Working ─} [set view [capture]]]} {Spinner did not appear: $view}
     extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #t)}
-    screen "\n Working\n"
+    screen "╭─ Working ─"
     exec tmux send-keys -t $pane third
     # Kitty keyboard protocol: Shift+Enter.
     exec tmux send-keys -t $pane -H 1b 5b 31 33 3b 32 75
@@ -1361,11 +1369,34 @@ try {
     screen " first"
     screen "│ draft "
     statuses {idle working idle working}
+    puts [screen "─ ↓ Scrolled up · Ctrl+End ─╮"]
+    styled "Scrolled up" {muted accent}
+    exec tmux resize-window -t $pane -x 36 -y 14
+    puts [screen "╭─ Working ──────── ↓ Scrolled up ─╮"]
+    puts [capture -e]
+    exec tmux resize-window -t $pane -x 120 -y 14
+    screen "↓ Scrolled up · Ctrl+End ─╮"
     touch release
     statuses {idle working idle working done}
     puts [screen " first"]
+    puts [screen "─ ↓ 2 new messages · Ctrl+End ─╮"]
+    styled "new messages" accent
+    exec tmux resize-window -t $pane -x 28 -y 14
+    puts [screen " new messages ─╮"]
+    exec tmux resize-window -t $pane -x 120 -y 14
+    set rows [split [screen "new messages · Ctrl+End"] "\n"]
+    set row [lsearch -glob $rows "*new messages*"]
+    set column [string first "new messages" [lindex $rows $row]]
+    exec tmux send-keys -t $pane -l "\033\[<0;[expr {$column + 1}];[expr {$row + 1}]M"
+    exec tmux send-keys -t $pane -l "\033\[<0;[expr {$column + 1}];[expr {$row + 1}]m"
+    screen " delta"
+    absent "Ctrl+End"
+    exec tmux send-keys -t $pane PageUp PageUp PageUp PageUp PageUp PageUp
+    screen " first"
+    screen "↓ Scrolled up"
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
+    absent "Scrolled up"
     set view [screen "│ draft "]
     set rows [split $view "\n"]
     set end [lsearch -regexp $rows {^ *delta *$}]
@@ -1409,7 +1440,7 @@ try {
     screen " delta"
     exec tmux resize-window -t $pane -x 120 -y 40
     extension messages {(define (render-messages feedback hints errors) "yellow block-message")}
-    extension activityline {(define (render-activityline state frame processes agents) "cyan block-activity")}
+    extension activityline {(define (render-activityline event) "block-activity")}
     extension statusline {(define (render-statusline) "block-status")}
     screen "block-message"
     styled fourth normal
@@ -1478,7 +1509,8 @@ try {
     screen "steer fixture"
     screen "overridden"
     set hidden [screen "overridden"]
-    if {[string first "read: tools.scm" $hidden] >= 0} {error "tool leaked into chat"}
+    if {![regexp {\n ✓ read: tools\.scm  missing-fixture  [0-9]+\.[0-9]s *\n╭} $hidden]} {error "Missing last tool call above the input: $hidden"}
+    if {[string first "custom read" $hidden] >= 0} {error "tool leaked into chat"}
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
     screen "Tools · Main"
     set compact [screen "read: tools.scm  missing-fixture"]
@@ -1513,7 +1545,7 @@ try {
         return $matches
     }
     screen " alpha"
-    extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}
+    extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state "  jobs: " (ui-field (ui-field facts "main") "jobs")))}
     screen "changed: idle"
     exec tmux send-keys -t $pane /help Enter
     set help [screen "Sessions: /new"]
@@ -1581,11 +1613,11 @@ try {
     extension agent {(define (job-command route args) (job-launch-with-timeout "[\"while ! test -f ../release-job; do sleep 0.05; done\"]" "single" "20"))}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
     screen "Job 2 \[running\]"
-    screen "2 processes"
+    screen "jobs: 2"
     file delete $home/extensions/agent.scm
     exec tmux send-keys -t $pane /handoff Enter
     screen "changed: streaming"
-    puts [screen "1 process"]
+    puts [screen "jobs: 1"]
     extension interface "(define (feedback event detail)
         (if (equal? event \"transferred\")
             (begin [signal transfer-reported] [held transfer-released] (string-append \"Previous session: \" detail \"\\n\"))

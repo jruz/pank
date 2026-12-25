@@ -61,7 +61,8 @@ fn arrived(index: usize, text: &str) -> bool {
         _ => {
             text.contains("\u{2502} draft ")
                 && text.contains("Working")
-                && !text.contains("command-")
+                && !text.contains("Tools \u{b7}")
+                && text.contains("shell  command-")
         }
     }
 }

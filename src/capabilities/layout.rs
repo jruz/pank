@@ -317,6 +317,10 @@ pub fn render(
             scroll.anchor = window_start + index;
         }
     }
+    scroll.below = top < bottom;
+    if !scroll.below {
+        scroll.seen = view.rows.len();
+    }
     paint_messages(frame, area, blocks, top);
 }
 
@@ -350,6 +354,81 @@ pub fn prompt(
         .border_type(kind)
         .border_style(style);
     body.block(block)
+}
+
+pub fn border_row(border: Rect) -> Rect {
+    let margin = ratatui::layout::Margin {
+        horizontal: 2,
+        vertical: 0,
+    };
+    let inner = border.inner(margin);
+    Rect { height: 1, ..inner }
+}
+
+pub fn caption_room(row: Rect) -> u16 {
+    row.width.saturating_sub(2)
+}
+
+fn caption_width(line: &Line<'_>, row: Rect) -> Result<u16, std::num::TryFromIntError> {
+    let content = line.width();
+    if content == 0 || caption_room(row) == 0 {
+        return Ok(0);
+    }
+    let room = usize::from(row.width);
+    let width = room.min(content + 2);
+    u16::try_from(width)
+}
+
+fn paint_caption(frame: &mut Frame<'_>, area: Rect, line: Line<'static>) {
+    let margin = ratatui::layout::Margin {
+        horizontal: 1,
+        vertical: 0,
+    };
+    let content = area.inner(margin);
+    frame.render_widget(ratatui::widgets::Clear, area);
+    frame.render_widget(line, content);
+}
+
+pub fn left_caption(
+    frame: &mut Frame<'_>,
+    row: Rect,
+    line: Line<'static>,
+) -> Result<Rect, std::num::TryFromIntError> {
+    let width = caption_width(&line, row)?;
+    if width == 0 {
+        return Ok(row);
+    }
+    let area = Rect { width, ..row };
+    paint_caption(frame, area, line);
+    let taken = row.width.min(width + 1);
+    Ok(Rect {
+        x: row.x + taken,
+        width: row.width - taken,
+        ..row
+    })
+}
+
+pub fn right_caption(
+    frame: &mut Frame<'_>,
+    row: Rect,
+    line: Line<'static>,
+) -> Result<Option<Rect>, std::num::TryFromIntError> {
+    let width = caption_width(&line, row)?;
+    if width == 0 {
+        return Ok(None);
+    }
+    let area = Rect {
+        x: row.right() - width,
+        width,
+        ..row
+    };
+    paint_caption(frame, area, line);
+    let painted = Some(area);
+    Ok(painted)
+}
+
+pub fn clipped(rows: Vec<Line<'static>>) -> Paragraph<'static> {
+    Paragraph::new(rows)
 }
 
 pub fn wrapped<'content, Content>(content: Content) -> Paragraph<'content>

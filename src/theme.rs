@@ -8,7 +8,7 @@ pub struct Layout<'source> {
     pub vertical: u16,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Palette {
     pub accent: Color,
     pub border: Color,

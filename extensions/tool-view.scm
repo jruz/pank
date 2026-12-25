@@ -98,10 +98,13 @@
         ((and (equal? action "start") (ui-field args "command")) (launch-card event (list (ui-field args "command"))))
         (else (command-card event))))
 
-(define (delegation-card event args)
+(define (delegation-row event args)
   (define result (ui-field event "result"))
-  (ui-column (ui-row (ui-style "accent" "Subagent ") (or (ui-field args "role") (ui-field args "id") (ui-field args "action")) "  "
-      (if result (car (ui-split result ": /")) (ui-field args "action")))
+  (ui-row (ui-style "accent" "Subagent ") (or (ui-field args "role") (ui-field args "id") (ui-field args "action") "") "  "
+    (car (ui-split (if result (car (ui-split result ": /")) (or (ui-field args "action") "")) "\n"))))
+
+(define (delegation-card event args)
+  (ui-column (delegation-row event args)
     (if (equal? (ui-field event "mode") "full") (or (ui-field args "message") "") (ui-column))))
 
 (define (command-card event)

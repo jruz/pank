@@ -158,6 +158,9 @@ fn chain(extension: Extension) -> Vec<Extension> {
     if matches!(extension, Extension::Config) {
         return [PROVIDERS, &[Extension::Models, Extension::Config]].concat();
     }
+    if matches!(extension, Extension::Activityline) {
+        return vec![Extension::ToolView, Extension::Activityline];
+    }
     vec![extension]
 }
 

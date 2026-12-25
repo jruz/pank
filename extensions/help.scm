@@ -14,6 +14,7 @@
      ("Esc" "Interrupt, then stop background jobs or subagents")
      ("PgUp, PgDn" "Scroll the conversation")
      ("Ctrl+Home, Ctrl+End" "Jump to the oldest or latest message")
+     ("Click the scroll label" "Jump to the latest message")
      ("Alt+PgUp, Alt+PgDn" "Scroll notifications"))
     ("Draft"
      ("Ctrl+A, Ctrl+E" "Move to the line start or end")

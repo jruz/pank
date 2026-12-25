@@ -7,9 +7,11 @@ use serde_json::Value;
 #[derive(Clone, Copy, Default)]
 pub struct Scroll {
     pub anchor: usize,
+    pub below: bool,
     pub down: usize,
     pub page: usize,
     pub position: Option<usize>,
+    pub seen: usize,
     pub up: usize,
 }
 
@@ -90,6 +92,16 @@ pub fn reset(view: &mut Transcript) {
         queued,
         ..Transcript::default()
     };
+}
+
+pub fn unseen(view: &Transcript, scroll: &Scroll) -> Option<usize> {
+    let replies = view
+        .rows
+        .iter()
+        .skip(scroll.seen)
+        .filter(|row| matches!(row, Row::Assistant(_)))
+        .count();
+    scroll.below.then_some(replies)
 }
 
 pub fn dequeue(view: &mut Transcript, value: &str) {

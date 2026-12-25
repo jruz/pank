@@ -22,6 +22,13 @@ pub struct Entry {
     pub started: Option<std::time::Instant>,
 }
 
+#[derive(Clone)]
+pub struct Call {
+    pub agent: Option<String>,
+    pub entry: Arc<Entry>,
+    pub operations: Operations,
+}
+
 #[derive(Clone, Default)]
 pub struct History {
     pub entries: Vec<Arc<Entry>>,
@@ -130,6 +137,29 @@ pub fn cancel(history: &mut History, reason: &str) {
 #[must_use]
 pub fn shows(history: &History, call: &str) -> bool {
     history.entries.iter().rev().any(|entry| entry.call == call)
+}
+
+#[must_use]
+pub fn is_notice(entry: &Entry) -> bool {
+    entry.arguments.is_empty()
+}
+
+#[must_use]
+pub fn latest(history: &History, agent: Option<&str>) -> Option<Call> {
+    let entry = history.entries.iter().rev().find(|item| !is_notice(item))?;
+    let call = Call {
+        agent: agent.map(str::to_owned),
+        entry: Arc::clone(entry),
+        operations: operations(history, entry),
+    };
+    Some(call)
+}
+
+pub fn newest<Calls>(calls: Calls) -> Option<Call>
+where
+    Calls: Iterator<Item = Call>,
+{
+    calls.max_by_key(|call| call.entry.started)
 }
 
 #[must_use]

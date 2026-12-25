@@ -9,6 +9,12 @@ pub enum Action {
     Start,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Gesture {
+    Latest,
+    Select(Action),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("Invalid mouse action: {0}")]
@@ -31,7 +37,16 @@ pub struct Selection {
     pub surface: buffer::Buffer,
 }
 
-pub fn action(value: &str) -> Result<Action, Error> {
+pub fn gesture(value: &str) -> Result<Gesture, Error> {
+    if value == "bottom" {
+        return Ok(Gesture::Latest);
+    }
+    let action = action(value)?;
+    let gesture = Gesture::Select(action);
+    Ok(gesture)
+}
+
+fn action(value: &str) -> Result<Action, Error> {
     match value {
         "start" => Ok(Action::Start),
         "extend" => Ok(Action::Extend),

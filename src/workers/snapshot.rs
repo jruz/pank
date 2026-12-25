@@ -21,6 +21,15 @@ pub async fn refresh_jobs(pool: &mut model::Pool) {
     }
 }
 
+pub fn latest(pool: &model::Pool) -> Option<tool_log::Call> {
+    let calls = pool.entries.values().filter_map(|worker| {
+        let name = worker.name.as_str();
+        let agent = Some(name);
+        tool_log::latest(&worker.tools, agent)
+    });
+    tool_log::newest(calls)
+}
+
 pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
     pool.entries.iter().map(|(id, worker)| {
         let model = &worker.model;

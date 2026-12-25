@@ -26,7 +26,7 @@ pub async fn compose() {
     let activity = root.join("activityline.scm");
     fs::write(
         activity,
-        "(define (render-activityline state frame processes agents) \"cyan activity-marker\")",
+        "(define (render-activityline event) \"activity-marker\")",
     )
     .await
     .expect("activity renderer");
@@ -309,11 +309,7 @@ pub async fn hidden() {
     let root = std::env::temp_dir().join(directory_name);
     fs::create_dir(&root).await.expect("extension directory");
     let cases = [
-        (
-            "activityline",
-            "render-activityline state frame processes agents",
-            "cyan ",
-        ),
+        ("activityline", "render-activityline event", ""),
         (
             "conversation",
             "render-response message width",

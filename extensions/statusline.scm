@@ -47,6 +47,10 @@
       (string-append "  [[darkgray]]Account:[[reset]] " (ui-field facts "account"))
       ""))
 
+(define (active-agents facts)
+  (define active (ui-field (ui-field facts "workers") "active"))
+  (if (equal? active "0") "" (string-append "  [[darkgray]]Agents:[[reset]] " active)))
+
 (define (render-statusline)
   (define facts (ui-snapshot))
   (define model (ui-field facts "model"))
@@ -57,6 +61,7 @@
     (quota-meter limits "short" "5h")
     (quota-meter limits "long" "7d")
     (cache-miss (ui-field facts "usage"))
+    (active-agents facts)
     (selected-account facts)
     (unread-messages facts)
     (watched-pipelines facts)))

@@ -203,6 +203,7 @@ fn activity(
         agents,
         jobs,
         processes,
+        worker_call: None,
         worker_jobs: 0,
         worker_tools: worker_processes,
         workers,
@@ -245,7 +246,7 @@ pub async fn workers() {
         worker(2, "review", "task-b", "interrupted-second", "running"),
     ];
     activity(&mut view, 2, 0, 3, running);
-    assert!(super::draw(&mut view).contains("2 subagents"));
+    assert!(super::draw(&mut view).contains("Agents: 2"));
     let roster = super::shortcut(&mut view, '2');
     assert!(
         roster.contains("builder-model")
@@ -302,7 +303,7 @@ pub async fn workers() {
     ));
     let stopped = Vec::new();
     activity(&mut view, 0, 0, 0, stopped);
-    assert!(!super::draw(&mut view).contains("2 subagents"));
+    assert!(!super::draw(&mut view).contains("Agents:"));
 }
 
 pub async fn jobs() {
@@ -389,7 +390,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     assert!(
         !chat.contains("job_complete")
             && chat.contains("\u{2502} draft ")
-            && chat.contains(" 1 process")
+            && chat.contains("Process: 3")
     );
     let hint = "Press Esc again to stop background jobs";
     assert!(super::escape(view).1.contains(hint));
@@ -403,7 +404,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     assert!(matches!(super::escape(view).0, ui::Effect::StopWorkers));
     let empty = Vec::new();
     activity(view, 0, 0, 0, empty);
-    assert!(!super::draw(view).contains(" 1 process"));
+    assert!(!super::draw(view).contains("Process: 3"));
     let reset = ui::Message::Reset;
     terminal::update(&mut view.screen, reset);
     let items = [

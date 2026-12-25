@@ -365,8 +365,18 @@ Return text, keep redraws fast and avoid side effects.
 - Set the second number to input padding.
 - Set the third number to panel margin.
 - Define `(render-messages feedback hints errors)` in [messages.scm](extensions/messages.scm).
-- Define `(render-activityline state frame processes agents)` in [activityline.scm](extensions/activityline.scm).
-- Accept string arguments in those text renderers.
+- Accept string arguments in that renderer.
+- Define `(render-activityline event)` in [activityline.scm](extensions/activityline.scm).
+- Expect `#f` until the session has a tool call.
+- Read the same fields as `tool-card`, plus `agent` for a subagent's call.
+- Call any helper from [tool-view.scm](extensions/tool-view.scm) there.
+- Define `(render-working state frame)` in [input.scm](extensions/input.scm) for the left of the input's top border.
+- Define `(render-scroll-label messages columns)` in [input.scm](extensions/input.scm) for the right of that border.
+- Read `messages` as the number of new replies below.
+- Fit the scroll label in `columns`.
+- Return text or `ui-style` and `ui-row` values from those three functions.
+- Return `"bottom"` from `on-mouse` to jump to the latest message.
+- Read `scroll-label` in its `target` argument when the pointer is on the scroll label.
 - Scroll oversized messages with Alt+PageUp, Alt+PageDown or the wheel over the block.
 - Set the overflow hint with the `messages-overflow` event in [interface.scm](extensions/interface.scm).
 - Set the undelivered message color and style with `message-pending-style` in [interface.scm](extensions/interface.scm).
