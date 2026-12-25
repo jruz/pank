@@ -1,4 +1,5 @@
 use crate::config::{self, Script, evaluate};
+use crate::diagnostics;
 use crate::modules::{self, Extension};
 use crate::provider::{self, Provider};
 use crate::watch::{self, Changes};
@@ -384,7 +385,8 @@ pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
                     renderer.failure = None;
                 }
                 Err(error) => {
-                    tracing::warn!(%error);
+                    let name = modules::file(renderer.extension);
+                    diagnostics::extension(name, "reload", "extension rejected");
                     let reason = error.to_string();
                     renderer.failure = Some(reason);
                 }
@@ -468,7 +470,8 @@ pub fn replacement(
             (reason.clone(), Err(reason))
         }
     };
-    tracing::warn!(%reason);
+    let name = modules::file(extension);
+    diagnostics::extension(name, "load", "extension rejected");
     let bundled = connected(directory, extension, changes)?;
     Ok(Renderer {
         failure: Some(reason),
@@ -632,7 +635,8 @@ where
     match evaluate(&mut renderer.active) {
         Ok(value) => return Ok(value),
         Err(error) => {
-            tracing::warn!(%error);
+            let name = modules::file(renderer.extension);
+            diagnostics::extension(name, "render", "extension rejected");
             let reason = error.to_string();
             renderer.failure = Some(reason);
         }

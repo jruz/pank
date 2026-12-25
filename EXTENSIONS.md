@@ -321,6 +321,16 @@ In Herdr, OSC 7501 reports Pank's foreground state and clears on exit.
 It stays working while any subagent runs, then returns to the main agent's state.
 A batch of queued prompts stays working until the final turn settles.
 
+## Diagnostics
+
+- Run `pank logs` to find the private local logs.
+- Set their detail with `--log-level`.
+- Match the `request` field to follow one request across its attempts.
+- Read `stage` and `failure` on `request_failed` to find the cause.
+- Read `extension` and `operation` on `extension_failed` to find a broken handler.
+- Read `kind` on `script_failed` for the Scheme error type.
+- Logs never contain messages or credentials.
+
 ## Verification
 
 Run `just check`, `just test`, `expect tests/reload.exp rust` and `slop-detector all`.

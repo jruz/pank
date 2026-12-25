@@ -4,7 +4,9 @@ use crate::{
         render,
     },
     config::{self, Script},
+    diagnostics,
     events::{self, Action, Bus, Command, Delivery, Notice},
+    logs,
     modules::{self, Extension},
     watch::{self as files, Changes},
 };
@@ -47,6 +49,16 @@ struct Host {
     bus: Bus,
     directory: path::PathBuf,
     units: BTreeMap<String, Unit>,
+}
+
+const fn failure(error: &Error) -> &'static str {
+    match error {
+        Error::Action => "invalid action",
+        Error::Output => "invalid output",
+        Error::Script(_) => "script failed",
+        Error::Task(_) => "extension task failed",
+        Error::Timeout => "extension timed out",
+    }
 }
 
 fn text(result: io::Result<Vec<Script>>) -> Result<Vec<Script>, String> {
@@ -147,8 +159,15 @@ async fn refresh(host: &mut Host) {
         })
         .map(async |(name, source)| {
             let outcome = match source.clone() {
-                Ok(scripts) => load(scripts).await.map_err(|error| error.to_string()),
-                Err(reason) => Err(reason),
+                Ok(scripts) => load(scripts).await.map_err(|error| {
+                    let cause = failure(&error);
+                    diagnostics::extension(&name, "load", cause);
+                    error.to_string()
+                }),
+                Err(reason) => {
+                    diagnostics::extension(&name, "load", "cannot read extension");
+                    Err(reason)
+                }
             };
             (name, source, outcome)
         });
@@ -286,6 +305,8 @@ async fn deliver(host: &mut Host, delivery: &Delivery) {
                 continue;
             };
             if let Err(error) = handle(unit, delivery, function).await {
+                let cause = failure(&error);
+                diagnostics::extension(name, &delivery.name, cause);
                 let reason = format!("{}: {error}", delivery.name);
                 report(&host.bus, name, &reason);
             }
@@ -350,9 +371,11 @@ async fn execute(host: &mut Host, command: Command) {
             name,
             reply,
         } => {
-            let result = call(host, &name, &arguments)
-                .await
-                .map_err(|error| error.to_string());
+            let result = call(host, &name, &arguments).await.map_err(|error| {
+                let cause = failure(&error);
+                diagnostics::handler("tool", cause);
+                error.to_string()
+            });
             answer(reply, result);
         }
         Command::Event(delivery) => deliver(host, &delivery).await,
@@ -386,6 +409,12 @@ async fn serve(
     }
 }
 
+async fn report_logs(bus: Bus) {
+    if let Some(reason) = logs::failure().await {
+        report(&bus, "logs", &reason);
+    }
+}
+
 #[must_use]
 pub fn start(directory: &path::Path, changes: &Changes) -> (Bus, Notices) {
     let (commands, received) = mpsc::unbounded_channel();
@@ -399,6 +428,9 @@ pub fn start(directory: &path::Path, changes: &Changes) -> (Bus, Notices) {
         directory: directory.to_owned(),
         units: BTreeMap::new(),
     };
+    let reporter = bus.clone();
+    let unavailable = report_logs(reporter);
+    tokio::spawn(unavailable);
     let service = serve(host, updates, received, stopped);
     tokio::spawn(service);
     (bus, reports)

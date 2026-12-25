@@ -13,7 +13,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         exit
     }
     exec nu --commands {
-        [startup reload provider presets input delegation subagents notice interrupt] | par-each {|scenario|
+        [startup logs reload provider presets input delegation subagents notice interrupt] | par-each {|scenario|
             ^expect tests/reload.exp $scenario out>> /dev/stdout
         }
     } >@stdout 2>@stderr
@@ -25,7 +25,7 @@ if {$argv eq "performance"} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup reload provider presets input delegation subagents notice interrupt}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs reload provider presets input delegation subagents notice interrupt}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/pank-test-XXXXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -304,6 +304,31 @@ try {
     screen "delayed-exited:1"
     if {[exec cmp $home/before $home/after] ne ""} {error "Terminal settings changed"}
     file delete $directory/handoff.scm
+    } elseif {$argv eq "logs"} {
+    file copy target/docker/debug/pank $home/pank
+    set directory $home/.config/pank/logs
+    file mkdir [file dirname $directory]
+    close [open $directory w]
+    set launch "stty -g > '$home/before'; cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank'"
+    set finish "result=\$?; stty -g > '$home/after'"
+    foreach state {unavailable blocked} {
+        if {$state eq "blocked"} {
+            file delete $directory
+            file mkdir $directory
+            exec mkfifo $directory/.lock
+        }
+        exec tmux send-keys -t $pane "($launch; $finish; echo $state-exited:\$result)" Enter
+        screen "codex/gpt-6.3-astra:medium"
+        if {$state eq "unavailable"} {puts [screen "logs: $directory:"]}
+        set start [clock milliseconds]
+        exec tmux send-keys -t $pane $state-typing
+        puts [screen "│ $state-typing "]
+        if {[clock milliseconds] - $start > 800} {error "Terminal waited for $state logs"}
+        exec tmux send-keys -t $pane C-c
+        screen "Press Ctrl-C again to exit"
+        exec tmux send-keys -t $pane C-c
+        restored $state
+    }
     } else {
     proc rule {path text} {
         file mkdir [file dirname $path]

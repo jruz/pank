@@ -1,6 +1,6 @@
 use crate::{
     capabilities::api,
-    config,
+    config, diagnostics,
     modules::{self, Extension},
     provider::{self, Provider},
     tools,
@@ -238,9 +238,12 @@ fn call(engine: &mut Engine, name: &'static str, args: Vec<String>) -> Result<St
         .collect();
     let result = engine
         .call_function_by_name_with_args(name, values)
-        .map_err(|error| Error::Script {
-            name: name.to_owned(),
-            reason: error.to_string(),
+        .map_err(|error| {
+            diagnostics::script(name, None, &error);
+            Error::Script {
+                name: name.to_owned(),
+                reason: error.to_string(),
+            }
         })?;
     let SteelVal::StringV(text) = result else {
         let failure = Error::Action(name);
@@ -263,7 +266,9 @@ fn operation(
 ) -> Result<String, Error> {
     let mut values = vec![provider.name.clone(), name.to_owned()];
     values.extend(args);
-    call(&mut adapter.engine, "provider-call", values).map_err(|error| {
+    let span = tracing::error_span!("provider", hook = name);
+    let result = span.in_scope(|| call(&mut adapter.engine, "provider-call", values));
+    result.map_err(|error| {
         if matches!(error, Error::Action(_)) {
             return Error::Action(name);
         }

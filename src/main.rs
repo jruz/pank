@@ -5,10 +5,21 @@ use std::io::IsTerminal as _;
 
 use std::process::ExitCode;
 
-use clap::Parser as _;
+use clap::{Parser as _, builder::TypedValueParser as _};
 use commands::version;
-use pank::{modules, terminal};
+use pank::{logs, modules, terminal};
+use tracing::level_filters::LevelFilter;
 use utils::output::Output;
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error(transparent)]
+    Configuration(#[from] std::io::Error),
+    #[error(transparent)]
+    Headless(#[from] headless::Error),
+    #[error(transparent)]
+    Terminal(#[from] terminal::Error),
+}
 
 #[derive(Debug, clap::Parser)]
 #[command(version = version::text(), about = "A programmable terminal coding assistant")]
@@ -51,6 +62,15 @@ struct Arguments {
     local_port: Option<u16>,
     #[arg(
         long,
+        value_name = "LEVEL",
+        default_value = "info",
+        value_parser = clap::builder::PossibleValuesParser::new(commands::logs::LEVELS)
+            .try_map(|level| level.parse::<LevelFilter>()),
+        help = "Set the detail of private local logs. Run `pank logs` for their location"
+    )]
+    log_level: LevelFilter,
+    #[arg(
+        long,
         help = "Skip extension discovery but keep bundled behavior and explicit -e files"
     )]
     no_extensions: bool,
@@ -70,6 +90,8 @@ enum Command {
         #[arg(value_enum)]
         extension: modules::Extension,
     },
+    #[command(about = "Show where private local logs are stored and how to change their detail")]
+    Logs,
     #[command(about = "Show version and build metadata")]
     Version,
 }
@@ -77,6 +99,7 @@ enum Command {
 fn run(command: Command) -> Output {
     match command {
         Command::Eject { extension } => commands::eject::run(extension),
+        Command::Logs => commands::logs::run(),
         Command::Version => version::run(),
     }
 }
@@ -122,34 +145,44 @@ async fn configure(args: &mut Arguments) -> std::io::Result<()> {
     Ok(())
 }
 
+async fn converse(mut arguments: Arguments) -> Result<ExitCode, Error> {
+    configure(&mut arguments).await?;
+    if arguments.print.is_some() || arguments.json || !std::io::stdin().is_terminal() {
+        let code = headless::run(arguments).await?;
+        return Ok(code);
+    }
+    terminal::run(
+        arguments.local_port,
+        arguments.extensions_dir,
+        arguments.continue_session,
+    )
+    .await?;
+    Ok(ExitCode::SUCCESS)
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    let mut arguments = Arguments::parse();
+    let arguments = Arguments::parse();
     let Some(command) = arguments.command else {
-        if let Err(error) = configure(&mut arguments).await {
+        let journal = match logs::start(arguments.log_level) {
+            Ok(journal) => journal,
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let session = converse(arguments);
+        let result = Box::pin(session).await;
+        if let Err(error) = logs::finish(&journal) {
             eprintln!("{error}");
-            return ExitCode::FAILURE;
         }
-        if arguments.print.is_some() || arguments.json || !std::io::stdin().is_terminal() {
-            return match headless::run(arguments).await {
-                Ok(code) => code,
-                Err(error) => {
-                    eprintln!("{error}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
-        if let Err(error) = terminal::run(
-            arguments.local_port,
-            arguments.extensions_dir,
-            arguments.continue_session,
-        )
-        .await
-        {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
-        return ExitCode::SUCCESS;
+        return match result {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
     };
     let output = run(command);
     print!("{}", output.text);

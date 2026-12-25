@@ -1,4 +1,4 @@
-use pank::config;
+use pank::{config, diagnostics};
 use std::os::unix::fs::MetadataExt as _;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 

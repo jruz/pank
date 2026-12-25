@@ -4,6 +4,7 @@ use std::{
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path, time,
 };
+use tracing::Instrument as _;
 
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const TOKEN_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
@@ -197,14 +198,24 @@ async fn authorize(
     let connection = client.clone();
     let credentials = file.to_path_buf();
     let url = endpoint.to_owned();
-    tokio::spawn(async move {
+    let task = async move {
         let result = authorize_serialized(&connection, &credentials, force, &url).await;
         if let Err(error) = &result {
             tracing::warn!(%error);
         }
         result
-    })
-    .await?
+    };
+    let traced = task.in_current_span();
+    tokio::spawn(traced).await?
+}
+
+fn unreachable(error: &reqwest::Error, started: time::Instant) -> Error {
+    let stage = crate::diagnostics::stage_name(crate::diagnostics::Stage::Authenticate);
+    let cause = crate::diagnostics::network(error);
+    let failure = crate::diagnostics::failure_name(cause);
+    let elapsed_seconds = started.elapsed().as_secs_f64();
+    tracing::warn!(event = "refresh_failed", stage, failure, elapsed_seconds);
+    Error::Http
 }
 
 async fn refresh(
@@ -215,7 +226,8 @@ async fn refresh(
     lock: std::fs::File,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
     let token = required(&stored, "refresh_token")?;
-    let Ok(response) = client
+    let started = time::Instant::now();
+    let response = client
         .post(endpoint)
         .form(&[
             ("grant_type", "refresh_token"),
@@ -224,17 +236,16 @@ async fn refresh(
         ])
         .send()
         .await
-    else {
-        return Err(Error::Http);
-    };
+        .map_err(|error| unreachable(&error, started))?;
     if response.status() != reqwest::StatusCode::OK {
         let status = response.status();
         let error = Error::Refresh(status);
         return Err(error);
     }
-    let Ok(bytes) = response.bytes().await else {
-        return Err(Error::Http);
-    };
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| unreachable(&error, started))?;
     let fresh: serde_json::Map<String, serde_json::Value> = decode_json(&bytes)?;
     required(&fresh, "access_token")?;
     let tokens = stored.into_iter().chain(fresh).collect();

@@ -1,5 +1,6 @@
 use crate::{
     context::{self, Conversation},
+    diagnostics::{self, Diagnosis, Failure, Stage},
     events::{self, Emitter},
     hooks, jobs,
     modules::Extension,
@@ -14,6 +15,7 @@ use eventsource_stream::Eventsource as _;
 use futures_util::StreamExt as _;
 use serde::Deserialize as _;
 use tokio::sync::mpsc;
+use tracing::Instrument as _;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -330,6 +332,61 @@ fn failed(provider: &Provider, reason: String) -> Error {
         provider: provider.name.clone(),
         reason,
     }
+}
+
+fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
+    let failure = match error {
+        Error::Transport(failure) => return transport::diagnose(failure),
+        Error::Http(failure) => return transport::rejected(failure, Stage::Response),
+        Error::Stream(eventsource_stream::EventStreamError::Transport(failure))
+            if failure.is_timeout() =>
+        {
+            Failure::Timeout
+        }
+        Error::Stream(_) | Error::Interrupted => Failure::Streaming,
+        Error::Failed { .. } => Failure::Provider,
+        Error::Runtime(_) | Error::Json(_) if stage == Stage::Send => {
+            return Diagnosis {
+                failure: Failure::Extension,
+                stage: Stage::Prepare,
+                status: None,
+            };
+        }
+        Error::Runtime(runtime::Error::Json(_)) | Error::Json(_) => Failure::Protocol,
+        Error::Runtime(_) => Failure::Extension,
+        Error::Cancelled
+        | Error::Delegation(_)
+        | Error::DelegationReply(_)
+        | Error::Events(_)
+        | Error::ExecutionShutdown(..)
+        | Error::Limit(_)
+        | Error::Quota(_)
+        | Error::Receiver(_)
+        | Error::Reminder(_)
+        | Error::Reserve(_)
+        | Error::Shutdown(_)
+        | Error::Storage(_)
+        | Error::Undelivered(_) => Failure::Internal,
+    };
+    Diagnosis {
+        failure,
+        stage,
+        status: None,
+    }
+}
+
+async fn observe<T>(
+    trace: &mut diagnostics::Request,
+    stage: Stage,
+    task: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let span = diagnostics::enter(trace, stage);
+    let result = task.instrument(span).await;
+    if let Err(error) = &result {
+        let diagnosis = diagnose(error, stage);
+        diagnostics::fail(trace, diagnosis);
+    }
+    result
 }
 
 async fn stream(
@@ -1084,7 +1141,8 @@ async fn converse(
         let completion = completion_notice(runtime, notice)?;
         let stop = note.as_ref();
         let notification = completion.as_ref();
-        let reply = request(
+        let mut trace = diagnostics::begin("reply", provider);
+        let pending = request(
             runtime,
             client,
             local_port,
@@ -1092,13 +1150,15 @@ async fn converse(
             input,
             stop,
             notification,
-        )
-        .await?;
+        );
+        let reply = observe(&mut trace, Stage::Send, pending).await?;
         let progress = turn.progress.as_ref();
         report_accepted(progress, output).await?;
         let start = input.history.len();
         let history = &mut input.history;
-        let items = stream(runtime, provider, reply, &mut metrics, output, history).await?;
+        let receiving = stream(runtime, provider, reply, &mut metrics, output, history);
+        let items = observe(&mut trace, Stage::Stream, receiving).await?;
+        diagnostics::complete(trace);
         let end = input.history.len();
         let streamed = input.history.get(start..end).ok_or(Error::Interrupted)?;
         let reply_text = round_text(&items, streamed, output, worker).await?;

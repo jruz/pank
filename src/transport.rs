@@ -1,5 +1,9 @@
-use crate::{auth, config};
+use crate::{
+    auth, config,
+    diagnostics::{self, Diagnosis, Failure, Stage},
+};
 use reqwest::header;
+use std::time;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -95,6 +99,70 @@ async fn headers(
     Ok(headers)
 }
 
+#[must_use]
+pub fn rejected(error: &reqwest::Error, stage: Stage) -> Diagnosis {
+    let status = error.status().map(|code| code.as_u16());
+    Diagnosis {
+        failure: diagnostics::network(error),
+        stage,
+        status,
+    }
+}
+
+#[must_use]
+pub fn diagnose(error: &Error) -> Diagnosis {
+    let (failure, stage, status) = match error {
+        Error::Auth(auth::Error::Refresh(code)) => {
+            let number = code.as_u16();
+            let status = Some(number);
+            (Failure::Authentication, Stage::Authenticate, status)
+        }
+        Error::Auth(_) | Error::Key(_) => (Failure::Authentication, Stage::Authenticate, None),
+        Error::Endpoint { .. } | Error::HeaderName(_) | Error::HeaderValue(_) => {
+            (Failure::Configuration, Stage::Prepare, None)
+        }
+        Error::Http(failure) => return rejected(failure, Stage::Send),
+    };
+    Diagnosis {
+        failure,
+        stage,
+        status,
+    }
+}
+
+async fn attempt(
+    number: u64,
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let started = time::Instant::now();
+    let result = request.send().await;
+    let elapsed_seconds = started.elapsed().as_secs_f64();
+    match &result {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            tracing::info!(
+                event = "attempt_answered",
+                attempt = number,
+                status,
+                elapsed_seconds
+            );
+        }
+        Err(error) => {
+            let diagnosis = rejected(error, Stage::Send);
+            let failure = diagnostics::failure_name(diagnosis.failure);
+            let stage = diagnostics::stage_name(diagnosis.stage);
+            tracing::warn!(
+                event = "attempt_failed",
+                attempt = number,
+                stage,
+                failure,
+                elapsed_seconds
+            );
+        }
+    }
+    result
+}
+
 pub async fn send<Request>(
     client: &reqwest::Client,
     local_port: Option<u16>,
@@ -106,12 +174,14 @@ where
 {
     let local = local_port.is_some();
     let initial = headers(client, transport, local, false).await?;
-    let first = request(initial).send().await?;
+    let original = request(initial);
+    let first = attempt(1, original).await?;
     let refreshable = !local && matches!(transport.authentication, Authentication::Chatgpt);
     if !refreshable || first.status() != reqwest::StatusCode::UNAUTHORIZED {
         return Ok(first);
     }
     let refreshed = headers(client, transport, local, true).await?;
-    let retry = request(refreshed).send().await?;
+    let authorized = request(refreshed);
+    let retry = attempt(2, authorized).await?;
     Ok(retry)
 }

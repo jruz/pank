@@ -4,6 +4,7 @@ use std::{
     sync::OnceLock,
 };
 
+use crate::diagnostics;
 use steel::steel_vm::{engine::Engine, register_fn::RegisterFn as _};
 use tokio::sync::watch;
 
@@ -54,15 +55,19 @@ fn register_state(engine: &mut Engine, file: &path::Path) -> io::Result<()> {
 }
 
 pub fn evaluate(engine: &mut Engine, script: Script) -> io::Result<()> {
-    let result = match script {
-        Script::Embedded(text) => engine.run(text),
+    let (name, result) = match script {
+        Script::Embedded(text) => (None, engine.run(text)),
         Script::Local(file, text) => {
             let path = path::absolute(file)?;
             register_state(engine, &path)?;
-            engine.compile_and_run_raw_program_with_path(text, path)
+            let name = path.file_name().map(std::ffi::OsStr::to_os_string);
+            let result = engine.compile_and_run_raw_program_with_path(text, path);
+            (name, result)
         }
     };
     result.map(drop).map_err(|error| {
+        let extension = name.as_deref().and_then(std::ffi::OsStr::to_str);
+        diagnostics::script("load", extension, &error);
         let reason = error.to_string();
         io::Error::other(reason)
     })?;
