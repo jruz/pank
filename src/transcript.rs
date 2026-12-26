@@ -27,6 +27,7 @@ pub enum Delivery {
 #[derive(Default)]
 pub struct Transcript {
     pub queued: Vec<Row>,
+    pub reasoning: bool,
     pub rows: Vec<Row>,
     pub scroll: Scroll,
     pub speaking: bool,
@@ -51,7 +52,8 @@ pub fn tool(log: &mut tool_log::History, update: Update) {
             name,
         } => tool_log::start(log, call, name, arguments),
         Update::Tool { call, label } => tool_log::label(log, &call, label),
-        Update::Accepted
+        Update::Reasoning(_)
+        | Update::Accepted
         | Update::Message
         | Update::Notice(_)
         | Update::Steered(_)
@@ -65,6 +67,7 @@ pub fn append(view: &mut Transcript, row: Update) {
             accept(view);
             view.speaking = false;
         }
+        Update::Reasoning(active) => view.reasoning = active,
         Update::Message => view.speaking = false,
         Update::Notice(text) => {
             let notice = Row::Notice(text);

@@ -45,8 +45,8 @@
   (define source (call-source event args))
   (define used
     (+ 4 (string-length label) (string-length more)
-       (if time (+ 2 (string-length (elapsed-seconds time))) 0)))
-  (tool-row (call-state event args) label
+       (if time (+ 2 (string-length (elapsed-label time))) 0)))
+  (targeted-tool-row "activity.tool." (call-state event args) label
     (ui-row (ui-highlight (car source) (fit (first-line (cadr source)) (- columns used)))
             (ui-style "muted" more))
     time))
@@ -56,11 +56,29 @@
       (delegation-row event args)
       (call-row event args columns)))
 
+(define frames '("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"))
+
+(define (activity-session)
+  (define facts (ui-measurements))
+  (and facts (ui-field facts "session")))
+
+(define (reasoning? session)
+  (and session (equal? (ui-field session "state") "streaming") (ui-field session "reasoning")))
+
+(define (activity-linger)
+  (if (reasoning? (activity-session)) 0 activityline-seconds))
+
 (define (render-activityline event)
+  (define session (activity-session))
+  (define busy (and session (equal? (ui-field session "state") "streaming")))
+  (define frame (and busy (ui-field session "frame")))
+  (define spinner (if frame (ui-row (ui-target "activity.spinner" (list-ref frames (modulo (string->number frame) (length frames)))) "  ") ""))
   (define agent (and event (ui-field event "agent")))
   (define args (or (and event (ui-field event "arguments")) '()))
-  (define columns (if event (string->number (ui-field event "width")) 0))
-  (cond ((not event) "")
-        (agent (ui-row (ui-style "accent" agent) "  "
+  (define columns (if event (- (string->number (ui-field event "width")) (if frame 3 0)) 0))
+  (ui-row spinner
+    (cond ((and (reasoning? session) (not event)) (ui-target "activity.reasoning" "Reasoning"))
+        ((not event) "")
+        (agent (ui-row (ui-target "activity.agent" agent) "  "
                  (last-call event args (- columns (string-length agent) 2))))
-        (else (last-call event args columns))))
+        (else (last-call event args columns)))))

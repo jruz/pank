@@ -43,6 +43,7 @@ pub enum Event {
     Limits { rate_limits: Value },
     Message,
     Metadata,
+    Reasoning(bool),
 }
 
 #[derive(serde::Deserialize)]
@@ -67,6 +68,9 @@ pub enum Activity {
     },
     Message,
     Ready,
+    Reasoning {
+        active: bool,
+    },
     Reply {
         input: Vec<String>,
     },
@@ -90,6 +94,8 @@ enum ResponseAction {
     Ignore,
     Limits,
     Message,
+    Reasoning,
+    Settled,
     Text,
 }
 
@@ -466,13 +472,15 @@ pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<E
         tracing::error!(%reason);
         Error::Action("response-event")
     })?;
-    if matches!(action, ResponseAction::Ignore) {
-        return Ok(Event::Metadata);
-    }
-    if matches!(action, ResponseAction::Message) {
-        return Ok(Event::Message);
-    }
-    if path.is_empty() {
+    if path.is_empty()
+        && !matches!(
+            action,
+            ResponseAction::Ignore
+                | ResponseAction::Message
+                | ResponseAction::Reasoning
+                | ResponseAction::Settled
+        )
+    {
         let reason = Error::Action("response-event");
         return Err(reason);
     }
@@ -495,6 +503,8 @@ pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<E
             let rate_limits = translate(adapter, provider, "normalize-limits", content)?;
             Event::Limits { rate_limits }
         }
+        ResponseAction::Reasoning => Event::Reasoning(true),
+        ResponseAction::Settled => Event::Reasoning(false),
         ResponseAction::Message => Event::Message,
         ResponseAction::Ignore => Event::Metadata,
     };

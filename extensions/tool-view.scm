@@ -1,26 +1,44 @@
 (define (tool-view mode) (string-append " Tools · " (if (equal? mode "full") "Subagents" "Main") " \n ↑↓ scroll · Ctrl+O output · Esc close · ? help \nNo tool calls yet\n2 1"))
 
-(define (icon state)
-  (cond ((equal? state "running") (ui-style "number" "● "))
-        ((equal? state "success") (ui-style "string" "✓ "))
-        ((equal? state "unknown") (ui-style "muted" "○ "))
-        (else (ui-style "error" "✗ "))))
+(define (icon prefix state)
+  (define glyph (cond ((equal? state "running") "● ")
+                      ((equal? state "success") "✓ ")
+                      ((equal? state "unknown") "○ ")
+                      (else "✗ ")))
+  (ui-target (string-append prefix state) glyph))
 
-(define (tool-name label) (ui-style "accent" (ui-style "bold" label)))
+(define (tool-name label) (ui-target "tools.name" label))
 
-(define (elapsed-seconds time)
-  (let ((tenths (exact (floor (+ (* 10 (string->number time)) 0.5)))))
-    (string-append (number->string (quotient tenths 10)) "."
-                   (number->string (modulo tenths 10)) "s")))
+(define (elapsed-pair total base major minor)
+  (define remainder (modulo total base))
+  (string-append (number->string (quotient total base)) major
+    (if (zero? remainder) "" (string-append " " (number->string remainder) minor))))
+
+(define (elapsed-label time)
+  (define seconds (string->number time))
+  (define whole (exact (floor seconds)))
+  (cond ((< seconds 1) (string-append (number->string (exact (floor (* 1000 seconds)))) "ms"))
+        ((< seconds 60)
+         (let* ((tenths (min 599 (exact (floor (+ (* 10 seconds) 0.5)))))
+                (digit (modulo tenths 10)))
+           (string-append (number->string (quotient tenths 10))
+             (if (zero? digit) "" (string-append "." (number->string digit))) "s")))
+        ((< whole 3600) (elapsed-pair whole 60 "m" "s"))
+        ((< whole 86400) (elapsed-pair (quotient whole 60) 60 "h" "m"))
+        (else (elapsed-pair (quotient whole 3600) 24 "d" "h"))))
+
+(define (targeted-tool-row prefix state label detail time)
+  (ui-row (icon prefix state) (ui-target (string-append prefix "name") label)
+    (if (equal? detail "") "" (ui-row "  " (ui-target (string-append prefix "command") detail)))
+    (if time (ui-target (string-append prefix "duration") (string-append "  " (elapsed-label time))) "")))
 
 (define (tool-row state label detail time)
-  (ui-row (icon state) (tool-name label) (if (equal? detail "") "" (ui-row "  " detail))
-    (if time (ui-style "muted" (string-append "  " (elapsed-seconds time))) "")))
+  (targeted-tool-row "tools." state label detail time))
 
 (define (source-row state label language source time)
   (if (= 1 (length (ui-split source "\n")))
       (tool-row state label (ui-highlight language source) time)
-      (ui-column (tool-row state label "" time) (ui-highlight language source))))
+      (ui-column (tool-row state label "" time) (ui-target "tools.command" (ui-highlight language source)))))
 
 (define (operation-field event index field)
   (let ((operation (ui-field (ui-field event "operations") (number->string index))))

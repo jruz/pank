@@ -100,7 +100,7 @@ pub async fn interruptions() {
     let begin = ui::Message::Begin(&provider);
     terminal::update(&mut view.screen, begin);
     let started = super::draw(&mut view);
-    assert!(started.contains("Working"));
+    assert!(!started.contains("Working"));
     let draft = super::paste("one\ntwo\nthree");
     super::input(&mut view, draft);
     let (copy, _) = mouse(&mut view, up, 80, y + 1, modifiers);

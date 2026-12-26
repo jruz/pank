@@ -343,6 +343,7 @@ fn begin(model: &mut Model, provider: &crate::provider::Provider) {
     let owner = provider.clone();
     model.requesting = Some(owner);
     model.request_revision = model.provider_revision;
+    model.transcript.reasoning = false;
     model.state = herdr::State::Working;
 }
 

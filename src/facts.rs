@@ -59,6 +59,8 @@ pub fn snapshot(
         "session":{
             "id":model.session,
             "has-user-input":model.transcript.rows.iter().any(|row| matches!(row,crate::transcript::Row::User(..))),
+            "reasoning":model.transcript.reasoning,
+            "frame":model.spinner_enabled.then_some(model.spinner),
             "state":ui::phase(model),
             "path":model.path
         },

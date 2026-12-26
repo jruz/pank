@@ -926,9 +926,13 @@ async fn conversation_fixture(server: &net::TcpListener, scenario: &str) {
         serde_json::json!([first,reply,{"role":"user","content":"second"}])
     };
     if interactive {
+        let mut socket = request(server, &two).await;
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\"}}\n\n").await.expect("reasoning");
         wait_for_terminal("release").await;
+        socket.write_all(b"data: {\"type\":\"response.output_item.done\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"beta\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"role\":\"assistant\",\"content\":\"beta\"}]}}\n\n").await.expect("reply");
+    } else {
+        answer(server, &two, "beta").await;
     }
-    answer(server, &two, "beta").await;
     if interactive {
         let mut next = two.as_array().expect("history").clone();
         next.push(serde_json::json!({"role":"assistant","content":"beta"}));

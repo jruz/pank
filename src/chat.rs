@@ -86,6 +86,7 @@ pub enum Update {
     Message,
     Notice(String),
     Progress(Change),
+    Reasoning(bool),
     Started {
         arguments: String,
         call: String,
@@ -462,6 +463,19 @@ async fn speak(
     Ok(())
 }
 
+async fn reasoning(
+    output: &mpsc::Sender<Update>,
+    current: &mut bool,
+    active: bool,
+) -> Result<(), Error> {
+    if *current != active {
+        let update = Update::Reasoning(active);
+        output.send(update).await?;
+        *current = active;
+    }
+    Ok(())
+}
+
 async fn separate(
     history: &[serde_json::Value],
     start: usize,
@@ -494,9 +508,15 @@ async fn follow(
     input: &mut Conversation,
 ) -> Result<Round, Error> {
     let mut start = input.history.len();
+    let mut thinking = false;
     loop {
         let attachment = input.attachment.as_mut().ok_or(Error::Interrupted)?;
-        match agent::advance(runtime, provider, attachment, guard).await? {
+        let activity = agent::advance(runtime, provider, attachment, guard).await?;
+        if !matches!(activity, Activity::Limits { .. } | Activity::Ignore) {
+            let active = matches!(activity, Activity::Reasoning { active: true });
+            reasoning(output, &mut thinking, active).await?;
+        }
+        match activity {
             Activity::Message => start = separate(&input.history, start, output).await?,
             Activity::Text { delta } => speak(&mut input.history, start, delta, output).await?,
             Activity::Limits { windows } => {
@@ -526,7 +546,11 @@ async fn follow(
                 let failure = failed(provider, message);
                 return Err(failure);
             }
-            Activity::Ignore | Activity::Ready | Activity::Reply { .. } | Activity::Started => {}
+            Activity::Reasoning { .. }
+            | Activity::Ignore
+            | Activity::Ready
+            | Activity::Reply { .. }
+            | Activity::Started => {}
         }
     }
 }
@@ -581,10 +605,16 @@ async fn stream(
     });
     let mut windows = None;
     let mut events = reply.bytes_stream().eventsource();
+    let mut thinking = false;
     loop {
         let event = events.next().await.ok_or(Error::Interrupted)??;
         let policy = runtime::policy(runtime);
-        match runtime::event(policy, provider, &event.data)? {
+        let event = runtime::event(policy, provider, &event.data)?;
+        if !matches!(event, Event::Limits { .. } | Event::Metadata) {
+            let active = matches!(event, Event::Reasoning(true));
+            reasoning(output, &mut thinking, active).await?;
+        }
+        match event {
             Event::Delta { delta } => {
                 speak(history, start, delta, output).await?;
             }
@@ -631,7 +661,7 @@ async fn stream(
                 let failure = failed(provider, message);
                 break Err(failure);
             }
-            Event::Metadata => {}
+            Event::Reasoning(_) | Event::Metadata => {}
         }
     }
 }

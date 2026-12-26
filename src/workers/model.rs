@@ -181,7 +181,10 @@ pub fn drain(worker: &mut Worker) {
 pub fn apply(tools: &mut sync::Arc<tool_log::History>, output: &mut String, update: chat::Update) {
     let tools = sync::Arc::make_mut(tools);
     match update {
-        chat::Update::Accepted | chat::Update::Message | chat::Update::Notice(_) => {}
+        chat::Update::Accepted
+        | chat::Update::Reasoning(_)
+        | chat::Update::Message
+        | chat::Update::Notice(_) => {}
         chat::Update::Failed { .. }
         | chat::Update::Finished { .. }
         | chat::Update::Progress(_)

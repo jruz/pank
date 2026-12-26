@@ -16,6 +16,8 @@
 
 (define (response-event type)
   (cond
+    ((member type '("reasoning.start" "response.reasoning_text.delta" "response.reasoning_summary_text.delta")) "reasoning")
+    ((member type '("response.output_item.done" "response.reasoning_text.done" "response.reasoning_summary_text.done")) "settled")
     ((equal? type "response.output_text.delta") "text /delta")
     ((equal? type "response.output_item.added") "message")
     ((equal? type "response.completed") "complete /response")
@@ -23,7 +25,11 @@
     ((or (equal? type "response.failed") (equal? type "response.incomplete")) "failed /response")
     (else "ignore")))
 
-(define (event-kind raw) (json-at raw "/type"))
+(define (event-kind raw)
+  (define type (json-at raw "/type"))
+  (if (and (equal? type "\"response.output_item.added\"")
+           (equal? (json-at raw "/item/type") "\"reasoning\""))
+      "\"reasoning.start\"" type))
 (define (normalize-complete payload)
   (string-append "{\"output\":" (json-at payload "/output")
                  ",\"usage\":" (json-at payload "/usage") "}"))

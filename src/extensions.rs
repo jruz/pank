@@ -850,7 +850,9 @@ pub fn activity(
 }
 
 fn linger_value(engine: &mut Engine) -> io::Result<Duration> {
-    let Ok(SteelVal::IntV(value)) = engine.extract_value("activityline-seconds") else {
+    let Ok(SteelVal::IntV(value)) =
+        engine.call_function_by_name_with_args("activity-linger", Vec::new())
+    else {
         let error = io::Error::other("activityline.scm: expected whole activityline-seconds");
         return Err(error);
     };
