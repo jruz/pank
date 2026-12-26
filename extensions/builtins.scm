@@ -5,6 +5,7 @@
     ((equal? name "/job") "job")
     ((equal? name "/stop-job") "stop-job")
     ((equal? name "/resume") (if (equal? args "") "pick" "resume"))
+    ((equal? name "/reference") (if (equal? args "") "pick" "reference"))
     ((equal? name "/usage") "usage")
     ((equal? name "/cache") "cache")
     ((equal? name "/context") "context")

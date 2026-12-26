@@ -1,5 +1,5 @@
 use crate::{
-    agent,
+    agent, archive,
     context::{self, Conversation},
     diagnostics::{self, Diagnosis, Failure, Stage},
     events::{self, Emitter},
@@ -729,6 +729,19 @@ async fn codemode(
     Ok(result)
 }
 
+async fn transcript_tool(
+    input: &Conversation,
+    handlers: Option<&std::path::Path>,
+    arguments: &str,
+) -> Outcome {
+    let file = handlers.map(|path| path.with_file_name("sessions.scm"));
+    let path = file.as_deref();
+    match archive::read(input, path, arguments).await {
+        Ok(text) => outcome(text, true),
+        Err(error) => outcome(format!("Tool failed: {error}"), false),
+    }
+}
+
 async fn native_tool(
     emitter: &Emitter,
     action: Option<&Capability>,
@@ -759,6 +772,10 @@ async fn native_tool(
         Some(Capability::Codemode) => codemode(emitter, call, input, output).await?,
         Some(Capability::Extension) => {
             let finished = extension_tool(emitter, call).await;
+            return Ok(finished);
+        }
+        Some(Capability::Transcript) => {
+            let finished = transcript_tool(input, handlers, arguments).await;
             return Ok(finished);
         }
         _ => Err(tools::Error::Registry),

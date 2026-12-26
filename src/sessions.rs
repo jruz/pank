@@ -20,6 +20,7 @@ pub type Journal = journal::Journal;
 pub enum Opening {
     Fresh,
     Latest,
+    Reference(String),
     Resume(String),
 }
 
@@ -559,6 +560,13 @@ pub async fn load(root: &Path, project: &str, id: &str) -> Result<Conversation, 
         Err(unknown)
     })
     .await
+}
+
+pub async fn find(root: &Path, project: &str, id: &str) -> Result<Conversation, Error> {
+    if id.is_empty() {
+        return Err(Error::InvalidId);
+    }
+    load(root, project, id).await
 }
 
 pub fn namespaces(saved: &Conversation) -> Result<String, Error> {

@@ -22,6 +22,9 @@ mod progress;
 #[path = "utils/recovery.rs"]
 mod recovery;
 
+#[path = "utils/reference.rs"]
+mod reference;
+
 #[path = "utils/resume.rs"]
 mod resume;
 
@@ -712,6 +715,7 @@ async fn fixture(server: &net::TcpListener, scenario: &str) {
         "presets" => presets::fixture(server).await,
         "cache" => cache::fixture(server).await,
         "context" => turns::fixture(server).await,
+        "reference" => reference::fixture(server).await,
         "resume" => resume::fixture(server).await,
         "tools" => progress::fixture(server).await,
         _ => scripted(server, scenario).await,
@@ -1334,6 +1338,9 @@ async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
     if matches!(mode, "cache" | "context" | "models") {
         child.arg("--continue");
         assert!(child.status().await.expect("restart").success());
+    }
+    if mode == "reference" {
+        reference::restarts(child, port).await;
     }
     if mode == "resume" {
         resume::restarts(child, port).await;

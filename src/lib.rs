@@ -1,5 +1,6 @@
 mod accounts;
 pub mod agent;
+mod archive;
 pub mod auth;
 pub mod bounded;
 mod capabilities;
@@ -39,6 +40,7 @@ mod pending;
 mod picker;
 pub mod process;
 pub mod provider;
+pub mod reference;
 pub mod requests;
 pub mod roles;
 pub mod runtime;

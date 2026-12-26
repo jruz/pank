@@ -59,7 +59,7 @@
     ((equal? command "/help")
      (string-append
        "Shortcuts: ? on an empty draft or in tool views\n"
-       "Sessions: /new  /clear  /clw  /sessions  /resume [id[@entry]]  /continue  /handoff\n"
+       "Sessions: /new  /clear  /clw  /sessions  /resume [id[@entry]]  /reference [id]  /continue  /handoff\n"
        "Instructions: /instructions  /reload\n"
        "Context: /context  /omit N  /restore N  /usage  /cache\n"
        "Messages between sessions: /messenger\n"

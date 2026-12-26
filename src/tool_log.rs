@@ -229,26 +229,29 @@ pub fn restore(history: &mut History, calls: &Calls) {
 }
 
 #[must_use]
-pub fn view(saved: &crate::context::Conversation) -> Vec<Value> {
-    let mut items = Vec::new();
-    for (index, item) in saved.history.iter().enumerate() {
-        if item.get("call_id").is_none() && !saved.journal.records.contains_key(&index) {
-            continue;
-        }
-        if let Some(record) = saved.journal.records.get(&index) {
-            let entry = if record.get("type").and_then(Value::as_str) == Some("tool_call") {
-                let arguments = record.get("arguments").map(Value::to_string);
-                serde_json::json!({"type":"function_call","name":record.get("name"),"arguments":arguments,"call_id":record.get("callId")})
-            } else {
-                serde_json::json!({"call_id":record.get("callId"),"output":record.get("content"),"details":record.get("details"),"status":record.get("status"),"elapsed":record.get("durationMs")})
-            };
-            items.push(entry);
-        } else {
-            let legacy = item.clone();
-            items.push(legacy);
-        }
+pub fn entry(saved: &crate::context::Conversation, index: usize, item: &Value) -> Option<Value> {
+    let Some(record) = saved.journal.records.get(&index) else {
+        return item.get("call_id").is_some().then(|| item.clone());
+    };
+    if record.get("type").and_then(Value::as_str) == Some("tool_call") {
+        let arguments = record.get("arguments").map(Value::to_string);
+        return Some(
+            serde_json::json!({"type":"function_call","name":record.get("name"),"arguments":arguments,"call_id":record.get("callId")}),
+        );
     }
-    items
+    Some(
+        serde_json::json!({"call_id":record.get("callId"),"output":record.get("content"),"details":record.get("details"),"status":record.get("status"),"elapsed":record.get("durationMs")}),
+    )
+}
+
+#[must_use]
+pub fn view(saved: &crate::context::Conversation) -> Vec<Value> {
+    saved
+        .history
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| entry(saved, index, item))
+        .collect()
 }
 
 pub fn replay(history: &mut History, items: &[Value]) {

@@ -75,6 +75,7 @@ pub enum Capability {
     Scheme,
     Selection,
     Shell,
+    Transcript,
     Usage,
     Write,
 }

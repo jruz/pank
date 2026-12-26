@@ -11,7 +11,7 @@ use crate::watch::{self, Changes};
 use crate::{
     chat, config,
     context::{self, Conversation},
-    hooks, instructions, sessions, tool_log,
+    hooks, instructions, reference, sessions, tool_log,
 };
 use crate::{
     editor::{self, Action, Binding},
@@ -48,6 +48,7 @@ enum Command {
     Omit,
     Pick,
     Preview,
+    Reference,
     Reload,
     Restore,
     Resume,
@@ -95,6 +96,7 @@ enum SessionStep {
     Handoff,
     List,
     Pick,
+    Reference,
     Reset,
     Resume,
 }
@@ -634,6 +636,7 @@ async fn instruction_command(
         | Command::Omit
         | Command::Pick
         | Command::Preview
+        | Command::Reference
         | Command::Restore
         | Command::Resume
         | Command::Send
@@ -694,6 +697,7 @@ async fn context_command(
         | Command::New
         | Command::Pick
         | Command::Preview
+        | Command::Reference
         | Command::Reload
         | Command::Resume
         | Command::Send
@@ -1424,6 +1428,7 @@ async fn local_action(
         | Command::New
         | Command::Omit
         | Command::Pick
+        | Command::Reference
         | Command::Reload
         | Command::Restore
         | Command::Resume
@@ -1610,7 +1615,12 @@ async fn session_action(
     let (draft, command, arguments, route) = message;
     if !matches!(
         command,
-        Command::New | Command::Pick | Command::Sessions | Command::Resume | Command::Workflow
+        Command::New
+            | Command::Pick
+            | Command::Reference
+            | Command::Sessions
+            | Command::Resume
+            | Command::Workflow
     ) {
         let request = Request::Message(draft);
         let sent = Some(request);
@@ -1651,6 +1661,10 @@ async fn session_action(
             show_text(screen, &notice);
         }
         SessionStep::Pick => pick_session(terminal, events, screen, state, draft).await?,
+        SessionStep::Reference => {
+            let request = reference_request(terminal, events, screen, state, draft, &arguments);
+            return Box::pin(request).await;
+        }
         SessionStep::Resume => {
             terminal(screen, true)?;
             let loading = sessions::load(&state.root, &state.project, &arguments);
@@ -1709,6 +1723,68 @@ async fn pick_session(
     let listed = ui::Message::SessionsListed(listing);
     ui::update(&mut screen.model, listed);
     Ok(())
+}
+
+async fn save_current(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+) -> Result<bool, Error> {
+    if state.conversation.history.is_empty() {
+        return Ok(true);
+    }
+    let saving = session::checkpoint(
+        &state.root,
+        &state.project,
+        &state.id,
+        &mut state.conversation,
+    );
+    let saved = responsive(terminal, events, screen, &mut state.execution, saving).await?;
+    let Err(error) = saved else {
+        return Ok(true);
+    };
+    let execution = &mut state.execution;
+    report_feedback(terminal, events, screen, execution, "checkpoint", &error).await?;
+    Ok(false)
+}
+
+async fn reference_request(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+    draft: String,
+    id: &str,
+) -> Result<Option<Request>, Error> {
+    if !sendable(terminal, events, screen, state).await? {
+        restore(screen, draft);
+        return Ok(None);
+    }
+    let handoff = screen.views.handoff.clone();
+    let location = (state.root.as_path(), state.project.as_str());
+    let preparation = reference::prompt(location, &handoff, id, "");
+    let execution = &mut state.execution;
+    let message = match responsive(terminal, events, screen, execution, preparation).await? {
+        Ok(prompt) => prompt,
+        Err(error) => {
+            report_feedback(terminal, events, screen, execution, "reference", &error).await?;
+            return Ok(None);
+        }
+    };
+    let saved = save_current(terminal, events, screen, state).await?;
+    if !saved || matches!(screen.flow, Flow::Exit) {
+        return Ok(None);
+    }
+    let fresh = Conversation::default();
+    let transition = session::Transition::Switch;
+    let switched = reset(terminal, events, screen, state, fresh, transition).await?;
+    if !switched || matches!(screen.flow, Flow::Exit) {
+        return Ok(None);
+    }
+    let request = Request::Message(message);
+    let sent = Some(request);
+    Ok(sent)
 }
 
 async fn summary_request(
@@ -1962,8 +2038,13 @@ async fn startup(
             }
         }
     }
-    if let sessions::Opening::Resume(id) = opening {
-        let command = extensions::text(&mut screen.views.interface, &["resume-command"]);
+    let selection = match opening {
+        sessions::Opening::Reference(id) => Some(("reference-command", id)),
+        sessions::Opening::Resume(id) => Some(("resume-command", id)),
+        sessions::Opening::Fresh | sessions::Opening::Latest => None,
+    };
+    if let Some((event, id)) = selection {
+        let command = extensions::text(&mut screen.views.interface, &[event]);
         let message = format!("{command} {id}");
         enqueue(screen, message);
     }

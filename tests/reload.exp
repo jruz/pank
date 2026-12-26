@@ -14,7 +14,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         exit
     }
     exec nu --commands {
-        let failed = [startup logs claude reload provider presets cache context resume input delegation subagents notice interrupt messenger]
+        let failed = [startup logs claude reload provider presets cache context resume reference input delegation subagents notice interrupt messenger]
             | par-each {|scenario|
                 try { ^expect tests/reload.exp $scenario out>> /dev/stdout; null } catch { $scenario }
             }
@@ -36,7 +36,7 @@ if {$argv eq "performance" || $benchmark} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs claude reload provider presets cache context resume input delegation subagents notice interrupt messenger account models woodpecker exa tools recovery}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs claude reload provider presets cache context resume reference input delegation subagents notice interrupt messenger account models woodpecker exa tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -1713,6 +1713,51 @@ try {
     exec tmux send-keys -t $pane "direct prompt" Enter
     settled "direct answered"
     set states {idle working done idle working done idle working done clear idle working done clear idle working done clear}
+    } elseif {$argv eq "reference"} {
+    exec tmux send-keys -t $pane "alpha prompt" Enter
+    settled "alpha answered"
+    exec tmux send-keys -t $pane "second prompt" Enter
+    settled "second answered"
+    exec tmux send-keys -t $pane /reference Enter
+    screen "Enter reference"
+    screen "Sessions · 1 "
+    touch alpha-saved
+    set listed [screen "› just now  alpha prompt"]
+    if {![regexp {alpha prompt +([0-9a-f-]{36})} $listed _ alpha]} {error "Missing session ID: $listed"}
+    exec tmux send-keys -t $pane Escape
+    absent "Sessions ·"
+    screen "second answered"
+    foreach {id reason} {missing "No session missing in this project" foreign "No session foreign in this project" ../escape "Invalid session id"} {
+        exec tmux send-keys -t $pane "/reference $id" Enter
+        puts [screen "Cannot reference: $reason"]
+        screen "second answered"
+    }
+    exec tmux send-keys -t $pane /reference Enter
+    screen "› just now  alpha prompt"
+    exec tmux send-keys -t $pane Enter
+    puts [settled "picked referenced"]
+    puts [screen "Read saved session $alpha with read_session"]
+    absent "second answered"
+    extension sessions {(define session-page-bytes 90)}
+    exec tmux send-keys -t $pane "/reference $alpha" Enter
+    absent "picked referenced"
+    settled "direct referenced"
+    file delete $home/extensions/sessions.scm
+    exec tmux send-keys -t $pane "/resume $alpha" Enter
+    screen "alpha answered"
+    screen "second answered"
+    quit
+    screen "Session ID: $alpha"
+    puts [screen "Sessions · 3"]
+    exec tmux send-keys -t $pane "alpha prompt"
+    screen "› just now  alpha prompt"
+    exec tmux send-keys -t $pane Enter
+    settled "reopened referenced"
+    screen "Read saved session $alpha"
+    quit
+    settled "started referenced"
+    screen "Read saved session $alpha"
+    set states {idle working done working done working done working done idle clear idle working done clear idle working done clear}
     } elseif {$argv eq "input"} {
     screen " alpha"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "new: " state))}

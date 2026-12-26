@@ -9,7 +9,8 @@ If there is no checkpoint, Pank starts fresh.
 The interactive `/continue` command resumes the latest project session.
 
 Run `pank --resume` to pick a saved conversation, or `pank --resume ID` to open one directly.
-With `-p`, `--resume` needs an ID.
+Run `pank --reference` to start a new conversation that can read a saved one, or `pank --reference ID` to choose it directly.
+With `-p`, `--resume` and `--reference` need an ID.
 
 ## Trust boundary
 
@@ -42,6 +43,7 @@ Bundled functions use your constants, lists and helpers.
 | [handoff](extensions/handoff.scm)           | `handoff`                            | Instruction loading and summary text   |
 | [handoff](extensions/handoff.scm)           | `summary-prompt`                     | After worker shutdown for handoff      |
 | [handoff](extensions/handoff.scm)           | `agent-action`                       | Non-summary main replies               |
+| [handoff](extensions/handoff.scm)           | `reference-prompt`                   | `/reference` and `--reference`         |
 | [help](extensions/help.scm)                 | `help-view`, `help-card`             | Help redraw                            |
 | [instructions](extensions/instructions.scm) | `instruction-order`                  | Startup, session changes and `/reload` |
 | [preview](extensions/preview.scm)           | `render-preview`                     | `/preview` or `chat_preview`           |
@@ -49,6 +51,7 @@ Bundled functions use your constants, lists and helpers.
 | [conversation](extensions/conversation.scm) | `render-response`, `render-markdown` | Conversation redraw                    |
 | [context](extensions/context.scm)           | `context-view`, `context-card`       | Context manager redraw                 |
 | [sessions](extensions/sessions.scm)         | `sessions-view`, `session-card`      | Session picker redraw                  |
+| [sessions](extensions/sessions.scm)         | `read-session-page`                  | `read_session` calls                   |
 | [layout](extensions/layout.scm)             | `layout`, `layout-blocks`            | Terminal redraw                        |
 | [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
 | [messenger](extensions/messenger.scm)       | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
@@ -257,6 +260,17 @@ The agent searches the web through `exa_search`.
 - The conversation and the saved session keep omitted turns.
 - A change made during a reply applies when that reply ends.
 - Set `context-budget` in [usage.scm](extensions/usage.scm) to change the budget.
+
+### Session references
+
+`/reference` starts a new session whose agent reads a saved one through `read_session`.
+
+- The new session starts without the earlier transcript.
+- The saved session stays unchanged.
+- `read_session` only reads sessions of the current project.
+- It returns user and assistant text unless the agent asks for tool details.
+- Set `session-page-bytes` to change the size of each page, up to 65,536 bytes including labels.
+- Define `reference-prompt` to change the first message.
 
 ### Messenger
 
@@ -501,6 +515,7 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 | `/new`, `/clear`, `/clw`         | Start fresh without deleting checkpoints                                                |
 | `/sessions`                      | List ten recent native checkpoints                                                      |
 | `/resume [id]`                   | Pick a saved session, or restore one by ID                                              |
+| `/reference [id]`                | Start a new session that can read a saved one                                           |
 | `/context`                       | Open the context manager                                                                |
 | `/omit N`, `/restore N`          | Reversibly filter whole turns including tools, numbered from one                        |
 | `/usage`, `/cache`               | Inspect the last successful turn, or cache reads, writes and prefix changes per request |

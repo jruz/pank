@@ -88,6 +88,15 @@ struct Arguments {
         value_name = "ID",
         num_args = 0..=1,
         default_missing_value = "",
+        conflicts_with_all = ["continue_session", "resume"],
+        help = "Pick a saved conversation in this project and start a new one that can read it, or use the one with this ID"
+    )]
+    reference: Option<String>,
+    #[arg(
+        long,
+        value_name = "ID",
+        num_args = 0..=1,
+        default_missing_value = "",
         conflicts_with = "continue_session",
         help = "Pick a saved conversation in this project, or resume the one with this ID"
     )]
@@ -111,6 +120,10 @@ fn opening(arguments: &Arguments) -> sessions::Opening {
     if let Some(id) = &arguments.resume {
         let selected = id.clone();
         return sessions::Opening::Resume(selected);
+    }
+    if let Some(id) = &arguments.reference {
+        let selected = id.clone();
+        return sessions::Opening::Reference(selected);
     }
     if arguments.continue_session {
         return sessions::Opening::Latest;

@@ -53,3 +53,42 @@
     (ui-style "muted" (fit-column (session-age (ui-field session "active")) age-column))
     (session-message session columns)
     (ui-style "muted" (if roomy id ""))))
+
+(define session-page-bytes 32000)
+
+(define (read-session-request arguments)
+  (define (given path otherwise)
+    (define value (json-at arguments path))
+    (if (equal? value "null") otherwise value))
+  (string-append "{\"id\":" (json-at arguments "/id")
+    ",\"limit\":" (number->string session-page-bytes)
+    ",\"page\":" (given "/page" "1")
+    ",\"tools\":" (given "/tools" "false")
+    ",\"turn\":" (json-at arguments "/turn") "}"))
+
+(define (session-speaker entry)
+  (define kind (ui-field entry "kind"))
+  (define status (ui-field entry "status"))
+  (cond ((equal? kind "user") "User")
+        ((equal? kind "assistant") "Assistant")
+        ((equal? kind "call")
+         (string-append "Tool call " (ui-field entry "name") " (" (ui-field entry "call") ")"))
+        (else (string-append "Tool result (" (ui-field entry "call") ")"
+                (if status (string-append " " status) "")))))
+
+(define (session-entry-text entry)
+  (string-append "[Turn " (ui-field entry "turn") "] " (session-speaker entry)
+    (if (ui-field entry "continued") " (continued)" "") ":\n" (ui-field entry "text")))
+
+(define (read-session-page raw)
+  (define page (ui-json raw))
+  (define turn (ui-field page "turn"))
+  (define number (ui-field page "page"))
+  (define pages (ui-field page "pages"))
+  (define entries (ui-field page "entries"))
+  (string-append "Session " (ui-field page "id") (if turn (string-append ", turn " turn) "")
+    ", page " number " of " pages "\n\n"
+    (if (null? entries) "No messages." (string-join (map session-entry-text entries) "\n\n"))
+    (if (equal? number pages) ""
+        (string-append "\n\nMore follows. Call read_session with the same arguments and page "
+          (number->string (+ (string->number number) 1)) "."))))

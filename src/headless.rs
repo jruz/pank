@@ -4,7 +4,7 @@ use pank::{
     events::Notice,
     extensions, host,
     modules::{self, Extension},
-    orchestration, roles, session, watch,
+    orchestration, reference, roles, session, watch,
 };
 use std::{
     io::{self, IsTerminal as _, Read as _, Write as _},
@@ -20,7 +20,7 @@ pub enum Error {
     Empty,
     #[error(transparent)]
     Http(#[from] reqwest::Error),
-    #[error("Provide a session ID with --resume when printing a reply")]
+    #[error("Provide a session ID with --resume or --reference when printing a reply")]
     Identity,
     #[error(transparent)]
     Instructions(#[from] instructions::Error),
@@ -30,6 +30,8 @@ pub enum Error {
     Orchestration(#[from] orchestration::Error),
     #[error("Provider error: {0}")]
     Provider(String),
+    #[error(transparent)]
+    Reference(#[from] reference::Error),
     #[error("config.scm: {0}")]
     Roles(#[from] roles::Error),
     #[error(transparent)]
@@ -78,6 +80,24 @@ async fn history(
     }
     let fresh = Conversation::default();
     Ok(fresh)
+}
+
+async fn opened(
+    location: (&Path, &str),
+    dir: &Path,
+    opening: &sessions::Opening,
+    message: String,
+) -> Result<String, Error> {
+    let sessions::Opening::Reference(id) = opening else {
+        return Ok(message);
+    };
+    if id.is_empty() {
+        return Err(Error::Identity);
+    }
+    let name = modules::file(Extension::Handoff);
+    let handoff = dir.join(name);
+    let request = reference::prompt(location, &handoff, id, &message).await?;
+    Ok(request)
 }
 
 async fn answer(
@@ -146,6 +166,7 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
         None => config::project()?,
     };
     let mut conversation = history(&root, &project, &opening).await?;
+    let message = opened((&root, &project), &dir, &opening, message).await?;
     let changes = watch::extensions(&dir)?;
     let mut settings = extensions::connected(&dir, Extension::Config, &changes)?;
     extensions::initialize(&mut settings).await?;
