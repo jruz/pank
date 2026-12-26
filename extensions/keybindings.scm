@@ -2,7 +2,7 @@
   (cond ((member "true" (list control alt shift)) "")
         ((equal? key "Up") "previous")
         ((equal? key "Down") "next")
-        ((equal? key "Tab") "accept")
+        ((member key '("Enter" "Tab")) "accept")
         ((equal? key "Esc") "dismiss")
         (else "")))
 

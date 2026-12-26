@@ -76,7 +76,8 @@
 
 (define (completion-source token first)
   (define marker (substring token 0 1))
-  (cond ((and (equal? first "true") (equal? marker "/")) (string-join (map car command-registry) "\n"))
+  (cond ((and (equal? first "true") (equal? marker "/"))
+         (if (assoc token command-registry) "" (string-join (map car command-registry) "\n")))
         ((equal? marker "@") "files")
         (else "")))
 

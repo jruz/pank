@@ -10,6 +10,7 @@
     ("Chat"
      ("Ctrl+Space" "Open the command palette")
      ("?" "Open this help from an empty draft")
+     ("Enter, Tab" "Accept a highlighted command or file")
      ("Enter" "Send, or steer a running reply")
      ("Shift+Enter, Ctrl+J" "Insert a new line")
      ("Esc" "Interrupt, then stop background jobs or subagents")
