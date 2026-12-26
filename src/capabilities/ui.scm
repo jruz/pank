@@ -1,5 +1,6 @@
 (define (ui-row . children) (cons "row" children))
 (define (ui-column . children) (cons "column" children))
+(define (ui-target name child) (list "target" name child))
 (define (ui-style role child) (list "style" role child))
 (define (ui-divider glyph) (list "divider" glyph))
 (define (ui-highlight language source) (list "highlight" language source))

@@ -1,8 +1,8 @@
 (define (meter label value color)
   (define pct (max 0 (min 100 value)))
   (define filled (exact (ceiling (/ pct 10))))
-  (string-append "  [[darkgray]]" label ": [[" color "]]" (make-string filled #\━)
-    "[[darkgray]]" (make-string (- 10 filled) #\─) "[[reset]] "
+  (string-append "  [[status.label]]" label ": [[" color "]]" (make-string filled #\━)
+    "[[status.label]]" (make-string (- 10 filled) #\─) "[[status.value]] "
     (number->string (exact (round pct))) "%"))
 
 (define (context-meter usage model)
@@ -10,25 +10,25 @@
   (define input (ui-field usage "input"))
   (if (and input context-budget)
       (let ((pct (/ (* 100 (string->number input)) (string->number context-budget))))
-        (meter "Context" pct (cond ((>= pct 75) "red") ((>= pct 50) "yellow") (else "cyan"))))
+        (meter "Context" pct (cond ((>= pct 75) "status.error") ((>= pct 50) "status.warning") (else "status.meter"))))
       ""))
 
 (define (cache-miss usage)
-  (if (ui-field usage "missed") "  [[darkgray]]Cache:[[reset]] [[red]]MISS[[reset]]" ""))
+  (if (ui-field usage "missed") "  [[status.label]]Cache:[[status.value]] [[status.error]]MISS[[status.value]]" ""))
 
 (define (quota-meter limits key label)
   (define window (ui-field limits key))
   (define used (and window (ui-field window "used")))
   (if used
       (let ((left (- 100 (string->number used))))
-        (meter label left (cond ((< left 20) "red") ((<= left 40) "yellow") (else "cyan"))))
+        (meter label left (cond ((< left 20) "status.error") ((<= left 40) "status.warning") (else "status.meter"))))
       ""))
 
 (define (unread-messages facts)
   (define status (ui-field (ui-field facts "extensions") "messenger"))
   (define unread (and status (ui-field status "unread")))
   (if (and unread (not (equal? unread "0")))
-      (string-append "  [[yellow]]Messages: " unread " unread[[reset]]")
+      (string-append "  [[status.warning]]Messages: " unread " unread[[status.value]]")
       ""))
 
 (define (watched-pipelines facts)
@@ -36,24 +36,24 @@
   (define watches (if status (ui-field status "watches") '()))
   (define retrying (filter (lambda (watch) (ui-field watch "problem")) watches))
   (cond ((null? watches) "")
-        ((pair? retrying) "  [[red]]CI: retrying[[reset]]")
-        (else (string-append "  [[darkgray]]CI:[[reset]] " (number->string (length watches)) " watched"))))
+        ((pair? retrying) "  [[status.error]]CI: retrying[[status.value]]")
+        (else (string-append "  [[status.label]]CI:[[status.value]] " (number->string (length watches)) " watched"))))
 
 (define (selected-account facts)
   (define selected (ui-field (ui-field facts "extensions") "account"))
   (if (and selected (equal? (ui-field selected "provider") (ui-field facts "provider")))
-      (string-append "  [[darkgray]]Account:[[reset]] " (ui-field facts "account"))
+      (string-append "  [[status.label]]Account:[[status.value]] " (ui-field facts "account"))
       ""))
 
 (define (active-agents facts)
   (define active (ui-field (ui-field facts "workers") "active"))
-  (if (equal? active "0") "" (string-append "  [[darkgray]]Agents:[[reset]] " active)))
+  (if (equal? active "0") "" (string-append "  [[status.label]]Agents:[[status.value]] " active)))
 
 (define (render-statusline)
   (define facts (ui-snapshot))
   (define model (ui-field facts "model"))
   (define limits (ui-field facts "limits"))
-  (string-append (ui-field facts "provider") "/"
+  (string-append "[[status.value]]" (ui-field facts "provider") "/"
     (ui-field model "name") ":" (ui-field model "effort")
     (context-meter (ui-field facts "usage") model)
     (quota-meter limits "short" "5h")

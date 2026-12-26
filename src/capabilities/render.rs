@@ -136,7 +136,9 @@ fn markdown(source: &str) -> SteelVal {
         } else if let Some(name) = &language {
             fields.extend([string("code"), string(row), string(name)]);
         } else if let Some(title) = trimmed.trim_start_matches('#').strip_prefix(' ') {
-            fields.extend([string("heading"), string(title)]);
+            let level = trimmed.len() - title.len() - 1;
+            let depth = level.to_string();
+            fields.extend([string("heading"), string(title), string(&depth)]);
         } else if let Some(quote) = trimmed.strip_prefix("> ") {
             fields.extend([string("quote"), string(quote)]);
         } else if let Some(item) = trimmed
@@ -551,11 +553,19 @@ pub fn draw(value: &SteelVal, colors: &Palette, width: usize) -> Result<Vec<Line
             }
             lines.push(line);
         }
-        ("style", [name, child]) => {
+        ("target" | "style", [name, child]) => {
             let name = text(name)?;
-            let role = role(name)?;
-            let decoration = style(role, colors);
             lines = draw(child, colors, width)?;
+            let decoration = if action == "target" {
+                let Some(style) = crate::theme::named(colors, name) else {
+                    let message = format!("Unknown theme target: {name}");
+                    return Ok(vec![Line::from(message)]);
+                };
+                style
+            } else {
+                let role = role(name)?;
+                style(role, colors)
+            };
             for line in &mut lines {
                 line.style = line.style.patch(decoration);
             }

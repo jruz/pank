@@ -520,14 +520,18 @@ fn working(
     extensions::working(&mut views.prompt, status, colors, width)
 }
 
-fn colored_rows(rows: &str) -> Vec<ratatui::text::Line<'static>> {
+fn colored_rows(rows: &str, colors: &theme::Palette) -> Vec<ratatui::text::Line<'static>> {
     rows.lines()
         .map(|row| {
-            if let Some((name, text)) = row.split_once(' ')
-                && let Ok(color) = name.parse::<ratatui::style::Color>()
-            {
-                let padded = format!(" {text}");
-                return ratatui::text::Line::from(padded).fg(color);
+            if let Some((name, text)) = row.split_once(' ') {
+                if let Some(style) = theme::named(colors, name) {
+                    let padded = format!(" {text}");
+                    return ratatui::text::Line::styled(padded, style);
+                }
+                if let Ok(color) = name.parse::<ratatui::style::Color>() {
+                    let padded = format!(" {text}");
+                    return ratatui::text::Line::from(padded).fg(color);
+                }
             }
             let value = row.to_owned();
             ratatui::text::Line::from(value)
@@ -764,7 +768,11 @@ fn renderer_errors(views: &Views) -> Vec<String> {
         .collect()
 }
 
-fn system_line(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<'static>> {
+fn system_line(
+    views: &mut Views,
+    model: &ui::Model,
+    colors: &theme::Palette,
+) -> Vec<ratatui::text::Line<'static>> {
     let mut hints = Vec::new();
     if model.exit_until.is_some() {
         let hint = extensions::text(&mut views.interface, &["exit"]);
@@ -813,7 +821,7 @@ fn system_line(views: &mut Views, model: &ui::Model) -> Vec<ratatui::text::Line<
         &mut views.messages,
         &[&model.feedback.text, &hints, &errors],
     );
-    colored_rows(&rendered)
+    colored_rows(&rendered, colors)
 }
 
 fn selection_style(views: &mut Views) -> Result<ratatui::style::Modifier, Error> {
@@ -905,11 +913,11 @@ fn component_content(
         blocks::Component::Input => Content::Input,
         blocks::Component::Statusline => {
             let source = status_line(views);
-            let text = footer::styled(&source);
+            let text = footer::styled(&source, colors);
             text_content(text, 1)
         }
         blocks::Component::Messages => {
-            let rows = system_line(views, model);
+            let rows = system_line(views, model, colors);
             let body = layout::wrapped(rows);
             let widget = Box::new(body);
             Content::Messages(widget)
@@ -929,7 +937,7 @@ fn component_content(
                 .find(|(loaded, _)| loaded == name)
                 .ok_or_else(|| io::Error::other("Missing custom block"))?;
             let source = extensions::block_text(renderer);
-            let rows = colored_rows(&source);
+            let rows = colored_rows(&source, colors);
             text_content(rows, 0)
         }
     };

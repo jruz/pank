@@ -1,15 +1,23 @@
-use crate::theme::Palette;
+use crate::theme::{Palette, Syntax};
 use ratatui::{
-    style::Stylize as _,
+    style::Style,
     text::{Line, Span},
 };
 
-struct Language {
-    comment: &'static str,
-    keywords: &'static str,
+enum Properties {
+    Identifier,
+    None,
+    Quoted,
 }
 
-fn language(name: &str) -> Option<Language> {
+struct Language<'name> {
+    comment: &'static str,
+    keywords: &'static str,
+    name: &'name str,
+    properties: Properties,
+}
+
+fn language(name: &str) -> Option<Language<'_>> {
     let (comment, keywords) = match name {
         "rs" | "rust" => (
             "//",
@@ -35,10 +43,21 @@ fn language(name: &str) -> Option<Language> {
             "#",
             "as async await class def else elif for from if import in lambda pass return try while with yield",
         ),
+        "css" => ("/*", ""),
         "json" => ("", "true false null"),
         _ => return None,
     };
-    Some(Language { comment, keywords })
+    let properties = match name {
+        "css" => Properties::Identifier,
+        "json" => Properties::Quoted,
+        _ => Properties::None,
+    };
+    Some(Language {
+        comment,
+        keywords,
+        name,
+        properties,
+    })
 }
 
 fn quoted(rest: &str, quote: char) -> usize {
@@ -52,11 +71,97 @@ fn quoted(rest: &str, quote: char) -> usize {
     rest.len()
 }
 
-fn code<'source>(mut rest: &'source str, lang: &Language, colors: &Palette) -> Line<'source> {
+fn token_end(rest: &str, lang: &Language<'_>, first: char) -> usize {
+    let symbol = |ch: char| match lang.comment {
+        ";" => !ch.is_whitespace() && !"()[]{}\";".contains(ch),
+        "/*" => ch.is_alphanumeric() || matches!(ch, '_' | '-'),
+        _ => ch.is_alphanumeric() || ch == '_',
+    };
+    if !symbol(first) {
+        return first.len_utf8();
+    }
+    rest.find(|ch| !symbol(ch)).unwrap_or(rest.len())
+}
+
+fn type_name(token: &str, language: &str) -> bool {
+    match language {
+        "rs" | "rust" => {
+            matches!(
+                token,
+                "bool"
+                    | "char"
+                    | "str"
+                    | "f32"
+                    | "f64"
+                    | "isize"
+                    | "usize"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "i64"
+                    | "i128"
+                    | "u8"
+                    | "u16"
+                    | "u32"
+                    | "u64"
+                    | "u128"
+            ) || token.starts_with(char::is_uppercase)
+        }
+        "ts" | "tsx" | "typescript" => {
+            matches!(
+                token,
+                "boolean" | "string" | "number" | "unknown" | "void" | "never" | "bigint"
+            ) || token.starts_with(char::is_uppercase)
+        }
+        _ => false,
+    }
+}
+
+fn symbol_style(
+    lang: &Language<'_>,
+    syntax: &Syntax,
+    token: &str,
+    tail: &str,
+    head: bool,
+) -> Style {
+    let css = matches!(lang.properties, Properties::Identifier);
+    let identifier = token.starts_with(char::is_alphabetic) || token.starts_with('_');
+    if css && (identifier || token.starts_with("--")) && tail.trim_start().starts_with(':') {
+        return syntax.property;
+    }
+    if lang.keywords.split_whitespace().any(|word| word == token) {
+        return syntax.keyword;
+    }
+    if matches!(lang.name, "sh" | "shell" | "bash" | "zsh") {
+        return Style::new();
+    }
+    if token.chars().all(|ch| "+-*/%<>=!&|^~?".contains(ch)) {
+        return syntax.operator;
+    }
+    if "()[]{}.,:;".contains(token) {
+        return syntax.punctuation;
+    }
+    if type_name(token, lang.name) {
+        return syntax.type_name;
+    }
+    if head || (token.starts_with(char::is_alphabetic) && tail.starts_with(['(', '!'])) {
+        return syntax.function;
+    }
+    if css && token.starts_with("--") {
+        return syntax.variable;
+    }
+    if !css && lang.comment != "#" && identifier {
+        return syntax.variable;
+    }
+    Style::new()
+}
+
+fn code<'source>(mut rest: &'source str, lang: &Language<'_>, colors: &Palette) -> Line<'source> {
     let mut line = Line::default();
+    let mut head = false;
     while let Some(first) = rest.chars().next() {
         if !lang.comment.is_empty() && rest.starts_with(lang.comment) {
-            let comment = Span::raw(rest).fg(colors.muted);
+            let comment = Span::styled(rest, colors.syntax.comment);
             line.push_span(comment);
             break;
         }
@@ -64,27 +169,28 @@ fn code<'source>(mut rest: &'source str, lang: &Language, colors: &Palette) -> L
         let length = if quoted {
             self::quoted(rest, first)
         } else {
-            let end = rest.find(|ch: char| !ch.is_alphanumeric() && ch != '_');
-            match end {
-                Some(0) => first.len_utf8(),
-                Some(index) => index,
-                None => rest.len(),
-            }
+            token_end(rest, lang, first)
         };
         let (token, tail) = rest.split_at(length);
         let span = Span::raw(token);
-        let styled = if quoted {
-            span.fg(colors.string)
-        } else if first.is_ascii_digit() {
-            span.fg(colors.number)
-        } else if lang.keywords.split_whitespace().any(|word| word == token) {
-            span.fg(colors.keyword)
-        } else if first.is_alphabetic() && tail.starts_with(['(', '!']) {
-            span.fg(colors.accent)
-        } else {
+        let styled = if first.is_whitespace() {
             span
+        } else if quoted
+            && matches!(lang.properties, Properties::Quoted)
+            && tail.trim_start().starts_with(':')
+        {
+            span.style(colors.syntax.property)
+        } else if quoted {
+            span.style(colors.syntax.string)
+        } else if first.is_ascii_digit() {
+            span.style(colors.syntax.number)
+        } else {
+            span.style(symbol_style(lang, &colors.syntax, token, tail, head))
         };
         line.push_span(styled);
+        if !first.is_whitespace() {
+            head = lang.comment == ";" && first == '(';
+        }
         rest = tail;
     }
     line
@@ -97,7 +203,7 @@ pub fn syntax<'source>(row: &'source str, name: &str, colors: &Palette) -> Line<
             if matches!(name, "shell" | "bash" | "sh")
                 && let Some(first) = line.spans.first_mut()
             {
-                first.style = first.style.fg(colors.keyword);
+                first.style = colors.syntax.keyword;
             }
             line
         }
@@ -148,7 +254,7 @@ pub fn table(
                 let mut field = Line::default();
                 if let Some(header) = headers.get(index) {
                     let caption = format!("{header}{label_end}");
-                    let label = Span::raw(caption).bold().fg(colors.accent);
+                    let label = Span::styled(caption, colors.table_header);
                     field.push_span(label);
                 }
                 let spans = value.spans.iter().cloned();
@@ -163,7 +269,7 @@ pub fn table(
         for (index, (cell, size)) in columns.into_iter().zip(&widths).enumerate() {
             if index > 0 {
                 let symbol = bar.to_owned();
-                let divider = Span::raw(symbol).fg(colors.muted);
+                let divider = Span::styled(symbol, colors.table_border);
                 line.push_span(divider);
             }
             let gap = size - cell.width();
@@ -179,8 +285,8 @@ pub fn table(
                 .map(|size| rule_char.repeat(*size))
                 .collect::<Vec<_>>()
                 .join(cross);
-            let divider = Line::from(rule).fg(colors.muted);
-            let header = line.bold().fg(colors.accent);
+            let divider = Line::styled(rule, colors.table_border);
+            let header = line.style(colors.table_header);
             lines.push(header);
             lines.push(divider);
             continue;

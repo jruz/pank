@@ -35,7 +35,7 @@
 
 (define (render-messages feedback hints errors)
   (string-append
-    (message-rows "yellow" hints)
-    (message-rows "red" errors)
-    (message-rows "yellow" (cache-warning (ui-snapshot)))
-    (message-rows "yellow" feedback)))
+    (message-rows "messages.hint" hints)
+    (message-rows "messages.error" errors)
+    (message-rows "messages.cache" (cache-warning (ui-snapshot)))
+    (message-rows "messages.hint" feedback)))

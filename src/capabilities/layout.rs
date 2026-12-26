@@ -113,10 +113,7 @@ fn user(
     if failed {
         inset.bottom = 0;
     }
-    let style = Style::new()
-        .fg(colors.text)
-        .bg(colors.message)
-        .patch(decoration);
+    let style = colors.user.patch(decoration);
     Message {
         inset,
         lines,
@@ -140,7 +137,7 @@ fn response(message: &str, colors: &Palette, area: Rect, renderer: &mut Renderer
         plain(spec.body)
     };
     let style = if spec.panel {
-        Style::new().fg(colors.text).bg(colors.panel)
+        colors.assistant
     } else {
         Style::new()
     };
@@ -343,12 +340,14 @@ pub fn prompt(
     border: Option<(u16, ratatui::widgets::BorderType)>,
     colors: &Palette,
 ) -> Paragraph<'static> {
-    let body = Paragraph::new(content).scroll((offset, 0)).fg(colors.text);
+    let body = Paragraph::new(content)
+        .scroll((offset, 0))
+        .style(colors.input);
     let Some((padding, kind)) = border else {
         return body;
     };
     let inset = Padding::horizontal(padding);
-    let style = ratatui::style::Style::default().fg(colors.border);
+    let style = colors.border;
     let block = Block::bordered()
         .padding(inset)
         .border_type(kind)

@@ -391,7 +391,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         Extension::Context => ("context-view", args),
         Extension::Help => ("help-view", args),
         Extension::Sessions => ("sessions-view", args),
-        Extension::Theme => ("theme", args),
+        Extension::Theme => ("theme-source", args),
         Extension::Statusline => ("render-statusline", &[][..]),
     };
     let values = strings(args);
