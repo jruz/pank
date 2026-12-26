@@ -458,7 +458,29 @@ where
     Some(row)
 }
 
+fn take_columns(mut text: String, mut columns: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    use unicode_width::UnicodeWidthStr as _;
+
+    let end = text.grapheme_indices(true).find_map(|(offset, cluster)| {
+        let width = cluster.width();
+        if width > columns {
+            return Some(offset);
+        }
+        columns -= width;
+        None
+    });
+    if let Some(offset) = end {
+        text.truncate(offset);
+    }
+    text
+}
+
 pub fn register(engine: &mut Engine) {
+    engine.register_fn("ui-width", |text: String| {
+        unicode_width::UnicodeWidthStr::width(text.as_str())
+    });
+    engine.register_fn("ui-take-columns", take_columns);
     engine.register_fn("ui-trim", |text: String| text.trim().to_owned());
     engine.register_fn("ui-inline", |source: String| inline(&source));
     engine.register_fn("ui-split", |source: String, delimiter: String| {

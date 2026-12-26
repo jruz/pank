@@ -5,9 +5,9 @@
   (if (null? (cdr lines)) text (string-append (car lines) " …")))
 
 (define (fit text columns)
-  (cond ((<= (string-length text) columns) text)
-        ((< columns 1) "")
-        (else (string-append (substring text 0 (- columns 1)) "…"))))
+  (cond ((< columns 1) "")
+        ((<= (ui-width text) columns) text)
+        (else (string-append (ui-take-columns text (- columns 1)) "…"))))
 
 (define (operation-values event field)
   (map (lambda (operation) (ui-field (cadr operation) field)) (ui-field event "operations")))
@@ -44,8 +44,8 @@
   (define more (more-commands args))
   (define source (call-source event args))
   (define used
-    (+ 4 (string-length label) (string-length more)
-       (if time (+ 2 (string-length (elapsed-label time))) 0)))
+    (+ 4 (ui-width label) (ui-width more)
+       (if time (+ 2 (ui-width (elapsed-label time))) 0)))
   (targeted-tool-row "activity.tool." (call-state event args) label
     (ui-row (ui-highlight (car source) (fit (first-line (cadr source)) (- columns used)))
             (ui-style "muted" more))
@@ -80,5 +80,5 @@
     (cond ((and (reasoning? session) (not event)) (ui-target "activity.reasoning" "Reasoning"))
         ((not event) "")
         (agent (ui-row (ui-target "activity.agent" agent) "  "
-                 (last-call event args (- columns (string-length agent) 2))))
+                 (last-call event args (- columns (ui-width agent) 2))))
         (else (last-call event args columns)))))
