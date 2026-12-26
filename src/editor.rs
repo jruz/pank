@@ -11,11 +11,19 @@ pub enum Action {
     Submit(String),
 }
 pub enum Shortcut {
+    Command(String),
     Key { binding: Binding, consume: bool },
+    Palette { consume: bool },
     SelectModel(SelectionAction),
 }
 
 pub struct SelectionAction(String);
+
+#[derive(Default)]
+pub struct Palette {
+    pub offset: i64,
+    pub query: Editor,
+}
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Completion {
@@ -127,6 +135,12 @@ pub fn binding(name: &str) -> Result<Shortcut, String> {
         Some(value) => (value, true),
         None => (name, false),
     };
+    if action == "palette" {
+        return Ok(Shortcut::Palette { consume });
+    }
+    if let Some(command) = action.strip_prefix("command:/") {
+        return Ok(Shortcut::Command(format!("/{command}")));
+    }
     if let Some(command) = action.strip_prefix("select-model:") {
         if command.trim().is_empty() {
             let error = String::from("Missing model selection action");

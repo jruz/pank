@@ -8,6 +8,7 @@
      ("Alt+M" "Toggle mouse capture")
      ("Ctrl+C" "Cancel the reply, or exit when pressed twice while idle"))
     ("Chat"
+     ("Ctrl+Space" "Open the command palette")
      ("?" "Open this help from an empty draft")
      ("Enter" "Send, or steer a running reply")
      ("Shift+Enter, Ctrl+J" "Insert a new line")

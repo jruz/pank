@@ -940,6 +940,32 @@ pub fn completion_action(
     })
 }
 
+fn palette_args(palette: &crate::editor::Palette) -> Vec<SteelVal> {
+    let query = crate::editor::draft(&palette.query);
+    strings(&[query, &palette.offset.to_string()])
+}
+
+pub fn palette_action(
+    renderer: &mut Renderer,
+    palette: &crate::editor::Palette,
+) -> io::Result<crate::editor::Shortcut> {
+    let args = palette_args(palette);
+    recover(renderer, &move |engine| {
+        let action = string_value_with(engine, "palette-action", args.clone())?;
+        crate::editor::binding(&action).map_err(io::Error::other)
+    })
+}
+
+pub fn palette_menu(
+    renderer: &mut Renderer,
+    palette: &crate::editor::Palette,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+    let menu = drawing("palette-menu", palette_args(palette), colors, width);
+    recover(renderer, &menu)
+}
+
 pub fn completion_menu(
     renderer: &mut Renderer,
     choices: &[String],

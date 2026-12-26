@@ -23,6 +23,7 @@ pub struct Model {
     pub measurements: measurements::Measurements,
     pub metrics: chat::Metrics,
     pub native_mouse: bool,
+    pub palette: Option<editor::Palette>,
     pub path: String,
     pub processes: usize,
     pub provider_revision: usize,
@@ -78,6 +79,7 @@ pub enum Message<'data> {
     Latest,
     Layout(Arrangement),
     Mouse(event::MouseEventKind, ratatui::layout::Position),
+    PaletteChosen(Key),
     Paste(String),
     ProviderChanged,
     Published(String, serde_json::Value),
@@ -136,6 +138,7 @@ pub fn init(cwd: &path::Path) -> Model {
         scroll_label: None,
         agents: 0,
         editor: editor::Editor::default(),
+        palette: None,
         copied_until: None,
         exit_until: None,
         feedback: feedback::Feedback::default(),
@@ -190,13 +193,52 @@ pub fn reported(model: &Model) -> herdr::State {
     model.state
 }
 
+fn filter_palette(model: &mut Model, binding: editor::Binding, name: &str) {
+    let Some(palette) = &mut model.palette else {
+        return;
+    };
+    if matches!(binding, editor::Binding::Ignore) {
+        return;
+    }
+    if matches!(binding, editor::Binding::Back) {
+        model.palette = None;
+    } else if matches!(binding, editor::Binding::Down) {
+        palette.offset += 1;
+    } else if matches!(binding, editor::Binding::Up) {
+        palette.offset -= 1;
+    } else {
+        editor::handle(&mut palette.query, binding, name);
+        palette.offset = 0;
+    }
+}
+
+fn palette_chosen(model: &mut Model, pressed: Key) -> Effect {
+    model.palette = None;
+    key(model, pressed)
+}
+
 fn key(model: &mut Model, pressed: Key) -> Effect {
     model.exit_until = None;
     model.stop_until = None;
     let (action, consume) = match pressed.shortcut {
+        editor::Shortcut::Palette { consume } => {
+            if consume {
+                editor::take(&mut model.editor);
+            }
+            model.palette = Some(editor::Palette::default());
+            return Effect::None;
+        }
+        editor::Shortcut::Command(command) => {
+            feedback::clear(&mut model.feedback);
+            return Effect::Queue(command);
+        }
         editor::Shortcut::SelectModel(action) => return Effect::SelectModel(action),
         editor::Shortcut::Key { binding, consume } => (binding, consume),
     };
+    if model.palette.is_some() {
+        filter_palette(model, action, &pressed.name);
+        return Effect::None;
+    }
     if matches!(action, editor::Binding::StopWorkers) {
         return Effect::StopWorkers;
     }
@@ -370,6 +412,12 @@ fn arrange(model: &mut Model, arrangement: Arrangement) {
 
 fn paste(model: &mut Model, text: &str) {
     model.exit_until = None;
+    if let Some(palette) = &mut model.palette {
+        let query = text.lines().collect::<Vec<_>>().join(" ");
+        editor::insert(&mut palette.query, &query);
+        palette.offset = 0;
+        return;
+    }
     if modal::paste(&mut model.transcript.tools, text) {
         return;
     }
@@ -448,6 +496,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Layout(arrangement) => arrange(model, arrangement),
         Message::Mouse(kind, point) => wheel(model, kind, point),
         Message::Feedback(text) => feedback::prepend(&mut model.feedback, text),
+        Message::PaletteChosen(pressed) => return palette_chosen(model, pressed),
         Message::Paste(text) => paste(model, &text),
         Message::QuotasExpired(provider) => {
             measurements::expire(&mut model.measurements, provider);

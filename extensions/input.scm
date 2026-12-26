@@ -1,12 +1,82 @@
-(define completion-commands
-  '("/account" "/cache" "/clear" "/clw" "/codex-models" "/context" "/continue"
-    "/handoff" "/help" "/instructions" "/job" "/jobs" "/messenger" "/new" "/omit"
-    "/preview" "/reference" "/reference-this" "/reload" "/restore" "/resume"
-    "/sessions" "/stop-job" "/toggle-tools" "/tools" "/usage" "/woodpecker"))
+(define command-registry
+  '(("/account" "Codex accounts · Switch" "" "Switch to the next saved account. Use /account NAME to choose one.")
+    ("/cache" "Cache" "" "Inspect prompt cache usage.")
+    ("/clear" "Clear session" "" "Start a new session.")
+    ("/clw" "Clear session" "" "Start a new session.")
+    ("/codex-models" "Refresh Codex models" "" "Refresh the model catalog from GitHub and OpenAI.")
+    ("/config" "Configuration" "" "Show the active provider, model, thinking level and context window.")
+    ("/context" "Manage context" "" "Choose which turns to include in working context.")
+    ("/continue" "Continue session" "" "Resume the latest session in this project.")
+    ("/handoff" "Hand off session" "" "Summarize the conversation for a fresh session.")
+    ("/help" "Command help" "" "List slash commands and keyboard shortcuts.")
+    ("/instructions" "Instructions" "" "Show loaded instructions.")
+    ("/job" "Inspect job" "" "Use /job N to inspect a background job.")
+    ("/jobs" "Background jobs" "" "List background jobs.")
+    ("/messenger" "Messenger" "" "Inspect the mailbox and connected sessions.")
+    ("/new" "New session" "" "Start a fresh conversation.")
+    ("/omit" "Omit turn" "" "Use /omit N to remove a turn from working context.")
+    ("/palette" "Command palette" "Ctrl+Space" "Search actions and shortcuts." "palette")
+    ("/preview" "Pipeline preview" "" "Use /preview running to show a sample CI pipeline.")
+    ("/reference" "Reference session" "" "Choose a session to reference.")
+    ("/reference-this" "Reference current session" "" "Reference this session by ID.")
+    ("/reload" "Reload instructions" "" "Reload instructions and skills.")
+    ("/restore" "Restore turn" "" "Use /restore N to include a turn again.")
+    ("/resume" "Resume session" "" "Choose a saved session to resume.")
+    ("/sessions" "Saved sessions" "" "Browse project sessions.")
+    ("/stop-job" "Stop job" "" "Use /stop-job N to stop a background job.")
+    ("/toggle-tools" "Toggle tools" "Alt+O" "Show main tools." "compact")
+    ("/tools" "Main tools" "Ctrl+1" "Inspect main tool calls." "compact")
+    ("/usage" "Usage" "" "Show session usage.")
+    ("/woodpecker" "Woodpecker" "" "Inspect CI watches and recent events.")))
+
+(define palette-shortcuts
+  '(("/tools 2" "Subagent tools" "Ctrl+2" "Inspect subagent tool calls." "full")
+    ("" "Keyboard shortcuts" "?" "Browse shortcuts by view." "help")
+    ("" "Next model preset" "Ctrl+P" "Switch to the next configured preset." "select-model:preset")
+    ("" "Next thinking level" "Shift+Tab" "Cycle supported thinking levels." "select-model:thinking")
+    ("" "Mouse capture" "Alt+M" "Toggle terminal mouse capture." "toggle-mouse")))
+
+(define (palette-lower text)
+  (list->string (map char-downcase (string->list text))))
+
+(define (palette-results query)
+  (define needle (palette-lower query))
+  (filter (lambda (item)
+            (string-contains? (palette-lower
+              (string-append (car item) " " (cadr item) " " (list-ref item 2))) needle))
+          (append command-registry palette-shortcuts)))
+
+(define (palette-index items offset)
+  (define count (length items))
+  (modulo (+ count (modulo (string->number offset) count)) count))
+
+(define (palette-action query offset)
+  (define items (palette-results query))
+  (if (null? items) "ignore"
+      (let ((item (list-ref items (palette-index items offset))))
+        (if (= (length item) 5) (list-ref item 4)
+            (string-append "command:" (car item))))))
+
+(define (palette-menu query offset)
+  (define items (palette-results query))
+  (define heading (ui-row (ui-style "accent" " Commands › ") query "▏"))
+  (define (results selected)
+    (define (row index)
+      (define item (list-ref items index))
+      (define active (= index selected))
+      (ui-row (ui-style (if active "bold" "muted")
+                (string-append (if active " › " "   ") (cadr item) "  " (car item)))
+              (ui-style "accent" (string-append "  " (list-ref item 2)))))
+    (define start (max 0 (- selected 4)))
+    (ui-column (apply ui-column (map row (range start (min (length items) (+ start 6)))))
+      (ui-row "   " (list-ref (list-ref items selected) 3))))
+  (ui-column heading
+    (if (null? items) "   No matching actions" (results (palette-index items offset)))
+    (ui-style "muted" "   ↑↓ select · Enter run · Esc back")))
 
 (define (completion-source token first)
   (define marker (substring token 0 1))
-  (cond ((and (equal? first "true") (equal? marker "/")) (string-join completion-commands "\n"))
+  (cond ((and (equal? first "true") (equal? marker "/")) (string-join (map car command-registry) "\n"))
         ((equal? marker "@") "files")
         (else "")))
 

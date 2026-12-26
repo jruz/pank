@@ -1121,6 +1121,9 @@ fn completion_menu(
         views.completion = completion::Menu::default();
         return Ok(Vec::new());
     }
+    if let Some(palette) = &model.palette {
+        return extensions::palette_menu(&mut views.prompt, palette, colors, usize::from(width));
+    }
     completion::update(&mut views.completion, &mut views.prompt, &model.editor)?;
     completion::render(
         &views.completion,
@@ -1371,6 +1374,24 @@ async fn background(
     }
 }
 
+fn choose_palette(
+    prompt: &mut Renderer,
+    palette: &editor::Palette,
+    mut pressed: ui::Key,
+) -> io::Result<ui::Message<'static>> {
+    pressed.shortcut = extensions::palette_action(prompt, palette)?;
+    if matches!(
+        pressed.shortcut,
+        editor::Shortcut::Key {
+            binding: Binding::Ignore,
+            ..
+        }
+    ) {
+        return Ok(ui::Message::Refresh);
+    }
+    Ok(ui::Message::PaletteChosen(pressed))
+}
+
 fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<'static>, Error> {
     let name = if let event::KeyCode::Char(ch) = key.code {
         ch.to_string()
@@ -1384,7 +1405,11 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<
             "false"
         }
     };
-    let mode = modal::mode(&screen.model.transcript.tools);
+    let mode = if screen.model.palette.is_some() {
+        "palette"
+    } else {
+        modal::mode(&screen.model.transcript.tools)
+    };
     let character = matches!(key.code, event::KeyCode::Char(_)).to_string();
     let now = tokio::time::Instant::now();
     let armed = if screen.model.stop_until.is_some_and(|time| now < time) {
@@ -1404,7 +1429,8 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<
         flag(event::KeyModifiers::ALT),
         flag(event::KeyModifiers::SHIFT),
     ];
-    if !modal::open(&screen.model.transcript.tools)
+    if screen.model.palette.is_none()
+        && !modal::open(&screen.model.transcript.tools)
         && completion::key(
             &mut screen.views.completion,
             &mut screen.views.bindings,
@@ -1449,6 +1475,12 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<
         now,
         shortcut,
     };
+    if let Some(palette) = &screen.model.palette
+        && request == "submit"
+    {
+        let chosen = choose_palette(&mut screen.views.prompt, palette, pressed)?;
+        return Ok(chosen);
+    }
     let message = ui::Message::Key(pressed);
     Ok(message)
 }

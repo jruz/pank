@@ -33,6 +33,17 @@
   (define meta (equal? alt "true"))
   (define command (ui-trim draft))
   (cond
+    ((equal? mode "palette")
+     (cond ((equal? key "Esc") "back")
+           ((equal? key "Enter") "submit")
+           ((equal? key "Backspace") "backspace")
+           ((and ctrl (equal? key "u")) "delete-line-start")
+           ((and ctrl (equal? key "w")) "delete-word-left")
+           ((and (not ctrl) (not meta) (equal? character "true")) "insert")
+           (else (scroll key))))
+    ((and (equal? mode "chat") ctrl (equal? key " ")) "palette")
+    ((and (equal? mode "chat") (equal? key "Enter") (equal? command "/palette")
+          (not meta) (equal? shift "false")) "consume:palette")
     ((and ctrl (equal? key "c"))
      (cond
        ((equal? state "streaming") "cancel")

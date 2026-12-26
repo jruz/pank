@@ -256,6 +256,25 @@ try {
     screen "│ mail@exampxe "
     exec tmux send-keys -t $pane End C-u
     absent "mail@"
+    exec tmux send-keys -t $pane "keep draft" Left C-Space "ctrl+2"
+    puts [screen "› Subagent tools"]
+    screen "Inspect subagent tool calls."
+    exec tmux send-keys -t $pane Escape
+    absent "Commands ›"
+    exec tmux send-keys -t $pane x
+    screen "│ keep drafxt "
+    exec tmux send-keys -t $pane End C-u /palette Enter
+    screen "› Codex accounts"
+    exec tmux send-keys -t $pane Up
+    screen "› Mouse capture"
+    exec tmux send-keys -t $pane "no-match" Enter
+    screen "No matching actions"
+    exec tmux send-keys -t $pane C-u "configuration"
+    puts [screen "› Configuration"]
+    exec tmux send-keys -t $pane Enter
+    puts [screen "Provider: codex"]
+    exec tmux send-keys -t $pane C-Space /help Enter
+    puts [screen "Sessions: /new"]
     quit
     restored standalone
     return

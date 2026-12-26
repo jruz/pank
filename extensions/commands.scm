@@ -58,8 +58,15 @@
      (string-append "/reference " (ui-field (ui-field (ui-snapshot) "session") "id")))
     ((equal? command "/messenger") (messenger-report))
     ((equal? command "/woodpecker") (woodpecker-report))
+    ((equal? command "/config")
+     (let* ((facts (ui-snapshot)) (model (ui-field facts "model")))
+       (string-append "Configuration\nProvider: " (ui-field facts "provider")
+         "\nModel: " (ui-field model "name")
+         "\nThinking: " (ui-field model "effort")
+         "\nContext window: " (ui-field model "context"))))
     ((equal? command "/help")
      (string-append
+       "Commands: /palette or Ctrl+Space  /config\n"
        "Shortcuts: ? on an empty draft or in tool views\n"
        "Sessions: /new  /clear  /clw  /sessions  /resume [id[@entry]]  /reference [id]  /reference-this  /continue  /handoff\n"
        "Instructions: /instructions  /reload\n"
