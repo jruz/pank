@@ -1,8 +1,5 @@
-use crate::editor::Binding;
-use crossterm::event::MouseEventKind;
+use crate::editor::{Binding, Wheel};
 use ratatui::layout;
-
-const WHEEL_ROWS: u16 = 3;
 
 #[derive(Clone, Copy, Default)]
 pub struct Viewport {
@@ -61,20 +58,14 @@ pub fn scroll(feedback: &mut Feedback, binding: Binding) -> bool {
     false
 }
 
-pub fn wheel(feedback: &mut Feedback, kind: MouseEventKind, point: layout::Position) -> bool {
+pub fn wheel(feedback: &mut Feedback, direction: Wheel, point: layout::Position) -> bool {
     let viewport = &mut feedback.viewport;
     if viewport.limit == 0 || !viewport.area.contains(point) {
         return false;
     }
-    match kind {
-        MouseEventKind::ScrollUp => up(viewport, WHEEL_ROWS),
-        MouseEventKind::ScrollDown => down(viewport, WHEEL_ROWS),
-        MouseEventKind::Down(_)
-        | MouseEventKind::Up(_)
-        | MouseEventKind::Drag(_)
-        | MouseEventKind::Moved
-        | MouseEventKind::ScrollLeft
-        | MouseEventKind::ScrollRight => return false,
+    match direction {
+        Wheel::Up(lines) => up(viewport, lines.get()),
+        Wheel::Down(lines) => down(viewport, lines.get()),
     }
     true
 }

@@ -1,3 +1,5 @@
+(define scroll-lines 1)
+
 (define (on-mouse kind button control alt shift mode column row target)
   (let ((chat (and (equal? mode "chat") (equal? shift "false")))
         (left (equal? button "left")))

@@ -1,7 +1,7 @@
 use crate::{
     capabilities::render::{self, Panel, Row, Start},
     context::Turn,
-    editor::Binding,
+    editor::{Binding, Wheel},
     extensions::{self, Renderer},
     operation, picker,
     sessions::Entry,
@@ -621,17 +621,10 @@ pub fn render(
     row.map_or(scroll, |position| anchored(&items, position))
 }
 
-pub fn wheel(history: &mut History, kind: crossterm::event::MouseEventKind) {
-    use crossterm::event::MouseEventKind;
-    match kind {
-        MouseEventKind::ScrollUp => shift(history, 3, 0),
-        MouseEventKind::ScrollDown => shift(history, 0, 3),
-        MouseEventKind::Down(_)
-        | MouseEventKind::Up(_)
-        | MouseEventKind::Drag(_)
-        | MouseEventKind::Moved
-        | MouseEventKind::ScrollLeft
-        | MouseEventKind::ScrollRight => {}
+pub fn wheel(history: &mut History, direction: Wheel) {
+    match direction {
+        Wheel::Up(lines) => shift(history, std::num::NonZeroUsize::from(lines).get(), 0),
+        Wheel::Down(lines) => shift(history, 0, std::num::NonZeroUsize::from(lines).get()),
     }
 }
 

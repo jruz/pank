@@ -2404,15 +2404,19 @@ fn mouse_message(
         event::MouseEventKind::Down(button) => ("press", button),
         event::MouseEventKind::Drag(button) => ("drag", button),
         event::MouseEventKind::Up(button) => ("release", button),
-        event::MouseEventKind::Moved
-        | event::MouseEventKind::ScrollDown
-        | event::MouseEventKind::ScrollUp
-        | event::MouseEventKind::ScrollLeft
-        | event::MouseEventKind::ScrollRight => {
+        event::MouseEventKind::ScrollDown | event::MouseEventKind::ScrollUp => {
+            let lines = extensions::scroll_lines(&mut screen.views.mouse)?;
+            let wheel = if mouse.kind == event::MouseEventKind::ScrollUp {
+                editor::Wheel::Up(lines)
+            } else {
+                editor::Wheel::Down(lines)
+            };
             let point = ratatui::layout::Position::new(mouse.column, mouse.row);
-            let message = ui::Message::Mouse(mouse.kind, point);
-            return Ok(message);
+            return Ok(ui::Message::Wheel(wheel, point));
         }
+        event::MouseEventKind::Moved
+        | event::MouseEventKind::ScrollLeft
+        | event::MouseEventKind::ScrollRight => return Ok(ui::Message::Refresh),
     };
     let button = match button {
         event::MouseButton::Left => "left",

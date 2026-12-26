@@ -319,6 +319,9 @@ fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result
     if matches!(extension, Extension::Block) {
         return block_value(engine).map(drop);
     }
+    if matches!(extension, Extension::Mouse) {
+        scroll_lines_value(engine)?;
+    }
     if matches!(extension, Extension::Activityline) {
         linger_value(engine)?;
         return probe_view(engine, "render-activityline", vec![SteelVal::BoolV(false)]);
@@ -847,6 +850,22 @@ pub fn activity(
     let value = crate::capabilities::render::data(event);
     let rows = drawing("render-activityline", vec![value], colors, width);
     recover(renderer, &rows)
+}
+
+fn scroll_lines_value(engine: &mut Engine) -> io::Result<std::num::NonZeroU16> {
+    if let Ok(SteelVal::IntV(value)) = engine.extract_value("scroll-lines")
+        && let Ok(count) = u16::try_from(value)
+        && let Some(lines) = std::num::NonZeroU16::new(count)
+    {
+        return Ok(lines);
+    }
+    Err(io::Error::other(
+        "mouse.scm: scroll-lines must be an integer from 1 to 65535",
+    ))
+}
+
+pub fn scroll_lines(renderer: &mut Renderer) -> io::Result<std::num::NonZeroU16> {
+    recover(renderer, &scroll_lines_value)
 }
 
 fn linger_value(engine: &mut Engine) -> io::Result<Duration> {

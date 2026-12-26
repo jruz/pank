@@ -17,6 +17,12 @@ pub enum Shortcut {
     SelectModel(SelectionAction),
 }
 
+#[derive(Clone, Copy)]
+pub enum Wheel {
+    Down(std::num::NonZeroU16),
+    Up(std::num::NonZeroU16),
+}
+
 pub struct SelectionAction(String);
 
 #[derive(Default)]

@@ -2,7 +2,6 @@ use crate::{
     chat, context, editor, feedback, herdr, measurements, modal, picker, requests, session,
     sessions, tool_log, transcript,
 };
-use crossterm::event;
 use std::{path, time};
 use tokio::time as clock;
 
@@ -78,7 +77,6 @@ pub enum Message<'data> {
     Key(Key),
     Latest,
     Layout(Arrangement),
-    Mouse(event::MouseEventKind, ratatui::layout::Position),
     PaletteChosen(Key),
     Paste(String),
     ProviderChanged,
@@ -105,6 +103,7 @@ pub enum Message<'data> {
     ToolNotice(String),
     ToolOperations(&'data crate::operation::Calls),
     User(&'data str),
+    Wheel(editor::Wheel, ratatui::layout::Position),
 }
 
 pub enum TurnOutcome {
@@ -296,7 +295,7 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
         return Effect::None;
     }
     if feedback::scroll(&mut model.feedback, action)
-        || transcript::scroll(&mut model.transcript, action, None)
+        || transcript::scroll(&mut model.transcript, action)
     {
         return Effect::None;
     }
@@ -425,16 +424,14 @@ fn paste(model: &mut Model, text: &str) {
     editor::insert(&mut model.editor, &value);
 }
 
-fn wheel(model: &mut Model, kind: event::MouseEventKind, point: ratatui::layout::Position) {
+fn wheel(model: &mut Model, direction: editor::Wheel, point: ratatui::layout::Position) {
     if modal::open(&model.transcript.tools) {
-        modal::wheel(&mut model.transcript.tools, kind);
+        modal::wheel(&mut model.transcript.tools, direction);
         return;
     }
-    if feedback::wheel(&mut model.feedback, kind, point) {
-        return;
+    if !feedback::wheel(&mut model.feedback, direction, point) {
+        transcript::wheel(&mut model.transcript, direction);
     }
-    let direction = Some(kind);
-    transcript::scroll(&mut model.transcript, editor::Binding::Ignore, direction);
 }
 
 pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
@@ -490,11 +487,11 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::ExitExpired => model.exit_until = None,
         Message::Key(pressed) => return key(model, pressed),
         Message::Latest => {
-            transcript::scroll(&mut model.transcript, editor::Binding::Bottom, None);
+            transcript::scroll(&mut model.transcript, editor::Binding::Bottom);
         }
         Message::Select(action, point) => return select(model, action, point),
         Message::Layout(arrangement) => arrange(model, arrangement),
-        Message::Mouse(kind, point) => wheel(model, kind, point),
+        Message::Wheel(direction, point) => wheel(model, direction, point),
         Message::Feedback(text) => feedback::prepend(&mut model.feedback, text),
         Message::PaletteChosen(pressed) => return palette_chosen(model, pressed),
         Message::Paste(text) => paste(model, &text),

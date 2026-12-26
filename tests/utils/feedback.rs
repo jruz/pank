@@ -56,7 +56,7 @@ pub async fn oversized() {
         .position(|line| line.contains("report-35"))
         .expect("messages row");
     let raised = wheel(&mut view, event::MouseEventKind::ScrollUp, row);
-    assert!(raised.contains("report-28") && !raised.contains("report-39"));
+    assert!(raised.contains("report-30") && !raised.contains("report-39"));
     let lowered = wheel(&mut view, event::MouseEventKind::ScrollDown, row);
     assert_eq!(lowered, last);
     for height in [6, 8, 12] {

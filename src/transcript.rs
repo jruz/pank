@@ -1,8 +1,7 @@
 use crate::chat::Update;
 use crate::context;
-use crate::editor::Binding;
+use crate::editor::{Binding, Wheel};
 use crate::tool_log;
-use crossterm::event::MouseEventKind;
 use serde_json::Value;
 
 #[derive(Clone, Copy, Default)]
@@ -184,34 +183,30 @@ pub fn replay(items: &[Value], internal_role: &str) -> Vec<Row> {
     rows
 }
 
-pub fn scroll(view: &mut Transcript, binding: Binding, mouse: Option<MouseEventKind>) -> bool {
+pub fn wheel(view: &mut Transcript, direction: Wheel) {
+    match direction {
+        Wheel::Up(lines) => view.scroll.up += std::num::NonZeroUsize::from(lines).get(),
+        Wheel::Down(lines) => view.scroll.down += std::num::NonZeroUsize::from(lines).get(),
+    }
+}
+
+pub fn scroll(view: &mut Transcript, binding: Binding) -> bool {
     if crate::modal::open(&view.tools) {
         return false;
     }
     let state = &mut view.scroll;
     let page = state.page.saturating_sub(1).max(1);
-    let down = match (binding, mouse) {
-        (_, Some(MouseEventKind::ScrollUp)) => {
-            state.up += 3;
-            return true;
-        }
-        (_, Some(MouseEventKind::ScrollDown)) => 3,
-        (Binding::PageUp, _) => {
-            state.up += page;
-            return true;
-        }
-        (Binding::Bottom, _) => {
-            state.position = None;
-            return true;
-        }
-        (Binding::Top, _) => {
-            state.anchor = 0;
-            state.position = Some(0);
-            return true;
-        }
-        (Binding::PageDown, _) => page,
-        _ => return false,
-    };
-    state.down += down;
+    if matches!(binding, Binding::PageUp) {
+        state.up += page;
+    } else if matches!(binding, Binding::PageDown) {
+        state.down += page;
+    } else if matches!(binding, Binding::Bottom) {
+        state.position = None;
+    } else if matches!(binding, Binding::Top) {
+        state.anchor = 0;
+        state.position = Some(0);
+    } else {
+        return false;
+    }
     true
 }
