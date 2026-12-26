@@ -57,6 +57,7 @@ pub struct Record {
     pub fingerprint: Option<Fingerprint>,
     pub model: String,
     pub provider: String,
+    pub sent: Option<u64>,
     pub thinking_level: String,
     pub usage: Option<Value>,
 }
@@ -67,6 +68,7 @@ pub struct Prompt<'prompt> {
     pub files: &'prompt Files,
     pub history: &'prompt [Cow<'prompt, Value>],
     pub instructions: &'prompt str,
+    pub sent: u64,
     pub tools: &'prompt Value,
 }
 
@@ -193,6 +195,7 @@ pub fn record(previous: Option<&Record>, provider: &Provider, prompt: &Prompt<'_
         fingerprint: Some(current),
         model: provider.model.clone(),
         provider: provider.name.clone(),
+        sent: Some(prompt.sent),
         thinking_level: provider::thinking_text(&provider.effort).to_owned(),
         usage: None,
     }

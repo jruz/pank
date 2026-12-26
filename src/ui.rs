@@ -32,6 +32,7 @@ pub struct Model {
     pub requesting: Option<crate::provider::Provider>,
     pub scroll_label: Option<ratatui::layout::Rect>,
     pub selection: crate::selection::Selection,
+    pub session: Option<String>,
     pub spinner: usize,
     pub spinner_enabled: bool,
     pub state: herdr::State,
@@ -91,6 +92,7 @@ pub enum Message<'data> {
     Select(crate::selection::Action, ratatui::layout::Position),
     SendFailed(String),
     Sending(&'data str),
+    Session(&'data str),
     SessionsListed(Result<Vec<sessions::Entry>, String>),
     SessionsOpened(String),
     Spinner(bool),
@@ -147,6 +149,7 @@ pub fn init(cwd: &path::Path) -> Model {
         worker_jobs: 0,
         worker_tools: 0,
         selection: crate::selection::Selection::default(),
+        session: None,
         spinner: 0,
         spinner_enabled: false,
         state: herdr::State::Idle,
@@ -428,6 +431,10 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::ContextChanged(turns) => modal::refresh(&mut model.transcript.tools, turns),
         Message::ContextFailed(reason) => modal::warn(&mut model.transcript.tools, reason),
         Message::ContextOpened(turns) => modal::manage(&mut model.transcript.tools, turns),
+        Message::Session(id) => {
+            let session = id.to_owned();
+            model.session = Some(session);
+        }
         Message::SessionsListed(listing) => modal::fill(&mut model.transcript.tools, listing),
         Message::SessionsOpened(command) => modal::browse(&mut model.transcript.tools, command),
         Message::CopyExpired => model.copied_until = None,

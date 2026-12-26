@@ -54,6 +54,7 @@
   (list
     (cons 'label "DeepSeek")
     (cons 'models deepseek-models)
+    (cons 'cache-seconds #f)
     (cons 'authentication '("bearer" "DEEPSEEK_API_KEY"))
     (cons 'endpoint "https://api.deepseek.com/responses")
     (cons 'headers '())

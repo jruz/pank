@@ -15,7 +15,8 @@
   (list (list "input" (ui-field data "input"))
         (list "missed" (and request (ui-field request "missed")))
         (list "cached" (and request (ui-field request "cached")))
-        (list "cache-input" (and request (ui-field request "input")))))
+        (list "cache-input" (and request (ui-field request "input")))
+        (list "sent" (and request (ui-field request "sent")))))
 
 (define (measurement-limit facts key)
   (define data (ui-field facts "measurements"))

@@ -34,6 +34,7 @@ pub async fn fixture(server: &net::TcpListener) {
         ("third cached", 50_000),
         ("fresh start", 0),
         ("fresh miss", 0),
+        ("picked up", 0),
     ] {
         let (next, _, _) = capture(server).await;
         let reply = serde_json::json!({"role":"assistant","content":text});

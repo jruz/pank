@@ -1958,6 +1958,8 @@ async fn reset(
         return Ok(false);
     }
     ui::update(&mut screen.model, ui::Message::Reset);
+    let session = ui::Message::Session(&state.id);
+    ui::update(&mut screen.model, session);
     Ok(true)
 }
 
@@ -2824,6 +2826,8 @@ pub async fn drive(
     reload_provider(&mut screen);
     let conversation = startup(terminal, events, &mut screen, &root, &project, opening).await?;
     let mut state = session::new(root, project, conversation)?;
+    let session = ui::Message::Session(&state.id);
+    ui::update(&mut screen.model, session);
     let bus = screen.views.bus.clone();
     session::connect(&mut state, bus);
     let result = async {

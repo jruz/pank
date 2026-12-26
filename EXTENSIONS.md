@@ -360,6 +360,11 @@ Use `/new` first to start fresh.
 The session cache key survives `/resume`, while `/new` generates a new one.
 Changing tools, reasoning effort, model or earlier turns can break prefix reuse.
 
+Above the input, Pank counts down the last five minutes before the prompt cache expires, then shows how long ago it expired.
+
+- Run `/reference-this` to continue an expired conversation in a fresh session.
+- Set `cache-seconds` in a [provider](#providers) to change the lifetime.
+- Set `cache-warning-seconds` in [messages.scm](extensions/messages.scm) to change when the countdown starts.
 - Run `/cache` to compare each request with the one before it.
 - Read `changed` to find what altered the prefix.
 - Read `prefix unchanged` as a miss Pank did not cause.
@@ -392,6 +397,7 @@ Use `#f` when the context window is unknown.
 | -------------------- | ------------------------------------------------------------------------------------ |
 | `label`              | Display name                                                                         |
 | `models`             | List of model declarations                                                           |
+| `cache-seconds`      | Prompt cache lifetime after its last use, or `#f` to hide the warning                |
 | `endpoint`           | Request URL                                                                          |
 | `authentication`     | `("chatgpt")`, `("bearer" "ENV_NAME")`, `("header" "NAME" "ENV_NAME")` or `("none")` |
 | `headers`            | List of `(name value)`                                                               |
@@ -516,6 +522,7 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 | `/sessions`                      | List ten recent native checkpoints                                                      |
 | `/resume [id]`                   | Pick a saved session, or restore one by ID                                              |
 | `/reference [id]`                | Start a new session that can read a saved one                                           |
+| `/reference-this`                | Start a new session that can read the current one                                       |
 | `/context`                       | Open the context manager                                                                |
 | `/omit N`, `/restore N`          | Reversibly filter whole turns including tools, numbered from one                        |
 | `/usage`, `/cache`               | Inspect the last successful turn, or cache reads, writes and prefix changes per request |

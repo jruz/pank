@@ -48,6 +48,10 @@
     (error (string-append "invalid saved models for " name)))
   (set! restored-models (cons (cons name (map saved-model rows)) restored-models)))
 
+(define (provider-cache-seconds name)
+  (define seconds (provider-field name 'cache-seconds))
+  (and seconds (number->string seconds)))
+
 (define (provider-transport name)
   (transport-policy (provider-field name 'endpoint) (provider-field name 'authentication)
     (provider-field name 'headers) (provider-field name 'session-headers)))

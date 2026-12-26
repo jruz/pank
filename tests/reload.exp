@@ -1587,7 +1587,31 @@ try {
     exec tmux send-keys -t $pane /continue Enter
     puts [screen "Cache:   ────────── MISS"]
     absent "restored"
-    set states {idle working done clear idle working done working done idle working done working done idle clear}
+    absent "Prompt cache"
+    file mkdir $home/extensions/providers
+    extension providers/codex {(register-provider "codex" (list (cons 'cache-seconds 290)))}
+    if {![regexp {Prompt cache expires in [0-4]:[0-5][0-9]} [screen "Prompt cache expires in"] countdown]} {error "Missing countdown: [capture]"}
+    puts $countdown
+    absent $countdown
+    puts [screen "Prompt cache expires in"]
+    extension providers/codex {(register-provider "codex" (list (cons 'cache-seconds 1)))}
+    set expired [screen "Use /reference-this to continue in a fresh session."]
+    puts $expired
+    if {![regexp {Prompt cache expired [0-9]+[sm] ago} $expired]} {error "Missing expiry age: $expired"}
+    exec tmux send-keys -t $pane /reference-this Enter
+    settled "picked up"
+    set reference [screen "Read saved session"]
+    puts $reference
+    absent "fresh miss"
+    if {![regexp {Read saved session ([0-9a-f-]{36}) with read_session} $reference _ original]} {error "Missing session ID: $reference"}
+    set stored [open [glob $home/.config/pank/sessions/project-*/$original.jsonl]]
+    set saved [read $stored]
+    close $stored
+    if {[string first "fresh miss" $saved] < 0} {error "Referenced another session: $saved"}
+    screen "Prompt cache expired"
+    file delete $home/extensions/providers/codex.scm
+    absent "Prompt cache"
+    set states {idle working done clear idle working done working done idle working done working done idle working done clear}
     } elseif {$argv eq "context"} {
     foreach turn {first second} {
         exec tmux send-keys -t $pane "$turn prompt" Enter

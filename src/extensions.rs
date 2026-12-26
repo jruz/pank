@@ -55,6 +55,7 @@ enum SelectionIssue {
 
 #[derive(Clone)]
 pub struct Details {
+    pub cache_seconds: Option<u32>,
     pub context: Option<u32>,
     pub label: String,
 }
@@ -218,31 +219,41 @@ pub fn model_details(settings: &Settings) -> &Details {
     &settings.details
 }
 
-fn context_window(policy: &mut Engine, provider: &Provider) -> io::Result<Option<u32>> {
-    let args = [provider.name.as_str(), provider.model.as_str()]
-        .into_iter()
-        .map(|text| {
-            let value = text.to_owned().into();
-            SteelVal::StringV(value)
-        })
-        .collect();
+fn optional_count(
+    policy: &mut Engine,
+    function: &str,
+    args: &[&str],
+    label: &str,
+) -> io::Result<Option<u32>> {
+    let values = strings(args);
     let result = policy
-        .call_function_by_name_with_args("model-context", args)
+        .call_function_by_name_with_args(function, values)
         .map_err(io::Error::other)?;
     if result == SteelVal::BoolV(false) {
         return Ok(None);
     }
     let SteelVal::StringV(value) = result else {
-        let error = io::Error::other("model-context must return a token count or #f");
+        let reason = format!("{function} must return a count or #f");
+        let error = io::Error::other(reason);
         return Err(error);
     };
     let count = value.parse::<std::num::NonZeroU32>().map_err(|error| {
-        let reason = format!("invalid model context window {value}: {error}");
+        let reason = format!("invalid {label} {value}: {error}");
         io::Error::other(reason)
     })?;
     let size = count.get();
-    let context = Some(size);
-    Ok(context)
+    let positive = Some(size);
+    Ok(positive)
+}
+
+fn context_window(policy: &mut Engine, provider: &Provider) -> io::Result<Option<u32>> {
+    let args = [provider.name.as_str(), provider.model.as_str()];
+    optional_count(policy, "model-context", &args, "model context window")
+}
+
+fn cache_seconds(policy: &mut Engine, provider: &Provider) -> io::Result<Option<u32>> {
+    let args = [provider.name.as_str()];
+    optional_count(policy, "provider-cache-seconds", &args, "cache-seconds")
 }
 
 fn details(policy: &mut Engine, provider: &Provider) -> io::Result<Details> {
@@ -257,6 +268,7 @@ fn details(policy: &mut Engine, provider: &Provider) -> io::Result<Details> {
         return Err(error);
     };
     Ok(Details {
+        cache_seconds: cache_seconds(policy, provider)?,
         context: context_window(policy, provider)?,
         label: label.to_string(),
     })

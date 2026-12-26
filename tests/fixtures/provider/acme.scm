@@ -13,6 +13,7 @@
   (list
     (cons 'label "Acme")
     (cons 'models '(("rocket" 100000 "low" "high")))
+    (cons 'cache-seconds #f)
     (cons 'authentication '("bearer" "ACME_KEY"))
     (cons 'endpoint "http://127.0.0.1:PORT/launch?stream=1")
     (cons 'headers '(("X-Acme" "yes")))

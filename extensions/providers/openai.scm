@@ -21,6 +21,7 @@
   (list
     (cons 'label "OpenAI")
     (cons 'models openai-models)
+    (cons 'cache-seconds 1800)
     (cons 'authentication '("bearer" "OPENAI_API_KEY"))
     (cons 'endpoint "https://api.openai.com/v1/responses")
     (cons 'headers '())

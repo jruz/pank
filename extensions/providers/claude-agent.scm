@@ -341,6 +341,7 @@
   (list
     (cons 'label "Claude")
     (cons 'models claude-agent-models)
+    (cons 'cache-seconds 3600)
     (cons 'process-launch claude-agent-launch)
     (cons 'process-select claude-agent-select)
     (cons 'process-resume claude-agent-resume)

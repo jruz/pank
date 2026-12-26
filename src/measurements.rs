@@ -14,6 +14,7 @@ pub struct Usage {
     missed: bool,
     model: String,
     provider: String,
+    sent: Option<u64>,
 }
 
 #[derive(serde::Serialize)]
@@ -36,6 +37,7 @@ pub fn restore(data: &mut Measurements, input: Option<u32>, records: &[requests:
                 missed: requests::missed(records),
                 model: record.model.clone(),
                 provider: record.provider.clone(),
+                sent: record.sent,
             }
         })
         .collect();
@@ -58,6 +60,7 @@ pub fn answered(data: &mut Measurements, owner: &provider::Provider, metrics: &c
         missed: metrics.missed,
         model: owner.model.clone(),
         provider: owner.name.clone(),
+        sent: metrics.cache.last().and_then(|record| record.sent),
     });
     limits(data, owner, metrics);
 }

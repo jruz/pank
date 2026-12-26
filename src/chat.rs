@@ -18,6 +18,7 @@ use crate::{
 use eventsource_stream::Eventsource as _;
 use futures_util::StreamExt as _;
 use serde::Deserialize as _;
+use std::time;
 use tokio::sync::mpsc;
 use tracing::Instrument as _;
 
@@ -27,6 +28,8 @@ pub enum Error {
     Agent(#[from] agent::Error),
     #[error("Cancelled by an extension")]
     Cancelled,
+    #[error(transparent)]
+    Clock(#[from] time::SystemTimeError),
     #[error("Subagent request failed: {0}")]
     Delegation(#[from] mpsc::error::SendError<runtime::Action>),
     #[error("Subagent response failed: {0}")]
@@ -309,12 +312,16 @@ async fn request(
         let serialized = serde_json::to_string(&replay)?;
         runtime::body(runtime, provider, &instructions, serialized, key)?
     };
+    let sent = time::SystemTime::now()
+        .duration_since(time::UNIX_EPOCH)?
+        .as_secs();
     let prompt = requests::Prompt {
         body: &body,
         cache_key: key,
         files: &input.instructions.digests,
         history: &replay,
         instructions: &instructions,
+        sent,
         tools: runtime::definitions(runtime),
     };
     let previous = input.journal.requests.last();
@@ -398,6 +405,7 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         Error::Runtime(_) => Failure::Extension,
         Error::Agent(_)
         | Error::Cancelled
+        | Error::Clock(_)
         | Error::Delegation(_)
         | Error::DelegationReply(_)
         | Error::Events(_)

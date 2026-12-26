@@ -40,6 +40,7 @@
   (list
     (cons 'label "Codex")
     (cons 'models codex-models)
+    (cons 'cache-seconds 1800)
     (cons 'authentication '("chatgpt"))
     (cons 'endpoint "https://chatgpt.com/backend-api/codex/responses")
     (cons 'headers '(("OpenAI-Beta" "responses=experimental")))
