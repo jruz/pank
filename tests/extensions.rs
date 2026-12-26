@@ -339,7 +339,7 @@ async fn handlers_cancel_the_running_turn() {
 }
 
 #[tokio::test]
-async fn worker_stops_within_its_context_window() {
+async fn worker_hands_off_within_its_context_window() {
     let fixture = fixture("window", &[("shout.scm", SHOUT)]).await;
     let config = format!(
         r#"(register-provider "codex" (list (cons 'models (cons '("gpt-6.3-astra" 272000 "medium") codex-models))))
@@ -354,8 +354,13 @@ async fn worker_stops_within_its_context_window() {
         loop {
             let (socket, request) = capture(&fixture.server).await;
             let message = last(&request);
-            assert!(!message.contains("xxxx"), "worker exceeded its window");
-            if message.contains("delegate") {
+            assert!(
+                !request.to_string().contains("xxxx"),
+                "worker exceeded its window"
+            );
+            if message.contains("original assignment") {
+                respond(socket, &[reply("handed off")], 100).await;
+            } else if message.contains("delegate") {
                 let arguments =
                     serde_json::json!({"action":"spawn","role":"builder","message":"inspect"});
                 respond(socket, &[call("subagents", "spawn", &arguments)], 100).await;
@@ -365,8 +370,8 @@ async fn worker_stops_within_its_context_window() {
                 let second = call("read", "second", &arguments);
                 respond(socket, &[first, second], 190_000).await;
             } else if message.contains("Subagent 1") {
-                assert!(message.contains("context stop"), "{message}");
-                respond(socket, &[reply("stopped")], 100).await;
+                assert!(message.contains("handed off"), "{message}");
+                respond(socket, &[reply("finished")], 100).await;
             } else {
                 respond(socket, &[reply("waiting")], 100).await;
             }

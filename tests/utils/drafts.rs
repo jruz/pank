@@ -57,7 +57,8 @@ pub async fn accepted_failure() {
     let client = reqwest::Client::new();
     let directory = std::path::Path::new("extensions");
     let roles = roles::Roles::new();
-    let parent = orchestration::parent(roles, &client, None, directory, directory).expect("parent");
+    let parent =
+        orchestration::parent(roles, None, &client, None, directory, directory).expect("parent");
     let mut view = super::view().await;
     for _ in 0_u8..40 {
         terminal::update(&mut view.screen, ui::Message::Reset);

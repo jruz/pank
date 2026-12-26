@@ -45,17 +45,15 @@ async fn execute(
     let launch = &session.launch;
     let role = &session.role;
     let history = &mut session.history;
-    let updates = progress.clone();
     let turn = chat::Turn {
         delegation: None,
         context: role.context,
         worker_tools: Some(&role.tools),
         handlers: Some(&launch.handlers),
-        progress: Some(updates),
+        progress: Some(progress),
         registry: &registry,
         steering,
     };
-    let previous = history.last_input_tokens;
     let request = chat::run_turn(
         &launch.client,
         launch.port,
@@ -74,12 +72,6 @@ async fn execute(
         let failure = jobs::ShutdownError::Delivery(reason);
         Err(failure)
     };
-    history.last_input_tokens = progress
-        .borrow()
-        .usage
-        .as_ref()
-        .map(|usage| usage.input_tokens)
-        .or(previous);
     let pending = sessions::complete(history).await;
     sessions::finish_pending(history, "cancelled");
     let save = match pending {

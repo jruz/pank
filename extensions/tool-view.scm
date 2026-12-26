@@ -52,7 +52,6 @@
         ((equal? state "ready") "ready for review")
         ((equal? state "failed") "failed")
         ((equal? state "save_failed") "save failed")
-        ((equal? state "context_stop") "context stop")
         ((equal? state "closed") "closed")
         (else (error "Unknown worker state" state))))
 

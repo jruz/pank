@@ -1514,8 +1514,10 @@ fn setup_workers(
             return Ok(None);
         }
     };
+    let context = extensions::model_details(&screen.views.settings).context;
     let data = orchestration::parent(
         roles,
+        context,
         client,
         port,
         &screen.views.handlers,

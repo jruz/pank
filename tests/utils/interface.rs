@@ -224,7 +224,7 @@ fn activity(
 fn worker(id: u8, role: &str, assignment: &str, output: &str, state: &str) -> tool_log::Snapshot {
     let mut history = tool_log::History::default();
     let mut tokens: Option<u32> = None;
-    if state == "context_stop" {
+    if role == "review" && state == "ready" {
         tokens = Some(300_000);
         let range: std::ops::RangeInclusive<u8> = 1..=11;
         for index in range {
@@ -271,16 +271,11 @@ pub async fn workers() {
     assert!(super::escape(&mut view).1.contains("\u{2502} draft "));
     let settled = vec![
         worker(1, "builder", "task-a", "result-a", "ready"),
-        worker(2, "review", "task-b", "result-b", "context_stop"),
+        worker(2, "review", "task-b", "result-b", "ready"),
     ];
     activity(&mut view, 0, 0, 0, settled);
     let full = super::shortcut(&mut view, '2');
-    for text in [
-        "ready for review",
-        "context stop",
-        "result-b",
-        "Context: 25% remaining",
-    ] {
+    for text in ["ready for review", "result-b", "Context: 25% remaining"] {
         assert!(full.contains(text), "{full}");
     }
     let recent = super::shortcut(&mut view, 'o');

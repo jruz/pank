@@ -42,6 +42,7 @@ Bundled functions use your constants, lists and helpers.
 | [handoff](extensions/handoff.scm)           | `session-workflow`                   | Session commands                       |
 | [handoff](extensions/handoff.scm)           | `handoff`                            | Instruction loading and summary text   |
 | [handoff](extensions/handoff.scm)           | `summary-prompt`                     | After worker shutdown for handoff      |
+| [handoff](extensions/handoff.scm)           | `context-handoff`                    | Context budget reached                 |
 | [handoff](extensions/handoff.scm)           | `agent-action`                       | Non-summary main replies               |
 | [handoff](extensions/handoff.scm)           | `reference-prompt`                   | `/reference` and `--reference`         |
 | [help](extensions/help.scm)                 | `help-view`, `help-card`             | Help redraw                            |
@@ -539,8 +540,15 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 Cached reads are a subset of input, not additional usage; `--` means unavailable.
 Remaining space uses a 400,000-token display budget, not a provider guarantee.
 
-Subagents stop at 75% of the smaller of that budget and their model's context window.
-Change this with `worker-limit` in [usage.scm](extensions/usage.scm).
+Pank hands off before a request once the context reaches 400,000 tokens or 75% of the model's window.
+
+- The main agent and each subagent continue in the same session with a fresh context.
+- The fresh context points to the saved conversation, which the agent reads through `read_session`.
+- A subagent gets `read_session` after its handoff, even if its role does not list it.
+- Subagents, background jobs and queued steering are kept.
+- `/context` shows the earlier turns as omitted and can restore them.
+- Set `context-budget` or `window-percent` in [usage.scm](extensions/usage.scm) to change the budget.
+- Define `context-handoff` in [handoff.scm](extensions/handoff.scm) to change the message.
 
 The main agent can also request a handoff by replying with exactly `/handoff`.
 Pank saves the full transcript before sending the summary alone in a fresh session.

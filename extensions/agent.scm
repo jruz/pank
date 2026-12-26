@@ -39,8 +39,6 @@
       (string-append "Subagent " (field "/id") " (" (text "/role") "): "
         (failure "/save/Err" "Save failed: ") (failure "/cleanup/Err" "Cleanup failed: ")
         (cond ((equal? outcome "failed") (string-append "failed: " (text "/error")))
-              ((equal? outcome "context_stop") (string-append "context stop: " (json-text (json-at event "/output"))
-                  (worker-rejections (field "/rejected") 0 "")))
               (else (json-text (json-at event "/output")))))))
 
 (define (delegation-schema-with-limit roles limit)

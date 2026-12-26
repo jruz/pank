@@ -77,7 +77,6 @@ pub struct Finished {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Destination {
-    ContextStop,
     Failed(#[serde(skip)] Box<Session>),
     Ready(#[serde(skip)] Box<Session>),
     SaveFailed(#[serde(skip)] Box<Session>),
@@ -125,7 +124,6 @@ pub struct Worker {
 #[serde(tag = "outcome", content = "error", rename_all = "snake_case")]
 pub enum Outcome {
     Completed,
-    ContextStop,
     Failed(String),
 }
 
@@ -143,7 +141,6 @@ pub struct Settlement {
     pub id: usize,
     #[serde(flatten)]
     pub outcome: Outcome,
-    pub rejected: Vec<String>,
     pub resuming: bool,
     pub role: String,
     pub save: Report,
@@ -184,7 +181,7 @@ pub fn drain(worker: &mut Worker) {
 pub fn apply(tools: &mut sync::Arc<tool_log::History>, output: &mut String, update: chat::Update) {
     let tools = sync::Arc::make_mut(tools);
     match update {
-        chat::Update::Accepted | chat::Update::Message => {}
+        chat::Update::Accepted | chat::Update::Message | chat::Update::Notice(_) => {}
         chat::Update::Failed { .. }
         | chat::Update::Finished { .. }
         | chat::Update::Progress(_)

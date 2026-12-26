@@ -37,6 +37,7 @@
     ((equal? event "selection") (string-append "Cannot save selection: " detail "\n"))
     ((equal? event "save") (string-append "\nCannot save conversation: " detail ""))
     ((equal? event "transferred") (string-append "Handoff complete. Previous session: " detail "\n"))
+    ((equal? event "context-handoff") "Context budget reached. Continuing here with a fresh context; the full conversation is kept.\n")
     ((equal? event "steered") "Handoff cancelled by steering. Session unchanged.\n")
     ((equal? event "summary") "Handoff failed. Session unchanged.\n")
     ((equal? event "handoff") (string-append "Session unchanged: " detail "\n"))

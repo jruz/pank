@@ -121,7 +121,8 @@ async fn answer(
     let policy_file = modules::file(Extension::Instructions);
     let handlers = dir.join(tools);
     let instructions = dir.join(policy_file);
-    let parent = orchestration::parent(roles, &client, port, &handlers, &instructions)?;
+    let context = extensions::model_details(&settings).context;
+    let parent = orchestration::parent(roles, context, &client, port, &handlers, &instructions)?;
     let response = session::answer(state, &provider, &parent, message).await?;
     Ok(response)
 }

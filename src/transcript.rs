@@ -51,7 +51,11 @@ pub fn tool(log: &mut tool_log::History, update: Update) {
             name,
         } => tool_log::start(log, call, name, arguments),
         Update::Tool { call, label } => tool_log::label(log, &call, label),
-        Update::Accepted | Update::Message | Update::Steered(_) | Update::Text(_) => {}
+        Update::Accepted
+        | Update::Message
+        | Update::Notice(_)
+        | Update::Steered(_)
+        | Update::Text(_) => {}
     }
 }
 
@@ -62,6 +66,11 @@ pub fn append(view: &mut Transcript, row: Update) {
             view.speaking = false;
         }
         Update::Message => view.speaking = false,
+        Update::Notice(text) => {
+            let notice = Row::Notice(text);
+            view.rows.push(notice);
+            view.speaking = false;
+        }
         Update::Steered(message) => {
             dequeue(view, &message);
             user(view, message, Delivery::Sending);

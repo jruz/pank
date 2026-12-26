@@ -25,5 +25,38 @@
     (if (equal? message "") " Then summarize where it stands in a few lines and wait for my next message."
         (string-append "\n\n" message))))
 
+(define preview-length 200)
+
+(define (assignment-preview text)
+  (define line (string-join (ui-split text "\n") " "))
+  (if (> (string-length line) preview-length)
+      (string-append (substring line 0 preview-length) "…")
+      line))
+
+(define (subagent-row worker)
+  (string-append "- " (ui-field worker "id") " " (ui-field worker "role")
+    " (" (ui-field worker "state") "): " (assignment-preview (ui-field worker "message"))))
+
+(define (context-handoff raw)
+  (define facts (ui-json raw))
+  (define assignment (ui-field facts "assignment"))
+  (define subagents (ui-field facts "subagents"))
+  (define jobs (ui-field facts "jobs"))
+  (string-append
+    "Your working context reached its budget and was replaced by this message. "
+    "The conversation continues and is saved in full as session " (ui-field facts "session") ". "
+    "Read that session with read_session before anything else. "
+    "Read its pages until you know the goal, decisions and state. "
+    "Set turn and tools:true for the tool details of a turn. "
+    "Then continue the work where it stopped without asking. "
+    "Any other message you can see now is new and still needs your attention."
+    (if assignment (string-append "\n\nYour original assignment:\n" assignment) "")
+    (if (null? subagents) ""
+        (string-append "\n\nThese subagents keep their IDs. Do not spawn them again:\n"
+          (string-join (map subagent-row subagents) "\n")))
+    (if (null? jobs) ""
+        (string-append "\n\nRunning background job IDs: " (string-join jobs ", ")
+          ". Inspect them with background list or status before restarting anything."))))
+
 (define (agent-action kind text)
   (if (and (not (equal? kind "continuation")) (equal? text "/handoff")) "handoff" #f))

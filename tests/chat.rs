@@ -10,6 +10,9 @@ mod discovery;
 #[path = "utils/exa.rs"]
 mod exa;
 
+#[path = "utils/handoff.rs"]
+mod handoff;
+
 #[path = "utils/messenger.rs"]
 mod messenger;
 
@@ -433,7 +436,6 @@ async fn verify_retry(server: &net::TcpListener) {
     assert_eq!(delivered.matches("result-b").count(), 1);
     assert_eq!(delivered.matches("notice steering").count(), 1);
     assert!(!delivered.contains("discard this reply"));
-    assert!(delivered.contains("context stop"));
     respond(last, "reviewed both").await;
 }
 
@@ -715,6 +717,7 @@ async fn fixture(server: &net::TcpListener, scenario: &str) {
         "presets" => presets::fixture(server).await,
         "cache" => cache::fixture(server).await,
         "context" => turns::fixture(server).await,
+        "handoff" => handoff::fixture(server).await,
         "reference" => reference::fixture(server).await,
         "resume" => resume::fixture(server).await,
         "tools" => progress::fixture(server).await,
@@ -945,7 +948,7 @@ async fn turns(port: u16) {
     let instructions = extensions.join("instructions.scm");
     let roles = pank::roles::Roles::new();
     let local = Some(port);
-    let parent = pank::orchestration::parent(roles, &client, local, &handlers, &instructions)
+    let parent = pank::orchestration::parent(roles, None, &client, local, &handlers, &instructions)
         .expect("parent");
     let mut history = Conversation::default();
     for (prompt, expected) in [("first", "alpha"), ("second", "beta")] {
@@ -1335,7 +1338,7 @@ async fn verify_pending(port: u16) {
 
 async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
     assert!(child.status().await.expect("exit").success());
-    if matches!(mode, "cache" | "context" | "models") {
+    if matches!(mode, "cache" | "context" | "handoff" | "models") {
         child.arg("--continue");
         assert!(child.status().await.expect("restart").success());
     }

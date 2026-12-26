@@ -87,7 +87,6 @@ pub fn complete(pool: &mut model::Pool, done: model::Completion) -> Result<(), m
         });
         pool.policies.push(delivery);
         let destination = match (&done.result, &done.save, &done.cleanup) {
-            (Ok(reply), _, _) if reply.metrics.context_stop => model::Destination::ContextStop,
             (_, Err(_), _) => model::Destination::SaveFailed(done.session),
             (Err(_), _, _) | (_, _, Err(_)) => model::Destination::Failed(done.session),
             (Ok(_), Ok(()), Ok(())) => model::Destination::Ready(done.session),
@@ -138,28 +137,8 @@ async fn notify(
 fn settle(worker: &model::Worker, done: &model::Completion) -> model::Settlement {
     let resuming = matches!(worker.lifecycle, model::Lifecycle::Active)
         && matches!((&done.save, &done.cleanup), (Ok(()), Ok(())))
-        && !matches!(&done.result, Ok(reply) if reply.metrics.context_stop)
         && steering::waiting(&worker.pending) > 0;
-    let mut rejected = Vec::new();
     let outcome = match &done.result {
-        Ok(reply) if reply.metrics.context_stop => {
-            rejected = done
-                .session
-                .history
-                .history
-                .iter()
-                .rev()
-                .take_while(|item| {
-                    item.get("role").and_then(serde_json::Value::as_str) == Some("user")
-                })
-                .filter_map(|item| item.get("content")?.as_str())
-                .map(str::to_owned)
-                .collect();
-            rejected.reverse();
-            let pending = steering::take(&worker.pending);
-            rejected.extend(pending);
-            model::Outcome::ContextStop
-        }
         Ok(_) => model::Outcome::Completed,
         Err(error) => {
             let message = error.to_string();
@@ -170,7 +149,6 @@ fn settle(worker: &model::Worker, done: &model::Completion) -> model::Settlement
         id: done.session.id,
         role: worker.name.clone(),
         outcome,
-        rejected,
         resuming,
         cleanup: report(&done.cleanup),
         save: report(&done.save),

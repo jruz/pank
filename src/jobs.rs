@@ -573,6 +573,7 @@ pub async fn running_ids(registry: &Registry) -> Vec<u64> {
         .await
         .running
         .iter()
+        .filter(|job| visible(registry, job))
         .map(|job| job.id)
         .collect()
 }

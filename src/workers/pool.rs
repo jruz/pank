@@ -1,10 +1,10 @@
 use super::{
     execution,
     model::{
-        self, Completion, Destination, Error, Launch, Lifecycle, Pool, Preparation, Session,
-        SessionId, State, Worker,
+        self, Completion, Error, Launch, Lifecycle, Pool, Preparation, Session, SessionId, State,
+        Worker,
     },
-    settlement,
+    settlement, snapshot,
 };
 use crate::{
     context,
@@ -20,6 +20,7 @@ use std::{collections, mem, sync, time};
 enum Action {
     Close { id: usize },
     CloseAll,
+    List,
     Spawn { message: String, role: String },
     Steer { id: usize, message: String },
 }
@@ -108,6 +109,13 @@ pub fn dispatch(
             let ids = close_all(pool);
             Ok(format!("Closed {ids:?}"))
         }
+        Action::List => {
+            let rows = snapshot::view(pool)
+                .map(|worker| worker.arguments)
+                .collect::<Vec<_>>();
+            let listed = serde_json::to_string(&rows)?;
+            Ok(listed)
+        }
         Action::Steer { id, message } => {
             steer(pool, id, message)?;
             Ok(format!("Queued steering for {id}"))
@@ -124,14 +132,6 @@ pub fn dispatch(
 fn steer(pool: &mut Pool, id: usize, message: String) -> Result<(), Error> {
     let missing = Error::Missing(id);
     let mut worker = pool.entries.remove(&id).ok_or(missing)?;
-    match &worker.state {
-        State::Settled(finished) if matches!(finished.destination, Destination::ContextStop) => {
-            pool.entries.insert(id, worker);
-            let error = Error::Missing(id);
-            return Err(error);
-        }
-        State::Running(_) | State::Settled(_) => (),
-    }
     let queued = message.clone();
     steering::push(&worker.pending, queued);
     worker.assignment = message;

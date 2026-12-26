@@ -130,6 +130,7 @@ pub struct Requests {
     pub sender: tokio::sync::mpsc::Sender<Action>,
 }
 
+#[derive(Clone)]
 pub struct Delegation {
     pub roles: Vec<String>,
     pub sender: tokio::sync::mpsc::Sender<Action>,
@@ -150,9 +151,14 @@ pub fn channel<'runtime>(runtime: &'runtime Runtime, name: &str) -> Option<&'run
     let (tool, sender) = runtime.delegation.as_ref()?;
     (tool == name).then_some(sender)
 }
+#[must_use]
+pub fn delegates(runtime: &Runtime) -> Option<&Requests> {
+    runtime.delegation.as_ref().map(|(_, requests)| requests)
+}
 pub fn restrict(
     runtime: &mut Runtime,
     names: &std::collections::BTreeSet<String>,
+    recall: bool,
 ) -> Result<(), Error> {
     let tools = &mut runtime.tools;
     for name in names {
@@ -162,14 +168,17 @@ pub fn restrict(
             return Err(error);
         }
     }
-    tools.actions.retain(|name, _| names.contains(name));
+    tools.actions.retain(|name, capability| {
+        names.contains(name) || (recall && matches!(capability, tools::Capability::Transcript))
+    });
     let invalid = Error::Action("tool-registry");
     let definitions = tools.definitions.as_array_mut().ok_or(invalid)?;
+    let actions = &tools.actions;
     definitions.retain(|schema| {
         schema
             .get("name")
             .and_then(Value::as_str)
-            .is_some_and(|name| names.contains(name))
+            .is_some_and(|name| actions.contains_key(name))
     });
     Ok(())
 }

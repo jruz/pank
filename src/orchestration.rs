@@ -6,6 +6,7 @@ use std::{env, path};
 use tokio::sync::mpsc;
 
 pub struct Parent {
+    pub context: Option<u32>,
     pub launch: model::Launch,
     pub roles: roles::Roles,
 }
@@ -27,6 +28,7 @@ pub enum Error {
 
 pub fn parent(
     roles: roles::Roles,
+    context: Option<u32>,
     client: &reqwest::Client,
     port: Option<u16>,
     handlers: &path::Path,
@@ -39,7 +41,11 @@ pub fn parent(
         instructions: instructions.to_owned(),
         root: config::directory()?.join("subagents"),
     };
-    let parent = Parent { launch, roles };
+    let parent = Parent {
+        context,
+        launch,
+        roles,
+    };
     Ok(parent)
 }
 

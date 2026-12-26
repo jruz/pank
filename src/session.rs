@@ -58,6 +58,7 @@ pub struct Session {
 pub struct Checkpoint {
     committed: usize,
     length: usize,
+    notice_starts: collections::BTreeSet<usize>,
     omitted: collections::BTreeSet<usize>,
     parent: Option<String>,
     tokens: Option<u32>,
@@ -354,6 +355,7 @@ pub fn submit(session: &mut Session, draft: Option<String>) -> Option<Checkpoint
         committed: conversation.journal.length,
         length: conversation.history.len(),
         parent: conversation.journal.tip.clone(),
+        notice_starts: conversation.notice_starts.clone(),
         omitted: conversation.omitted.clone(),
         tokens: conversation.last_input_tokens,
     });
@@ -383,9 +385,7 @@ pub fn settle(session: &mut Session, checkpoint: Option<Checkpoint>, completed: 
             .drain(previous.length..)
             .filter(|item| item.get("role").and_then(serde_json::Value::as_str) == Some("user"))
             .collect::<Vec<_>>();
-        conversation
-            .notice_starts
-            .retain(|index| *index < previous.length);
+        conversation.notice_starts = previous.notice_starts;
         let journal = &mut conversation.journal;
         journal.records.retain(|index, _| *index < previous.length);
         journal.length = previous.committed;
@@ -448,7 +448,7 @@ pub fn start<'turn>(
         let port = launch.port;
         let turn = chat::Turn {
             delegation,
-            context: None,
+            context: parent.context,
             worker_tools: None,
             handlers: Some(&launch.handlers),
             progress: Some(report),

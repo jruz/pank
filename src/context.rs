@@ -123,6 +123,33 @@ pub fn select_tool(conversation: &mut Conversation, arguments: &str) -> (String,
 }
 
 #[must_use]
+pub fn unanswered(conversation: &Conversation) -> usize {
+    conversation
+        .history
+        .iter()
+        .rposition(|item| {
+            let role = item.get("role").and_then(Value::as_str);
+            !matches!(role, Some("user" | "developer"))
+        })
+        .map_or(0, |index| index + 1)
+}
+
+pub fn hand_off(conversation: &mut Conversation, answered: usize, pointer: &str) {
+    let past = conversation.history.iter().take(answered);
+    let finished = past.filter(|item| user(item)).count();
+    conversation.omitted = (1..=finished).collect();
+    conversation
+        .notice_starts
+        .retain(|index| *index >= answered);
+    let index = conversation.history.len();
+    conversation.notice_starts.insert(index);
+    conversation
+        .history
+        .push(serde_json::json!({"role":"developer","content":pointer}));
+    conversation.last_input_tokens = None;
+}
+
+#[must_use]
 pub fn turns(conversation: &Conversation) -> usize {
     conversation
         .history

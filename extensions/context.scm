@@ -8,7 +8,7 @@
 (define (context-remaining facts)
   (define input (ui-field (ui-field facts "usage") "input"))
   (define window (or (ui-field (ui-field facts "model") "context") ""))
-  (define budget (worker-budget window))
+  (define budget (handoff-budget window))
   (if input
       (string-append (compact-count (max 0 (- budget (string->number input)))) " of "
         (compact-count budget) " tokens left after the last request")

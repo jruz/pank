@@ -3,7 +3,7 @@ use crate::{
     context::{self, Conversation},
     diagnostics::{self, Diagnosis, Failure, Stage},
     events::{self, Emitter},
-    hooks, jobs,
+    handoff, hooks, jobs,
     modules::Extension,
     operation::{Calls, Change, Operations},
     process::{self, Guard},
@@ -41,13 +41,13 @@ pub enum Error {
     #[error("{provider} stopped: {reason}")]
     Failed { provider: String, reason: String },
     #[error(transparent)]
+    Handoff(#[from] handoff::Error),
+    #[error(transparent)]
     Http(#[from] reqwest::Error),
     #[error("Stream ended before completion")]
     Interrupted,
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error("usage.scm: {0}")]
-    Limit(&'static str),
     #[error("Invalid quota header {0}")]
     Quota(String),
     #[error(transparent)]
@@ -84,6 +84,7 @@ pub enum Update {
         output: String,
     },
     Message,
+    Notice(String),
     Progress(Change),
     Started {
         arguments: String,
@@ -116,7 +117,6 @@ pub struct Turn<'session> {
 #[derive(Clone, Debug, Default)]
 pub struct Metrics {
     pub cache: Vec<Record>,
-    pub context_stop: bool,
     pub five_hour: Option<Window>,
     pub missed: bool,
     pub reported: Option<serde_json::Value>,
@@ -410,7 +410,7 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         | Error::DelegationReply(_)
         | Error::Events(_)
         | Error::ExecutionShutdown(..)
-        | Error::Limit(_)
+        | Error::Handoff(_)
         | Error::Quota(_)
         | Error::Receiver(_)
         | Error::Reminder(_)
@@ -970,32 +970,79 @@ pub async fn send(
     }
 }
 
-async fn context_stop(
+async fn assemble(
     directory: Option<&std::path::Path>,
-    metrics: &Metrics,
-    added: &[serde_json::Value],
-    context: Option<u32>,
+    emitter: &Emitter,
+    input: &Conversation,
+    turn: &Turn<'_>,
+) -> Result<Runtime, Error> {
+    let mut runtime = runtime::runtime(directory).await?;
+    let extensions = events::tools(emitter).await?;
+    runtime::extend(&mut runtime, extensions)?;
+    match (turn.worker_tools, &turn.delegation) {
+        (Some(names), _) => {
+            let recall = !input.omitted.is_empty();
+            runtime::restrict(&mut runtime, names, recall)?;
+        }
+        (None, Some(channel)) => {
+            let delegation = channel.clone();
+            runtime::delegate(&mut runtime, delegation)?;
+        }
+        (None, None) => {}
+    }
+    Ok(runtime)
+}
+
+async fn subagents(runtime: &Runtime) -> Result<serde_json::Value, Error> {
+    let Some(requests) = runtime::delegates(runtime) else {
+        let none = serde_json::json!([]);
+        return Ok(none);
+    };
+    let request = serde_json::json!({"action":"list"}).to_string();
+    let (reply, response) = tokio::sync::oneshot::channel();
+    let action = (request, requests.limit, reply);
+    requests.sender.send(action).await?;
+    let listed = response.await?.map_err(Error::Undelivered)?;
+    let rows = serde_json::from_str(&listed)?;
+    Ok(rows)
+}
+
+fn assignment<'input>(input: &'input Conversation, turn: &Turn<'_>) -> Option<&'input str> {
+    turn.worker_tools?;
+    input.history.first()?.get("content")?.as_str()
+}
+
+async fn hand_off(
+    runtime: &Runtime,
+    directory: Option<&std::path::Path>,
+    input: &mut Conversation,
+    answered: usize,
+    turn: &Turn<'_>,
+    output: &mpsc::Sender<Update>,
 ) -> Result<bool, Error> {
-    let Some(usage) = &metrics.usage else {
+    let (Some(tokens), Some(target)) = (input.last_input_tokens, &input.journal.target) else {
         return Ok(false);
     };
-    let file = directory.map(|root| root.join("usage.scm"));
-    let path = file.as_deref();
-    let tokens = usage.input_tokens.to_string();
-    let bytes = added
-        .iter()
-        .map(|item| item.to_string().len())
-        .sum::<usize>()
-        .to_string();
-    let window = match context {
-        Some(size) => size.to_string(),
-        None => String::new(),
+    let added = input.history.get(answered..).ok_or(Error::Interrupted)?;
+    if !handoff::due(directory, tokens, added, turn.context).await? {
+        return Ok(false);
+    }
+    let session = target.id.clone();
+    let facts = handoff::Facts {
+        assignment: assignment(input, turn),
+        jobs: jobs::running_ids(turn.registry).await,
+        session: &session,
+        subagents: subagents(runtime).await?,
     };
-    let args = [tokens.as_str(), &bytes, &window];
-    let action = hooks::policy(path, Extension::Usage, "worker-limit", &args)
-        .await
-        .map_err(Error::Limit)?;
-    Ok(action.as_deref() == Some("stop"))
+    let pointer = handoff::pointer(directory, &facts).await?;
+    context::hand_off(input, answered, &pointer);
+    input.attachment = None;
+    crate::sessions::flush(input, false).await?;
+    if let Some(notice) = handoff::notice(directory, &session).await? {
+        let update = Update::Notice(notice);
+        output.send(update).await?;
+    }
+    Ok(true)
 }
 
 async fn report_accepted(
@@ -1364,26 +1411,26 @@ async fn converse(
     output: &mpsc::Sender<Update>,
     turn: Turn<'_>,
 ) -> Result<Reply, Error> {
-    let steering = turn.steering;
+    let steering = turn.steering.clone();
     let handlers = turn.handlers;
     let registry = turn.registry;
     let mut metrics = Metrics::default();
     let directory = handlers.and_then(std::path::Path::parent);
     let emitter = jobs::emitter(registry);
     events::settle(emitter).await?;
-    let runtime = &mut runtime::runtime(directory).await?;
-    let extensions = events::tools(emitter).await?;
-    runtime::extend(runtime, extensions)?;
-    match (turn.worker_tools, turn.delegation) {
-        (Some(names), _) => runtime::restrict(runtime, names)?,
-        (None, Some(channel)) => runtime::delegate(runtime, channel)?,
-        (None, None) => {}
-    }
-    let note = reminder(input, handlers).await?;
+    let mut active = assemble(directory, emitter, input, &turn).await?;
+    let mut answered = context::unanswered(input);
+    let mut note = reminder(input, handlers).await?;
     let worker = turn.worker_tools.is_some();
     let mut guard = None;
     let text = loop {
         check_delivery(worker, registry).await?;
+        if hand_off(&active, directory, input, answered, &turn, output).await? {
+            active = assemble(directory, emitter, input, &turn).await?;
+            guard = None;
+            note = reminder(input, handlers).await?;
+        }
+        let runtime = &mut active;
         let notices = jobs::pending(registry).await;
         let notice = notices.as_ref();
         let completion = completion_notice(runtime, notice)?;
@@ -1402,6 +1449,7 @@ async fn converse(
         report_accepted(progress, output).await?;
         events::emit(emitter, &events::Event::RequestAccepted);
         let start = input.history.len();
+        answered = start;
         let origin = (source, guard.as_ref());
         let receiving = receive(runtime, provider, origin, &mut metrics, output, input);
         let Round { items, session } = observe(&mut trace, Stage::Stream, receiving).await?;
@@ -1428,11 +1476,6 @@ async fn converse(
         let context = (&metrics, &steering);
         let mut messages =
             run_calls(runtime, calls, handlers, registry, context, input, output).await?;
-        let added = input.history.get(start..).ok_or(Error::Interrupted)?;
-        if worker && context_stop(directory, &metrics, added, turn.context).await? {
-            metrics.context_stop = true;
-            break reply_text;
-        }
         if worker && count == 0 && messages == 0 {
             messages = job_messages(registry, &steering, input, output).await?;
         }

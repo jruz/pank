@@ -5,7 +5,6 @@ use tokio::{
 
 enum Scenario {
     Commentary,
-    ContextStop,
     Invalid,
     Jobs,
     Limit,
@@ -166,11 +165,6 @@ async fn parent_can_retry_after_worker_save_failure() {
 }
 
 #[tokio::test]
-async fn context_stop_keeps_reply_and_rejects_late_steering() {
-    run(Scenario::ContextStop).await;
-}
-
-#[tokio::test]
 async fn automatic_failure_rolls_back_before_headless_resume() {
     run(Scenario::Restart).await;
 }
@@ -178,28 +172,6 @@ async fn automatic_failure_rolls_back_before_headless_resume() {
 #[tokio::test]
 async fn shutdown_preserves_queued_steering_on_resume() {
     run(Scenario::Shutdown).await;
-}
-
-async fn context_stop(server: &net::TcpListener) {
-    spawn_worker(server).await;
-    let (parent, mut worker, _) = after_spawn(server).await;
-    steer(parent, "late", "late instruction").await;
-    let (waiting, queued) = capture(server).await;
-    assert!(
-        last_input(&queued)
-            .to_string()
-            .contains("Queued steering for 1")
-    );
-    answer(waiting, "waiting").await;
-    worker.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":300000},\"output\":[{\"role\":\"assistant\",\"content\":\"finished work\"}]}}\n\n").await.expect("context stop");
-    let (end, result) = capture(server).await;
-    let notice = last_input(&result).to_string();
-    assert!(
-        notice.contains("context stop: finished work")
-            && notice.contains("Rejected steering: late instruction"),
-        "{notice}"
-    );
-    answer(end, "final answer").await;
 }
 
 async fn interrupt_notice(server: &net::TcpListener) {
@@ -668,8 +640,7 @@ async fn configure(root: &std::path::Path, scenario: &Scenario) {
                 .expect("invalid instruction file");
             config.replace("(load-agents-md #f)", "(load-agents-md #t)")
         }
-        Scenario::ContextStop
-        | Scenario::Restart
+        Scenario::Restart
         | Scenario::Shutdown
         | Scenario::Commentary
         | Scenario::Reply
@@ -702,7 +673,6 @@ async fn run(scenario: Scenario) {
             match scenario {
                 Scenario::Shutdown => shutdown_with_steering(&server, &root).await,
                 Scenario::Restart => interrupt_notice(&server).await,
-                Scenario::ContextStop => context_stop(&server).await,
                 Scenario::Commentary => commentary(&server).await,
                 Scenario::SaveFailure => save_failure(&server, &root).await,
                 Scenario::Jobs => worker_server(&server).await,

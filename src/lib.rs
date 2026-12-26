@@ -19,6 +19,7 @@ mod facts;
 mod feedback;
 mod fixture;
 mod footer;
+pub mod handoff;
 mod herdr;
 mod highlight;
 pub mod hooks;
