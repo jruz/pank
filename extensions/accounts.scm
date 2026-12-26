@@ -25,7 +25,10 @@
   (if (null? later) (car names) (car later)))
 
 (define (account-continuation)
-  (if account-follow-up (list (action-submit account-follow-up)) '()))
+  (define session (ui-field (ui-snapshot) "session"))
+  (if (and account-follow-up (ui-field session "has-user-input"))
+      (list (action-submit account-follow-up))
+      '()))
 
 (define (switch-account active target)
   (chatgpt-select-account target)

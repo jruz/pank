@@ -56,7 +56,12 @@ pub fn snapshot(
         "model": {"name":provider.model,"effort":crate::provider::thinking_text(&provider.effort),"context":details.context,"cache-seconds":details.cache_seconds},
         "provider":provider.name,
         "account":details.label,
-        "session":{"id":model.session,"state":ui::phase(model),"path":model.path},
+        "session":{
+            "id":model.session,
+            "has-user-input":model.transcript.rows.iter().any(|row| matches!(row,crate::transcript::Row::User(..))),
+            "state":ui::phase(model),
+            "path":model.path
+        },
         "measurements":{"input":data.input,"requests":data.requests,"quotas":data.quotas},
         "time":clock,
         "main":{"jobs":model.processes,"tools":model.transcript.tools.log.running},
