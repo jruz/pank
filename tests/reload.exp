@@ -24,6 +24,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
     exec expect tests/reload.exp tools >@stdout 2>@stderr
     exec expect tests/reload.exp woodpecker >@stdout 2>@stderr
     exec expect tests/reload.exp exa >@stdout 2>@stderr
+    exec expect tests/reload.exp mcp >@stdout 2>@stderr
     exec expect tests/reload.exp account >@stdout 2>@stderr
     exec expect tests/reload.exp models >@stdout 2>@stderr
     exec expect tests/reload.exp recovery >@stdout 2>@stderr
@@ -36,7 +37,7 @@ if {$argv eq "performance" || $benchmark} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa tools recovery}} {error "Unknown scenario $argv"}
+if {$argv ni {performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -1427,6 +1428,51 @@ try {
     puts [settled "found: About saved"]
     file delete $home/.config/pank/keys.json
     foreach secret {fixture-exa-key fixture-saved-key} {
+        if {![catch {exec grep --recursive --text --files-with-matches $secret $home} leaked]} {error "Key found in $leaked"}
+    }
+    until {[lindex [states] end] eq "done"} {Expected a finished turn: [states]}
+    set states [concat [states] clear]
+    } elseif {$argv eq "mcp"} {
+    file mkdir $home/.config/pank
+    set keys [open $home/.config/pank/keys.json w]
+    puts $keys {{"MCP_FIXTURE_KEY":"fixture-mcp-key"}}
+    close $keys
+    set declared {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f)
+        (define subagents (quote (((name "researcher") (load-agents-md #f) (model "codex/gpt-6.3-astra:medium") (system-prompt "Tool task") (tools ("read" "fixture_echo_text" "broken_search"))))))
+        (define mcp-servers
+          `(((name "fixture") (command ("sh" ,(env-var "MCP_FIXTURE_SCRIPT"))) (keys ("MCP_FIXTURE_KEY")))
+            ((name "remote") (url ,(env-var "MCP_REMOTE_URL")) (authentication ("bearer" "MCP_REMOTE_KEY")) (headers (("x-team" "pank"))))
+            ((name "broken") (command ("sh" "-c" "echo refused to start >&2; exit 1")))
+            ((name "missing") (command ("missing-mcp-server")))
+            ((name "locked") (command ("sh")) (keys ("MCP_ABSENT_KEY")))))}
+    exec tmux send-keys -t $pane offered Enter
+    settled "offered: ."
+    configured $declared
+    puts [screen "MCP server broken: connection closed: initialize response: refused to start"]
+    screen "MCP server missing: Cannot start missing-mcp-server: No such file or directory"
+    screen "MCP server locked: Set MCP_ABSENT_KEY to use this server"
+    exec tmux send-keys -t $pane offered Enter
+    puts [settled "offered: fixture_echo_text fixture_crash remote_time."]
+    exec tmux send-keys -t $pane "call fixture_echo_text hello" Enter
+    settled "noted: echo hello + \[image content omitted\]"
+    exec tmux send-keys -t $pane "call remote_time now" Enter
+    settled "noted: {'time':'noon'}"
+    exec tmux send-keys -t $pane "call fixture_echo_text refused" Enter
+    settled "fixture: text was refused"
+    exec tmux send-keys -t $pane "/tools 1" Enter
+    puts [screen "✗ fixture_echo_text"]
+    exec tmux send-keys -t $pane "/tools 0" Enter
+    exec tmux send-keys -t $pane "delegate call fixture_echo_text worker" Enter
+    screen "noted: Subagent 1 (researcher): noted: echo worker"
+    settled "noted: Subagent 1"
+    exec tmux send-keys -t $pane "delegate offered" Enter
+    settled "(researcher): offered: fixture_echo_text."
+    exec tmux send-keys -t $pane "call fixture_crash now" Enter
+    puts [settled "noted: Tool failed: fixture: Transport closed"]
+    extension config "$declared (define mcp-servers (list '((name \"wrong\"))))"
+    screen "mcp-servers: expected either command or url for wrong"
+    foreach secret {fixture-mcp-key fixture-remote-key} {
+        file delete $home/.config/pank/keys.json
         if {![catch {exec grep --recursive --text --files-with-matches $secret $home} leaked]} {error "Key found in $leaked"}
     }
     until {[lindex [states] end] eq "done"} {Expected a finished turn: [states]}

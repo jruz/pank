@@ -364,6 +364,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::Facts
         | Extension::Handoff
         | Extension::Instructions
+        | Extension::Mcp
         | Extension::Messenger
         | Extension::Models
         | Extension::Openai
@@ -457,6 +458,7 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::Help
         | Extension::Instructions
         | Extension::Interface
+        | Extension::Mcp
         | Extension::Messenger
         | Extension::Models
         | Extension::Openai

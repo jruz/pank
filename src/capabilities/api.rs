@@ -1,7 +1,12 @@
 use super::{json, render};
-use crate::{accounts, catalogs, config, events, peers, transport::Authentication};
+use crate::{
+    accounts, catalogs, config,
+    connection::{Connection, Declaration},
+    events, peers,
+    transport::Authentication,
+};
 use serde_json::Value;
-use std::{io, sync};
+use std::{io, sync, time::Duration};
 use steel::{
     rvals::SteelVal,
     steel_vm::{engine::Engine, register_fn::RegisterFn as _},
@@ -36,9 +41,18 @@ pub struct Tool {
     pub name: String,
 }
 
+#[derive(Clone)]
+pub struct Server {
+    pub declaration: Declaration,
+    pub describe: SteelVal,
+    pub prefix: String,
+    pub receive: SteelVal,
+}
+
 #[derive(Clone, Default)]
 pub struct Registrations {
     pub handlers: Vec<Handler>,
+    pub servers: Vec<Server>,
     pub tools: Vec<Tool>,
 }
 
@@ -106,6 +120,55 @@ fn register_tools(engine: &mut Engine, registrations: &watch::Sender<Registratio
             };
             let definition = tool(name, &raw, behavior)?;
             add_tool(&remote, definition);
+            Ok::<bool, String>(true)
+        },
+    );
+}
+
+fn declaration(name: String, milliseconds: &str, raw: &str) -> Result<Declaration, String> {
+    let connection: Connection = serde_json::from_str(raw)
+        .map_err(|error| format!("Invalid connection for MCP server {name}: {error}"))?;
+    let startup = milliseconds
+        .parse()
+        .map_err(|error| format!("Invalid startup time for MCP server {name}: {error}"))?;
+    Ok(Declaration {
+        connection,
+        name,
+        startup: Duration::from_millis(startup),
+    })
+}
+
+fn add_server(registrations: &watch::Sender<Registrations>, server: Server) -> Result<(), String> {
+    let name = &server.declaration.name;
+    let repeated = registrations
+        .borrow()
+        .servers
+        .iter()
+        .any(|known| known.declaration.name == *name);
+    if repeated {
+        return Err(format!("Duplicate MCP server: {name}"));
+    }
+    registrations.send_modify(|current| current.servers.push(server));
+    Ok(())
+}
+
+fn register_servers(engine: &mut Engine, registrations: &watch::Sender<Registrations>) {
+    let servers = registrations.clone();
+    engine.register_fn(
+        "register-mcp-server-definition",
+        move |name: String,
+              prefix: String,
+              startup: String,
+              connection: String,
+              describe: SteelVal,
+              receive: SteelVal| {
+            let server = Server {
+                declaration: declaration(name, &startup, &connection)?,
+                describe,
+                prefix,
+                receive,
+            };
+            add_server(&servers, server)?;
             Ok::<bool, String>(true)
         },
     );
@@ -193,6 +256,7 @@ pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>
     let empty = Registrations::default();
     let (handlers, registrations) = watch::channel(empty);
     register_tools(engine, &handlers);
+    register_servers(engine, &handlers);
     engine.register_fn("on", move |event: String, function: SteelVal| {
         let subscription = handler(event, function)?;
         handlers.send_modify(|current| current.handlers.push(subscription));

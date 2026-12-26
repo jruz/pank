@@ -125,7 +125,11 @@ pub struct Delivery {
     pub turn: u64,
 }
 
-pub type Offer = (String, Option<Value>);
+pub enum Offer {
+    Hidden(String),
+    Missing { prefix: String },
+    Tool { definition: Value, name: String },
+}
 
 pub enum Command {
     Call {
@@ -137,7 +141,7 @@ pub enum Command {
     Receive {
         name: String,
         reply: oneshot::Sender<Result<String, String>>,
-        response: Event,
+        response: Value,
     },
     Settle(oneshot::Sender<()>),
     Tools(oneshot::Sender<Vec<Offer>>),

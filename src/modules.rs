@@ -2,7 +2,7 @@ use crate::config::{self, Script, embedded};
 use clap::ValueEnum as _;
 use std::{ffi, io, path};
 
-const DISPATCHERS: [(Extension, &str); 6] = [
+const DISPATCHERS: [(Extension, &str); 7] = [
     (
         Extension::Accounts,
         include_str!("../extensions/accounts-dispatch.scm"),
@@ -14,6 +14,10 @@ const DISPATCHERS: [(Extension, &str); 6] = [
     (
         Extension::Exa,
         include_str!("../extensions/exa-dispatch.scm"),
+    ),
+    (
+        Extension::Mcp,
+        include_str!("../extensions/mcp-dispatch.scm"),
     ),
     (
         Extension::Messenger,
@@ -63,6 +67,7 @@ pub enum Extension {
     Interface,
     Keybindings,
     Layout,
+    Mcp,
     Messages,
     Messenger,
     Models,
@@ -106,6 +111,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Interface => "interface.scm",
         Extension::Keybindings => "keybindings.scm",
         Extension::Layout => "layout.scm",
+        Extension::Mcp => "mcp.scm",
         Extension::Messages => "messages.scm",
         Extension::Messenger => "messenger.scm",
         Extension::Models => "models.scm",
@@ -150,6 +156,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Interface => include_str!("../extensions/interface.scm"),
         Extension::Keybindings => include_str!("../extensions/keybindings.scm"),
         Extension::Layout => include_str!("../extensions/layout.scm"),
+        Extension::Mcp => include_str!("../extensions/mcp.scm"),
         Extension::Messages => include_str!("../extensions/messages.scm"),
         Extension::Messenger => include_str!("../extensions/messenger.scm"),
         Extension::Models => include_str!("../extensions/models.scm"),
@@ -174,6 +181,10 @@ fn chain(extension: Extension) -> Vec<Extension> {
     }
     if matches!(extension, Extension::Config) {
         return [PROVIDERS, &[Extension::Models, Extension::Config]].concat();
+    }
+    if matches!(extension, Extension::Mcp) {
+        let settings = [Extension::Models, Extension::Config, Extension::Mcp];
+        return [PROVIDERS, &settings].concat();
     }
     if matches!(extension, Extension::Activityline) {
         return vec![Extension::ToolView, Extension::Activityline];

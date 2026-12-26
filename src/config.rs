@@ -249,7 +249,20 @@ fn calls_host(source: &str) -> bool {
     source
         .split('(')
         .filter_map(|form| form.split_whitespace().next())
-        .any(|name| matches!(name, "on" | "register-request-tool" | "register-tool"))
+        .any(|name| {
+            matches!(
+                name,
+                "on" | "register-mcp-server" | "register-request-tool" | "register-tool"
+            )
+        })
+}
+
+#[must_use]
+pub fn mentions(scripts: &[Script], name: &str) -> bool {
+    scripts.iter().any(|script| match script {
+        Script::Catalog(..) | Script::Embedded(_) | Script::Overridden(_) => false,
+        Script::Local(_, text) | Script::Override { text, .. } => text.contains(name),
+    })
 }
 
 #[must_use]

@@ -1,4 +1,5 @@
 use crate::{bounded, hooks, modules::Extension};
+use rmcp::transport::TokioChildProcess;
 use std::{io, path, process};
 use tokio::{io::AsyncReadExt as _, sync::oneshot};
 
@@ -46,6 +47,19 @@ async fn capture(reader: impl tokio::io::AsyncRead + Unpin) -> Result<String, Er
 
 pub fn spawn(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
     command.spawn()
+}
+
+pub fn server(
+    command: &str,
+    arguments: &[String],
+    variables: Vec<(String, String)>,
+) -> io::Result<(TokioChildProcess, tokio::process::ChildStderr)> {
+    let mut program = tokio::process::Command::new(command);
+    program.args(arguments).envs(variables).kill_on_drop(true);
+    let piped = process::Stdio::piped();
+    let (transport, stderr) = TokioChildProcess::builder(program).stderr(piped).spawn()?;
+    let errors = stderr.ok_or_else(|| io::Error::other("process pipe unavailable"))?;
+    Ok((transport, errors))
 }
 
 pub fn launch(script: &str) -> io::Result<tokio::process::Child> {

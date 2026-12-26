@@ -28,6 +28,7 @@ async fn copies_bundled_sources_without_overwriting_edits() {
         "messenger",
         "woodpecker",
         "exa",
+        "mcp",
         "activityline",
         "conversation",
     ] {

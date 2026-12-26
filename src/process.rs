@@ -60,7 +60,7 @@ struct Pipes {
     output: Lines<BufReader<ChildStdout>>,
 }
 
-async fn last_line(stderr: ChildStderr) -> io::Result<String> {
+pub async fn last_line(stderr: ChildStderr) -> io::Result<String> {
     let mut lines = BufReader::new(stderr).lines();
     let mut last = String::new();
     while let Some(line) = lines.next_line().await? {

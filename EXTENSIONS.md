@@ -58,6 +58,7 @@ Bundled functions use your constants, lists and helpers.
 | [messenger](extensions/messenger.scm)       | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
 | [woodpecker](extensions/woodpecker.scm)     | `woodpecker-event`                   | Session events, responses and timers   |
 | [exa](extensions/exa.scm)                   | `exa-request`, `exa-response`        | `exa_search` calls                     |
+| [mcp](extensions/mcp.scm)                   | `mcp-definitions`, `mcp-response`    | Main and subagent turns, MCP calls     |
 | [accounts](extensions/accounts.scm)         | `account-event`                      | Session events and `/account`          |
 | [codex-models](extensions/codex-models.scm) | `discovery-event`                    | `/codex-models`, responses and timers  |
 | [input](extensions/input.scm)               | `render-prompt`                      | Editor redraw                          |
@@ -243,6 +244,33 @@ Call `register-request-tool` when the tool needs an HTTP response:
 ```json
 { "EXA_API_KEY": "..." }
 ```
+
+### MCP servers
+
+Declare `mcp-servers` in `config.scm` to offer the tools of MCP servers:
+
+```scheme
+(define mcp-servers
+  '(((name "github")
+     (command ("github-mcp-server" "stdio"))
+     (keys ("GITHUB_PERSONAL_ACCESS_TOKEN")))
+    ((name "linear")
+     (url "https://mcp.linear.app/mcp")
+     (authentication ("bearer" "LINEAR_API_KEY")))))
+```
+
+- Set `command` to run a local server or `url` to reach a remote one over streamable HTTP.
+- List the [keys](#keys) a local server needs in `keys`.
+- Pass `authentication` and `headers` to a remote server as in [Providers](#providers).
+- Each tool is named after its server, such as `github_search_code`.
+- Characters other than letters, digits, `_` and `-` become `_`.
+- List those names in a subagent role's `tools` to offer them there.
+- The first turn waits until every server has answered or failed.
+- A server that fails shows its reason and offers no tools.
+- Restart Pank to connect to a failed or stopped server again.
+- Changing a server in `config.scm` reconnects only that server.
+- Set `mcp-startup` in [mcp.scm](extensions/mcp.scm) to the milliseconds a server has to start.
+- Local servers run with your local account's permissions and environment.
 
 ### Exa
 

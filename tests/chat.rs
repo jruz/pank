@@ -13,6 +13,9 @@ mod exa;
 #[path = "utils/handoff.rs"]
 mod handoff;
 
+#[path = "utils/mcp.rs"]
+mod mcp;
+
 #[path = "utils/messenger.rs"]
 mod messenger;
 
@@ -1381,26 +1384,49 @@ async fn search(server: &net::TcpListener, child: &mut process::Command, port: u
     }
 }
 
+async fn connect(server: &net::TcpListener, child: &mut process::Command, port: u16) {
+    let listener = net::TcpListener::bind("127.0.0.1:0").await.expect("mcp");
+    let address = listener.local_addr().expect("mcp address");
+    let script = std::path::absolute("tests/fixtures/mcp.sh").expect("script");
+    child
+        .env("MCP_FIXTURE_SCRIPT", script)
+        .env("MCP_REMOTE_KEY", mcp::KEY)
+        .env("MCP_REMOTE_URL", format!("http://{address}/mcp"));
+    tokio::select! {
+        never = mcp::server(&listener) => never,
+        () = mcp::fixture(server) => {}
+        () = interactive(child, "mcp", port) => {}
+    }
+}
+
+async fn monitor(server: &net::TcpListener, child: &mut process::Command, port: u16) {
+    let listener = net::TcpListener::bind("127.0.0.1:0").await.expect("ci");
+    let address = listener.local_addr().expect("ci address");
+    child
+        .env("WOODPECKER_SERVER", format!("http://{address}/"))
+        .env("WOODPECKER_TOKEN", woodpecker::TOKEN);
+    tokio::select! {
+        never = woodpecker::server(&listener) => never,
+        () = woodpecker::fixture(server) => {}
+        () = interactive(child, "woodpecker", port) => {}
+    }
+}
+
 async fn play(server: &net::TcpListener, child: &mut process::Command, mode: &str, port: u16) {
     if mode == "provider" {
         interactive(child, mode, port).await;
         return;
     }
     if mode == "woodpecker" {
-        let listener = net::TcpListener::bind("127.0.0.1:0").await.expect("ci");
-        let address = listener.local_addr().expect("ci address");
-        child
-            .env("WOODPECKER_SERVER", format!("http://{address}/"))
-            .env("WOODPECKER_TOKEN", woodpecker::TOKEN);
-        tokio::select! {
-            never = woodpecker::server(&listener) => never,
-            () = woodpecker::fixture(server) => {}
-            () = interactive(child, mode, port) => {}
-        }
+        monitor(server, child, port).await;
         return;
     }
     if mode == "exa" {
         search(server, child, port).await;
+        return;
+    }
+    if mode == "mcp" {
+        connect(server, child, port).await;
         return;
     }
     if mode == "account" {

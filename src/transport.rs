@@ -24,7 +24,7 @@ pub enum Error {
     Secret(#[from] secrets::Error),
 }
 
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Authentication {
     Bearer(String),
@@ -33,7 +33,7 @@ pub enum Authentication {
     None,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Transport {
     pub authentication: Authentication,
     pub endpoint: String,
@@ -105,7 +105,7 @@ async fn keyed(name: &str, variable: &str) -> Result<header::HeaderMap, Error> {
     credential(key, &token)
 }
 
-async fn headers(
+pub async fn headers(
     client: &reqwest::Client,
     transport: &Transport,
     local: bool,

@@ -155,6 +155,13 @@ pub fn channel<'runtime>(runtime: &'runtime Runtime, name: &str) -> Option<&'run
 pub fn delegates(runtime: &Runtime) -> Option<&Requests> {
     runtime.delegation.as_ref().map(|(_, requests)| requests)
 }
+
+fn known(tools: &tools::Registry, name: &str) -> bool {
+    tools.actions.contains_key(name)
+        || tools.unavailable.contains(name)
+        || tools.missing.iter().any(|prefix| name.starts_with(prefix))
+}
+
 pub fn restrict(
     runtime: &mut Runtime,
     names: &std::collections::BTreeSet<String>,
@@ -162,7 +169,7 @@ pub fn restrict(
 ) -> Result<(), Error> {
     let tools = &mut runtime.tools;
     for name in names {
-        if !tools.actions.contains_key(name) && !tools.unavailable.contains(name) {
+        if !known(tools, name) {
             let key = name.clone();
             let error = Error::Tool(key);
             return Err(error);
@@ -187,10 +194,17 @@ pub fn extend(runtime: &mut Runtime, offers: Vec<Offer>) -> Result<(), Error> {
     let invalid = Error::Action("tool-registry");
     let registry = &mut runtime.tools;
     let definitions = registry.definitions.as_array_mut().ok_or(invalid)?;
-    for (name, offered) in offers {
-        let Some(definition) = offered else {
-            registry.unavailable.insert(name);
-            continue;
+    for offer in offers {
+        let (name, definition) = match offer {
+            Offer::Hidden(name) => {
+                registry.unavailable.insert(name);
+                continue;
+            }
+            Offer::Missing { prefix } => {
+                registry.missing.push(prefix);
+                continue;
+            }
+            Offer::Tool { definition, name } => (name, definition),
         };
         definitions.retain(|schema| {
             let existing = schema.get("name").and_then(Value::as_str);
