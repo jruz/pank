@@ -3,6 +3,7 @@ mod just '.just/just.just'
 mod oxfmt '.just/oxfmt.just'
 mod git '.just/git.just'
 mod tools '.just/tools.just'
+mod mockups '.just/mockups.just'
 mod nushell '.just/nushell.just'
 
 check:

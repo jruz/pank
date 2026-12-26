@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Pank · Theme preview</title>
+    <link rel="stylesheet" href="./style.css" />
+    <script src="https://cdn.jsdelivr.net/npm/vue@3.5.48/dist/vue.global.prod.js"></script>
+    <script type="module" src="./page.js"></script>
+  </head>
+  <body>
+    <div id="app" v-cloak>
+      <header>
+        <h1>
+          <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+            <rect width="26" height="26" rx="6" fill="#8be2cf" />
+            <path
+              d="m5 7 6 6-6 6m8-1h8"
+              stroke="#10202a"
+              stroke-width="2.5"
+              fill="none"
+            /></svg
+          >Pank <small>/ Theme preview</small>
+        </h1>
+        <nav aria-label="Palette">
+          <button
+            v-for="(_, theme) in ui.colors"
+            :aria-pressed="ui.theme === theme"
+            @click="ui.theme = theme"
+          >
+            {{ theme }}
+          </button>
+        </nav>
+        <button @click="copyLink" aria-live="polite">{{ linkLabel }}</button>
+        <button class="reset" @click="reset">Reset</button>
+      </header>
+      <main>
+        <section
+          class="preview"
+          :style="style"
+          @pointermove="point"
+          @click="copyTarget"
+          @pointerleave="hover = null"
+        >
+          <div
+            class="copy-result"
+            role="status"
+            v-if="notice"
+            :style="{left:notice.x+'px', top:notice.y+'px'}"
+          >
+            {{ notice.text }}
+          </div>
+          <div
+            class="tooltip"
+            v-if="hover && !notice"
+            :style="{left: hover.x + 'px', top: hover.y + 'px'}"
+          >
+            <b>{{ hover.name }}</b>
+            <div>{{ hover.description }}</div>
+            <div>
+              Click to copy {{ hover.name === 'Mine · ANSI' ? 'color' : 'target'
+              }}
+            </div>
+          </div>
+          <div class="toolbar">
+            <select aria-label="Terminal view" v-model="ui.view">
+              <option v-for="(_, view) in panels">{{ view }}</option>
+            </select>
+            <span v-if="invalid" role="alert"
+              >Invalid URL settings: {{ invalid }}</span
+            >
+            <span class="legend"
+              ><i v-bind="target('chat.user.background')"></i>You<i
+                v-bind="target('chat.agent.background')"
+              ></i
+              >Pank<i v-bind="target('chat.code.background')"></i>Code</span
+            >
+          </div>
+          <div class="terminal" v-if="ui.view === 'Chat'">
+            <div class="history">
+              <div
+                v-if="show('You')"
+                class="you"
+                v-bind="target('chat.user.background')"
+              >
+                <div v-bind="target('chat.user.text')">
+                  Can you show short tool calls in milliseconds? Right now they
+                  all say <span v-bind="target('chat.inline_code')">0.0s</span>.
+                </div>
+              </div>
+              <div
+                v-if="show('Pank')"
+                class="pank"
+                v-bind="target('chat.agent.background')"
+              >
+                <div v-bind="target('chat.agent.text')">
+                  <span v-bind="target('chat.heading')">Tool durations</span>
+                  <p>
+                    I'll use milliseconds below one second and keep one decimal
+                    place for longer calls.
+                  </p>
+                  <p v-if="show('Emphasis')">
+                    <span v-bind="target('chat.bold')">Before:</span>&nbsp;
+                    <span v-bind="target('chat.strike')">0.0s</span> →
+                    <span v-bind="target('chat.italic')">14ms</span>
+                  </p>
+                  <template v-if="show('List')">
+                    <div
+                      v-for="item in ['Keep short calls readable.', 'Preserve the timer on narrow screens.']"
+                    >
+                      <span v-bind="target('chat.bullet')">• </span>{{ item }}
+                    </div>
+                  </template>
+                  <p v-if="show('Subheading')">
+                    <span v-bind="target('chat.subheading')"
+                      >Try it locally</span
+                    >
+                  </p>
+                  <div v-if="show('Recipe')">
+                    Run
+                    <span v-bind="target('chat.inline_code')"
+                      >just mockups::run</span
+                    >
+                    to start the preview.
+                  </div>
+                  <div v-if="show('Link')">
+                    <span v-bind="target('chat.link_label')"
+                      >Theme preview</span
+                    >
+                    →
+                    <span v-bind="target('chat.link')"
+                      >https://pank.jruz.mini</span
+                    >
+                  </div>
+                  <div v-if="show('Quote')" v-bind="target('chat.quote')">
+                    │ The activity line and history should match.
+                  </div>
+                </div>
+                <template
+                  v-for="(tokens, language) in snippets"
+                  :key="language"
+                >
+                  <div
+                    v-if="show(language)"
+                    class="code"
+                    v-bind="target('chat.code.background')"
+                  >
+                    <div>
+                      <span v-bind="target('chat.code.language')"
+                        >{{ language.toLowerCase() }}</span
+                      >
+                    </div>
+                    <div class="snippet" v-bind="target('syntax.text')">
+                      <template v-for="token in tokens"
+                        ><span
+                          v-if="Array.isArray(token)"
+                          v-bind="target('syntax.' + token[0])"
+                          >{{ token[1] }}</span
+                        ><template v-else>{{ token }}</template></template
+                      >
+                    </div>
+                  </div>
+                </template>
+                <pre
+                  v-if="show('Table')"
+                ><span v-bind="target('chat.table.header')">Tool </span><span v-bind="target('chat.table.border')"> │ </span><span v-bind="target('chat.table.header')">Before</span><span v-bind="target('chat.table.border')"> │ </span><span v-bind="target('chat.table.header')">After</span>
+<span v-bind="target('chat.table.border')">──────┼────────┼──────</span>
+read <span v-bind="target('chat.table.border')"> │ </span>0.0s  <span v-bind="target('chat.table.border')"> │ </span>14ms
+shell<span v-bind="target('chat.table.border')"> │ </span>1.2s  <span v-bind="target('chat.table.border')"> │ </span>1.2s</pre>
+              </div>
+              <template v-if="show('Follow-up')">
+                <div
+                  v-if="show('You')"
+                  class="you"
+                  v-bind="target('chat.user.background')"
+                >
+                  <div v-bind="target('chat.user.text')">
+                    And what happens on narrow terminals?
+                  </div>
+                </div>
+                <div
+                  v-if="show('Pank')"
+                  class="pank"
+                  v-bind="target('chat.agent.background')"
+                >
+                  <div v-bind="target('chat.agent.text')">
+                    The command gets shorter, not the duration. Both
+                    <span v-bind="target('chat.inline_code')">14ms</span> and
+                    <span v-bind="target('chat.inline_code')">1.2s</span> stay
+                    visible.
+                  </div>
+                </div>
+              </template>
+              <div
+                v-if="show('Failed')"
+                class="you"
+                v-bind="target('chat.user.background')"
+              >
+                <div v-bind="target('chat.user.text')">
+                  Can you retry?
+                  <div v-bind="target('messages.error')">
+                    Not delivered: connection closed
+                  </div>
+                </div>
+              </div>
+              <div v-if="show('Notice')" v-bind="target('messages.hint')">
+                Context budget reached. Continuing here with a fresh context;
+                the full conversation is kept.
+              </div>
+              <div v-if="show('CI card')">
+                Sample pipeline · owner/repo #42 · main @ a1b2c3d<br />&nbsp; {{
+                ui.pipeline }}
+              </div>
+              <div
+                v-if="show('Queued') && show('You')"
+                class="you"
+                v-bind="target('chat.user.background')"
+                @vue:mounted="({ el }) => el.parentElement.scrollTop = el.parentElement.scrollHeight"
+              >
+                <i class="muted">Can you check the subagent view too?</i>
+              </div>
+            </div>
+            <div class="messages">
+              <div v-if="show('Hint')" v-bind="target('messages.hint')">
+                Press Esc again to stop background jobs
+              </div>
+              <div v-if="show('Error')" v-bind="target('messages.error')">
+                Cannot resume: no session in this project
+              </div>
+              <div v-if="show('Cache timer')" v-bind="target('messages.cache')">
+                Prompt cache expires in 4:47
+              </div>
+              <div v-if="show('Expired')" v-bind="target('messages.cache')">
+                Prompt cache expired 7m ago. Use /reference-this to continue in
+                a fresh session.
+              </div>
+            </div>
+            <div
+              v-if="spinning || reasoning || ui.phase === 'Tool call'"
+              class="activity"
+            >
+              <span
+                v-if="spinning"
+                class="spinner"
+                v-bind="target('activity.spinner')"
+                aria-label="Spinner"
+                ><span
+                  ><span v-for="frame in '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'">{{ frame }}</span></span
+                ></span
+              >
+              <span v-if="reasoning" v-bind="target('activity.reasoning')"
+                >Reasoning</span
+              >
+              <template v-if="ui.phase === 'Tool call'">
+                <span
+                  v-bind="target('activity.agent')"
+                  v-if="show('Agent name')"
+                  >worker &nbsp;</span
+                >
+                <span
+                  v-bind="target('activity.tool.' + (ui.state === 'Failed' ? 'error' : ui.state.toLowerCase()))"
+                  >{{ { Success: '✓', Running: '●', Failed: '✗' }[ui.state]
+                  }}</span
+                >
+                <span v-bind="target('activity.tool.name')">&nbsp;shell</span>
+                &nbsp;<span v-bind="target('activity.tool.command')"
+                  ><span v-bind="target('syntax.keyword')">git</span> diff
+                  --stat</span
+                >
+                &nbsp;<span v-bind="target('activity.tool.duration')"
+                  >{{ ui.state === 'Success' ? '14ms' : '1.2s' }}</span
+                >
+              </template>
+            </div>
+            <div class="prompt" v-bind="target('input.border')">
+              <span
+                v-if="show('Scroll label')"
+                class="right"
+                v-bind="target('input.scroll-label')"
+                >↓ 2 new messages · Ctrl+End</span
+              >
+              <span v-bind="target('input.text')">Show me the diff▏</span>
+            </div>
+            <div class="status" :class="layout.mode">
+              <div v-for="field in layout.fields" :key="field.name">
+                <template v-if="show(field.name)">
+                  <span v-if="!field.hideLabel" v-bind="status('label')"
+                    >{{ field.name }}:
+                  </span>
+                  <template v-if="field.meter">
+                    <span
+                      v-bind="status(field.color === 'warning' ? 'warning' : 'meter')"
+                      >{{ '━'.repeat(Math.ceil(field.meter / 10)) }}</span
+                    ><span v-bind="status('label')"
+                      >{{ '─'.repeat(10 - Math.ceil(field.meter / 10))
+                      }}&nbsp;</span
+                    >
+                  </template>
+                  <span
+                    v-if="field.name === 'Cache' && show('Cache miss')"
+                    v-bind="status('error')"
+                    >MISS</span
+                  >
+                  <span v-else-if="field.name === 'Cache miss'"
+                    ><span v-bind="status('label')">Cache: </span
+                    ><span v-bind="status('error')">MISS</span></span
+                  >
+                  <span
+                    v-else
+                    v-bind="status(field.meter ? 'value' : field.color === 'warning' ? 'warning' : field.color === 'accent' ? 'meter' : 'value')"
+                    >{{ field.value }}</span
+                  >
+                </template>
+              </div>
+              <span v-if="show('Unread')" v-bind="status('warning')"
+                >Messages: 2 unread</span
+              >
+              <span v-if="show('Retrying')" v-bind="status('error')"
+                >CI: retrying</span
+              >
+              <span v-else-if="show('CI')" v-bind="status('value')"
+                >CI: 1 watched</span
+              >
+            </div>
+          </div>
+          <div v-else class="terminal">
+            <div class="overlay">
+              <span class="title">{{ panels[ui.view][0] }}</span>
+              <div v-if="ui.view === 'Tools'">
+                <span v-bind="target('tools.success')">✓</span>
+                <span v-bind="target('tools.name')">read</span>
+                &nbsp;<span v-bind="target('tools.command')"
+                  >extensions/tool-view.scm</span
+                >
+                &nbsp;<span v-bind="target('tools.duration')">3ms</span>
+                <div v-if="ui.output">
+                  <span class="muted">── Result</span><br />(define
+                  (elapsed-label time) …)
+                </div>
+                <p>
+                  <span v-bind="target('tools.error')">✗</span>
+                  <span v-bind="target('tools.name')">shell</span> &nbsp;<span
+                    v-bind="target('tools.command')"
+                    ><span v-bind="target('syntax.keyword')">git</span> diff
+                    --check</span
+                  >
+                  &nbsp;<span v-bind="target('tools.duration')">14ms</span>
+                </p>
+                <div v-if="ui.output">
+                  <span class="muted">── Result</span><br />Exit 2<br /><span
+                    v-bind="target('tools.error')"
+                    >extensions/tool-view.scm:18: trailing whitespace.</span
+                  >
+                </div>
+                <p>
+                  <span v-bind="target('tools.running')">●</span>
+                  <span v-bind="target('tools.name')">shell</span> &nbsp;<span
+                    v-bind="target('tools.command')"
+                    ><span v-bind="target('syntax.keyword')">just</span>
+                    check</span
+                  >
+                  &nbsp;<span v-bind="target('tools.duration')">1.2s</span>
+                </p>
+              </div>
+              <div v-if="ui.view === 'Agents'">
+                1 <em>worker</em> &nbsp;codex/gpt-6.3-astra:medium
+                &nbsp;running<span class="string">
+                  &nbsp;Context: 82% remaining</span
+                >
+                <p v-if="ui.output">Review the tool history layout.</p>
+                <span v-bind="target('tools.success')">✓</span>
+                <span v-bind="target('tools.name')">read</span>
+                &nbsp;<span v-bind="target('tools.command')"
+                  >extensions/activityline.scm</span
+                >
+                &nbsp;<span v-bind="target('tools.duration')">4ms</span>
+              </div>
+              <div v-if="ui.view === 'Context'">
+                <em>› </em><span class="string">✓ </span>1 &nbsp;<b
+                  >Review the terminal colors</b
+                ><span class="muted"> &nbsp;~8k tokens</span><br /><span
+                  class="muted"
+                  >&nbsp; ○ 2 &nbsp;Compare palettes &nbsp;~2k tokens
+                  &nbsp;omitted</span
+                ><br />&nbsp; <span class="string">✓ </span>3 &nbsp;Show
+                milliseconds<span class="warning"> &nbsp;omitting next</span>
+              </div>
+              <div v-if="ui.view === 'Sessions'">
+                <em>› </em><span class="muted">just now &nbsp;</span
+                ><b>Review the terminal colors</b
+                ><span class="muted session-id"
+                  >e8f7a310-7bee-4f89-93dd-e2b665845535</span
+                ><br />&nbsp;
+                <span class="muted">12m ago &nbsp;&nbsp;</span>Compare
+                palettes<br />&nbsp;
+                <span class="muted">2d ago &nbsp;&nbsp;&nbsp;</span>Show
+                milliseconds
+              </div>
+              <div v-if="ui.view === 'Help'">
+                <b>Any view</b><br /><em>&nbsp; Ctrl+1 &nbsp;&nbsp;</em> Show or
+                hide main tools<br /><em>&nbsp; Ctrl+2 &nbsp;&nbsp;</em> Show or
+                hide subagent tools<br /><em>&nbsp; Ctrl+P &nbsp;&nbsp;</em>
+                Next model preset
+                <p><b>Chat</b></p>
+                <em>&nbsp; Enter &nbsp;&nbsp;&nbsp;</em> Send, or steer a
+                running reply<br /><em
+                  >&nbsp; Esc &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</em
+                >
+                Interrupt
+              </div>
+              <span class="foot">{{ panels[ui.view][1] }}</span>
+            </div>
+          </div>
+        </section>
+        <aside>
+          <nav aria-label="Inspector">
+            <button
+              v-for="name in choices.tab"
+              :aria-pressed="tab === name"
+              @click="tab = name"
+            >
+              {{ name }}
+            </button>
+          </nav>
+          <template v-if="tab === 'Elements'">
+            <div v-if="ui.view !== 'Chat'" class="group">
+              <h2>{{ ui.view }}</h2>
+              <label v-if="['Tools', 'Agents'].includes(ui.view)"
+                ><input type="checkbox" v-model="ui.output" /> Output</label
+              >
+              <button @click="ui.view = 'Chat'">Return to chat</button>
+            </div>
+            <template v-else>
+              <div v-for="(items, title) in groups" class="group">
+                <h2>{{ title }}</h2>
+                <label v-if="title === 'Status line'"
+                  >Layout<select v-model="ui.layout">
+                    <option v-for="(_, name) in layouts">{{ name }}</option>
+                  </select></label
+                >
+                <template v-if="title === 'Activity'">
+                  <div class="switches">
+                    <label v-for="phase in choices.phase">
+                      <input
+                        type="radio"
+                        name="activity"
+                        v-model="ui.phase"
+                        :value="phase"
+                      />{{ phase }}
+                    </label>
+                  </div>
+                  <label v-if="ui.phase === 'Tool call'"
+                    >Tool state<select v-model="ui.state">
+                      <option v-for="state in choices.state">
+                        {{ state }}
+                      </option>
+                    </select></label
+                  >
+                </template>
+                <div class="switches">
+                  <label v-for="item in items" :key="item"
+                    ><input
+                      type="checkbox"
+                      :value="item"
+                      :disabled="(item === 'Agent name' && ui.phase !== 'Tool call') || (item === 'Spinner' && ui.phase === 'Idle')"
+                      v-model="ui.visible"
+                    />
+                    {{ item === 'Queued' ? 'Sending' : item }}</label
+                  >
+                </div>
+                <select
+                  v-if="title === 'Conversation' && show('CI card')"
+                  aria-label="Pipeline"
+                  v-model="ui.pipeline"
+                >
+                  <option v-for="pipeline in choices.pipeline">
+                    {{ pipeline }}
+                  </option>
+                </select>
+              </div>
+            </template>
+          </template>
+          <template v-else>
+            <div class="group">
+              <h2>{{ ui.theme }}</h2>
+              <p v-if="ui.theme === 'Current'">
+                Read only. Select another palette to edit.
+              </p>
+              <template v-if="tab === 'Targets'">
+                <label for="target">Target</label>
+                <select id="target" v-model="selected">
+                  <option v-for="(_,name) in theme">{{ name }}</option>
+                </select>
+                <label v-for="(label,key) in {fg:'Foreground',bg:'Background'}"
+                  >{{ label }}<i
+                    class="chip"
+                    :style="{background:palette[editing[key]]}"
+                  ></i>
+                  <select
+                    v-model="editing[key]"
+                    :disabled="ui.theme === 'Current'"
+                  >
+                    <option value="">Inherit</option>
+                    <option v-for="name in names">{{ name }}</option>
+                  </select></label
+                >
+                <div class="switches">
+                  <label v-for="key in modifiers"
+                    ><input
+                      type="checkbox"
+                      v-model="editing[key]"
+                      :disabled="ui.theme === 'Current'"
+                    />{{ key }}</label
+                  >
+                </div>
+                <p v-if="selected.startsWith('status.')">
+                  Default only. Mine uses terminal ANSI colors.
+                </p>
+                <p v-if="selected.startsWith('tools.')">
+                  Preview in Tools or Agents.
+                </p>
+                <code class="sample"
+                  >(theme-target! "{{ selected }}" "{{ spec(editing) }}")</code
+                >
+              </template>
+              <p v-else>Edit a swatch to change every use of that color.</p>
+            </div>
+            <template v-if="tab === 'Colors'">
+              <div
+                v-for="(items,title) in {'Theme · theme.scm':names,'Terminal · ANSI':ansi}"
+                class="group"
+              >
+                <h2>{{ title }}</h2>
+                <p v-if="items === ansi">
+                  Terminal preview only. Not exported to Scheme.
+                </p>
+                <label v-for="name in items" class="swatch">
+                  <i
+                    v-if="ui.theme === 'Current'"
+                    :style="{background:palette[name]}"
+                  ></i>
+                  <input
+                    v-else
+                    type="color"
+                    :aria-label="name"
+                    v-model="palette[name]"
+                  />
+                  <code>{{ name }}</code><samp>{{ palette[name] }}</samp></label
+                >
+              </div></template
+            >
+            <div class="group">
+              <h2>Scheme overrides</h2>
+              <textarea
+                readonly
+                aria-label="Scheme overrides"
+                rows="12"
+                :value="scheme"
+                @focus="$event.target.select()"
+              ></textarea>
+            </div>
+          </template>
+        </aside>
+      </main>
+    </div>
+  </body>
+</html>
