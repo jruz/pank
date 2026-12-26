@@ -231,7 +231,12 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
             feedback::clear(&mut model.feedback);
             return Effect::Queue(command);
         }
-        editor::Shortcut::SelectModel(action) => return Effect::SelectModel(action),
+        editor::Shortcut::SelectModel { action, consume } => {
+            if consume {
+                editor::take(&mut model.editor);
+            }
+            return Effect::SelectModel(action);
+        }
         editor::Shortcut::Key { binding, consume } => (binding, consume),
     };
     if model.palette.is_some() {

@@ -26,7 +26,9 @@ fn model(slug: &str, window: u32, largest: u32, efforts: &[&str]) -> serde_json:
         "context_window":window,
         "max_context_window":largest,
         "supported_in_api":true,
+        "default_reasoning_level":efforts.first(),
         "supported_reasoning_levels":levels,
+        "service_tiers":[{"id":"priority"}],
         "visibility":"list"
     })
 }
@@ -41,6 +43,11 @@ fn catalog(updated: bool) -> String {
     ];
     if updated {
         models.remove(0);
+        *models
+            .first_mut()
+            .expect("nova")
+            .get_mut("default_reasoning_level")
+            .expect("default effort") = json!("deep");
     }
     json!({"models":models}).to_string()
 }
@@ -87,6 +94,30 @@ async fn answer(reader: &mut BufReader<net::TcpStream>, headers: &str) -> String
         let value = request.pointer(pointer);
         value.and_then(serde_json::Value::as_str).expect("field")
     };
+    let model = field("/model");
+    match model {
+        "gpt-6.2-sol" => {
+            assert_eq!(
+                request.get("reasoning").expect("reasoning"),
+                &json!({"effort":"low"})
+            );
+            assert_eq!(field("/text/verbosity"), "low");
+            assert!(request.get("service_tier").is_none());
+        }
+        "gpt-6.3-astra" => {
+            assert_eq!(
+                request.get("reasoning").expect("reasoning"),
+                &json!({"effort":"high","summary":"auto"})
+            );
+            assert_eq!(field("/text/verbosity"), "medium");
+            assert_eq!(field("/service_tier"), "priority");
+        }
+        _ => {
+            assert!(request.pointer("/reasoning/summary").is_none());
+            assert!(request.get("text").is_none());
+            assert!(request.get("service_tier").is_none());
+        }
+    }
     let text = format!(
         "{} at {} heard {}",
         field("/model"),

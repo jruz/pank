@@ -31,10 +31,18 @@
 (define (provider-call name operation . arguments)
   (apply (provider-field name (string->symbol operation)) arguments))
 
+(define request-fields (make-parameter #f))
+(define (provider-request name settings . arguments)
+  (define options (assoc 'request-options (provider-fields name)))
+  (define fields (and options ((cdr options) settings)))
+  (parameterize ((request-fields fields))
+    (apply (provider-field name 'request-body) arguments)))
+
 (define (provider-label name) (provider-field name 'label))
 
 (define (saved-model row)
-  (cons (car row) (cons (string->number (cadr row)) (cddr row))))
+  (if (pair? (cadr row)) row
+      (cons (car row) (cons (string->number (cadr row)) (cddr row)))))
 
 (define restored-models '())
 

@@ -101,7 +101,10 @@ pub fn dispatch(
                 let error = Error::Role(role);
                 return Err(error);
             };
-            let config = config.clone();
+            let config = config.clone().map_err(|source| Error::Settings {
+                role: role.clone(),
+                source,
+            })?;
             let launch = launch.clone();
             spawn(pool, launch, role, config, message)
         }

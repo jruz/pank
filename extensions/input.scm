@@ -7,6 +7,7 @@
     ("/config" "Configuration" "" "Show the active provider, model, thinking level and context window.")
     ("/context" "Manage context" "" "Choose which turns to include in working context.")
     ("/continue" "Continue session" "" "Resume the latest session in this project.")
+    ("/fast" "Toggle Fast" "" "Toggle Fast for the current main preset." "select-model:fast")
     ("/handoff" "Hand off session" "" "Summarize the conversation for a fresh session.")
     ("/help" "Command help" "" "List slash commands and keyboard shortcuts.")
     ("/instructions" "Instructions" "" "Show loaded instructions.")
@@ -39,12 +40,21 @@
 (define (palette-lower text)
   (list->string (map char-downcase (string->list text))))
 
+(define (preset-actions)
+  (define presets (or (ui-field (ui-snapshot) "presets") '()))
+  (map (lambda (index)
+    (define preset (list-ref presets index))
+    (define label (string-append "Model: " (ui-field preset "provider") "/" (ui-field preset "name")
+      ":" (ui-field preset "effort") (if (equal? (ui-field preset "effort-source") "default") " (default)" "")))
+    (list "" label "" "Select this preset" (string-append "select-model:choose:" (number->string index))))
+    (range 0 (length presets))))
+
 (define (palette-results query)
   (define needle (palette-lower query))
   (filter (lambda (item)
             (string-contains? (palette-lower
               (string-append (car item) " " (cadr item) " " (list-ref item 2))) needle))
-          (append command-registry palette-shortcuts)))
+          (append command-registry palette-shortcuts (preset-actions))))
 
 (define (palette-index items offset)
   (define count (length items))

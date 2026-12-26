@@ -33,8 +33,21 @@ fn extension_facts(model: &ui::Model) -> Value {
 pub fn snapshot(
     model: &ui::Model,
     provider: &provider::Provider,
-    details: &extensions::Details,
+    settings: &extensions::Settings,
 ) -> Value {
+    let details = extensions::model_details(settings);
+    let presets: Vec<_> = extensions::presets(settings)
+        .iter()
+        .map(|preset| {
+            serde_json::json!({"provider":preset.name,"name":preset.model,
+            "effort":provider::thinking_text(&preset.effort),"effort-source":preset.effort_source})
+        })
+        .collect();
+    let active_modes: Vec<_> = provider
+        .settings
+        .values()
+        .filter_map(|setting| setting.mode.as_deref())
+        .collect();
     let data = &model.measurements;
     let clock = match time::SystemTime::now().duration_since(time::UNIX_EPOCH) {
         Ok(now) => {
@@ -53,7 +66,10 @@ pub fn snapshot(
             ui::Status::Ready => "ready",
             ui::Status::Failed(_) => "failed",
         },
-        "model": {"name":provider.model,"effort":crate::provider::thinking_text(&provider.effort),"context":details.context,"cache-seconds":details.cache_seconds},
+        "model": {"name":provider.model,"effort":crate::provider::thinking_text(&provider.effort),
+            "effort-source":provider.effort_source,"settings":provider.settings,"maximum":provider.maximum,
+            "modes":active_modes,"context":details.context,"cache-seconds":details.cache_seconds},
+        "presets":presets,
         "provider":provider.name,
         "account":details.label,
         "session":{

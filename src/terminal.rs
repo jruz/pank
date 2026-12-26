@@ -339,8 +339,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
     let settings = extensions::settings_in(extensions)?;
     let model = ui::init(&cwd);
     let provider = extensions::active(&settings);
-    let details = extensions::model_details(&settings);
-    let initial_facts = crate::facts::snapshot(&model, &provider, details);
+    let initial_facts = crate::facts::snapshot(&model, &provider, &settings);
     api::publish(&initial_facts);
     let changes = watch::extensions(extensions).map_err(io::Error::other)?;
     let (bus, notices) = host::start(extensions, &changes, port);
@@ -1151,8 +1150,7 @@ fn view(
 ) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size().map_err(io::Error::other)?;
     let provider = extensions::active(&views.settings);
-    let details = extensions::model_details(&views.settings);
-    let facts = crate::facts::snapshot(model, &provider, details);
+    let facts = crate::facts::snapshot(model, &provider, &views.settings);
     api::publish(&facts);
     let prepared = prepare_layout(views)?;
     let spacing = prepared.spacing;
@@ -2055,6 +2053,7 @@ async fn reset(
         .await?;
         return Ok(false);
     }
+    extensions::reset_options(&mut screen.views.settings);
     ui::update(&mut screen.model, ui::Message::Reset);
     let session = ui::Message::Session(&state.id);
     ui::update(&mut screen.model, session);
@@ -2517,13 +2516,17 @@ async fn effect(
     let outcome = match ui::update(&mut screen.model, message) {
         ui::Effect::SelectModel(action) => {
             let name = editor::selection_name(&action);
-            match extensions::select(&mut screen.views.settings, name) {
-                Ok(true) => {
-                    let provider = extensions::active(&screen.views.settings);
-                    session::select_model(execution, &provider);
-                    selection_changed(screen);
+            match extensions::select(&mut screen.views.settings, name, turn.is_none()) {
+                Ok((changed, notice)) => {
+                    if changed {
+                        let provider = extensions::active(&screen.views.settings);
+                        session::select_model(execution, &provider);
+                        selection_changed(screen);
+                    }
+                    if let Some(text) = notice {
+                        show_text(screen, &text);
+                    }
                 }
-                Ok(false) => {}
                 Err(error) => {
                     let reason = error.to_string();
                     show_text(screen, &reason);

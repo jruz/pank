@@ -6,11 +6,25 @@ pub enum Error {
     Preset,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct Setting {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    pub source: String,
+    pub value: String,
+}
+
+pub type Settings = std::collections::BTreeMap<String, Setting>;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Provider {
     pub effort: ThinkingLevel,
+    pub effort_source: Option<String>,
+    pub maximum: Option<String>,
     pub model: String,
     pub name: String,
+    pub preset: String,
+    pub settings: Settings,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,7 +63,11 @@ pub fn preset(value: &str) -> Result<Provider, Error> {
     let effort = thinking(level)?;
     Ok(Provider {
         effort,
+        effort_source: None,
+        maximum: None,
         model: model.to_owned(),
         name: provider.to_owned(),
+        preset: value.to_owned(),
+        settings: Settings::new(),
     })
 }

@@ -38,6 +38,8 @@ pub enum Error {
     Role(String),
     #[error(transparent)]
     Save(#[from] sessions::Error),
+    #[error("Invalid model settings for subagent {role}: {source}")]
+    Settings { role: String, source: roles::Error },
 }
 
 #[derive(Clone)]

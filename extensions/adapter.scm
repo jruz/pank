@@ -4,13 +4,14 @@
   (json-array (filter portable? (json-items input))))
 
 (define (request-body model effort instructions input tools cache)
+  (define fields (request-fields))
   (string-append
     "{\"model\":" model
     ",\"instructions\":" instructions
     ",\"input\":" (portable-input input)
     ",\"tools\":" tools
     ",\"store\":false,\"stream\":true"
-    ",\"reasoning\":{\"effort\":" effort "}"
+    ",\"reasoning\":{\"effort\":" effort (if fields (car fields) "") "}" (if fields (cadr fields) "")
     (if (equal? cache "null") "" (string-append ",\"prompt_cache_key\":" cache))
     "}"))
 

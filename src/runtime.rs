@@ -451,8 +451,18 @@ pub fn body(
     let prompt = serde_json::to_string(instructions)?;
     let definitions = runtime.tools.definitions.to_string();
     let cache = serde_json::to_string(&key)?;
-    let args = vec![model, effort, prompt, input, definitions, cache];
-    let result = operation(&mut runtime.adapter, provider, "request-body", args)?;
+    let settings = serde_json::to_string(&provider.settings)?;
+    let args = vec![
+        provider.name.clone(),
+        settings,
+        model,
+        effort,
+        prompt,
+        input,
+        definitions,
+        cache,
+    ];
+    let result = call(&mut runtime.adapter.engine, "provider-request", args)?;
     let body = serde_json::from_str(&result)?;
     Ok(body)
 }

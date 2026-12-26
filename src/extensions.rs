@@ -100,11 +100,15 @@ fn declared_roles(engine: &mut Engine) -> Result<crate::roles::Roles, crate::rol
         let reason = error.to_string();
         crate::roles::Error::Config(reason)
     })?;
-    crate::roles::parse(&value, |provider| {
-        context_window(engine, provider).map_err(|error| {
-            let reason = error.to_string();
-            crate::roles::Error::Config(reason)
-        })
+    let roles = engine
+        .call_function_by_name_with_args("subagent-presets", vec![value])
+        .map_err(|error| crate::roles::Error::Config(error.to_string()))?;
+    crate::roles::parse(&roles, |preset| {
+        let provider = resolve(engine, preset)
+            .map_err(|error| crate::roles::Error::Config(error.to_string()))?;
+        let context = context_window(engine, &provider)
+            .map_err(|error| crate::roles::Error::Config(error.to_string()))?;
+        Ok((provider, context))
     })
 }
 
@@ -210,8 +214,14 @@ pub fn active(settings: &Settings) -> Provider {
     let mut provider = settings.preset.clone();
     if let Some(level) = &settings.thinking {
         provider.effort = level.clone();
+        provider.effort_source = None;
     }
     provider
+}
+
+#[must_use]
+pub fn presets(settings: &Settings) -> &[Provider] {
+    &settings.presets
 }
 
 #[must_use]
@@ -1178,11 +1188,29 @@ pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
     }
 }
 
+fn resolve(policy: &mut Engine, value: &SteelVal) -> io::Result<Provider> {
+    let result = policy
+        .call_function_by_name_with_args("resolve-model", vec![value.clone()])
+        .map_err(io::Error::other)?;
+    let SteelVal::StringV(raw) = result else {
+        return Err(io::Error::other("models.scm: expected resolved preset"));
+    };
+    let (spec, source, settings, maximum): (String, String, provider::Settings, Option<String>) =
+        serde_json::from_str(&raw)?;
+    let mut provider = provider::preset(&spec).map_err(io::Error::other)?;
+    provider.effort_source = Some(source);
+    provider.settings = settings;
+    provider.maximum = maximum;
+    provider.preset = value.to_string();
+    Ok(provider)
+}
+
 fn provider_value(provider: &Provider) -> SteelVal {
     let fields = [
         provider.name.clone(),
         provider.model.clone(),
         provider::thinking_text(&provider.effort).to_owned(),
+        provider.preset.clone(),
     ];
     let values = fields
         .into_iter()
@@ -1229,7 +1257,10 @@ fn selected(
     current: Option<&Provider>,
 ) -> io::Result<Provider> {
     let value = match current {
-        Some(current) => provider_value(current),
+        Some(current) => presets
+            .iter()
+            .find(|item| item.preset == current.preset)
+            .map_or_else(|| provider_value(current), provider_value),
         None => SteelVal::BoolV(false),
     };
     let args = vec![preset_values(presets), value, SteelVal::BoolV(false)];
@@ -1245,9 +1276,7 @@ fn selected(
 fn model_policy(mut engine: Engine, sources: &[Script]) -> io::Result<(Engine, Vec<Provider>)> {
     load(&mut engine, sources)?;
     let Ok(SteelVal::ListV(models)) = engine.extract_value("models") else {
-        let error = io::Error::other(
-            "config.scm: models must be a nonempty list of provider/model:level strings",
-        );
+        let error = io::Error::other("config.scm: models must be a nonempty list of presets");
         return Err(error);
     };
     if models.is_empty() {
@@ -1256,36 +1285,44 @@ fn model_policy(mut engine: Engine, sources: &[Script]) -> io::Result<(Engine, V
     }
     let mut presets = Vec::new();
     for value in models.iter() {
-        let SteelVal::StringV(preset) = value else {
-            let error = io::Error::other("config.scm: models must contain preset strings");
-            return Err(error);
-        };
-        let provider = provider::preset(preset).map_err(io::Error::other)?;
-        validate_level(&mut engine, &provider, &provider.effort)?;
-        presets.push(provider);
-    }
-    let subagents = engine
-        .extract_value("subagents")
-        .map_err(io::Error::other)?;
-    let subagent_presets = engine
-        .call_function_by_name_with_args("subagent-models", vec![subagents])
-        .map_err(io::Error::other)?;
-    let SteelVal::ListV(workers) = subagent_presets else {
-        let error = io::Error::other("models.scm: subagent-models must return preset strings");
-        return Err(error);
-    };
-    for value in workers.iter() {
-        let SteelVal::StringV(preset) = value else {
-            let error = io::Error::other("config.scm: subagent model must be a preset string");
-            return Err(error);
-        };
-        let provider = provider::preset(preset).map_err(io::Error::other)?;
-        validate_level(&mut engine, &provider, &provider.effort)?;
+        presets.push(resolve(&mut engine, value)?);
     }
     Ok((engine, presets))
 }
 
-pub fn select(settings: &mut Settings, action: &str) -> io::Result<bool> {
+pub fn reset_options(settings: &mut Settings) {
+    if let Some(base) = settings
+        .presets
+        .iter()
+        .find(|item| item.preset == settings.preset.preset)
+    {
+        settings.preset.settings.clone_from(&base.settings);
+    }
+}
+
+fn toggle(options: &mut provider::Settings, data: &SteelVal, action: &str) -> io::Result<String> {
+    let SteelVal::StringV(raw) = data else {
+        return Err(io::Error::other("models.scm: expected a setting toggle"));
+    };
+    let [key, value, enabled, disabled]: [String; 4] = serde_json::from_str(raw)?;
+    if options.get(&key).is_some_and(|item| item.value == value) {
+        options.remove(&key);
+        return Ok(disabled);
+    }
+    let setting = provider::Setting {
+        mode: Some(action.to_owned()),
+        source: "override".to_owned(),
+        value,
+    };
+    options.insert(key, setting);
+    Ok(enabled)
+}
+
+pub fn select(
+    settings: &mut Settings,
+    action: &str,
+    idle: bool,
+) -> io::Result<(bool, Option<String>)> {
     if let Some(SelectionIssue::Configuration(reason)) = &settings.error {
         let reason = reason.clone();
         let error = io::Error::other(reason);
@@ -1313,12 +1350,22 @@ pub fn select(settings: &mut Settings, action: &str) -> io::Result<bool> {
         return Err(error);
     };
     let mut fields = values.iter();
-    let (Some(configured), Some(thinking), None) = (fields.next(), fields.next(), fields.next())
+    let (Some(configured), Some(thinking), change, None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
     else {
-        let error = io::Error::other("models.scm: expected (configured-preset thinking-override)");
-        return Err(error);
+        return Err(io::Error::other(
+            "models.scm: expected preset, thinking and optional toggle",
+        ));
     };
-    let configured = selection_value(&settings.presets, configured)?;
+    let mut configured = selection_value(&settings.presets, configured)?;
+    if configured.preset == settings.preset.preset {
+        configured.settings.clone_from(&settings.preset.settings);
+    }
+    let notice = match change {
+        Some(_) if !idle => return Err(io::Error::other("Wait for the current turn to finish")),
+        Some(data) => Some(toggle(&mut configured.settings, data, action)?),
+        None => None,
+    };
     let thinking = if thinking == &SteelVal::BoolV(false) {
         None
     } else {
@@ -1337,7 +1384,7 @@ pub fn select(settings: &mut Settings, action: &str) -> io::Result<bool> {
     settings.thinking = thinking;
     settings.error = None;
     settings.revision += 1;
-    Ok(before != active(settings))
+    Ok((before != active(settings), notice))
 }
 
 pub fn settings() -> io::Result<Settings> {
@@ -1393,7 +1440,10 @@ pub fn start_refresh(settings: &mut Settings) {
             let previous = current.as_ref();
             let active = selected(&mut engine, &presets, previous)?;
             let details = details(&mut engine, &active)?;
-            let thinking = if current.as_ref() == Some(&active) {
+            let thinking = if current
+                .as_ref()
+                .is_some_and(|item| item.preset == active.preset)
+            {
                 thinking
             } else {
                 None

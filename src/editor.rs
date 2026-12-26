@@ -12,9 +12,17 @@ pub enum Action {
 }
 pub enum Shortcut {
     Command(String),
-    Key { binding: Binding, consume: bool },
-    Palette { consume: bool },
-    SelectModel(SelectionAction),
+    Key {
+        binding: Binding,
+        consume: bool,
+    },
+    Palette {
+        consume: bool,
+    },
+    SelectModel {
+        action: SelectionAction,
+        consume: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -154,7 +162,10 @@ pub fn binding(name: &str) -> Result<Shortcut, String> {
         }
         let command = command.to_owned();
         let selection = SelectionAction(command);
-        let shortcut = Shortcut::SelectModel(selection);
+        let shortcut = Shortcut::SelectModel {
+            action: selection,
+            consume,
+        };
         return Ok(shortcut);
     }
     let binding = clap::ValueEnum::from_str(action, false)?;

@@ -1,3 +1,8 @@
+(define (setting-text settings key)
+  (define setting (ui-field settings key))
+  (if setting (string-append (ui-field setting "value") " (" (ui-field setting "source") ")")
+      "unspecified"))
+
 (define (messenger-peer-row session peer)
   (define failure (ui-field peer "error"))
   (string-append "\n  " (ui-field peer "id") "  "
@@ -59,14 +64,18 @@
     ((equal? command "/messenger") (messenger-report))
     ((equal? command "/woodpecker") (woodpecker-report))
     ((equal? command "/config")
-     (let* ((facts (ui-snapshot)) (model (ui-field facts "model")))
+     (let* ((facts (ui-snapshot)) (model (ui-field facts "model")) (settings (ui-field model "settings")))
        (string-append "Configuration\nProvider: " (ui-field facts "provider")
          "\nModel: " (ui-field model "name")
-         "\nThinking: " (ui-field model "effort")
-         "\nContext window: " (ui-field model "context"))))
+         "\nReasoning effort: " (ui-field model "effort") " (" (or (ui-field model "effort-source") "override") ")"
+         "\nReasoning summary: " (setting-text settings "reasoning-summary")
+         "\nVerbosity: " (setting-text settings "verbosity")
+         "\nService tier: " (setting-text settings "service-tier")
+         "\nContext window: " (or (ui-field model "context") "unspecified")
+         "\nMaximum context: " (or (ui-field model "maximum") "unspecified"))))
     ((equal? command "/help")
      (string-append
-       "Commands: /palette or Ctrl+Space  /config\n"
+       "Commands: /palette or Ctrl+Space  /config  /fast (toggle Fast)\n"
        "Shortcuts: ? on an empty draft or in tool views\n"
        "Sessions: /new  /clear  /clw  /sessions  /resume [id[@entry]]  /reference [id]  /reference-this  /continue  /handoff\n"
        "Instructions: /instructions  /reload\n"

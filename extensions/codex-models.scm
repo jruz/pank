@@ -64,27 +64,44 @@
        (action-timer discovery-key milliseconds)))
     (else (stop-discovery (discovery-problem event)))))
 
-;; Models are rows of name, context window and thinking levels.
-
-(define (largest-window entry)
-  (define windows
-    (filter int?
-      (map (lambda (text) (and (string? text) (string->number text)))
-        (list (ui-field entry "context_window") (ui-field entry "max_context_window")))))
-  (and (pair? windows) (number->string (apply max windows))))
+(define (catalog-window entry key)
+  (define text (ui-field entry key))
+  (define count (and (string? text) (string->number text)))
+  (and (int? count) (> count 0) text))
 
 (define (discovered-row entry)
-  (append (list (ui-field entry "slug") (largest-window entry))
-    (map (lambda (level) (ui-field level "effort"))
-      (or (ui-field entry "supported_reasoning_levels") '()))))
+  (define (optional key field)
+    (define value (ui-field entry field))
+    (and value (list key value)))
+  (define (choices key field property)
+    (cons key (map (lambda (item) (ui-field item property)) (or (ui-field entry field) '()))))
+  (define maximum (catalog-window entry "max_context_window"))
+  (define summaries (or (not (assoc "supports_reasoning_summary_parameter" entry))
+                        (ui-field entry "supports_reasoning_summary_parameter")))
+  (cons (ui-field entry "slug") (filter (lambda (property) property)
+    (list (list "context" (catalog-window entry "context_window"))
+          (and maximum (list "maximum" maximum))
+          (optional "effort" "default_reasoning_level")
+          (choices "levels" "supported_reasoning_levels" "effort")
+          (and summaries (optional "reasoning-summary" "default_reasoning_summary"))
+          (and summaries '("summaries" "none" "auto" "concise" "detailed"))
+          (and (ui-field entry "support_verbosity") (optional "verbosity" "default_verbosity"))
+          (and (ui-field entry "support_verbosity") '("verbosities" "low" "medium" "high"))
+          (optional "service-tier" "default_service_tier")
+          (choices "tiers" "service_tiers" "id")))))
 
 (define (usable-row? row)
-  (and (null? (filter (lambda (field) (not (string? field))) row))
-       (pair? (cddr row))))
+  (and (string? (car row)) (pair? (cdr (assoc "levels" (cdr row))))
+       (null? (filter (lambda (field) (not (string? field))) (apply append (cdr row))))))
+
+(define (encode-row row)
+  (json-array (cons (json-string (car row)) (map json-strings (cdr row)))))
 
 (define (saved-rows)
   (define raw (saved-provider-models discovery-provider))
-  (or (and raw (ui-json raw)) '()))
+  (map (lambda (row) (if (pair? (cadr row)) row
+         (list (car row) (list "maximum" (cadr row)) (cons "levels" (cddr row)))))
+       (or (and raw (ui-json raw)) '())))
 
 ;; Report
 
@@ -95,11 +112,17 @@
       tokens))
 
 (define (row-changes before after)
-  (append
-    (if (equal? (cadr before) (cadr after)) '()
-        (list (string-append (window-text (cadr before)) " -> " (window-text (cadr after)) " context")))
-    (if (equal? (cddr before) (cddr after)) '()
-        (list (string-append "levels " (string-join (cddr after) ", "))))))
+  (define (describe row key)
+    (define field (assoc key (cdr row)))
+    (cond ((or (not field) (null? (cdr field))) "unspecified")
+          ((member key '("context" "maximum")) (window-text (cadr field)))
+          (else (string-join (cdr field) ", "))))
+  (define (change key)
+    (define old (describe before key))
+    (define new (describe after key))
+    (and (not (equal? old new)) (string-append key " " old " -> " new)))
+  (filter (lambda (text) text) (map change
+    '("context" "maximum" "effort" "reasoning-summary" "verbosity" "service-tier" "levels" "summaries" "verbosities" "tiers"))))
 
 (define (missing-rows rows others)
   (filter (lambda (row) (not (assoc (car row) others))) rows))
@@ -153,7 +176,7 @@
 (define (publish-models current skipped)
   (define previous (saved-rows))
   (unless (equal? previous current)
-    (save-provider-models discovery-provider (json-array (map json-strings current))))
+    (save-provider-models discovery-provider (json-array (map encode-row current))))
   (set! discovery-attempt #f)
   (action-notice (refresh-report previous current skipped)))
 

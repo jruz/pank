@@ -331,9 +331,33 @@ async fn smoke_test(server: &net::TcpListener) {
     respond(continuation, "delegation complete").await;
 }
 
+fn verify_fast(model: &str, body: &serde_json::Value) {
+    let effort = body.pointer("/reasoning/effort").expect("effort");
+    let tier = body.get("service_tier");
+    match model {
+        "review-model" => {
+            verify_role(body);
+            assert_eq!(effort, "high");
+            assert!(tier.is_none());
+        }
+        "gpt-6-luna" => {
+            assert_eq!(effort, "medium");
+            assert_eq!(tier.expect("Fast"), "priority");
+        }
+        _ => {
+            assert_eq!(model, "gpt-6-sol");
+            assert_eq!(effort, "low");
+            assert!(tier.is_none());
+            let history = body.get("input").expect("input").to_string();
+            assert!(history.contains("Fast unavailable for gpt-reserve"));
+            assert!(history.contains("Remove (fast #t)"));
+        }
+    }
+}
+
 async fn staggered_workers(server: &net::TcpListener) {
     let (mut socket, _, _) = capture(server).await;
-    let calls = ["builder", "reviewer"].map(|role| {
+    let calls = ["unsupported", "builder", "reviewer"].map(|role| {
         let arguments = serde_json::json!({"action":"spawn","role":role,"message":role});
         serde_json::json!({"type":"function_call","name":"subagents","call_id":role,"arguments":arguments.to_string()})
     });
@@ -351,12 +375,10 @@ async fn staggered_workers(server: &net::TcpListener) {
             .and_then(serde_json::Value::as_str)
             .expect("model")
             .to_owned();
-        if model == "review-model" {
-            verify_role(&body);
-        }
+        verify_fast(&model, &body);
         connections.insert(model, connection);
     }
-    let builder = connections.remove("builder-model").expect("builder");
+    let builder = connections.remove("gpt-6-luna").expect("builder");
     let reviewer = connections.remove("review-model").expect("reviewer");
     let (_, parent) = connections.pop_first().expect("parent");
     respond(parent, "both delegated").await;

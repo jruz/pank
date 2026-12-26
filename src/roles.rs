@@ -2,7 +2,7 @@ use crate::{instructions, provider};
 use std::collections;
 use steel::rvals;
 
-pub type Roles = collections::BTreeMap<String, Role>;
+pub type Roles = collections::BTreeMap<String, Result<Role, Error>>;
 
 #[derive(Clone)]
 pub struct Role {
@@ -13,12 +13,12 @@ pub struct Role {
 }
 
 struct Definition {
-    model: String,
+    model: rvals::SteelVal,
     profile: instructions::Profile,
     tools: collections::BTreeSet<String>,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
     Config(String),
@@ -26,8 +26,6 @@ pub enum Error {
     Duplicate(String),
     #[error("Missing or invalid subagent field: {0}")]
     Field(&'static str),
-    #[error("Invalid subagent model: {0}")]
-    Model(provider::Error),
     #[error("Expected subagents to be a list of roles with name, system-prompt and model")]
     Shape,
     #[error("Unknown field '{key}' for subagent role '{role}'")]
@@ -114,7 +112,7 @@ fn decode(entry: &rvals::SteelVal) -> Result<(String, Definition), Error> {
     };
     let name = take("name")?;
     let prompt = take("system-prompt")?;
-    let model = take("model")?;
+    let model = values.remove("model").ok_or(Error::Field("model"))?.clone();
     if let Some((key, _)) = values.pop_first() {
         let error = Error::UnknownField { role: name, key };
         return Err(error);
@@ -128,26 +126,20 @@ fn decode(entry: &rvals::SteelVal) -> Result<(String, Definition), Error> {
     Ok((name, definition))
 }
 
-fn build<Window>(
+fn build<Resolve>(
     Definition {
         model,
         profile,
         tools,
     }: Definition,
-    window: &mut Window,
+    resolve: &mut Resolve,
 ) -> Result<Role, Error>
 where
-    Window: FnMut(&provider::Provider) -> Result<Option<u32>, Error>,
+    Resolve: FnMut(&rvals::SteelVal) -> Result<(provider::Provider, Option<u32>), Error>,
 {
-    let provider = match provider::preset(&model) {
-        Ok(settings) => settings,
-        Err(reason) => {
-            let error = Error::Model(reason);
-            return Err(error);
-        }
-    };
+    let (provider, context) = resolve(&model)?;
     let role = Role {
-        context: window(&provider)?,
+        context,
         profile,
         provider,
         tools,
@@ -155,9 +147,9 @@ where
     Ok(role)
 }
 
-pub fn parse<Window>(value: &rvals::SteelVal, mut window: Window) -> Result<Roles, Error>
+pub fn parse<Resolve>(value: &rvals::SteelVal, mut resolve: Resolve) -> Result<Roles, Error>
 where
-    Window: FnMut(&provider::Provider) -> Result<Option<u32>, Error>,
+    Resolve: FnMut(&rvals::SteelVal) -> Result<(provider::Provider, Option<u32>), Error>,
 {
     let rvals::SteelVal::ListV(entries) = value else {
         return Err(Error::Shape);
@@ -169,7 +161,7 @@ where
             let error = Error::Duplicate(name);
             return Err(error);
         }
-        let role = build(definition, &mut window)?;
+        let role = build(definition, &mut resolve);
         roles.insert(name, role);
     }
     Ok(roles)
