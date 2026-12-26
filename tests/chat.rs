@@ -40,11 +40,7 @@ mod turns;
 #[path = "utils/woodpecker.rs"]
 mod woodpecker;
 
-use pank::{
-    chat,
-    context::{self, Conversation},
-    provider, steering,
-};
+use pank::{chat, context::Conversation, provider, steering};
 use tokio::{
     io::{self, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _},
     net, process,
@@ -996,7 +992,7 @@ async fn automatic_tool_continuation_beyond_128_requests() {
                 .and_then(serde_json::Value::as_array)
                 .expect("input");
             assert_eq!(input.len(), 1 + 2 * index);
-            let call = serde_json::json!({"type":"function_call","name":"select_turn","call_id":index.to_string(),"arguments":"{}"});
+            let call = serde_json::json!({"type":"function_call","name":"usage_status","call_id":index.to_string(),"arguments":"{}"});
             let event =
                 serde_json::json!({"type":"response.completed","response":{"output":[call]}});
             let response = format!(
@@ -1567,103 +1563,6 @@ async fn terminal_chat() {
         assert!(output.status.success());
         assert_eq!(output.stdout, b"");
     }
-}
-
-#[tokio::test]
-async fn select_turn_changes_the_next_request_without_losing_tools() {
-    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let port = server.local_addr().expect("address").port();
-    let archived = serde_json::json!([
-        {"role":"user","content":"first"},
-        {"type":"function_call","call_id":"a","name":"shell","arguments":"{}"},
-        {"type":"function_call_output","call_id":"a","output":"verbatim\nresult"},
-        {"role":"assistant","content":"answer"}
-    ]);
-    let current = serde_json::json!({"role":"user","content":"second"});
-    let mut history = archived.as_array().expect("items").clone();
-    let copy = current.clone();
-    history.push(copy);
-    let mut conversation = Conversation {
-        history: history.clone(),
-        ..Conversation::default()
-    };
-    let mock = async {
-        let mut active = vec![current.clone()];
-        let mut baseline = None;
-        for (id, include, notice) in [
-            ("hide", false, "Omitted turn 1"),
-            ("restore", true, "Restored turn 1"),
-        ] {
-            let expected = if include {
-                serde_json::json!(active)
-            } else {
-                serde_json::json!(history)
-            };
-            let (mut socket, body, _) = capture(&server).await;
-            assert_eq!(body.get("input"), Some(&expected));
-            let instructions = body
-                .get("instructions")
-                .and_then(serde_json::Value::as_str)
-                .expect("instructions");
-            assert!(!instructions.contains("select_turn"));
-            assert!(!instructions.contains("Omitted turn numbers"));
-            let original = baseline.get_or_insert_with(|| instructions.to_owned());
-            assert_eq!(original, instructions);
-            let arguments = serde_json::json!({"turn":1_u32,"include":include}).to_string();
-            let call = serde_json::json!({"type":"function_call","name":"select_turn","call_id":id,"arguments":arguments});
-            let completed =
-                serde_json::json!({"type":"response.completed","response":{"output":[call]}});
-            let data = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
-            );
-            let bytes = data.as_bytes();
-            socket.write_all(bytes).await.expect("write");
-            active.push(call);
-            active.push(
-                serde_json::json!({"type":"function_call_output","call_id":id,"output":notice}),
-            );
-        }
-        let remaining = active.into_iter().skip(1);
-        history.extend(remaining);
-        let restored = serde_json::json!(history);
-        answer(&server, &restored, "done").await;
-    };
-    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
-    let client = reqwest::Client::new();
-    let (sender, mut receiver) = mpsc::channel(8);
-    let local = Some(port);
-    let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
-    let ((), result) = tokio::join!(mock, turn);
-    result.expect("completed");
-    assert!(conversation.omitted.is_empty());
-    assert!(matches!(
-        receiver.recv().await,
-        Some(chat::Update::Started { .. })
-    ));
-    assert_eq!(
-        receiver.recv().await.expect("omit"),
-        chat::Update::Tool {
-            call: "hide".to_owned(),
-            label: "Omitted turn 1".to_owned()
-        }
-    );
-    assert!(matches!(
-        receiver.recv().await,
-        Some(chat::Update::Finished { .. })
-    ));
-    assert!(matches!(
-        receiver.recv().await,
-        Some(chat::Update::Started { .. })
-    ));
-    assert_eq!(
-        receiver.recv().await.expect("restore"),
-        chat::Update::Tool {
-            call: "restore".to_owned(),
-            label: "Restored turn 1".to_owned()
-        }
-    );
-    context::select_tool(&mut conversation, r#"{"turn":2,"include":false}"#);
-    assert!(conversation.omitted.is_empty());
 }
 
 #[tokio::test]

@@ -47,13 +47,6 @@ pub struct Turn {
     pub text: String,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    include: bool,
-    turn: usize,
-}
-
 #[must_use]
 pub fn mark(conversation: &Conversation, length: usize) -> Mark {
     let hash = conversation
@@ -107,19 +100,6 @@ pub fn select(
         conversation.omitted.insert(turn);
         format!("Omitted turn {turn}")
     }
-}
-
-pub fn select_tool(conversation: &mut Conversation, arguments: &str) -> (String, bool) {
-    let Ok(selection) = serde_json::from_str::<Selection>(arguments) else {
-        return (
-            "Expected an integer turn and a boolean include.".to_owned(),
-            false,
-        );
-    };
-    let completed = turns(conversation).saturating_sub(1);
-    let valid = (1..=completed).contains(&selection.turn);
-    let message = select(conversation, selection.turn, selection.include, completed);
-    (message, valid)
 }
 
 #[must_use]

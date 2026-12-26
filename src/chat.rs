@@ -939,12 +939,6 @@ async fn run(
         output.send(label).await?;
         let report = usage_report(input, metrics, handlers).await;
         outcome(report, true)
-    } else if matches!(action, Some(Capability::Selection)) {
-        let (notice, valid) = context::select_tool(input, &call.arguments);
-        let copy = notice.clone();
-        let label = labelled(copy);
-        output.send(label).await?;
-        outcome(notice, valid)
     } else {
         let name = call.name.clone();
         let label = labelled(name);
