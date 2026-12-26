@@ -5,6 +5,7 @@
     ((equal? event "job_complete") "tools")
     ((equal? event "job_settled") "hidden")
     ((equal? event "internal-role") "developer")
+    ((equal? event "resume-command") "/resume")
     ((equal? event "worker-tool-limit") "10")
     ((equal? event "border") "Rounded")
     ((equal? event "loading") "")

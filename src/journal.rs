@@ -33,6 +33,8 @@ pub enum Error {
     Runtime(#[from] runtime::Error),
     #[error(transparent)]
     Time(#[from] time::SystemTimeError),
+    #[error("No session {0} in this project")]
+    Unknown(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -241,7 +241,13 @@ async fn terminal_session() {
     let text = port.to_str().expect("port text");
     let number = text.parse().expect("port");
     let local = Some(number);
-    let task = terminal::drive(&mut stream, &mut render, local, None, false);
+    let task = terminal::drive(
+        &mut stream,
+        &mut render,
+        local,
+        None,
+        &pank::sessions::Opening::Fresh,
+    );
     Box::pin(task).await.expect("terminal");
 }
 

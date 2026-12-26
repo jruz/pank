@@ -20,12 +20,6 @@ pub struct Row<'manager> {
     width: usize,
 }
 
-pub struct Summary {
-    pub active: String,
-    pub notice: String,
-    pub total: String,
-}
-
 #[must_use]
 pub fn manager(rows: Vec<Turn>) -> Manager {
     Manager {
@@ -92,13 +86,13 @@ pub fn selections(manager: &Manager) -> &Selections {
 }
 
 #[must_use]
-pub fn summary(manager: &Manager) -> Summary {
+pub fn summary(manager: &Manager) -> Vec<String> {
     let active = manager.rows.iter().filter(|turn| turn.included).count();
-    Summary {
-        active: active.to_string(),
-        notice: manager.notice.clone(),
-        total: manager.rows.len().to_string(),
-    }
+    vec![
+        active.to_string(),
+        manager.rows.len().to_string(),
+        manager.notice.clone(),
+    ]
 }
 
 #[must_use]

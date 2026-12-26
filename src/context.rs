@@ -144,7 +144,8 @@ pub fn text(content: &Value) -> String {
         .collect()
 }
 
-fn headline(item: &Value) -> String {
+#[must_use]
+pub fn headline(item: &Value) -> String {
     let message = item
         .get("content")
         .map(text)
@@ -214,6 +215,7 @@ pub fn working(conversation: &Conversation) -> Vec<&Value> {
         .collect()
 }
 
-fn user(item: &Value) -> bool {
+#[must_use]
+pub fn user(item: &Value) -> bool {
     item.get("role").and_then(Value::as_str) == Some("user")
 }

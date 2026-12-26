@@ -7,7 +7,7 @@ use crate::runtime;
 use serde_json::{Value, json};
 use std::{
     collections, fs,
-    io::{self, Write as _},
+    io::{self, BufRead as _, Write as _},
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     time,
@@ -15,6 +15,33 @@ use std::{
 
 pub type Error = journal::Error;
 pub type Journal = journal::Journal;
+
+#[derive(Clone, Debug)]
+pub enum Opening {
+    Fresh,
+    Latest,
+    Resume(String),
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Preview {
+    Damaged(String),
+    Text(String),
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Entry {
+    pub active: u64,
+    pub id: String,
+    #[serde(flatten)]
+    pub preview: Preview,
+}
+
+struct Candidate {
+    file: PathBuf,
+    modified: time::SystemTime,
+}
 
 #[derive(Default)]
 struct Log {
@@ -282,7 +309,7 @@ pub fn finish_pending(saved: &mut Conversation, status: &str) {
     }
 }
 
-fn candidates(root: &Path, project: &str, id: &str) -> Result<Vec<PathBuf>, Error> {
+fn candidates(root: &Path, project: &str, id: &str) -> Result<Vec<Candidate>, Error> {
     let native = directory(root, project);
     let legacy = root.join("rust");
     let mut ordered = Vec::new();
@@ -316,7 +343,11 @@ fn candidates(root: &Path, project: &str, id: &str) -> Result<Vec<PathBuf>, Erro
         }
     }
     ordered.sort_unstable();
-    let files = ordered.into_iter().rev().map(|(_, file)| file).collect();
+    let files = ordered
+        .into_iter()
+        .rev()
+        .map(|(modified, file)| Candidate { file, modified })
+        .collect();
     Ok(files)
 }
 
@@ -380,23 +411,110 @@ where
     .await?
 }
 
+fn resumable(root: &Path, project: &str) -> Result<Vec<(String, Candidate)>, Error> {
+    let legacy = root.join("rust");
+    let native = directory(root, project);
+    let named = candidates(root, project, "")?
+        .into_iter()
+        .filter(|candidate| {
+            let parent = candidate.file.parent();
+            parent == Some(&legacy) || parent == Some(&native)
+        })
+        .filter_map(|candidate| {
+            let stem = candidate.file.file_stem()?.to_str()?;
+            let id = valid_id(stem).then(|| stem.to_owned())?;
+            Some((id, candidate))
+        })
+        .collect();
+    Ok(named)
+}
+
+fn first_message(file: &Path) -> Result<Option<String>, Error> {
+    let source = fs::File::open(file)?;
+    let mut reader = io::BufReader::new(source);
+    let mut line = Vec::new();
+    let mut committed = false;
+    let mut message = None;
+    while !(committed && message.is_some())
+        && reader.read_until(b'\n', &mut line)? > 0
+        && line.ends_with(b"\n")
+    {
+        let entry: Value = serde_json::from_slice(&line)?;
+        committed |= field(&entry, "type")? == "checkpoint";
+        if message.is_none() {
+            message = entry
+                .get("provider")
+                .filter(|item| context::user(item))
+                .map(context::headline);
+        }
+        line.clear();
+    }
+    let text = message.into_iter().collect();
+    let confirmed = committed.then_some(text);
+    Ok(confirmed)
+}
+
+fn preview(root: &Path, project: &str, file: &Path) -> Result<Option<String>, Error> {
+    if file.extension().is_some_and(|ext| ext == "jsonl") {
+        return first_message(file);
+    }
+    let saved = read(root, project, file, None)?;
+    let text = saved.map(|conversation| {
+        conversation
+            .history
+            .iter()
+            .find(|item| context::user(item))
+            .map(context::headline)
+            .into_iter()
+            .collect()
+    });
+    Ok(text)
+}
+
+fn entry(
+    root: &Path,
+    project: &str,
+    (id, candidate): (String, Candidate),
+) -> Result<Option<Entry>, Error> {
+    let preview = match preview(root, project, &candidate.file) {
+        Ok(None) => return Ok(None),
+        Ok(Some(text)) => Preview::Text(text),
+        Err(error) => {
+            let reason = error.to_string();
+            Preview::Damaged(reason)
+        }
+    };
+    let active = candidate
+        .modified
+        .duration_since(time::UNIX_EPOCH)?
+        .as_secs();
+    let found = Some(Entry {
+        active,
+        id,
+        preview,
+    });
+    Ok(found)
+}
+
+pub async fn entries(root: &Path, project: &str) -> Result<Vec<Entry>, Error> {
+    if !tokio::fs::try_exists(root).await? {
+        let none = Vec::new();
+        return Ok(none);
+    }
+    inspect(root, project, |path, name| {
+        resumable(path, name)?
+            .into_iter()
+            .filter_map(|found| entry(path, name, found).transpose())
+            .collect()
+    })
+    .await
+}
+
 pub async fn list(root: &Path, project: &str) -> Result<String, Error> {
     inspect(root, project, |path, name| {
         let mut lines = Vec::new();
-        let legacy = path.join("rust");
-        let native = directory(path, name);
-        for file in candidates(path, name, "")? {
-            if file.parent() != Some(&legacy) && file.parent() != Some(&native) {
-                continue;
-            }
-            let Some(id) = file
-                .file_stem()
-                .and_then(std::ffi::OsStr::to_str)
-                .filter(|id| valid_id(id))
-            else {
-                continue;
-            };
-            let Some(saved) = read(path, name, &file, None)? else {
+        for (id, candidate) in resumable(path, name)? {
+            let Some(saved) = read(path, name, &candidate.file, None)? else {
                 continue;
             };
             let count = context::turns(&saved);
@@ -429,12 +547,16 @@ pub async fn load(root: &Path, project: &str, id: &str) -> Result<Conversation, 
             None if selector.is_empty() || valid_id(&selector) => (selector.as_str(), None),
             _ => return Err(Error::InvalidId),
         };
-        for file in candidates(path, name, key)? {
-            if let Some(saved) = read(path, name, &file, branch)? {
+        for candidate in candidates(path, name, key)? {
+            if let Some(saved) = read(path, name, &candidate.file, branch)? {
                 return Ok(saved);
             }
         }
-        Err(Error::NotFound)
+        if selector.is_empty() {
+            return Err(Error::NotFound);
+        }
+        let unknown = Error::Unknown(selector);
+        Err(unknown)
     })
     .await
 }

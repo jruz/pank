@@ -20,6 +20,8 @@ pub enum Error {
     Empty,
     #[error(transparent)]
     Http(#[from] reqwest::Error),
+    #[error("Provide a session ID with --resume when printing a reply")]
+    Identity,
     #[error(transparent)]
     Instructions(#[from] instructions::Error),
     #[error(transparent)]
@@ -51,8 +53,19 @@ fn prompt(input: Option<String>) -> Result<String, Error> {
     Ok(text)
 }
 
-async fn history(root: &Path, project: &str, resume: bool) -> Result<Conversation, Error> {
-    if resume {
+async fn history(
+    root: &Path,
+    project: &str,
+    opening: &sessions::Opening,
+) -> Result<Conversation, Error> {
+    if let sessions::Opening::Resume(id) = opening {
+        if id.is_empty() {
+            return Err(Error::Identity);
+        }
+        let saved = sessions::load(root, project, id).await?;
+        return Ok(saved);
+    }
+    if matches!(opening, sessions::Opening::Latest) {
         match sessions::resume(root, project).await {
             Ok(saved) => return Ok(saved),
             Err(error) => {
@@ -111,7 +124,9 @@ fn report(notices: &mut host::Notices) -> io::Result<()> {
 }
 
 pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
-    let bare = args.print.is_none() && !args.json && !args.continue_session;
+    let opening = crate::opening(&args);
+    let fresh = matches!(opening, sessions::Opening::Fresh);
+    let bare = args.print.is_none() && !args.json && fresh;
     let message = prompt(args.print)?;
     if bare && message.is_empty() {
         let code = ExitCode::SUCCESS;
@@ -130,7 +145,7 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
         Some(port) => format!("fixture-{port}"),
         None => config::project()?,
     };
-    let mut conversation = history(&root, &project, args.continue_session).await?;
+    let mut conversation = history(&root, &project, &opening).await?;
     let changes = watch::extensions(&dir)?;
     let mut settings = extensions::connected(&dir, Extension::Config, &changes)?;
     extensions::initialize(&mut settings).await?;

@@ -68,7 +68,7 @@ async fn command_loop(resume: bool) {
             ("/omit 1", "Omitted turn 1"),
             ("/sessions", "(1 turn)"),
             ("/clw", "codex/gpt-6.3-astra:medium"),
-            ("/resume", " alpha"),
+            ("/continue", " alpha"),
             ("/context", "Context: 0 of 1 turns active"),
             ("/restore 1", "Restored turn 1"),
         ];
@@ -180,7 +180,12 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     let directory = std::env::current_dir().expect("cwd").join("extensions");
     let source = Some(directory);
     let local = Some(0);
-    let task = terminal::drive(&mut stream, &mut render, local, source, resume);
+    let opening = if resume {
+        pank::sessions::Opening::Latest
+    } else {
+        pank::sessions::Opening::Fresh
+    };
+    let task = terminal::drive(&mut stream, &mut render, local, source, &opening);
     Box::pin(task).await.expect("UI");
     assert_eq!(verified, commands.len());
 }

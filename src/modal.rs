@@ -3,7 +3,8 @@ use crate::{
     context::Turn,
     editor::Binding,
     extensions::{self, Renderer},
-    operation,
+    operation, picker,
+    sessions::Entry,
     theme::Palette,
     tool_log, turns,
 };
@@ -15,6 +16,7 @@ use std::io;
 pub enum Item {
     Call(usize),
     Help,
+    Session(usize),
     Turn(usize),
     Worker(usize, Option<usize>),
 }
@@ -34,20 +36,24 @@ pub struct Scroll {
     pub up: usize,
 }
 
-#[derive(Default)]
-pub struct Context {
-    pub manager: turns::Manager,
+pub enum Choices {
+    Sessions(picker::Picker),
+    Turns(turns::Manager),
+}
+
+pub struct Selector {
+    pub choices: Choices,
     pub scroll: Scroll,
 }
 
 #[derive(Default)]
 pub struct History {
-    pub context: Option<Context>,
     pub expanded: bool,
     pub help: Option<Scroll>,
     pub log: tool_log::History,
     pub mode: Mode,
     pub scroll: Scroll,
+    pub selector: Option<Selector>,
     pub worker_expanded: bool,
     pub workers: Vec<tool_log::Snapshot>,
 }
@@ -64,6 +70,7 @@ pub struct Renderers<'views> {
     pub context: &'views mut Renderer,
     pub help: &'views mut Renderer,
     pub interface: &'views mut Renderer,
+    pub sessions: &'views mut Renderer,
     pub tools: &'views mut Renderer,
 }
 
@@ -83,38 +90,76 @@ struct ToolEvent<'entry> {
 }
 
 fn show(history: &mut History, mode: Mode) {
-    history.context = None;
     history.help = None;
     history.mode = mode;
     history.scroll = Scroll::default();
+    history.selector = None;
 }
 
 pub fn placement(history: &History) -> Scroll {
-    match (history.help, &history.context) {
+    match (history.help, &history.selector) {
         (Some(scroll), _) => scroll,
-        (None, Some(context)) => context.scroll,
+        (None, Some(selector)) => selector.scroll,
         (None, None) => history.scroll,
     }
 }
 
 fn active(history: &mut History) -> &mut Scroll {
-    match (&mut history.help, &mut history.context) {
+    match (&mut history.help, &mut history.selector) {
         (Some(scroll), _) => scroll,
-        (None, Some(context)) => &mut context.scroll,
+        (None, Some(selector)) => &mut selector.scroll,
         (None, None) => &mut history.scroll,
     }
 }
 
-fn managed(history: &mut History) -> Option<&mut turns::Manager> {
+fn choices(history: &mut History) -> Option<&mut Choices> {
     if history.help.is_some() {
         return None;
     }
-    history.context.as_mut().map(|context| &mut context.manager)
+    history
+        .selector
+        .as_mut()
+        .map(|selector| &mut selector.choices)
+}
+
+fn manager(history: &mut History) -> Option<&mut turns::Manager> {
+    match &mut history.selector.as_mut()?.choices {
+        Choices::Turns(manager) => Some(manager),
+        Choices::Sessions(_) => None,
+    }
+}
+
+fn sessions(history: &mut History) -> Option<&mut picker::Picker> {
+    match choices(history)? {
+        Choices::Sessions(picker) => Some(picker),
+        Choices::Turns(_) => None,
+    }
+}
+
+fn select_first(choices: &mut Choices) {
+    match choices {
+        Choices::Sessions(picker) => picker::first(picker),
+        Choices::Turns(manager) => turns::first(manager),
+    }
+}
+
+fn select_last(choices: &mut Choices) {
+    match choices {
+        Choices::Sessions(picker) => picker::end(picker),
+        Choices::Turns(manager) => turns::end(manager),
+    }
+}
+
+fn select_near(choices: &mut Choices, up: usize, down: usize) {
+    match choices {
+        Choices::Sessions(picker) => picker::shift(picker, up, down),
+        Choices::Turns(manager) => turns::shift(manager, up, down),
+    }
 }
 
 fn shift(history: &mut History, up: usize, down: usize) {
-    if let Some(manager) = managed(history) {
-        turns::shift(manager, up, down);
+    if let Some(choices) = choices(history) {
+        select_near(choices, up, down);
         return;
     }
     let scroll = active(history);
@@ -129,36 +174,72 @@ fn leap(history: &mut History, place: Place) {
     };
 }
 
-pub fn manage(history: &mut History, rows: Vec<Turn>) {
+fn choose(history: &mut History, choices: Choices) {
     show(history, Mode::Chat);
-    history.context = Some(Context {
-        manager: turns::manager(rows),
+    history.selector = Some(Selector {
+        choices,
         scroll: Scroll::default(),
     });
 }
 
+pub fn manage(history: &mut History, rows: Vec<Turn>) {
+    let manager = turns::manager(rows);
+    let turns = Choices::Turns(manager);
+    choose(history, turns);
+}
+
+pub fn browse(history: &mut History, command: String) {
+    let picker = picker::picker(command);
+    let sessions = Choices::Sessions(picker);
+    choose(history, sessions);
+}
+
+pub fn fill(history: &mut History, listing: Result<Vec<Entry>, String>) {
+    if let Some(picker) = sessions(history) {
+        picker::fill(picker, listing);
+    }
+}
+
+pub fn paste(history: &mut History, text: &str) -> bool {
+    let Some(picker) = sessions(history) else {
+        return false;
+    };
+    picker::paste(picker, text);
+    true
+}
+
+pub fn pick(history: &mut History, binding: Binding, key: &str) -> picker::Reaction {
+    let Some(picker) = sessions(history) else {
+        return picker::Reaction::Ignored;
+    };
+    let reaction = picker::handle(picker, binding, key);
+    if matches!(reaction, picker::Reaction::Chosen(_)) {
+        show(history, Mode::Chat);
+    }
+    reaction
+}
+
 pub fn refresh(history: &mut History, rows: Vec<Turn>) {
-    if let Some(context) = &mut history.context {
-        turns::refresh(&mut context.manager, rows);
+    if let Some(manager) = manager(history) {
+        turns::refresh(manager, rows);
     }
 }
 
 pub fn warn(history: &mut History, notice: String) {
-    if let Some(context) = &mut history.context {
-        turns::warn(&mut context.manager, notice);
+    if let Some(manager) = manager(history) {
+        turns::warn(manager, notice);
     }
 }
 
 pub fn managing(history: &History) -> bool {
-    history.context.is_some()
+    mode(history) == "context"
 }
 
 pub fn selections(history: &History) -> turns::Selections {
-    history
-        .context
-        .iter()
-        .flat_map(|context| turns::selections(&context.manager).clone())
-        .collect()
+    match history.selector.as_ref().map(|selector| &selector.choices) {
+        Some(Choices::Turns(manager)) => turns::selections(manager).clone(),
+        Some(Choices::Sessions(_)) | None => turns::Selections::new(),
+    }
 }
 
 pub fn arrange(history: &mut History, scroll: Scroll) {
@@ -173,8 +254,11 @@ pub fn mode(history: &History) -> &'static str {
     if history.help.is_some() {
         return "help";
     }
-    if history.context.is_some() {
-        return "context";
+    if let Some(selector) = &history.selector {
+        return match selector.choices {
+            Choices::Sessions(_) => "sessions",
+            Choices::Turns(_) => "context",
+        };
     }
     match history.mode {
         Mode::Chat => "chat",
@@ -198,16 +282,16 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         Binding::Down => shift(history, 0, 1),
         Binding::PageUp => shift(history, 10, 0),
         Binding::PageDown => shift(history, 0, 10),
-        Binding::Top => match managed(history) {
-            Some(manager) => turns::first(manager),
+        Binding::Top => match choices(history) {
+            Some(choices) => select_first(choices),
             None => leap(history, Place::Top),
         },
-        Binding::Bottom => match managed(history) {
-            Some(manager) => turns::end(manager),
+        Binding::Bottom => match choices(history) {
+            Some(choices) => select_last(choices),
             None => leap(history, Place::Bottom),
         },
         Binding::ToggleTurn => {
-            if let Some(manager) = managed(history) {
+            if let Some(Choices::Turns(manager)) = choices(history) {
                 turns::toggle(manager);
             }
         }
@@ -332,18 +416,28 @@ fn entry_card(
     extensions::tool_card(renderer, &event, colors, width)
 }
 
-fn turn_card(
+fn choice_card(
     history: &History,
     index: usize,
     (renderer, colors): (&mut Renderer, &Palette),
     width: usize,
 ) -> io::Result<Vec<Line<'static>>> {
-    let row = history
-        .context
-        .as_ref()
-        .and_then(|context| turns::row(&context.manager, index, width));
-    let turn = serde_json::to_value(row)?;
-    extensions::context_card(renderer, &turn, colors, width)
+    let Some(selector) = &history.selector else {
+        let none = Vec::new();
+        return Ok(none);
+    };
+    match &selector.choices {
+        Choices::Sessions(picker) => {
+            let row = picker::row(picker, index, width);
+            let session = serde_json::to_value(row)?;
+            extensions::session_card(renderer, &session, colors, width)
+        }
+        Choices::Turns(manager) => {
+            let row = turns::row(manager, index, width);
+            let turn = serde_json::to_value(row)?;
+            extensions::context_card(renderer, &turn, colors, width)
+        }
+    }
 }
 
 fn card(
@@ -354,7 +448,9 @@ fn card(
 ) -> io::Result<Vec<Line<'static>>> {
     let (log, expanded, index) = match item {
         Item::Help => return extensions::help_card(drawing.0, drawing.1, width),
-        Item::Turn(index) => return turn_card(history, index, drawing, width),
+        Item::Session(index) | Item::Turn(index) => {
+            return choice_card(history, index, drawing, width);
+        }
         Item::Call(index) => (&history.log, history.expanded, index),
         Item::Worker(position, call) => {
             let Some(worker) = history.workers.get(position) else {
@@ -379,10 +475,12 @@ fn items(history: &History, interface: &mut Renderer) -> Option<Vec<Item>> {
     if history.help.is_some() {
         return Some(vec![Item::Help]);
     }
-    if let Some(context) = &history.context {
-        let rows = 0..turns::count(&context.manager);
-        let turns = rows.map(Item::Turn).collect();
-        return Some(turns);
+    if let Some(selector) = &history.selector {
+        let rows = match &selector.choices {
+            Choices::Sessions(picker) => (0..picker::count(picker)).map(Item::Session).collect(),
+            Choices::Turns(manager) => (0..turns::count(manager)).map(Item::Turn).collect(),
+        };
+        return Some(rows);
     }
     if history.mode != Mode::Full {
         let calls = recent(&history.log).map(Item::Call).collect();
@@ -424,18 +522,25 @@ fn locate(items: &[Item], place: Place) -> Start {
                     let nearest = items.iter().position(|item| *item == header);
                     nearest.map_or(top, |item| Row { item, offset: 0 })
                 }
-                (None, Item::Call(_) | Item::Help | Item::Turn(_)) => top,
+                (None, Item::Call(_) | Item::Help | Item::Session(_) | Item::Turn(_)) => top,
             }
         }
     };
     Start::Row(row)
 }
 
+fn cursor(choices: &Choices) -> usize {
+    match choices {
+        Choices::Sessions(picker) => picker::cursor(picker),
+        Choices::Turns(manager) => turns::cursor(manager),
+    }
+}
+
 fn opening(history: &History, items: &[Item], place: Place) -> Start {
     let start = locate(items, place);
-    match (&history.context, start) {
-        (Some(context), Start::Row(top)) if history.help.is_none() => Start::Reveal {
-            item: turns::cursor(&context.manager),
+    match (&history.selector, start) {
+        (Some(selector), Start::Row(top)) if history.help.is_none() => Start::Reveal {
+            item: cursor(&selector.choices),
             top,
         },
         _ => start,
@@ -453,6 +558,24 @@ fn anchored(items: &[Item], row: Row) -> Scroll {
     }
 }
 
+fn view<'views>(
+    history: &History,
+    renderers: Renderers<'views>,
+) -> (&'views mut Renderer, &'views mut Renderer, Vec<String>) {
+    let interface = renderers.interface;
+    if history.help.is_some() {
+        return (renderers.help, interface, Vec::new());
+    }
+    match history.selector.as_ref().map(|selector| &selector.choices) {
+        Some(Choices::Sessions(picker)) => (renderers.sessions, interface, picker::summary(picker)),
+        Some(Choices::Turns(manager)) => (renderers.context, interface, turns::summary(manager)),
+        None => {
+            let name = mode(history).to_owned();
+            (renderers.tools, interface, vec![name])
+        }
+    }
+}
+
 pub fn render(
     frame: &mut Frame<'_>,
     history: &History,
@@ -463,22 +586,8 @@ pub fn render(
     if !open(history) {
         return scroll;
     }
-    let summary = history
-        .context
-        .as_ref()
-        .map(|context| turns::summary(&context.manager));
-    let (renderer, args) = match &summary {
-        _ if history.help.is_some() => (renderers.help, Vec::new()),
-        Some(turns::Summary {
-            active,
-            notice,
-            total,
-        }) => (
-            renderers.context,
-            vec![active.as_str(), total.as_str(), notice.as_str()],
-        ),
-        None => (renderers.tools, vec![mode(history)]),
-    };
+    let (renderer, interface, summary) = view(history, renderers);
+    let args = summary.iter().map(String::as_str).collect::<Vec<_>>();
     let layout = extensions::text(renderer, &args);
     let fields = layout.lines().collect::<Vec<_>>();
     let [title, help, empty, spacing] = fields.as_slice() else {
@@ -489,7 +598,7 @@ pub fn render(
         spacing,
         title,
     };
-    let Some(items) = items(history, renderers.interface) else {
+    let Some(items) = items(history, interface) else {
         return scroll;
     };
     let width = usize::from(frame.area().width).saturating_sub(6);
@@ -527,5 +636,5 @@ pub fn wheel(history: &mut History, kind: crossterm::event::MouseEventKind) {
 }
 
 pub fn open(history: &History) -> bool {
-    history.help.is_some() || history.context.is_some() || history.mode != Mode::Chat
+    history.help.is_some() || history.selector.is_some() || history.mode != Mode::Chat
 }

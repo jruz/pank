@@ -377,6 +377,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         Extension::ToolView => ("tool-view", args),
         Extension::Context => ("context-view", args),
         Extension::Help => ("help-view", args),
+        Extension::Sessions => ("sessions-view", args),
         Extension::Theme => ("theme", args),
         Extension::Statusline => ("render-statusline", &[][..]),
     };
@@ -450,6 +451,7 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::Preview
         | Extension::Providers
         | Extension::Input
+        | Extension::Sessions
         | Extension::Stop
         | Extension::ToolView
         | Extension::Tools
@@ -804,6 +806,17 @@ pub fn context_card(
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
     let value = crate::capabilities::render::data(turn);
     let card = drawing("context-card", vec![value], colors, width);
+    attempt(renderer, &card)
+}
+
+pub fn session_card(
+    renderer: &mut Renderer,
+    session: &serde_json::Value,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+    let value = crate::capabilities::render::data(session);
+    let card = drawing("session-card", vec![value], colors, width);
     attempt(renderer, &card)
 }
 

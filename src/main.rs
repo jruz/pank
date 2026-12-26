@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Parser as _, builder::TypedValueParser as _};
 use commands::version;
-use pank::{logs, modules, terminal};
+use pank::{logs, modules, sessions, terminal};
 use tracing::level_filters::LevelFilter;
 use utils::output::Output;
 
@@ -83,6 +83,15 @@ struct Arguments {
         help = "Send one prompt with tools enabled, print the reply and exit. Piped stdin also runs one turn."
     )]
     print: Option<String>,
+    #[arg(
+        long,
+        value_name = "ID",
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with = "continue_session",
+        help = "Pick a saved conversation in this project, or resume the one with this ID"
+    )]
+    resume: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, clap::Subcommand)]
@@ -96,6 +105,17 @@ enum Command {
     Logs,
     #[command(about = "Show version and build metadata")]
     Version,
+}
+
+fn opening(arguments: &Arguments) -> sessions::Opening {
+    if let Some(id) = &arguments.resume {
+        let selected = id.clone();
+        return sessions::Opening::Resume(selected);
+    }
+    if arguments.continue_session {
+        return sessions::Opening::Latest;
+    }
+    sessions::Opening::Fresh
 }
 
 fn run(command: Command) -> Output {
@@ -153,12 +173,8 @@ async fn converse(mut arguments: Arguments) -> Result<ExitCode, Error> {
         let code = headless::run(arguments).await?;
         return Ok(code);
     }
-    terminal::run(
-        arguments.local_port,
-        arguments.extensions_dir,
-        arguments.continue_session,
-    )
-    .await?;
+    let opening = opening(&arguments);
+    terminal::run(arguments.local_port, arguments.extensions_dir, opening).await?;
     Ok(ExitCode::SUCCESS)
 }
 

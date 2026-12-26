@@ -8,6 +8,9 @@ Run `just run --continue` (or `pank -c`) to reopen this project's most recent co
 If there is no checkpoint, Pank starts fresh.
 The interactive `/continue` command resumes the latest project session.
 
+Run `pank --resume` to pick a saved conversation, or `pank --resume ID` to open one directly.
+With `-p`, `--resume` needs an ID.
+
 ## Trust boundary
 
 Use trusted projects and extensions only.
@@ -45,6 +48,7 @@ Bundled functions use your constants, lists and helpers.
 | [activityline](extensions/activityline.scm) | `render-activityline`                | Activity redraw                        |
 | [conversation](extensions/conversation.scm) | `render-response`, `render-markdown` | Conversation redraw                    |
 | [context](extensions/context.scm)           | `context-view`, `context-card`       | Context manager redraw                 |
+| [sessions](extensions/sessions.scm)         | `sessions-view`, `session-card`      | Session picker redraw                  |
 | [layout](extensions/layout.scm)             | `layout`, `layout-blocks`            | Terminal redraw                        |
 | [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
 | [messenger](extensions/messenger.scm)       | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
@@ -486,27 +490,28 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 
 ## Terminal reference
 
-| Shortcut or command              | Behavior                                                                                   |
-| -------------------------------- | ------------------------------------------------------------------------------------------ |
-| Left/Right, Home/End             | Move by grapheme or to a line boundary                                                     |
-| Shift+Enter, Ctrl+J, Alt+Enter   | Insert a newline; some terminals cannot distinguish Shift+Enter from Enter                 |
-| Enter                            | Send or queue in order; up to four previews appear above the editor                        |
-| Ctrl+C                           | Cancel the active turn, not the queue; exit when idle                                      |
-| `?`                              | List shortcuts by view from an empty draft or a tool view; Esc returns                     |
-| `/help`                          | Show available commands                                                                    |
-| `/new`, `/clear`, `/clw`         | Start fresh without deleting checkpoints                                                   |
-| `/sessions`, `/resume [id]`      | List ten recent native checkpoints or restore by ID; plain `/resume` includes legacy chats |
-| `/context`                       | Open the context manager                                                                   |
-| `/omit N`, `/restore N`          | Reversibly filter whole turns including tools, numbered from one                           |
-| `/usage`, `/cache`               | Inspect the last successful turn, or cache reads, writes and prefix changes per request    |
-| `/codex-models`                  | Refresh the models available to the active Codex login                                     |
-| `/messenger`                     | Inspect messages between sessions and who is online                                        |
-| `/woodpecker`                    | Inspect CI watches, their last poll and recent updates                                     |
-| `/handoff`                       | Summarize and continue in a fresh session                                                  |
-| `/continue`                      | Resume the latest session for this project                                                 |
-| `/jobs`, `/job N`, `/stop-job N` | List, inspect or cancel process-owned jobs                                                 |
-| Alt+O, `/toggle-tools`           | Hide or restore tool rows without modifying history                                        |
-| `/preview running`               | Render synthetic data; also accepts `pending`, `failure` and `monitoring-error`            |
+| Shortcut or command              | Behavior                                                                                |
+| -------------------------------- | --------------------------------------------------------------------------------------- |
+| Left/Right, Home/End             | Move by grapheme or to a line boundary                                                  |
+| Shift+Enter, Ctrl+J, Alt+Enter   | Insert a newline; some terminals cannot distinguish Shift+Enter from Enter              |
+| Enter                            | Send or queue in order; up to four previews appear above the editor                     |
+| Ctrl+C                           | Cancel the active turn, not the queue; exit when idle                                   |
+| `?`                              | List shortcuts by view from an empty draft or a tool view; Esc returns                  |
+| `/help`                          | Show available commands                                                                 |
+| `/new`, `/clear`, `/clw`         | Start fresh without deleting checkpoints                                                |
+| `/sessions`                      | List ten recent native checkpoints                                                      |
+| `/resume [id]`                   | Pick a saved session, or restore one by ID                                              |
+| `/context`                       | Open the context manager                                                                |
+| `/omit N`, `/restore N`          | Reversibly filter whole turns including tools, numbered from one                        |
+| `/usage`, `/cache`               | Inspect the last successful turn, or cache reads, writes and prefix changes per request |
+| `/codex-models`                  | Refresh the models available to the active Codex login                                  |
+| `/messenger`                     | Inspect messages between sessions and who is online                                     |
+| `/woodpecker`                    | Inspect CI watches, their last poll and recent updates                                  |
+| `/handoff`                       | Summarize and continue in a fresh session                                               |
+| `/continue`                      | Resume the latest session for this project                                              |
+| `/jobs`, `/job N`, `/stop-job N` | List, inspect or cancel process-owned jobs                                              |
+| Alt+O, `/toggle-tools`           | Hide or restore tool rows without modifying history                                     |
+| `/preview running`               | Render synthetic data; also accepts `pending`, `failure` and `monitoring-error`         |
 
 `usage_status` lets the agent inspect the calling request and previous rounds of the current turn.
 Cached reads are a subset of input, not additional usage; `--` means unavailable.

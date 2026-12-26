@@ -46,6 +46,7 @@ enum Command {
     Jobs,
     New,
     Omit,
+    Pick,
     Preview,
     Reload,
     Restore,
@@ -93,6 +94,7 @@ pub enum Error {
 enum SessionStep {
     Handoff,
     List,
+    Pick,
     Reset,
     Resume,
 }
@@ -154,6 +156,7 @@ pub struct Screen {
 struct Overlays {
     context: Renderer,
     help: Renderer,
+    sessions: Renderer,
     tools: Renderer,
 }
 
@@ -306,14 +309,16 @@ async fn load_overlays(
     changes: &Changes,
 ) -> io::Result<Box<Overlays>> {
     let load = |extension| load_renderer(directory, extension, changes, true);
-    let (context, help, tools) = tokio::try_join!(
+    let (context, help, sessions, tools) = tokio::try_join!(
         load(Extension::Context),
         load(Extension::Help),
+        load(Extension::Sessions),
         load(Extension::ToolView),
     )?;
     let overlays = Overlays {
         context,
         help,
+        sessions,
         tools,
     };
     let boxed = Box::new(overlays);
@@ -627,6 +632,7 @@ async fn instruction_command(
         | Command::Jobs
         | Command::New
         | Command::Omit
+        | Command::Pick
         | Command::Preview
         | Command::Restore
         | Command::Resume
@@ -686,6 +692,7 @@ async fn context_command(
         | Command::Job
         | Command::Jobs
         | Command::New
+        | Command::Pick
         | Command::Preview
         | Command::Reload
         | Command::Resume
@@ -739,6 +746,7 @@ fn renderer_errors(views: &Views) -> Vec<String> {
         (&views.overlays.context, "Context error"),
         (&views.theme, "Theme error"),
         (&views.overlays.help, "Help error"),
+        (&views.overlays.sessions, "Sessions error"),
         (&views.overlays.tools, "Tool view error"),
     ];
     handlers
@@ -1082,6 +1090,7 @@ fn modal_renderers(views: &mut Views) -> modal::Renderers<'_> {
         context: &mut views.overlays.context,
         help: &mut views.overlays.help,
         interface: &mut views.interface,
+        sessions: &mut views.overlays.sessions,
         tools: &mut views.overlays.tools,
     }
 }
@@ -1248,6 +1257,7 @@ async fn overlays_changed(overlays: &mut Overlays) {
     tokio::select! {
         () = extensions::changed(&mut overlays.context, &["0", "0", ""]) => {},
         () = extensions::changed(&mut overlays.help, &[]) => {},
+        () = extensions::changed(&mut overlays.sessions, &["", "ready", "", "0", "0", ""]) => {},
         () = extensions::changed(&mut overlays.tools, &["compact"]) => {},
     }
 }
@@ -1413,6 +1423,7 @@ async fn local_action(
         | Command::Instructions
         | Command::New
         | Command::Omit
+        | Command::Pick
         | Command::Reload
         | Command::Restore
         | Command::Resume
@@ -1599,7 +1610,7 @@ async fn session_action(
     let (draft, command, arguments, route) = message;
     if !matches!(
         command,
-        Command::New | Command::Sessions | Command::Resume | Command::Workflow
+        Command::New | Command::Pick | Command::Sessions | Command::Resume | Command::Workflow
     ) {
         let request = Request::Message(draft);
         let sent = Some(request);
@@ -1639,6 +1650,7 @@ async fn session_action(
             };
             show_text(screen, &notice);
         }
+        SessionStep::Pick => pick_session(terminal, events, screen, state, draft).await?,
         SessionStep::Resume => {
             terminal(screen, true)?;
             let loading = sessions::load(&state.root, &state.project, &arguments);
@@ -1674,6 +1686,29 @@ async fn session_action(
         }
     }
     Ok(None)
+}
+
+async fn pick_session(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+    draft: String,
+) -> Result<(), Error> {
+    let command = draft.trim().to_owned();
+    let opened = ui::Message::SessionsOpened(command);
+    ui::update(&mut screen.model, opened);
+    let loading = sessions::entries(&state.root, &state.project);
+    let listing = match responsive(terminal, events, screen, &mut state.execution, loading).await? {
+        Ok(entries) => Ok(entries),
+        Err(error) => {
+            let reason = feedback(&screen.views.handlers, "sessions", &error).await;
+            Err(reason)
+        }
+    };
+    let listed = ui::Message::SessionsListed(listing);
+    ui::update(&mut screen.model, listed);
+    Ok(())
 }
 
 async fn summary_request(
@@ -1889,7 +1924,7 @@ async fn startup(
     screen: &mut Screen,
     root: &std::path::Path,
     project: &str,
-    continue_session: bool,
+    opening: &sessions::Opening,
 ) -> Result<Conversation, Error> {
     screen.views.config_loading = true;
     let mut preparation = extensions::initialization(&screen.views.config);
@@ -1906,7 +1941,7 @@ async fn startup(
     let spinner = ui::Message::Spinner(enabled);
     ui::update(&mut screen.model, spinner);
     let mut conversation = Conversation::default();
-    if continue_session {
+    if matches!(opening, sessions::Opening::Latest) {
         let loading = sessions::resume(root, project);
         let result = responsive(terminal, events, screen, &mut foreground, loading).await?;
         if matches!(screen.flow, Flow::Exit) {
@@ -1926,6 +1961,11 @@ async fn startup(
                 show_text(screen, &notice);
             }
         }
+    }
+    if let sessions::Opening::Resume(id) = opening {
+        let command = extensions::text(&mut screen.views.interface, &["resume-command"]);
+        let message = format!("{command} {id}");
+        enqueue(screen, message);
     }
     let loading = load_instructions(&screen.views);
     conversation.instructions =
@@ -2129,7 +2169,7 @@ async fn handle_draft(
 pub async fn run(
     port: Option<u16>,
     extensions_dir: Option<std::path::PathBuf>,
-    continue_session: bool,
+    opening: sessions::Opening,
 ) -> Result<(), Error> {
     let mut terminal = ratatui::try_init()?;
     let result = async {
@@ -2143,13 +2183,7 @@ pub async fn run(
         )?;
         let mut events = event::EventStream::new();
         let mut render = |screen: &mut Screen, loading| draw(&mut terminal, screen, loading);
-        let task = drive(
-            &mut events,
-            &mut render,
-            port,
-            extensions_dir,
-            continue_session,
-        );
+        let task = drive(&mut events, &mut render, port, extensions_dir, &opening);
         Box::pin(task).await
     }
     .await;
@@ -2316,6 +2350,10 @@ async fn effect(
         ui::Effect::End(completed) => Outcome::End(completed),
         ui::Effect::JobNotice { shown, text } => {
             report_job(screen, shown, text);
+            Outcome::Refresh
+        }
+        ui::Effect::Queue(message) => {
+            enqueue(screen, message);
             Outcome::Refresh
         }
         ui::Effect::Mouse(native) => {
@@ -2692,25 +2730,18 @@ pub async fn drive(
     terminal: &mut Render<'_>,
     port: Option<u16>,
     extensions_dir: Option<std::path::PathBuf>,
-    continue_session: bool,
+    opening: &sessions::Opening,
 ) -> Result<Option<String>, Error> {
     let (root, extensions, project) = locations(extensions_dir, port)?;
 
     let mut screen = new_screen(&extensions, port).await?;
-    draw_initial(continue_session, terminal, &mut screen)?;
+    let resume = matches!(opening, sessions::Opening::Latest);
+    draw_initial(resume, terminal, &mut screen)?;
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
     screen.views.status_context = Some((client.clone(), port));
     reload_provider(&mut screen);
-    let conversation = startup(
-        terminal,
-        events,
-        &mut screen,
-        &root,
-        &project,
-        continue_session,
-    )
-    .await?;
+    let conversation = startup(terminal, events, &mut screen, &root, &project, opening).await?;
     let mut state = session::new(root, project, conversation)?;
     let bus = screen.views.bus.clone();
     session::connect(&mut state, bus);

@@ -36,6 +36,7 @@ mod outcome;
 mod overrides;
 mod peers;
 mod pending;
+mod picker;
 pub mod process;
 pub mod provider;
 pub mod requests;

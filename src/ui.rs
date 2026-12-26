@@ -1,6 +1,6 @@
 use crate::{
-    chat, context, editor, feedback, herdr, measurements, modal, requests, session, tool_log,
-    transcript,
+    chat, context, editor, feedback, herdr, measurements, modal, picker, requests, session,
+    sessions, tool_log, transcript,
 };
 use crossterm::event;
 use std::{path, time};
@@ -91,6 +91,8 @@ pub enum Message<'data> {
     Select(crate::selection::Action, ratatui::layout::Position),
     SendFailed(String),
     Sending(&'data str),
+    SessionsListed(Result<Vec<sessions::Entry>, String>),
+    SessionsOpened(String),
     Spinner(bool),
     Status(Result<chat::Metrics, String>),
     StatusPending(&'data crate::provider::Provider),
@@ -114,6 +116,7 @@ pub enum Effect {
     JobNotice { shown: bool, text: String },
     Mouse(bool),
     None,
+    Queue(String),
     SelectModel(editor::SelectionAction),
     StopJobs,
     StopWorkers,
@@ -232,6 +235,14 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
         let message = editor::take(&mut model.editor);
         let command = editor::Action::Steer(message);
         return Effect::Dispatch(command);
+    }
+    match modal::pick(&mut model.transcript.tools, action, &pressed.name) {
+        picker::Reaction::Chosen(message) => {
+            feedback::clear(&mut model.feedback);
+            return Effect::Queue(message);
+        }
+        picker::Reaction::Handled => return Effect::None,
+        picker::Reaction::Ignored => {}
     }
     if modal::handle(&mut model.transcript.tools, action) {
         if consume {
@@ -353,6 +364,15 @@ fn arrange(model: &mut Model, arrangement: Arrangement) {
     modal::arrange(&mut model.transcript.tools, arrangement.tools);
 }
 
+fn paste(model: &mut Model, text: &str) {
+    model.exit_until = None;
+    if modal::paste(&mut model.transcript.tools, text) {
+        return;
+    }
+    let value = text.replace("\r\n", "\n").replace('\r', "\n");
+    editor::insert(&mut model.editor, &value);
+}
+
 fn wheel(model: &mut Model, kind: event::MouseEventKind, point: ratatui::layout::Position) {
     if modal::open(&model.transcript.tools) {
         modal::wheel(&mut model.transcript.tools, kind);
@@ -408,6 +428,8 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::ContextChanged(turns) => modal::refresh(&mut model.transcript.tools, turns),
         Message::ContextFailed(reason) => modal::warn(&mut model.transcript.tools, reason),
         Message::ContextOpened(turns) => modal::manage(&mut model.transcript.tools, turns),
+        Message::SessionsListed(listing) => modal::fill(&mut model.transcript.tools, listing),
+        Message::SessionsOpened(command) => modal::browse(&mut model.transcript.tools, command),
         Message::CopyExpired => model.copied_until = None,
         Message::ExitExpired => model.exit_until = None,
         Message::Key(pressed) => return key(model, pressed),
@@ -418,11 +440,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Layout(arrangement) => arrange(model, arrangement),
         Message::Mouse(kind, point) => wheel(model, kind, point),
         Message::Feedback(text) => feedback::prepend(&mut model.feedback, text),
-        Message::Paste(text) => {
-            model.exit_until = None;
-            let value = text.replace("\r\n", "\n").replace('\r', "\n");
-            editor::insert(&mut model.editor, &value);
-        }
+        Message::Paste(text) => paste(model, &text),
         Message::QuotasExpired(provider) => {
             measurements::expire(&mut model.measurements, provider);
         }

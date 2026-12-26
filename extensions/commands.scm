@@ -54,7 +54,6 @@
 (define (base-alias command)
   (cond
     ((or (equal? command "/clear") (equal? command "/clw")) "/new")
-    ((equal? command "/continue") "/resume")
     ((equal? command "/messenger") (messenger-report))
     ((equal? command "/woodpecker") (woodpecker-report))
     ((equal? command "/help")

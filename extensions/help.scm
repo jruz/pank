@@ -33,6 +33,13 @@
      ("Home, End" "Select the first or last turn")
      ("Space, Enter" "Omit or restore the turn")
      ("Esc" "Return to chat"))
+    ("Session picker"
+     ("Any text" "Filter by message or session ID")
+     ("Ctrl+W, Ctrl+U" "Delete a word or the whole filter")
+     ("Up, Down, PgUp, PgDn" "Select a session")
+     ("Home, End" "Select the newest or oldest session")
+     ("Enter" "Open the session")
+     ("Esc" "Keep the current session"))
     ("Help"
      ("Up, Down, PgUp, PgDn" "Scroll")
      ("Home, End" "Jump to the top or bottom")

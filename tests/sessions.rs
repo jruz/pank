@@ -586,7 +586,7 @@ async fn named_recovery_is_scoped_to_native_project_checkpoints() {
     );
     assert!(matches!(
         sessions::load(&root, "a", "other").await,
-        Err(sessions::Error::NotFound)
+        Err(sessions::Error::Unknown(id)) if id == "other"
     ));
     assert!(matches!(
         sessions::load(&root, "a", "../other").await,
