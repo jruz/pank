@@ -1017,6 +1017,16 @@ fn position_blocks(
         .collect()
 }
 
+fn selection_area(blocks: &[PositionedBlock]) -> ratatui::layout::Rect {
+    blocks
+        .iter()
+        .filter(|block| matches!(block.content, Content::Conversation | Content::Messages(_)))
+        .map(|block| block.region)
+        .filter(|area| !area.is_empty())
+        .reduce(ratatui::layout::Rect::union)
+        .unwrap_or(ratatui::layout::Rect::ZERO)
+}
+
 fn sync_blocks(views: &mut Views, specs: &[blocks::Block]) -> io::Result<()> {
     views.blocks.retain(|(name, _)| {
         specs
@@ -1152,6 +1162,7 @@ fn view(
     let menu = completion_menu(views, model, loading, &colors, area.width)?;
     let blocks = prepare_blocks(views, model, area, &draft, &colors, prepared.blocks)?;
     let composition = position_blocks(area, blocks);
+    let selectable = selection_area(&composition);
     let modifier = selection_style(views)?;
     let labels = delivery_labels(views)?;
     let mut scroll = model.transcript.scroll;
@@ -1185,13 +1196,6 @@ fn view(
                                 &spacing,
                             );
                         }
-                        surface = crate::selection::capture(
-                            frame,
-                            region,
-                            &model.selection,
-                            modifier,
-                            loading,
-                        );
                     }
                     Content::Input => {
                         let focused = !modal::open(&model.transcript.tools);
@@ -1215,6 +1219,8 @@ fn view(
                     }
                 }
             }
+            surface =
+                crate::selection::capture(frame, selectable, &model.selection, modifier, loading);
             if let (Some(region), Some(line)) = (border, draft.working.clone()) {
                 let drawing = (&mut views.prompt, &colors);
                 let reading = (&model.transcript, &scroll);
