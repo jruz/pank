@@ -158,7 +158,7 @@ fn submitted(effect: ui::Effect) -> Option<String> {
 }
 
 fn expect(view: &mut super::View, expected: &str) {
-    let mark = super::paste("@");
+    let mark = super::paste("~");
     super::input(view, mark);
     let enter = super::press(event::KeyCode::Enter);
     let (effect, _) = super::input(view, enter);
@@ -173,7 +173,7 @@ pub async fn editing() {
     super::draw(&mut view);
     press(&mut view, Up);
     press(&mut view, Up);
-    expect(&mut view, "alpha beta@\nx\ngamma delta");
+    expect(&mut view, "alpha beta~\nx\ngamma delta");
     restore(&mut view, draft);
     super::draw(&mut view);
     for _ in 0_u8..3 {
@@ -182,11 +182,11 @@ pub async fn editing() {
     for code in [Up, Up, Down, Down] {
         press(&mut view, code);
     }
-    expect(&mut view, "alpha beta\nx\ngamma de@lta");
+    expect(&mut view, "alpha beta\nx\ngamma de~lta");
     for (letter, remaining) in [
-        ('a', "one two\n@three, four"),
-        ('w', "one two\nthree, @"),
-        ('u', "one two\n@"),
+        ('a', "one two\n~three, four"),
+        ('w', "one two\nthree, ~"),
+        ('u', "one two\n~"),
     ] {
         restore(&mut view, "one two\nthree, four");
         super::shortcut(&mut view, letter);
@@ -201,27 +201,27 @@ pub async fn editing() {
         super::shortcut(&mut view, 'y');
         expect(
             &mut view,
-            "one two\nthree, \u{754c}\u{1f469}\u{200d}\u{1f4bb}@",
+            "one two\nthree, \u{754c}\u{1f469}\u{200d}\u{1f4bb}~",
         );
     }
     restore(&mut view, "one two");
     super::shortcut(&mut view, 'a');
     super::shortcut(&mut view, 'k');
     super::shortcut(&mut view, 'y');
-    expect(&mut view, "one two@");
+    expect(&mut view, "one two~");
     restore(&mut view, "one two");
     super::shortcut(&mut view, 'a');
     alt(&mut view, 'f');
-    expect(&mut view, "one@ two");
+    expect(&mut view, "one~ two");
     restore(&mut view, "one two");
     alt(&mut view, 'b');
-    expect(&mut view, "one @two");
+    expect(&mut view, "one ~two");
     restore(&mut view, "one two");
     super::shortcut(&mut view, 'a');
     alt(&mut view, 'd');
     super::shortcut(&mut view, 'e');
     super::shortcut(&mut view, 'y');
-    expect(&mut view, " twoone@");
+    expect(&mut view, " twoone~");
     wrapped(&mut view);
 }
 

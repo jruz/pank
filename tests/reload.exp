@@ -14,7 +14,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         exit
     }
     exec nu --commands {
-        let failed = [startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger]
+        let failed = [startup completion logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger]
             | par-each {|scenario|
                 try { ^expect tests/reload.exp $scenario out>> /dev/stdout; null } catch { $scenario }
             }
@@ -37,7 +37,7 @@ if {$argv eq "performance" || $benchmark} {
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
+if {$argv ni {completion performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -214,7 +214,7 @@ exec tmux set-window-option -t $pane window-size manual
 exec tmux resize-window -t $pane -x 240 -y 24
 try {
     exec tmux pipe-pane -t $pane -o "cat > '$home/terminal.log'"
-    if {$argv eq "startup"} {
+    if {$argv in {startup completion}} {
     # Smoke-test the embedded UI outside the checkout with no configured project.
     file copy target/docker/debug/pank $home/pank
     set launch "stty -g > '$home/before'; cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank'"
@@ -225,6 +225,41 @@ try {
     if {[regexp {5h:|7d:|Cache:|Process:} $idle]} {error "Unexpected status fields: $idle"}
     screen "Status error: Cannot access authentication credentials"
     managed "0 of 0"
+    if {$argv eq "completion"} {
+    file mkdir $home/fixture/nested
+    foreach name {alpha ignored omega} {
+        close [open $home/fixture/nested/$name.txt w]
+    }
+    set ignore [open $home/fixture/.gitignore w]
+    puts $ignore "nested/ignored.txt"
+    close $ignore
+    exec tmux send-keys -t $pane /re
+    puts [screen "› /reference"]
+    exec tmux send-keys -t $pane s Down
+    puts [screen "› /resume"]
+    exec tmux send-keys -t $pane Up Tab
+    screen "│ /restore "
+    absent "› /restore"
+    exec tmux send-keys -t $pane C-u "read @nested/old later" Left Left Left Left Left Left Left Left Left
+    screen "│ read @nested/old later "
+    puts [screen "› @nested/alpha.txt"]
+    absent "@nested/ignored.txt"
+    exec tmux send-keys -t $pane Down Tab
+    screen "│ read @nested/omega.txt later "
+    exec tmux send-keys -t $pane End C-u @
+    puts [screen "› @.gitignore"]
+    absent "@.git/"
+    exec tmux send-keys -t $pane Escape
+    absent "› @.gitignore"
+    screen "│ @ "
+    exec tmux send-keys -t $pane C-u "mail@example" Left BSpace x
+    screen "│ mail@exampxe "
+    exec tmux send-keys -t $pane End C-u
+    absent "mail@"
+    quit
+    restored standalone
+    return
+    }
     set before [still]
     exec tmux send-keys -t $pane C-c
     set confirmation [screen "Press Ctrl-C again to exit"]

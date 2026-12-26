@@ -18,6 +18,14 @@ pub enum Shortcut {
 pub struct SelectionAction(String);
 
 #[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Completion {
+    Accept,
+    Dismiss,
+    Next,
+    Previous,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Binding {
     Back,
     Backspace,
@@ -92,6 +100,26 @@ pub fn selection_name(action: &SelectionAction) -> &str {
 #[must_use]
 pub fn draft(editor: &Editor) -> &str {
     &editor.text
+}
+
+#[must_use]
+pub fn token(editor: &Editor) -> (&str, bool) {
+    let before = editor.text.split_at(editor.cursor).0;
+    let prefix = match before.rsplit_once(char::is_whitespace) {
+        Some((_, last)) => last,
+        None => before,
+    };
+    (prefix, prefix.len() == before.len())
+}
+
+pub fn complete(editor: &mut Editor, value: &str) {
+    let start = editor.cursor - token(editor).0.len();
+    let after = editor.text.split_at(editor.cursor).1;
+    let rest = after.trim_start_matches(|ch: char| !ch.is_whitespace());
+    let end = editor.text.len() - rest.len();
+    editor.text.replace_range(start..end, value);
+    editor.cursor = start + value.len();
+    editor.column = None;
 }
 
 pub fn binding(name: &str) -> Result<Shortcut, String> {

@@ -6,6 +6,7 @@ pub mod bounded;
 mod capabilities;
 mod catalogs;
 pub mod chat;
+mod completion;
 pub mod config;
 mod connection;
 pub mod context;

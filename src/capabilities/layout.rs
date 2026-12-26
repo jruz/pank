@@ -420,6 +420,14 @@ pub fn prompt(
     body.block(block)
 }
 
+pub fn completion(frame: &mut Frame<'_>, border: Option<Rect>, menu: Vec<Line<'static>>) {
+    let Some(region) = border else { return };
+    let height = u16::try_from(menu.len().min(usize::from(region.y))).expect("rows within region");
+    let bounds = Rect::new(region.x, region.y - height, region.width, height);
+    frame.render_widget(ratatui::widgets::Clear, bounds);
+    frame.render_widget(Text::from(menu), bounds);
+}
+
 pub fn border_row(border: Rect) -> Rect {
     let margin = ratatui::layout::Margin {
         horizontal: 2,

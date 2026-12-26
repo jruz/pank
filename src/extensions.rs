@@ -918,8 +918,52 @@ fn blocks_value(engine: &mut Engine) -> io::Result<Vec<crate::capabilities::bloc
     crate::capabilities::blocks::parse(&value).map_err(io::Error::other)
 }
 
+pub fn completion_source(renderer: &mut Renderer, args: &[&str]) -> io::Result<String> {
+    let values = strings(args);
+    recover(renderer, &move |engine| {
+        string_value_with(engine, "completion-source", values.clone())
+    })
+}
+
+pub fn completion_action(
+    renderer: &mut Renderer,
+    args: &[&str],
+) -> io::Result<Option<crate::editor::Completion>> {
+    let values = strings(args);
+    recover(renderer, &move |engine| {
+        let name = string_value_with(engine, "on-completion-key", values.clone())?;
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let action = clap::ValueEnum::from_str(&name, false).map_err(io::Error::other)?;
+        Ok(Some(action))
+    })
+}
+
+pub fn completion_menu(
+    renderer: &mut Renderer,
+    choices: &[String],
+    selected: &str,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+    let names = choices.iter().map(String::as_str).collect::<Vec<_>>();
+    let items = strings(&names).into_iter().collect();
+    let selection = selected.to_owned().into();
+    let args = vec![SteelVal::ListV(items), SteelVal::StringV(selection)];
+    let menu = drawing("completion-menu", args, colors, width);
+    recover(renderer, &menu)
+}
+
 fn string_value(engine: &mut Engine, function: &str) -> io::Result<String> {
-    let args = Vec::new();
+    string_value_with(engine, function, Vec::new())
+}
+
+fn string_value_with(
+    engine: &mut Engine,
+    function: &str,
+    args: Vec<SteelVal>,
+) -> io::Result<String> {
     let value = engine
         .call_function_by_name_with_args(function, args)
         .map_err(io::Error::other)?;

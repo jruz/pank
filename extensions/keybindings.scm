@@ -1,3 +1,11 @@
+(define (on-completion-key key control alt shift)
+  (cond ((member "true" (list control alt shift)) "")
+        ((equal? key "Up") "previous")
+        ((equal? key "Down") "next")
+        ((equal? key "Tab") "accept")
+        ((equal? key "Esc") "dismiss")
+        (else "")))
+
 (define (toggle mode) (if (member mode '("chat" "help")) "compact" "chat"))
 (define (switch mode target) (if (equal? mode target) "chat" target))
 

@@ -1,4 +1,5 @@
 use crate::capabilities::{api, blocks, layout, render};
+use crate::completion;
 use crate::events::{Bus, Notice};
 use crate::host::{self, Notices};
 use crate::modal;
@@ -171,6 +172,7 @@ struct Views {
     bus: Bus,
     changes: Changes,
     commands: std::path::PathBuf,
+    completion: completion::Menu,
     config: Renderer,
     config_loading: bool,
     config_recovering: bool,
@@ -386,6 +388,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         notices,
         refresh: tokio::time::interval(interval),
         activity,
+        completion: completion::Menu::default(),
         activity_until: None,
         messages,
         blocks: Vec::new(),
@@ -1107,6 +1110,26 @@ fn modal_renderers(views: &mut Views) -> modal::Renderers<'_> {
     }
 }
 
+fn completion_menu(
+    views: &mut Views,
+    model: &ui::Model,
+    loading: bool,
+    colors: &theme::Palette,
+    width: u16,
+) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+    if loading || modal::open(&model.transcript.tools) || !is_visible(views, Extension::Input) {
+        views.completion = completion::Menu::default();
+        return Ok(Vec::new());
+    }
+    completion::update(&mut views.completion, &mut views.prompt, &model.editor)?;
+    completion::render(
+        &views.completion,
+        &mut views.prompt,
+        colors,
+        usize::from(width),
+    )
+}
+
 fn view(
     terminal: &mut ratatui::Terminal<impl ratatui::backend::Backend<Error: Send + Sync + 'static>>,
     views: &mut Views,
@@ -1123,6 +1146,7 @@ fn view(
     let palette = extensions::text(&mut views.theme, &[]);
     let colors = theme::parse(&palette)?;
     let draft = draft(views, model, area, &spacing, &colors)?;
+    let menu = completion_menu(views, model, loading, &colors, area.width)?;
     let blocks = prepare_blocks(views, model, area, &draft, &colors, prepared.blocks)?;
     let composition = position_blocks(area, blocks);
     let modifier = selection_style(views)?;
@@ -1193,6 +1217,7 @@ fn view(
                 let reading = (&model.transcript, &scroll);
                 scroll_label = paint_captions(frame, region, line, reading, drawing);
             }
+            layout::completion(frame, border, menu);
             layout::hyperlinks(frame, &mut views.conversation);
             if !loading {
                 let renderers = modal_renderers(views);
@@ -1275,6 +1300,13 @@ async fn overlays_changed(overlays: &mut Overlays) {
     }
 }
 
+async fn prompt_changed(menu: &mut completion::Menu, prompt: &mut Renderer, args: &[&str]) {
+    tokio::select! {
+        () = completion::changed(menu) => {},
+        () = extensions::changed(prompt, args) => *menu = completion::Menu::default(),
+    }
+}
+
 async fn background(
     screen: &mut Screen,
     execution: &mut session::Execution,
@@ -1335,7 +1367,7 @@ async fn background(
         () = overlays_changed(&mut screen.views.overlays) => Ok(refresh),
         () = extensions::changed(&mut screen.views.theme,&[]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.status,&[]), if is_visible(&screen.views, Extension::Statusline) => Ok(refresh),
-        () = extensions::changed(&mut screen.views.prompt,&prompt_args), if is_visible(&screen.views, Extension::Input) => Ok(refresh),
+        () = prompt_changed(&mut screen.views.completion, &mut screen.views.prompt, &prompt_args), if is_visible(&screen.views, Extension::Input) => Ok(refresh),
     }
 }
 
@@ -1353,7 +1385,6 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<
         }
     };
     let mode = modal::mode(&screen.model.transcript.tools);
-    let draft = editor::draft(&screen.model.editor);
     let character = matches!(key.code, event::KeyCode::Char(_)).to_string();
     let now = tokio::time::Instant::now();
     let armed = if screen.model.stop_until.is_some_and(|time| now < time) {
@@ -1367,11 +1398,29 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<
     } else {
         "false"
     };
-    let args = [
+    let modifiers = [
         name.as_str(),
         flag(event::KeyModifiers::CONTROL),
         flag(event::KeyModifiers::ALT),
         flag(event::KeyModifiers::SHIFT),
+    ];
+    if !modal::open(&screen.model.transcript.tools)
+        && completion::key(
+            &mut screen.views.completion,
+            &mut screen.views.bindings,
+            &modifiers,
+            &mut screen.model.editor,
+        )?
+    {
+        return Ok(ui::Message::Refresh);
+    }
+    let draft = editor::draft(&screen.model.editor);
+    let [key_name, control, alt, shift] = modifiers;
+    let args = [
+        key_name,
+        control,
+        alt,
+        shift,
         mode,
         ui::phase(&screen.model),
         draft,
