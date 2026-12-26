@@ -228,7 +228,7 @@ async fn terminal_session() {
     let mut render = |screen: &mut terminal::Screen, loading: bool| {
         terminal::draw(&mut display, screen, loading)?;
         let text = display.backend().to_string();
-        if !exiting && text.contains("finished") && !text.contains("Working") {
+        if !exiting && text.contains("finished") && text.contains("idle") {
             exiting = true;
             for _ in 0_u8..2 {
                 let key = crossterm::event::KeyCode::Char('c');
@@ -255,7 +255,14 @@ async fn terminal_session() {
 async fn sessions_emit_matching_events_and_run_registered_tools() {
     let log = env::temp_dir().join(format!("pank-trace-{}", std::process::id()));
     let source = trace(&log);
-    let fixture = fixture("trace", &[("trace.scm", &source), ("shout.scm", SHOUT)]).await;
+    let status =
+        r#"(define (render-statusline) (ui-field (ui-field (ui-snapshot) "session") "state"))"#;
+    let sources = [
+        ("trace.scm", source.as_str()),
+        ("shout.scm", SHOUT),
+        ("statusline.scm", status),
+    ];
+    let fixture = fixture("trace", &sources).await;
     let server = serve(&fixture.server);
     let run = async {
         let output = headless(&fixture, "hello").await;

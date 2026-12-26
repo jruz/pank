@@ -255,7 +255,7 @@ async fn replay() {
         "  \u{2022} test\n  \u{2502} testing\n\n  something checkpoint marker\n\n\n\n  Use main\n  rust\n  fn main() { let n = 42; }",
         "build \u{2502} ok",
         "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{253c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
-        "  \u{2022} docs https://example.org",
+        "  \u{2022} docs \u{2192} https://example.org",
     ] {
         assert!(text.contains(expected), "{text}");
     }

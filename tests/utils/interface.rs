@@ -369,9 +369,9 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
             "Tools \u{b7} Main",
             "Job 1 [exit status: 0]",
             "Batch 3 complete: Job 3 [exit status: 1]",
-            "\u{2717} shell  sleep 0.3; exit 1  0.0s",
+            "\u{2717} shell  sleep 0.3; exit 1  0ms",
             "\u{25cf} shell  sleep 60  ",
-            "\u{2713} shell  printf job-output  0.0s",
+            "\u{2713} shell  printf job-output  0ms",
         ] {
             assert!(tools.contains(text), "{tools}");
         }

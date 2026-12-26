@@ -61,6 +61,11 @@ async fn spawned(server: &net::TcpListener) -> (net::TcpStream, net::TcpStream) 
 
 async fn main_agent(server: &net::TcpListener, parent: net::TcpStream) {
     let example = json!({"path":"example.txt"});
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let marker = std::path::PathBuf::from(home).join("main-requested");
+    tokio::fs::write(marker, "")
+        .await
+        .expect("main request marker");
     super::wait_for_terminal("main-steered").await;
     call(parent, "read", &example, BUDGET).await;
     let (fresh, pointer) = handed_off(server, "keep this steering").await;

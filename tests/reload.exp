@@ -82,7 +82,8 @@ proc absent {pattern} {
 }
 proc settled {reply} {
     screen $reply
-    absent "Working"
+    until {[lindex [states] end] ne "working"} {Turn still running: [capture]}
+    return [capture]
 }
 proc apart {first second} {
     screen $first
@@ -364,10 +365,10 @@ try {
     screen "│ z "
     set styled [capture -e -N]
     puts $styled
-    if {![regexp {38;2;138;180;248mUse main} $styled]} {error "Expected inline code on the chat background: $styled"}
+    if {![regexp {38;2;198;160;246mUse \x1b\[38;2;138;180;248mmain} $styled]} {error "Expected inline code on the chat background: $styled"}
     if {![regexp {3m[^\n]*38;2;161;161;161m[^\n]*rust} $styled] && ![regexp {38;2;161;161;161m[^\n]*3m[^\n]*rust} $styled]} {error "Code language is not muted italic: $styled"}
     if {![regexp {48;2;45;51;64m[^\n]*rust} $styled]} {error "Code block matches the message box: $styled"}
-    if {![regexp {rust {20,}} $styled] || ![regexp {m; \} {20,}} $styled]} {error "Short code background: $styled"}
+    if {![regexp {rust {20,}} $styled] || ![regexp {m;[^\n]*m\}\x1b\[38;2;228;228;228m {20,}} $styled]} {error "Short code background: $styled"}
     exec tmux send-keys -t $pane BSpace
     exec tmux send-keys -t $pane "/tools 1" Enter C-o
     screen "saved-command-output"
@@ -632,7 +633,7 @@ try {
         until {[set seen [llength [recorded starts]]] == $count} {Expected $count Claude processes, got $seen}
     }
     preferences {"claude-agent/claude-opus-5-6:high" "claude-agent/claude-sonnet-5-6:low"}
-    set launch "stty -g > '$home/before'; cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME CLAUDE_FIXTURE='$home/state' PATH='$home/bin':\"\$PATH\" HOME='$home' '$home/pank'"
+    set launch "stty -g > '$home/before'; cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u CODEX_HOME CLAUDE_FIXTURE='$home/state' PATH='$home/bin':\"\$PATH\" HOME='$home' '$home/pank'"
     set finish "result=\$?; stty -g > '$home/after'"
     exec tmux send-keys -t $pane "($launch; $finish; echo claude-exited:\$result)" Enter
     screen "claude-agent/claude-opus-5-6:high"
@@ -689,8 +690,8 @@ try {
     screen "Context budget reached."
     settled "Reply 1"
     starts 4
-    set sent [lindex [split [string trim [recorded received]] "\n"] end]
-    if {[string first "fixture pointer" $sent] < 0 || [string first "example.txt" $sent] >= 0} {error "Expected a fresh Claude context: $sent"}
+    until {[string first "fixture pointer" [set sent [lindex [split [string trim [recorded received]] "\n"] end]]] >= 0} {Expected a fresh Claude context: $sent}
+    if {[string first "example.txt" $sent] >= 0} {error "Claude replayed the previous context: $sent"}
     if {[string first "Session unchanged" [still]] >= 0} {error "Handoff policy failed: [capture]"}
     file delete $directory/usage.scm $directory/handoff.scm
     exec tmux send-keys -t $pane signed-out Enter
@@ -1055,7 +1056,7 @@ try {
         set found {}
         foreach line [split $view "\n"] {
             set row [string trim $line " ││"]
-            regsub {  ([0-9]{1,3}ms|[1-9][0-9]*\.[0-9]s)$} $row {} row
+            regsub {  ([0-9]{1,3}ms|[1-9][0-9]*(\.[0-9])?s)$} $row {} row
             lappend found $row
         }
         return [join $found "\n"]
@@ -1077,8 +1078,8 @@ try {
         global pane question
         exec tmux send-keys -t $pane Down Down
         set before [still]
-        set shown [press $question "Help · Keyboard shortcuts" 500]
-        foreach text {"Any view" "Ctrl+1" "Chat"} {
+        set shown [press $question "Chat" 500]
+        foreach text {"Help · Keyboard shortcuts" "Any view" "Ctrl+1"} {
             if {[string first $text $shown] < 0} {error "Missing $text: $shown"}
         }
         exec tmux send-keys -t $pane End
@@ -1782,6 +1783,7 @@ try {
     configured {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/gpt-6.3-astra:medium") (system-prompt "Build fixture") (tools ("read"))))))}
     exec tmux send-keys -t $pane "first prompt" Enter
     screen "Agents: 1"
+    marker main-requested
     exec tmux send-keys -t $pane "keep this steering" Enter
     screen "keep this steering"
     touch main-steered
@@ -2408,7 +2410,8 @@ try {
     models {(define models (quote ("codex/gpt-6.3-astra:medium")))}
     absent "Provider error:"
     exec tmux send-keys -t $pane delegate Enter draft
-    settled "delegated"
+    screen "delegated"
+    screen "changed: idle"
     screen "│ draft "
     models {(define models (quote ("invalid")))}
     screen "Provider error:"
