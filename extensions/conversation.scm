@@ -5,11 +5,12 @@
   (define kind (car node))
   (define value (cadr node))
   (cond
-    ((equal? kind "link") (ui-row (ui-style "bold" value) " " (ui-style "accent" (ui-style "underline" (caddr node)))))
     ((equal? kind "**") (ui-target "chat.bold" (prose value)))
     ((equal? kind "*") (ui-target "chat.italic" (prose value)))
     ((equal? kind "~~") (ui-target "chat.strike" value))
     ((equal? kind "`") (ui-target "chat.inline_code" value))
+    ((equal? kind "url") (list "hyperlink" value (ui-target "chat.link" value)))
+    ((equal? kind "link") (list "hyperlink" (caddr node) (ui-row (ui-target "chat.link_label" value) " → " (ui-target "chat.link" (caddr node)))))
     (else value)))
 
 (define (prose value) (apply ui-row (map inline (ui-inline value))))

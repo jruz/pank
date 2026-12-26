@@ -2116,6 +2116,16 @@ try {
     screen " chat feedback"
     screen "─────┼──────"
     settled "live │ ok"
+    extension conversation {(define (render-response message width)
+      (string-append "panel 2 1 highlight\n" message "\n**[Pank](https://pank.jruz.mini)** *[Docs](https://example.org/a(b))* http://example.org/plain.\n`https://example.org/literal`\n```\nhttps://example.org/fenced\n```"))}
+    puts [screen "Pank → https://pank.jruz.mini Docs → https://example.org/a(b) http://example.org/plain."]
+    screen "https://example.org/literal"
+    screen "https://example.org/fenced"
+    foreach url {https://pank.jruz.mini/ https://example.org/a(b) http://example.org/plain} {
+        until {[string first "\033\]8;;$url\033\\" [output]] >= 0} {No hyperlink to $url}
+    }
+    if {[regexp {\x1b\]8;;https://example.org/(literal|fenced)} [output]]} {error "Linked code"}
+    file delete $home/extensions/conversation.scm
     file delete $home/extensions/adapter.scm
     managed "8 of 8"
     set states {idle working idle working done working done working done clear}

@@ -24,6 +24,7 @@ struct Stamp {
 }
 
 struct Message {
+    destinations: render::Destinations,
     inset: Padding,
     lines: Vec<Line<'static>>,
     style: Style,
@@ -31,6 +32,7 @@ struct Message {
 
 #[derive(Clone)]
 struct Prepared {
+    destinations: std::sync::Arc<render::Destinations>,
     height: usize,
     inset: Padding,
     sections: Vec<(usize, usize, Paragraph<'static>)>,
@@ -39,8 +41,10 @@ struct Prepared {
 
 #[derive(Default)]
 pub struct Cache {
+    hyperlinks: bool,
     rows: HashMap<Row, Prepared>,
     stamp: Option<Stamp>,
+    visible: Vec<(Rect, std::sync::Arc<render::Destinations>)>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -69,7 +73,7 @@ fn markdown(
     colors: &Palette,
     width: u16,
     padding: u16,
-) -> Vec<Line<'static>> {
+) -> render::Document {
     let margin = padding.saturating_mul(2);
     let inner = width.saturating_sub(margin);
     let available = usize::from(inner);
@@ -77,7 +81,10 @@ fn markdown(
         Ok(lines) => lines,
         Err(error) => {
             let notice = error.to_string();
-            plain(&notice)
+            render::Document {
+                lines: plain(&notice),
+                destinations: render::Destinations::new(),
+            }
         }
     }
 }
@@ -102,7 +109,10 @@ fn user(
         Delivery::Queued | Delivery::Sending => render::combined(&labels.pending, colors),
         Delivery::Failed(_) | Delivery::Sent => Style::new(),
     };
-    let mut lines = markdown(renderer, value, colors, area.width, padding);
+    let render::Document {
+        mut lines,
+        destinations,
+    } = markdown(renderer, value, colors, area.width, padding);
     for span in lines.iter_mut().flat_map(|line| &mut line.spans) {
         span.style = span.style.patch(decoration);
     }
@@ -115,6 +125,7 @@ fn user(
     }
     let style = colors.user.patch(decoration);
     Message {
+        destinations,
         inset,
         lines,
         style,
@@ -131,10 +142,16 @@ fn response(message: &str, colors: &Palette, area: Rect, renderer: &mut Renderer
             return notice(&reason);
         }
     };
-    let lines = if spec.highlight {
+    let render::Document {
+        lines,
+        destinations,
+    } = if spec.highlight {
         markdown(renderer, spec.body, colors, area.width, spec.horizontal)
     } else {
-        plain(spec.body)
+        render::Document {
+            lines: plain(spec.body),
+            destinations: render::Destinations::new(),
+        }
     };
     let style = if spec.panel {
         colors.assistant
@@ -142,6 +159,7 @@ fn response(message: &str, colors: &Palette, area: Rect, renderer: &mut Renderer
         Style::new()
     };
     Message {
+        destinations,
         inset: surface_padding(area, spec.horizontal, spec.vertical),
         lines,
         style,
@@ -151,6 +169,7 @@ fn response(message: &str, colors: &Palette, area: Rect, renderer: &mut Renderer
 fn notice(value: &str) -> Message {
     let text = value.trim_end_matches('\n');
     Message {
+        destinations: render::Destinations::new(),
         inset: Padding::ZERO,
         lines: plain(text),
         style: Style::new(),
@@ -159,6 +178,7 @@ fn notice(value: &str) -> Message {
 
 fn prepare(message: Message, width: u16) -> Prepared {
     let Message {
+        destinations,
         inset,
         lines,
         style,
@@ -175,6 +195,7 @@ fn prepare(message: Message, width: u16) -> Prepared {
     }
     height += usize::from(inset.bottom);
     Prepared {
+        destinations: destinations.into(),
         height,
         inset,
         sections,
@@ -198,6 +219,7 @@ fn widget(
 }
 
 fn paint_messages(
+    cache: &mut Cache,
     frame: &mut Frame<'_>,
     area: Rect,
     messages: Vec<(usize, usize, Prepared)>,
@@ -215,6 +237,19 @@ fn paint_messages(
             .map(|(offset, count, body)| (start + offset, count, body))
             .collect();
         render::stack(frame, inner, sections, top);
+        if !message.destinations.is_empty() {
+            let y = start.saturating_sub(top).min(usize::from(area.height));
+            let end = (start + height)
+                .saturating_sub(top)
+                .min(usize::from(area.height));
+            let range = (area.y..area.bottom()).skip(y).take(end - y);
+            for row in range {
+                let line = Rect::new(inner.x, row, inner.width, 1);
+                cache
+                    .visible
+                    .push((line, std::sync::Arc::clone(&message.destinations)));
+            }
+        }
     }
 }
 
@@ -318,7 +353,37 @@ pub fn render(
     if !scroll.below {
         scroll.seen = view.rows.len();
     }
-    paint_messages(frame, area, blocks, top);
+    paint_messages(cache, frame, area, blocks, top);
+}
+
+pub fn enable_hyperlinks(cache: &mut Cache, enabled: bool) {
+    cache.hyperlinks = enabled;
+}
+
+pub fn hyperlinks(frame: &mut Frame<'_>, cache: &mut Cache) {
+    use ratatui::buffer::CellDiffOption;
+    use unicode_width::UnicodeWidthStr as _;
+    for (line, destinations) in cache.visible.drain(..) {
+        for position in line.positions() {
+            let cell = &mut frame.buffer_mut()[position];
+            let marker = std::mem::take(&mut cell.underline_color);
+            if cache.hyperlinks
+                && let Some(url) = destinations.get(&marker)
+            {
+                let symbol = cell.symbol();
+                let width = if symbol.width() == 2 {
+                    std::num::NonZeroU16::new(2)
+                } else {
+                    Some(std::num::NonZeroU16::MIN)
+                };
+                let linked = format!("\x1b]8;;{url}\x1b\\{symbol}\x1b]8;;\x1b\\");
+                cell.set_symbol(&linked);
+                if let Some(width) = width {
+                    cell.diff_option = CellDiffOption::ForcedWidth(width);
+                }
+            }
+        }
+    }
 }
 
 fn locate(blocks: &[(usize, usize, Prepared)], top: usize) -> Option<(usize, usize)> {

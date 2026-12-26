@@ -22,6 +22,13 @@ pub enum Error {
     Shape,
 }
 
+pub type Destinations = std::collections::HashMap<ratatui::style::Color, String>;
+
+pub struct Document {
+    pub destinations: Destinations,
+    pub lines: Vec<Line<'static>>,
+}
+
 pub struct Panel<'text> {
     pub help: &'text str,
     pub spacing: &'text str,
@@ -158,17 +165,79 @@ fn markdown(source: &str) -> SteelVal {
     list(items)
 }
 
+fn destination(source: &str) -> Option<(&str, &str)> {
+    let mut depth = 0_usize;
+    for (index, ch) in source.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                let (url, end) = source.split_at(index);
+                return Some((url, end.strip_prefix(')')?));
+            }
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn web(source: &str) -> bool {
+    source
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+        || source
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+}
+
+fn plain_url(source: &str) -> &str {
+    let mut depth = 0_usize;
+    let end = source
+        .find(|ch: char| match ch {
+            '(' => {
+                depth += 1;
+                false
+            }
+            ')' if depth > 0 => {
+                depth -= 1;
+                false
+            }
+            ')' | '<' | '>' | '"' | '\u{60}' => true,
+            _ => ch.is_whitespace() || ch.is_control(),
+        })
+        .unwrap_or(source.len());
+    let (url, _) = source.split_at(end);
+    url.trim_end_matches(['.', ',', ';', ':', '!', '?', ']', '}', '\''])
+}
+
+fn next_inline(source: &str) -> Option<usize> {
+    source.char_indices().find_map(|(index, ch)| {
+        let (before, suffix) = source.split_at(index);
+        let special = matches!(ch, '\u{60}' | '*' | '~' | '[');
+        let link =
+            matches!(ch, 'h' | 'H') && web(suffix) && !before.ends_with(char::is_alphanumeric);
+        (special || link).then_some(index)
+    })
+}
+
 fn inline(mut rest: &str) -> SteelVal {
     let mut nodes = Vec::new();
-    while let Some(index) = rest.find(['`', '*', '~', '[']) {
+    while let Some(index) = next_inline(rest) {
         let (before, suffix) = rest.split_at(index);
         if !before.is_empty() {
             nodes.push(vec!["text", before]);
         }
+        if web(suffix) {
+            let url = plain_url(suffix);
+            let (_, tail) = suffix.split_at(url.len());
+            nodes.push(vec!["url", url]);
+            rest = tail;
+            continue;
+        }
         if let Some(link) = suffix.strip_prefix('[')
             && let Some((label, target)) = link.split_once("](")
             && !label.contains(['[', ']'])
-            && let Some((url, tail)) = target.split_once(')')
+            && let Some((url, tail)) = destination(target)
         {
             nodes.push(vec!["link", label, url]);
             rest = tail;
@@ -492,6 +561,7 @@ fn append(target: &mut Line<'static>, line: Line<'static>) {
 }
 
 fn grid_rows(
+    destinations: &mut Destinations,
     rows: &SteelVal,
     colors: &Palette,
     width: usize,
@@ -506,7 +576,7 @@ fn grid_rows(
         };
         let mut columns = Vec::new();
         for cell in cells.iter() {
-            let pieces = draw(cell, colors, width)?;
+            let pieces = draw(destinations, cell, colors, width)?;
             columns.extend(pieces);
         }
         grid.push(columns);
@@ -514,7 +584,41 @@ fn grid_rows(
     Ok(grid)
 }
 
-pub fn draw(value: &SteelVal, colors: &Palette, width: usize) -> Result<Vec<Line<'static>>, Error> {
+pub fn document(value: &SteelVal, colors: &Palette, width: usize) -> Result<Document, Error> {
+    let mut destinations = Destinations::new();
+    let lines = draw(&mut destinations, value, colors, width)?;
+    Ok(Document {
+        destinations,
+        lines,
+    })
+}
+
+fn hyperlink(
+    destinations: &mut Destinations,
+    url: &str,
+    lines: &mut [Line<'_>],
+) -> Result<(), Error> {
+    if web(url)
+        && !url.contains(char::is_control)
+        && !url.contains(char::is_whitespace)
+        && let Ok(parsed) = reqwest::Url::parse(url)
+    {
+        let index = u16::try_from(destinations.len())?;
+        let marker = ratatui::style::Color::from_u32(u32::from(index));
+        destinations.insert(marker, parsed.into());
+        for line in lines {
+            line.style.underline_color = Some(marker);
+        }
+    }
+    Ok(())
+}
+
+fn draw(
+    destinations: &mut Destinations,
+    value: &SteelVal,
+    colors: &Palette,
+    width: usize,
+) -> Result<Vec<Line<'static>>, Error> {
     if let SteelVal::StringV(content) = value {
         let rows = content
             .as_str()
@@ -537,14 +641,14 @@ pub fn draw(value: &SteelVal, colors: &Palette, width: usize) -> Result<Vec<Line
     match (action, args.as_slice()) {
         ("column", children) => {
             for child in children {
-                let block = draw(child, colors, width)?;
+                let block = draw(destinations, child, colors, width)?;
                 lines.extend(block);
             }
         }
         ("row", children) => {
             let mut line = Line::default();
             for child in children {
-                let mut block = draw(child, colors, width)?;
+                let mut block = draw(destinations, child, colors, width)?;
                 if block.len() != 1 {
                     return Err(Error::Shape);
                 }
@@ -553,9 +657,14 @@ pub fn draw(value: &SteelVal, colors: &Palette, width: usize) -> Result<Vec<Line
             }
             lines.push(line);
         }
+        ("hyperlink", [target, child]) => {
+            let url = text(target)?;
+            lines = draw(destinations, child, colors, width)?;
+            hyperlink(destinations, url, &mut lines)?;
+        }
         ("target" | "style", [name, child]) => {
             let name = text(name)?;
-            lines = draw(child, colors, width)?;
+            lines = draw(destinations, child, colors, width)?;
             let decoration = if action == "target" {
                 let Some(style) = crate::theme::named(colors, name) else {
                     let message = format!("Unknown theme target: {name}");
@@ -580,13 +689,13 @@ pub fn draw(value: &SteelVal, colors: &Palette, width: usize) -> Result<Vec<Line
             lines.push(line);
         }
         ("fill", [child]) => {
-            let rows = draw(child, colors, width)?;
+            let rows = draw(destinations, child, colors, width)?;
             for line in rows {
                 highlight::fill(&mut lines, line, width);
             }
         }
         ("grid", [SteelVal::IntV(minimum), bar, rule, cross, end, rows]) => {
-            let grid = grid_rows(rows, colors, width)?;
+            let grid = grid_rows(destinations, rows, colors, width)?;
             let markers = [text(bar)?, text(rule)?, text(cross)?, text(end)?];
             let minimum = usize::try_from(*minimum)?;
             lines = highlight::table(grid, colors, width, minimum, markers);

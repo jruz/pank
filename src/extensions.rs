@@ -754,14 +754,14 @@ fn drawn(
     args: Vec<SteelVal>,
     colors: &crate::theme::Palette,
     width: usize,
-) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+) -> io::Result<crate::capabilities::render::Document> {
     let result = engine
         .call_function_by_name_with_args(function, args)
         .map_err(|error| {
             let reason = error.to_string();
             io::Error::other(reason)
         })?;
-    crate::capabilities::render::draw(&result, colors, width).map_err(io::Error::other)
+    crate::capabilities::render::document(&result, colors, width).map_err(io::Error::other)
 }
 
 fn drawing(
@@ -774,7 +774,7 @@ fn drawing(
     let palette = colors.clone();
     move |engine| {
         let values = args.clone();
-        drawn(engine, function, values, &palette, width)
+        drawn(engine, function, values, &palette, width).map(|body| body.lines)
     }
 }
 
@@ -793,11 +793,15 @@ pub fn markdown(
     source: &str,
     colors: &crate::theme::Palette,
     width: usize,
-) -> std::io::Result<Vec<ratatui::text::Line<'static>>> {
+) -> std::io::Result<crate::capabilities::render::Document> {
     let content = source.to_owned();
     let value = content.into();
     let args = vec![SteelVal::StringV(value)];
-    let body = drawing("render-markdown", args, colors, width);
+    let palette = colors.clone();
+    let body = move |engine: &mut Engine| {
+        let values = args.clone();
+        drawn(engine, "render-markdown", values, &palette, width)
+    };
     attempt(renderer, &body)
 }
 

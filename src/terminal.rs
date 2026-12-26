@@ -1193,6 +1193,7 @@ fn view(
                 let reading = (&model.transcript, &scroll);
                 scroll_label = paint_captions(frame, region, line, reading, drawing);
             }
+            layout::hyperlinks(frame, &mut views.conversation);
             if !loading {
                 let renderers = modal_renderers(views);
                 tools = modal::render(frame, &model.transcript.tools, &colors, renderers);
@@ -2275,7 +2276,11 @@ pub async fn run(
             )
         )?;
         let mut events = event::EventStream::new();
-        let mut render = |screen: &mut Screen, loading| draw(&mut terminal, screen, loading);
+        let hyperlinks = !matches!(std::env::var("TERM").as_deref(), Ok("dumb" | "linux"));
+        let mut render = |screen: &mut Screen, loading| {
+            layout::enable_hyperlinks(&mut screen.views.conversation, hyperlinks);
+            draw(&mut terminal, screen, loading)
+        };
         let task = drive(&mut events, &mut render, port, extensions_dir, &opening);
         Box::pin(task).await
     }
