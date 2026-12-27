@@ -2387,6 +2387,7 @@ try {
     marker handoff-config-loading
     touch automatic-handoff
     settled "/handoff"
+    apart "Preparing the next session" "/handoff"
     exec tmux send-keys -t $pane auto-draft
     screen "│ auto-draft "
     exec tmux send-keys -t $pane C-u

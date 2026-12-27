@@ -883,7 +883,11 @@ async fn handoffs(server: &net::TcpListener) {
             .to_string()
             .contains("Summarize this conversation")
     );
-    let complete = serde_json::json!({"type":"response.completed","response":{"output":[{"role":"assistant","content":"continue from "},{"role":"assistant","content":"user summary"}]}});
+    let parts = serde_json::json!([
+        {"type":"output_text","text":"continue from "},
+        {"type":"output_text","text":"user summary"}
+    ]);
+    let complete = serde_json::json!({"type":"response.completed","response":{"output":[{"role":"assistant","content":parts}]}});
     let stream = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {complete}\n\n"
     );
@@ -937,13 +941,24 @@ async fn automatic_handoff(server: &net::TcpListener) {
         {"role":"assistant","content":"handled transferred job"},
         {"role":"user","content":"transfer"}
     ]);
-    let initiator = request(server, &expected).await;
+    let mut initiator = request(server, &expected).await;
     wait_for_terminal("automatic-handoff").await;
-    respond(initiator, "/handoff").await;
+    let commentary = serde_json::json!({"role":"assistant","phase":"commentary","content":"Preparing the next session"});
+    let action =
+        serde_json::json!({"role":"assistant","phase":"final_answer","content":"/handoff"});
+    let complete =
+        serde_json::json!({"type":"response.completed","response":{"output":[commentary,action]}});
+    let stream = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {complete}\n\n"
+    );
+    let bytes = stream.as_bytes();
+    initiator.write_all(bytes).await.expect("handoff action");
     let (automatic, second, _) = capture(server).await;
+    assert_eq!(second.pointer("/input/4"), Some(&commentary));
+    assert_eq!(second.pointer("/input/5"), Some(&action));
     assert!(
         second
-            .pointer("/input/5/content")
+            .pointer("/input/6/content")
             .expect("automatic prompt")
             .to_string()
             .contains("Summarize this conversation")

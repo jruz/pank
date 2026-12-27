@@ -1129,9 +1129,8 @@ async fn round_text(
     items: &[serde_json::Value],
     streamed: &[serde_json::Value],
     output: &mpsc::Sender<Update>,
-    worker: bool,
 ) -> Result<String, Error> {
-    if worker && items.is_empty() {
+    if items.is_empty() {
         let text = completed_text(streamed);
         return Ok(text);
     }
@@ -1148,10 +1147,7 @@ async fn deliver_messages(
 ) -> Result<(), Error> {
     let messages = items
         .iter()
-        .map(|item| {
-            let single = std::slice::from_ref(item);
-            completed_text(single)
-        })
+        .filter_map(assistant_text)
         .filter(|text| !text.is_empty());
     for (index, text) in messages.enumerate() {
         if index > 0 {
@@ -1164,24 +1160,26 @@ async fn deliver_messages(
 }
 
 fn completed_text(items: &[serde_json::Value]) -> String {
-    let mut text = String::new();
-    for item in items {
-        if item.get("role").and_then(serde_json::Value::as_str) != Some("assistant") {
-            continue;
-        }
-        match item.get("content") {
-            Some(serde_json::Value::String(value)) => text.push_str(value),
-            Some(serde_json::Value::Array(parts)) => {
-                for part in parts {
-                    if let Some(value) = part.get("text").and_then(serde_json::Value::as_str) {
-                        text.push_str(value);
-                    }
-                }
-            }
-            _ => {}
-        }
+    let mut messages = items.iter().filter_map(assistant_text);
+    let Some(answer) = messages.next_back() else {
+        return String::new();
+    };
+    answer
+}
+
+fn assistant_text(item: &serde_json::Value) -> Option<String> {
+    if item.get("role")?.as_str()? != "assistant" {
+        return None;
     }
-    text
+    let text = match item.get("content") {
+        Some(serde_json::Value::String(value)) => value.clone(),
+        Some(serde_json::Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| part.get("text")?.as_str())
+            .collect(),
+        _ => String::new(),
+    };
+    Some(text)
 }
 
 async fn check_delivery(worker: bool, registry: &jobs::Registry) -> Result<(), Error> {
@@ -1275,10 +1273,9 @@ fn record_round(
     metrics: &mut Metrics,
     start: usize,
     mut items: Vec<serde_json::Value>,
-    worker: bool,
 ) -> Result<Vec<Invocation>, Error> {
     let mut calls = Vec::new();
-    if !worker || !items.is_empty() {
+    if !items.is_empty() {
         input.history.truncate(start);
         for (offset, item) in items.iter().enumerate() {
             if let Some(call) =
@@ -1507,8 +1504,8 @@ async fn converse(
         diagnostics::complete(trace);
         let end = input.history.len();
         let streamed = input.history.get(start..end).ok_or(Error::Interrupted)?;
-        let reply_text = round_text(&items, streamed, output, worker).await?;
-        let calls = record_round(runtime, input, record, &mut metrics, start, items, worker)?;
+        let reply_text = round_text(&items, streamed, output).await?;
+        let calls = record_round(runtime, input, record, &mut metrics, start, items)?;
         if let Some(identity) = session {
             agent::finish(input, provider, identity)?;
         }

@@ -19,6 +19,7 @@ enum Scenario {
     Shutdown,
     Silent,
     Steering,
+    Streamed,
 }
 
 async fn capture(server: &net::TcpListener) -> (net::TcpStream, serde_json::Value) {
@@ -40,9 +41,13 @@ async fn capture(server: &net::TcpListener) -> (net::TcpStream, serde_json::Valu
     (reader.into_inner(), request)
 }
 
-async fn respond(mut socket: net::TcpStream, output: serde_json::Value, text: &str) {
+async fn respond(socket: net::TcpStream, output: serde_json::Value, text: &str) {
+    respond_many(socket, &[output], text).await;
+}
+
+async fn respond_many(mut socket: net::TcpStream, output: &[serde_json::Value], text: &str) {
     let delta = serde_json::json!({"type":"response.output_text.delta","delta":text});
-    let done = serde_json::json!({"type":"response.completed","response":{"output":[output]}});
+    let done = serde_json::json!({"type":"response.completed","response":{"output":output}});
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {delta}\n\ndata: {done}\n\n"
     );
@@ -165,6 +170,25 @@ async fn only_the_final_worker_response_reaches_the_parent() {
 }
 
 #[tokio::test]
+async fn streamed_messages_keep_their_boundaries_without_completed_items() {
+    run(Scenario::Streamed).await;
+}
+
+async fn streamed(server: &net::TcpListener) {
+    let (mut socket, _) = capture(server).await;
+    let response = concat!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"checking results\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\"}}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"final \"}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"
+    );
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("stream");
+}
+
+#[tokio::test]
 async fn parent_can_retry_after_worker_save_failure() {
     run(Scenario::SaveFailure).await;
 }
@@ -252,7 +276,16 @@ async fn retry_notice(server: &net::TcpListener, scenario: &Scenario) {
     answer(resumed, "final answer").await;
 }
 
-async fn commentary(server: &net::TcpListener) {
+fn messages(conclusion: &str) -> [serde_json::Value; 2] {
+    let progress = serde_json::json!({"role":"assistant","content":"checking results"});
+    let answer = serde_json::json!({"role":"assistant","content":[
+        {"type":"output_text","text":"final "},
+        {"type":"output_text","text":conclusion}
+    ]});
+    [progress, answer]
+}
+
+async fn commentary(server: &net::TcpListener, root: &std::path::Path) {
     spawn_worker(server).await;
     let (parent, worker, _, spawned) = spawn_requests(server).await;
     let id = delegation::session(&spawned, "a");
@@ -265,8 +298,8 @@ async fn commentary(server: &net::TcpListener) {
         last_input(&request).get("call_id"),
         Some(&serde_json::json!("probe"))
     );
-    let final_message = serde_json::json!({"role":"assistant","content":[{"type":"output_text","text":"final report"}]});
-    respond(reply, final_message, "live draft").await;
+    let report = messages("report");
+    respond_many(reply, &report, "live draft").await;
     let (end, result) = capture(server).await;
     assert_eq!(
         last_input(&result)
@@ -274,7 +307,14 @@ async fn commentary(server: &net::TcpListener) {
             .and_then(serde_json::Value::as_str),
         Some(format!("Subagent {id} (builder): final report").as_str())
     );
-    answer(end, "final answer").await;
+    let workers = root.join("subagents");
+    let project = root.to_str().expect("project");
+    let saved = pank::sessions::load(&workers, project, id)
+        .await
+        .expect("worker transcript");
+    assert!(saved.history.ends_with(&report));
+    let response = messages("answer");
+    respond_many(end, &response, "parent draft").await;
 }
 
 #[tokio::test]
@@ -654,7 +694,8 @@ async fn configure(root: &std::path::Path, scenario: &Scenario) {
         | Scenario::Commentary
         | Scenario::Reply
         | Scenario::SaveFailure
-        | Scenario::Steering => config.to_owned(),
+        | Scenario::Steering
+        | Scenario::Streamed => config.to_owned(),
     };
     let path = root.join("config.scm");
     tokio::fs::write(path, config).await.expect("config");
@@ -682,7 +723,7 @@ async fn run(scenario: Scenario) {
             match scenario {
                 Scenario::Shutdown => shutdown_with_steering(&server, &root).await,
                 Scenario::Restart => interrupt_notice(&server).await,
-                Scenario::Commentary => commentary(&server).await,
+                Scenario::Commentary => commentary(&server, &root).await,
                 Scenario::SaveFailure => save_failure(&server, &root).await,
                 Scenario::Jobs => worker_server(&server).await,
                 Scenario::Limit => reject_oversized_message(&server).await,
@@ -705,11 +746,24 @@ async fn run(scenario: Scenario) {
                     answer(socket, "final answer").await;
                 }
                 Scenario::Silent => delegate(&server, None).await,
+                Scenario::Streamed => streamed(&server).await,
                 Scenario::Steering => steer_during_failure(&server).await,
                 Scenario::Preparation => verify_assignment(&server, &root).await,
             }
         };
         let ((), initial) = tokio::join!(provider, process);
+        if matches!(scenario, Scenario::Commentary | Scenario::Streamed) {
+            let sessions = root.join("sessions");
+            let project = format!("fixture-{port}");
+            let saved = pank::sessions::resume(&sessions, &project)
+                .await
+                .expect("parent transcript");
+            let mut expected = messages("answer");
+            if matches!(scenario, Scenario::Streamed) {
+                expected[1] = serde_json::json!({"role":"assistant","content":"final answer"});
+            }
+            assert!(saved.history.ends_with(&expected));
+        }
         if matches!(scenario, Scenario::Restart | Scenario::Shutdown) {
             let failed = initial.expect("parent failed");
             assert!(!failed.status.success());

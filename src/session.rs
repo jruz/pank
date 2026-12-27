@@ -688,11 +688,9 @@ async fn collect(
 ) -> Result<(String, chat::Metrics), Error> {
     let pool = &mut session.execution;
     let conversation = &mut session.conversation;
-    let mut text = String::new();
     let mut turn = start(parent, provider, conversation, pool);
     let reply = loop {
         match next(&mut turn, &mut pool.workers).await? {
-            Event::Update(chat::Update::Text(delta)) => text.push_str(&delta),
             Event::Finished(result) => break result?,
             Event::Job(_)
             | Event::JobsChanged
@@ -701,13 +699,7 @@ async fn collect(
             | Event::Update(_) => {}
         }
     };
-    close(turn, |update| {
-        if let chat::Update::Text(delta) = update {
-            text.push_str(&delta);
-        }
-    })
-    .await;
-    let metrics = reply.metrics;
-    let response = (text, metrics);
+    close(turn, drop).await;
+    let response = (reply.text, reply.metrics);
     Ok(response)
 }
