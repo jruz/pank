@@ -2066,6 +2066,7 @@ async fn reset(
         return Ok(false);
     };
     let replacement = session::replace(state, conversation, transition);
+    let replacement = Box::pin(replacement);
     let result = responsive(terminal, events, screen, &mut foreground, replacement).await?;
     if let Err(error) = result {
         report_feedback(

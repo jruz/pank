@@ -1643,9 +1643,11 @@ try {
     exec tmux send-keys -t $pane /clear Enter
     managed "0 of 0"
     rule $home/fixture/.pank/AGENTS.md fixture-reloaded
+    rule $home/fixture/.pank/skills/sample/SKILL.md "---\nname: sample\ndescription: Reload fixture\n---\nSample body"
     exec tmux send-keys -t $pane /reload Enter
     screen "Instructions reloaded"
     screen "fixture/.pank/AGENTS.md"
+    screen "skills/sample/SKILL.md"
     extension instructions {(define (instruction-order) "invalid")}
     exec tmux send-keys -t $pane /reload Enter
     screen "Reload failed; instructions unchanged"

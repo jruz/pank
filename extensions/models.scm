@@ -124,7 +124,11 @@
                                (cons '(fast #f) preferences))))
             (list 'model (cons (car preset) settings)))
           item))
-    (map with-options (filter (lambda (item) (not (preference? item))) role)))
+    (define skill-settings '((load-skills "project") (no-skills #f) (skills ())
+                             (exclude-skills ()) (inject-skills #f)))
+    (define (missing? field) (not (assoc (car field) role)))
+    (append (map with-options (filter (lambda (item) (not (preference? item))) role))
+            (filter missing? skill-settings)))
   (map prepare roles))
 
 (define (fast-action configured override)

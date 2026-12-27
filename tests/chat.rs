@@ -70,7 +70,11 @@ async fn request(server: &net::TcpListener, expected: &serde_json::Value) -> net
         } else {
             "fixture-resumed"
         };
-        assert!(prompt.ends_with(rule));
+        assert!(prompt.contains(rule));
+        if initial {
+            assert!(prompt.contains("Reload fixture"));
+            assert!(!prompt.contains("Sample body"));
+        }
     }
     socket
 }

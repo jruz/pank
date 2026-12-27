@@ -33,6 +33,7 @@ fn scope(profile: &instructions::Profile) -> String {
 fn report(
     settings: &extensions::Settings,
     profile: &instructions::Profile,
+    snapshot: &instructions::Snapshot,
     tools: &serde_json::Value,
 ) -> io::Result<String> {
     let options = config::options();
@@ -77,7 +78,13 @@ fn report(
         "role": named.map(|role| &role.name), "model": model, "effort": effort, "fast": fast,
         "system-prompt": prompt, "append-system-prompt": options.append_system_prompt.len(),
         "load-agents-md": scope(profile), "tools": offered, "mcp": !options.no_mcp,
+        "skills": snapshot.skills, "inject-skills": profile.skills.inject,
+        "load-skills": profile.skills.discovery, "exclude-skills": profile.skills.excluded,
         "sources": {
+            "skills": source(!options.skills.is_empty(), "skills"),
+            "load-skills": source(options.no_skills, if bindings.contains("no-skills") { "no-skills" } else { "load-skills" }),
+            "exclude-skills": source(!options.exclude_skills.is_empty(), "exclude-skills"),
+            "inject-skills": source(options.inject_skills, "inject-skills"),
             "role": if options.role.is_some() { "cli" } else { origin("role") },
             "model": source(model_override, "models"),
             "effort": source(model_override || options.effort.is_some(), "models"),
@@ -116,7 +123,7 @@ pub async fn run(args: &Arguments) -> Result<String, Error> {
     runtime::select_tools(&mut engine, names, false, options)?;
     if args.show_config {
         let tools = runtime::definitions(&engine);
-        let text = report(&settings, &profile, tools)?;
+        let text = report(&settings, &profile, &snapshot, tools)?;
         Ok(text)
     } else {
         let omitted = "[]".to_owned();

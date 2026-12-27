@@ -118,8 +118,69 @@ fn fields(
     Ok(result)
 }
 
+pub fn skill_settings<Field>(mut field: Field) -> Result<crate::skills::Selection, Error>
+where
+    Field: FnMut(&'static str) -> Result<rvals::SteelVal, Error>,
+{
+    use crate::skills::{Discovery, Selection};
+    let loading = field("load-skills")?;
+    let scope = if let rvals::SteelVal::BoolV(enabled) = loading {
+        if enabled {
+            Discovery::All
+        } else {
+            Discovery::Disabled
+        }
+    } else if matches!(loading, rvals::SteelVal::StringV(value) if value.as_str() == "project") {
+        Discovery::Project
+    } else {
+        let error = Error::Field("load-skills");
+        return Err(error);
+    };
+    let rvals::SteelVal::BoolV(disabled) = field("no-skills")? else {
+        let error = Error::Field("no-skills");
+        return Err(error);
+    };
+    let rvals::SteelVal::BoolV(inject) = field("inject-skills")? else {
+        let error = Error::Field("inject-skills");
+        return Err(error);
+    };
+    let mut list = |key| {
+        let invalid = || Error::Field(key);
+        let rvals::SteelVal::ListV(items) = field(key)? else {
+            let error = invalid();
+            return Err(error);
+        };
+        items
+            .iter()
+            .map(|item| {
+                let rvals::SteelVal::StringV(value) = item else {
+                    let error = invalid();
+                    return Err(error);
+                };
+                if value.trim().is_empty() {
+                    let error = invalid();
+                    return Err(error);
+                }
+                let text = value.to_string();
+                Ok(text)
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let selection = Selection {
+        discovery: if disabled { Discovery::Disabled } else { scope },
+        paths: list("skills")?,
+        excluded: list("exclude-skills")?,
+        inject,
+    };
+    Ok(selection)
+}
+
 fn decode(entry: &rvals::SteelVal) -> Result<(String, Definition), Error> {
     let mut values = fields(entry)?;
+    let skills = skill_settings(|key| {
+        let missing = Error::Field(key);
+        values.remove(key).cloned().ok_or(missing)
+    })?;
     let missing_scope = Error::Field("load-agents-md");
     let selected = values.remove("load-agents-md").ok_or(missing_scope)?;
     let agents_md = scope(selected)?;
@@ -143,7 +204,11 @@ fn decode(entry: &rvals::SteelVal) -> Result<(String, Definition), Error> {
         let error = Error::UnknownField { role: name, key };
         return Err(error);
     }
-    let profile = instructions::Profile { agents_md, prompt };
+    let profile = instructions::Profile {
+        agents_md,
+        prompt,
+        skills,
+    };
     let definition = Definition {
         model,
         profile,

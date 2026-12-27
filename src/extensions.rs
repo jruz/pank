@@ -179,7 +179,18 @@ fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
             return Err(error);
         }
     };
-    Ok(crate::instructions::Profile { agents_md, prompt })
+    let skills = roles::skill_settings(|key| {
+        engine.extract_value(key).map_err(|error| {
+            let message = format!("config.scm: {key}: {error}");
+            roles::Error::Config(message)
+        })
+    })
+    .map_err(io::Error::other)?;
+    Ok(crate::instructions::Profile {
+        agents_md,
+        prompt,
+        skills,
+    })
 }
 
 pub fn launch_profile(
@@ -214,6 +225,16 @@ fn run_profile(
             value => roles::scope_text(value).map_err(io::Error::other)?,
         };
     }
+    if options.no_skills {
+        profile.skills.discovery = crate::skills::Discovery::Disabled;
+    }
+    if !options.skills.is_empty() {
+        profile.skills.paths.clone_from(&options.skills);
+    }
+    if !options.exclude_skills.is_empty() {
+        profile.skills.excluded.clone_from(&options.exclude_skills);
+    }
+    profile.skills.inject |= options.inject_skills;
     Ok(profile)
 }
 

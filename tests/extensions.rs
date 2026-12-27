@@ -428,6 +428,13 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         fs::write(file, text).await.expect("instructions");
     }
     let config = fixture.root.join("config.scm");
+    skill(&fixture.cwd, "guide", "demo", "role guidance").await;
+    skill(&fixture.cwd, "personal", "private", "parent skills").await;
+    let settings = NAMED.replace(
+        "(load-agents-md \"project\")",
+        "(load-agents-md \"project\") (no-skills #t) (skills (\"guide\")) (inject-skills #t)",
+    );
+    let settings = format!("{settings}\n(define skills '(\"personal\"))");
     for (name, effort, prompt) in [
         ("worker", "high", "build only"),
         ("reviewer", "low", "review only"),
@@ -436,7 +443,9 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         fs::write(collision, "untrusted workspace text")
             .await
             .expect("collision");
-        fs::write(&config, NAMED).await.expect("delegating config");
+        fs::write(&config, &settings)
+            .await
+            .expect("delegating config");
         let parent = headless(&fixture, "delegate");
         let delegated = role_request(&fixture, name, parent).await;
         assert_eq!(
@@ -449,7 +458,9 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
             .and_then(serde_json::Value::as_str)
             .expect("prompt");
         assert_eq!(instructions.matches(prompt).count(), 1);
-        assert!(instructions.ends_with("project rules"));
+        assert!(instructions.contains("project rules"));
+        assert!(instructions.contains("role guidance"));
+        assert!(!instructions.contains("personal/SKILL.md"));
         assert!(!instructions.contains("private global") && !instructions.contains("parent only"));
         let tools = delegated.get("tools").expect("tools").to_string();
         assert!(tools.contains("background_start"));
@@ -461,8 +472,8 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         let isolated = role_request(&fixture, name, task).await;
         assert_eq!(delegated, isolated);
         let unchanged = fs::read_to_string(&config).await.expect("settings");
-        assert_eq!(unchanged, NAMED);
-        let selected = format!("{NAMED}\n(define role \"{name}\")");
+        assert_eq!(unchanged, settings);
+        let selected = format!("{settings}\n(define role \"{name}\")");
         fs::write(&config, selected).await.expect("selected role");
         let print = headless(&fixture, "Phase 5");
         let printed = role_request(&fixture, name, print).await;
@@ -470,6 +481,158 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         let session = terminal(&fixture);
         let interactive = role_request(&fixture, name, session).await;
         assert_eq!(delegated, interactive);
+    }
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+async fn skill(root: &path::Path, location: &str, name: &str, body: &str) {
+    let directory = root.join(location);
+    fs::create_dir_all(&directory)
+        .await
+        .expect("skill directory");
+    let file = directory.join("SKILL.md");
+    let source = format!("---\nname: {name}\ndescription: When using {name}\n---\n{body}");
+    fs::write(file, source).await.expect("skill");
+}
+
+async fn preview(fixture: &Fixture, flags: &[&str]) -> String {
+    let mut args = vec![
+        "--no-config",
+        "--no-extensions",
+        "--no-tools",
+        "--load-agents-md",
+        "false",
+    ];
+    args.extend_from_slice(flags);
+    let output = tokio::select! {
+        result = cli(fixture, &args) => result,
+        _ = fixture.server.accept() => panic!("preview contacted provider"),
+    };
+    success(&output);
+    String::from_utf8(output.stdout).expect("preview")
+}
+
+#[tokio::test]
+async fn skill_variants_in_isolated_previews() {
+    let mut fixture = fixture("skills", &[]).await;
+    fixture.cwd = fixture.root.join("project");
+    skill(&fixture.root, "skills/global", "global", "global body").await;
+    skill(&fixture.cwd, ".pank/skills/demo", "demo", "automatic").await;
+    skill(&fixture.cwd, "a", "demo", "old [notes](notes.md)").await;
+    skill(&fixture.cwd, "b", "demo", "new version").await;
+    skill(&fixture.cwd, "extra", "extra", "other").await;
+    let automatic = preview(&fixture, &["--show-prompt"]).await;
+    assert!(automatic.contains("When using global") && automatic.contains("When using demo"));
+    assert!(!automatic.contains("global body"));
+    let baseline = preview(&fixture, &["--show-prompt", "--no-skills"]).await;
+    assert!(!baseline.contains("SKILL.md"));
+    let one = preview(&fixture, &["--show-prompt", "--no-skills", "--skills", "a"]).await;
+    assert_eq!(one.matches("SKILL.md").count(), 1);
+    assert!(one.contains("When using demo") && !one.contains("notes.md"));
+    let injected = preview(
+        &fixture,
+        &[
+            "--show-prompt",
+            "--no-skills",
+            "--skills",
+            "a/SKILL.md",
+            "--inject-skills",
+        ],
+    )
+    .await;
+    let expected = one.replace(
+        "Read the skill when relevant.",
+        "---\nname: demo\ndescription: When using demo\n---\nold [notes](notes.md)",
+    );
+    assert_eq!(injected, expected);
+    let directory = fixture.cwd.join("a");
+    assert!(injected.contains(&format!(
+        "relative references from: {}\n",
+        directory.display()
+    )));
+    let combined = preview(
+        &fixture,
+        &[
+            "--show-prompt",
+            "--skills",
+            "b",
+            "--skills",
+            "extra/SKILL.md",
+            "--exclude-skills",
+            "global",
+            "--inject-skills",
+        ],
+    )
+    .await;
+    assert!(combined.contains("new version") && combined.contains("other"));
+    assert!(!combined.contains("automatic") && !combined.contains("global"));
+    let report = preview(
+        &fixture,
+        &[
+            "--show-config",
+            "--no-skills",
+            "--skills",
+            "a",
+            "--inject-skills",
+        ],
+    )
+    .await;
+    assert!(!report.contains("notes.md"));
+    let settings: serde_json::Value = serde_json::from_str(&report).expect("settings");
+    assert_eq!(
+        settings.pointer("/skills/0/scope").expect("scope"),
+        "explicit"
+    );
+    assert_eq!(settings.get("inject-skills").expect("mode"), true);
+    assert_eq!(settings.pointer("/sources/skills").expect("source"), "cli");
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn skill_block_descriptions() {
+    let fixture = fixture("blocks", &[]).await;
+    let path = fixture.cwd.join("SKILL.md");
+    for (marker, separator) in [(">-", " "), (">", " "), ("|", "\n"), ("|-", "\n")] {
+        let source = format!(
+            "---\nname: folding\ndescription: {marker}\n  First line\n  second line\nmetadata: hidden\n---\nHidden body"
+        );
+        fs::write(&path, source).await.expect("skill");
+        let text = preview(
+            &fixture,
+            &["--show-prompt", "--no-skills", "--skills", "SKILL.md"],
+        )
+        .await;
+        let expected = format!("Skill: folding — First line{separator}second line\nPath:");
+        assert!(text.contains(&expected), "{text}");
+        assert!(!text.contains("hidden") && !text.contains("Hidden body"));
+    }
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn invalid_skills_fail_before_request() {
+    let fixture = fixture("invalid-skills", &[]).await;
+    skill(&fixture.cwd, "a", "demo", "one").await;
+    skill(&fixture.cwd, "b", "demo", "two").await;
+    for (path, reason) in [("missing", "missing"), ("b", "Ambiguous explicit skill")] {
+        let flags = [
+            "--no-skills",
+            "--skills",
+            "a",
+            "--skills",
+            path,
+            "-p",
+            "test",
+        ];
+        let output = tokio::select! {
+            result = cli(&fixture, &flags) => result,
+            _ = fixture.server.accept() => panic!("invalid skills contacted provider"),
+        };
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(reason),
+            "{error}"
+        );
     }
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }

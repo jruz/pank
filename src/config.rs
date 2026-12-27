@@ -37,6 +37,8 @@ pub struct Options {
     pub append_system_prompt: Vec<String>,
     #[arg(long)]
     pub effort: Option<String>,
+    #[arg(long, value_delimiter = ',', value_name = "NAME,...")]
+    pub exclude_skills: Vec<String>,
     #[arg(
         long,
         value_delimiter = ',',
@@ -46,6 +48,8 @@ pub struct Options {
     pub exclude_tools: Vec<String>,
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub fast: Option<bool>,
+    #[arg(long, help = "Include selected SKILL.md text in the instructions")]
+    pub inject_skills: bool,
     #[arg(long, value_name = "true|false|project|FILE")]
     pub load_agents_md: Option<String>,
     #[arg(long, value_name = "PROVIDER/ID[:EFFORT]")]
@@ -58,12 +62,20 @@ pub struct Options {
     pub no_config: bool,
     #[arg(long, help = "Disable MCP servers and tools")]
     pub no_mcp: bool,
+    #[arg(long, help = "Skip skill discovery, retaining explicit selections")]
+    pub no_skills: bool,
     #[arg(long)]
     pub no_system_prompt: bool,
     #[arg(long)]
     pub no_tools: bool,
     #[arg(long, help = "Run as a configured subagent")]
     pub role: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Select a SKILL.md file or its directory (repeatable)"
+    )]
+    pub skills: Vec<String>,
     #[arg(long, value_name = "TEXT_OR_FILE", conflicts_with = "no_system_prompt")]
     pub system_prompt: Option<String>,
     #[arg(

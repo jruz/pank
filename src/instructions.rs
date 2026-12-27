@@ -1,11 +1,15 @@
-use crate::{digest, hooks, modules::Extension, requests::Files};
+use crate::{
+    digest, hooks,
+    instruction_files::{LIMIT, ancestors, read},
+    modules::Extension,
+    requests::Files,
+    skills,
+};
 use std::{
     io,
     path::{Path, PathBuf},
 };
-use tokio::{fs, io::AsyncReadExt as _};
-
-const LIMIT: usize = 0x0001_0000;
+use tokio::fs;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Scope {
@@ -18,6 +22,7 @@ pub enum Scope {
 pub struct Profile {
     pub agents_md: Option<Scope>,
     pub prompt: String,
+    pub skills: skills::Selection,
 }
 
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -25,6 +30,7 @@ pub struct Snapshot {
     pub digests: Files,
     pub files: Vec<PathBuf>,
     pub prompt: String,
+    pub skills: Vec<skills::Source>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +45,8 @@ pub enum Error {
     Limit(PathBuf),
     #[error("instructions.scm: {0}")]
     Policy(&'static str),
+    #[error(transparent)]
+    Skills(#[from] skills::Error),
 }
 
 pub async fn load(profile: &Profile, policy: &Path) -> Result<Snapshot, Error> {
@@ -77,6 +85,16 @@ pub async fn load_in(profile: &Profile, policy: &Path, cwd: &Path) -> Result<Sna
         }
     };
     snapshot.prompt.insert_str(0, &profile.prompt);
+    for (source, prompt) in skills::load(&profile.skills, policy, cwd).await? {
+        let path = skills::path(&source).to_owned();
+        let key = path.display().to_string();
+        let fingerprint = digest::text(&prompt);
+        snapshot.digests.insert(key, fingerprint);
+        snapshot.files.push(path);
+        snapshot.skills.push(source);
+        snapshot.prompt.push_str("\n\n");
+        snapshot.prompt.push_str(&prompt);
+    }
     Ok(snapshot)
 }
 
@@ -92,19 +110,6 @@ pub fn report(snapshot: &Snapshot) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!("Instructions (lowest to highest priority):\n{names}")
-}
-
-async fn read(path: &Path) -> io::Result<String> {
-    let metadata = fs::metadata(path).await?;
-    if !metadata.is_file() {
-        let error = io::Error::other("expected a regular file");
-        return Err(error);
-    }
-    let mut text = String::new();
-    let file = fs::File::open(path).await?;
-    let bound = u64::try_from(LIMIT + 1).map_err(io::Error::other)?;
-    file.take(bound).read_to_string(&mut text).await?;
-    Ok(text)
 }
 
 pub async fn cli_prompt(value: &str) -> Result<String, Error> {
@@ -228,27 +233,7 @@ pub async fn discover(
     if scope == Scope::All {
         first(&mut snapshot, &roots).await?;
     }
-    // Never inherit instructions from shared ancestors like /tmp or /.
-    let mut ancestors = Vec::new();
-    let mut bounded = cwd.starts_with(home);
-    for dir in cwd.ancestors() {
-        if dir == home || dir.parent().is_none() {
-            break;
-        }
-        ancestors.push(dir);
-        let marker = dir.join(".git");
-        if !bounded
-            && fs::try_exists(&marker)
-                .await
-                .map_err(|error| Error::File(marker, error))?
-        {
-            bounded = true;
-            break;
-        }
-    }
-    if !bounded {
-        ancestors.truncate(1);
-    }
+    let ancestors = ancestors(home, cwd).await?;
     for dir in ancestors.into_iter().rev() {
         let directories = names
             .iter()
