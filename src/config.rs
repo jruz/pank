@@ -48,6 +48,8 @@ pub struct Options {
     pub exclude_tools: Vec<String>,
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub fast: Option<bool>,
+    #[arg(skip)]
+    pub flags: crate::flags::Settings,
     #[arg(long, help = "Include selected SKILL.md text in the instructions")]
     pub inject_skills: bool,
     #[arg(long, value_name = "true|false|project|FILE")]
@@ -167,6 +169,8 @@ fn register_state(engine: &mut Engine, file: &path::Path) -> io::Result<()> {
     let write = state.clone();
     let reset = state.clone();
     drop(states);
+    let flags = &options().flags;
+    crate::flags::register(engine, flags);
     engine.register_fn("extension-state", move || read.borrow().clone());
     engine.register_fn("set-extension-state!", move |value: String| {
         let next = Some(value);

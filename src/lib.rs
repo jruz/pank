@@ -21,6 +21,7 @@ pub mod extensions;
 mod facts;
 mod feedback;
 mod fixture;
+pub mod flags;
 mod footer;
 pub mod handoff;
 mod herdr;

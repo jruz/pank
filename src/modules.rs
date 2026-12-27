@@ -339,3 +339,38 @@ pub fn explicit(path: &path::Path) -> io::Result<String> {
     };
     Ok(key)
 }
+pub async fn flags(
+    directory: Option<&path::Path>,
+    files: &[path::PathBuf],
+    no_mcp: bool,
+) -> io::Result<Vec<crate::flags::Declaration>> {
+    let mut paths = Vec::new();
+    if let Some(root) = directory {
+        let mut names = config::names(root).await?;
+        let providers = config::providers(root).await?;
+        names.extend(providers);
+        for name in names {
+            if name != "config.scm" && !(no_mcp && name == "mcp.scm") {
+                let file = root.join(name);
+                paths.push(file);
+            }
+        }
+    }
+    for file in files {
+        let name = explicit(file)?;
+        if !no_mcp || name != "mcp.scm" {
+            let path = file.clone();
+            paths.push(path);
+        }
+    }
+    let mut declarations = Vec::new();
+    for file in paths {
+        let source = tokio::fs::read_to_string(&file)
+            .await
+            .map_err(|error| io::Error::other(format!("{}: {error}", file.display())))?;
+        let flags = crate::flags::parse(&source)
+            .map_err(|error| io::Error::other(format!("{}: {error}", file.display())))?;
+        declarations.extend(flags);
+    }
+    Ok(declarations)
+}

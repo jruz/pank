@@ -77,6 +77,7 @@ fn report(
         "load-agents-md": scope(profile), "tools": offered, "mcp": !options.no_mcp,
         "skills": snapshot.skills, "inject-skills": profile.skills.inject,
         "load-skills": profile.skills.discovery, "exclude-skills": profile.skills.excluded,
+        "extensions": pank::flags::report(&options.flags),
         "sources": {
             "skills": source(!options.skills.is_empty(), "skills"),
             "load-skills": source(options.no_skills, if bindings.contains("no-skills") { "no-skills" } else { "load-skills" }),

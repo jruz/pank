@@ -20,6 +20,14 @@ const CONFIG: &str = r#"(define models '("codex/gpt-6.3-astra:medium"))
   '(((name "builder") (load-agents-md #f) (model "codex/gpt-6.3-astra:medium")
      (system-prompt "Build fixture") (tools ("read" "shout")))))"#;
 
+const FLAG_AGENT: &str = r#"
+(define expanded (extension-flag "report-expanded" "boolean" #f "Expand the report"))
+(define rows (extension-flag "report-rows" "integer" 3 "Set the row count"))
+(define label (extension-flag "report-label" "string" "fixture-label" "Set the label"))
+(define (agent-instructions omitted prompt)
+  (string-append (if expanded "expanded" "compact") ":"
+                 (number->string (+ rows 1)) ":" label))"#;
+
 const NAMED: &str = r#"(define models '(("codex/gpt-6.3-astra" (effort "medium") (fast #f))))
 (define system-prompt "parent only")
 (define subagents
@@ -725,6 +733,147 @@ async fn only_selected_preset_receives_cli_preferences() {
         assert!(
             !output.status.success() && error.contains(reason),
             "{error}"
+        );
+    }
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn extension_flags_reach_scheme_and_redact_text() {
+    let fixture = fixture("flags", &[("agent.scm", FLAG_AGENT)]).await;
+    let help = cli(&fixture, &["--help"]).await;
+    success(&help);
+    let text = String::from_utf8_lossy(&help.stdout);
+    for item in [
+        "--report-expanded",
+        "Expand the report",
+        "--report-rows",
+        "--report-label",
+    ] {
+        assert!(text.contains(item), "{text}");
+    }
+    assert!(!text.contains("fixture-label"));
+    let defaults = cli(&fixture, &["--show-prompt"]).await;
+    success(&defaults);
+    let original = String::from_utf8_lossy(&defaults.stdout);
+    assert_eq!(original.trim(), "compact:4:fixture-label");
+    let overrides = |preview| {
+        [
+            "--report-expanded",
+            "--report-rows=7",
+            "--report-label",
+            "local-label",
+            preview,
+        ]
+    };
+    let prompt_args = overrides("--show-prompt");
+    let prompt = cli(&fixture, &prompt_args).await;
+    success(&prompt);
+    let changed = String::from_utf8_lossy(&prompt.stdout);
+    assert_eq!(changed.trim(), "expanded:8:local-label");
+    let config_args = overrides("--show-config");
+    let preview = cli(&fixture, &config_args).await;
+    success(&preview);
+    let report = String::from_utf8_lossy(&preview.stdout);
+    assert!(!report.contains("local-label") && !report.contains("fixture-label"));
+    let settings: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("preview");
+    let expected = serde_json::json!({
+        "report-expanded": {"source":"cli", "value":true},
+        "report-rows": {"source":"cli", "value":7_isize},
+        "report-label": {"source":"cli", "value":"[redacted]"}
+    });
+    assert_eq!(settings.get("extensions").expect("flags"), &expected);
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn extension_flags_ignore_quoted_data() {
+    let source = r#"(define example '(extension-flag "quoted" "integer" 5 "Quoted"))
+        (define nested (quote ((extension-flag "nested" "boolean" #f "Nested"))))
+        (define template `((extension-flag "template" "integer" 4 "Template")))
+        (define syntax-example #'(extension-flag "syntax-data" "integer" 1 "Syntax data"))
+        (define actual (extension-flag "actual" "boolean" #f "Real option"))"#;
+    let fixture = fixture("flag-data", &[("agent.scm", source)]).await;
+    let output = cli(&fixture, &["--help"]).await;
+    success(&output);
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("--actual"));
+    for name in ["--quoted", "--nested", "--template", "--syntax-data"] {
+        assert!(!help.contains(name), "unexpected {name}");
+    }
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn extension_flags_follow_discovery_and_explicit_selection() {
+    let fixture = fixture("flag-discovery", &[("agent.scm", FLAG_AGENT)]).await;
+    let help = cli(&fixture, &["--no-extensions", "--help"]).await;
+    success(&help);
+    let text = String::from_utf8_lossy(&help.stdout);
+    assert!(!text.contains("--report-expanded"));
+    let rejected = cli(
+        &fixture,
+        &["--no-extensions", "--report-expanded", "--show-config"],
+    )
+    .await;
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && error.contains("--report-expanded"),
+        "{error}"
+    );
+    let disabled = cli(&fixture, &["--no-extensions", "--show-config"]).await;
+    success(&disabled);
+    let report = String::from_utf8_lossy(&disabled.stdout);
+    assert!(!report.contains("report-expanded"));
+    let explicit = cli(
+        &fixture,
+        &[
+            "--no-extensions",
+            "--report-expanded",
+            "-e",
+            "agent.scm",
+            "--show-prompt",
+        ],
+    )
+    .await;
+    success(&explicit);
+    let prompt = String::from_utf8_lossy(&explicit.stdout);
+    assert_eq!(prompt.trim(), "expanded:4:fixture-label");
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn extension_flags_fail_before_provider_contact() {
+    let fixture = fixture("invalid-flags", &[("agent.scm", FLAG_AGENT)]).await;
+    let file = fixture.root.join("extra.scm");
+    for (name, kind, expected) in [
+        ("model", "integer", "Duplicate flag --model"),
+        ("report-rows", "integer", "Duplicate flag --report-rows"),
+        ("Bad_name", "integer", "Invalid extension-flag"),
+        ("wrong-default", "boolean", "Invalid extension-flag"),
+        ("wrong-type", "unknown", "Invalid extension-flag"),
+    ] {
+        let source = format!(r#"(extension-flag "{name}" "{kind}" 1 "Fixture")"#);
+        fs::write(&file, source).await.expect("declaration");
+        let output = tokio::select! {
+            result = headless(&fixture, "local only") => result,
+            _ = fixture.server.accept() => panic!("invalid declaration reached provider"),
+        };
+        let reason = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && reason.contains(expected),
+            "{reason}"
+        );
+    }
+    fs::remove_file(&file)
+        .await
+        .expect("remove invalid declaration");
+    for arg in ["--report-expanded=maybe", "--report-rows=invalid"] {
+        let output = cli(&fixture, &[arg, "--show-config"]).await;
+        let reason = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && reason.contains("invalid value"),
+            "{reason}"
         );
     }
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
