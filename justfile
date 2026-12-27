@@ -20,8 +20,14 @@ setup:
     direnv allow
     just git::hooks-setup
 
-install:
-    just rust::install
+[arg('restart', long='restart', value='yes')]
+install restart='no':
+    #!/usr/bin/env nu
+    if '{{ restart }}' == 'yes' {
+        ^nu scripts/restart.nu
+    } else {
+        ^just rust::install
+    }
 
 test:
     nu --commands '\
