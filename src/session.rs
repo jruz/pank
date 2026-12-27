@@ -169,8 +169,8 @@ pub fn new(
     Ok(session)
 }
 
-fn identify(execution: &mut Execution, bus: Option<Bus>, id: &str) {
-    let agent = "main".to_owned();
+fn identify(execution: &mut Execution, bus: Option<Bus>, id: &str, name: &str) {
+    let agent = name.to_owned();
     let session = id.to_owned();
     let queue = execution.steering.clone();
     let emitter = events::emitter(bus, agent, session, queue);
@@ -182,9 +182,10 @@ fn emit(execution: &Execution, event: &events::Event) {
     events::emit(emitter, event);
 }
 
-pub fn connect(session: &mut Session, bus: Bus) {
+pub fn connect(session: &mut Session, bus: Bus, role: Option<&crate::roles::Role>) {
     let connected = Some(bus);
-    identify(&mut session.execution, connected, &session.id);
+    let name = role.map_or("main", |named| named.name.as_str());
+    identify(&mut session.execution, connected, &session.id, name);
     emit(&session.execution, &events::Event::SessionStart);
 }
 
@@ -312,7 +313,8 @@ pub async fn replace(
     };
     let emitter = jobs::emitter(&session.execution.workers.jobs);
     let bus = events::bus(emitter);
-    identify(&mut replacement.execution, bus, &replacement.id);
+    let name = events::agent(emitter);
+    identify(&mut replacement.execution, bus, &replacement.id, name);
     activate(&mut replacement).await?;
     if matches!(transition, Transition::Handoff) {
         let source = session.id.clone();
@@ -446,10 +448,13 @@ pub fn start<'turn>(
         } = channels;
         let client = &launch.client;
         let port = launch.port;
+        let agent = match &parent.tools {
+            Some(tools) => chat::Agent::Standalone(tools),
+            None => chat::Agent::Main(delegation),
+        };
         let turn = chat::Turn {
-            delegation,
+            agent,
             context: parent.context,
-            worker_tools: None,
             handlers: Some(&launch.handlers),
             progress: Some(report),
             registry: &registry,

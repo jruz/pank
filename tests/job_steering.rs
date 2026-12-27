@@ -50,9 +50,8 @@ async fn steering_reaches_provider_before_job_completion() {
     let initial = chat::Metrics::default();
     let (progress, mut rounds) = tokio::sync::watch::channel(initial);
     let turn = chat::Turn {
-        delegation: None,
         context: None,
-        worker_tools: Some(&tools),
+        agent: chat::Agent::Delegated(&tools),
         registry: &registry,
         steering,
         handlers: None,

@@ -544,12 +544,16 @@ fn colored_rows(rows: &str, colors: &theme::Palette) -> Vec<ratatui::text::Line<
 fn load_instructions(
     views: &Views,
 ) -> impl std::future::Future<Output = Result<instructions::Snapshot, Error>> + use<> {
-    let profile = extensions::profile(&views.config);
+    let profile = extensions::launch_profile(&views.settings, &views.config);
+    let named = extensions::role(&views.settings).is_some();
     let instructions_path = views.instructions.clone();
     let handoff = views.handoff.clone();
     async move {
         let profile = profile?;
         let mut snapshot = instructions::load(&profile, &instructions_path).await?;
+        if named {
+            return Ok(snapshot);
+        }
         let file = handoff.as_path();
         let path = Some(file);
         let policy = hooks::policy(path, Extension::Handoff, "handoff", &["instructions"]).await;
@@ -1284,7 +1288,15 @@ fn expiry(screen: &Screen) -> impl Future<Output = ui::Message<'static>> + use<>
     }
 }
 
-fn settings_refreshed(screen: &mut Screen, changed: bool) {
+fn settings_refreshed(screen: &mut Screen, changed: bool, named: bool) {
+    if changed && (named || extensions::role(&screen.views.settings).is_some()) {
+        screen.views.config_recovering = true;
+    }
+    if extensions::error(&screen.views.settings).is_some()
+        || extensions::role(&screen.views.settings).is_some()
+    {
+        return;
+    }
     if changed {
         selection_changed(screen);
     }
@@ -1325,6 +1337,7 @@ async fn background(
     let expiration = expiry(screen);
     let expired = Box::pin(expiration);
     let refresh = ui::Message::Refresh;
+    let named = extensions::role(&screen.views.settings).is_some();
     tokio::select! {
         message = expired => Ok(message),
         result = session::poll(turn, execution) => {
@@ -1338,7 +1351,7 @@ async fn background(
             Ok(update)
         },
         changed = extensions::refresh(&mut screen.views.settings), if extensions::loading(&screen.views.settings) => {
-            settings_refreshed(screen, changed);
+            settings_refreshed(screen, changed, named);
             Ok(refresh)
         },
         result = requested(screen.views.status_request.as_mut()) => {
@@ -1608,26 +1621,30 @@ fn setup_workers(
     client: &reqwest::Client,
     port: Option<u16>,
 ) -> Result<Option<orchestration::Parent>, Error> {
-    let roles = match extensions::roles(&mut screen.views.config) {
-        Ok(value) => value,
-        Err(error) => {
-            let message = format!("config.scm: {error}");
-            let failure = ui::Message::SendFailed(message);
-            ui::update(&mut screen.model, failure);
-            return Ok(None);
-        }
-    };
-    let context = extensions::model_details(&screen.views.settings).context;
-    let data = orchestration::parent(
-        roles,
-        context,
+    let views = &mut screen.views;
+    match orchestration::configured(
+        &views.settings,
+        &mut views.config,
         client,
         port,
-        &screen.views.handlers,
-        &screen.views.instructions,
-    )?;
-    let settings = Some(data);
-    Ok(settings)
+        &views.handlers,
+        &views.instructions,
+    ) {
+        Ok(parent) => {
+            let ready = Some(parent);
+            Ok(ready)
+        }
+        Err(error) => {
+            if !matches!(error, orchestration::Error::Roles(_)) {
+                let failure = Error::Orchestration(error);
+                return Err(failure);
+            }
+            let message = error.to_string();
+            let failure = ui::Message::SendFailed(message);
+            ui::update(&mut screen.model, failure);
+            Ok(None)
+        }
+    }
 }
 async fn run_turn(
     terminal: &mut Render<'_>,
@@ -2156,6 +2173,11 @@ async fn startup(
         let message = format!("{command} {id}");
         enqueue(screen, message);
     }
+    let ready = provider_settled(terminal, events, screen, &mut foreground).await?;
+    if matches!(screen.flow, Flow::Exit) {
+        return Ok(conversation);
+    }
+    screen.views.config_recovering = !ready;
     let loading = load_instructions(&screen.views);
     conversation.instructions =
         responsive(terminal, events, screen, &mut foreground, loading).await??;
@@ -2982,7 +3004,8 @@ pub async fn drive(
     let session = ui::Message::Session(&state.id);
     ui::update(&mut screen.model, session);
     let bus = screen.views.bus.clone();
-    session::connect(&mut state, bus);
+    let role = extensions::role(&screen.views.settings);
+    session::connect(&mut state, bus, role);
     let result = async {
         while !matches!(screen.flow, Flow::Exit) {
             if !matches!(screen.flow, Flow::Continuation(_)) {

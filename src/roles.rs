@@ -7,6 +7,7 @@ pub type Roles = collections::BTreeMap<String, Result<Role, Error>>;
 #[derive(Clone)]
 pub struct Role {
     pub context: Option<u32>,
+    pub name: String,
     pub profile: instructions::Profile,
     pub provider: provider::Provider,
     pub tools: collections::BTreeSet<String>,
@@ -26,10 +27,23 @@ pub enum Error {
     Duplicate(String),
     #[error("Missing or invalid subagent field: {0}")]
     Field(&'static str),
+    #[error("Expected role to be #f or a nonempty role name")]
+    Selection,
     #[error("Expected subagents to be a list of roles with name, system-prompt and model")]
     Shape,
+    #[error("Unknown subagent role: {0}")]
+    Unknown(String),
     #[error("Unknown field '{key}' for subagent role '{role}'")]
     UnknownField { key: String, role: String },
+}
+
+pub fn select(roles: &Roles, name: &str) -> Result<Role, Error> {
+    let Some(role) = roles.get(name) else {
+        let key = name.to_owned();
+        let error = Error::Unknown(key);
+        return Err(error);
+    };
+    role.clone()
 }
 
 fn tools(value: &rvals::SteelVal) -> Result<collections::BTreeSet<String>, Error> {
@@ -127,6 +141,7 @@ fn decode(entry: &rvals::SteelVal) -> Result<(String, Definition), Error> {
 }
 
 fn build<Resolve>(
+    name: &str,
     Definition {
         model,
         profile,
@@ -140,6 +155,7 @@ where
     let (provider, context) = resolve(&model)?;
     let role = Role {
         context,
+        name: name.to_owned(),
         profile,
         provider,
         tools,
@@ -161,7 +177,7 @@ where
             let error = Error::Duplicate(name);
             return Err(error);
         }
-        let role = build(definition, &mut resolve);
+        let role = build(&name, definition, &mut resolve);
         roles.insert(name, role);
     }
     Ok(roles)

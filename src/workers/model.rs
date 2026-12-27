@@ -34,8 +34,6 @@ pub enum Error {
     Notification(&'static str),
     #[error("A worker requires a selected session")]
     Owner,
-    #[error("Unknown subagent role: {0}")]
-    Role(String),
     #[error(transparent)]
     Save(#[from] sessions::Error),
     #[error("Invalid model settings for subagent {role}: {source}")]

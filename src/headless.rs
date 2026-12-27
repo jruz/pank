@@ -1,10 +1,10 @@
 use crate::Arguments;
-use pank::{chat, config, context::Conversation, instructions, sessions};
+use pank::{config, context::Conversation, instructions, sessions};
 use pank::{
     events::Notice,
     extensions, host,
     modules::{self, Extension},
-    orchestration, reference, roles, session, watch,
+    orchestration, reference, session, watch,
 };
 use std::{
     io::{self, IsTerminal as _, Read as _, Write as _},
@@ -32,8 +32,6 @@ pub enum Error {
     Provider(String),
     #[error(transparent)]
     Reference(#[from] reference::Error),
-    #[error("config.scm: {0}")]
-    Roles(#[from] roles::Error),
     #[error(transparent)]
     Session(#[from] session::Error),
     #[error(transparent)]
@@ -100,13 +98,7 @@ async fn opened(
     Ok(request)
 }
 
-async fn answer(
-    state: &mut session::Session,
-    dir: &Path,
-    port: Option<u16>,
-    roles: roles::Roles,
-    message: String,
-) -> Result<(String, chat::Metrics), Error> {
+async fn settings(dir: &Path) -> Result<extensions::Settings, Error> {
     let mut settings = extensions::settings_in(dir)?;
     extensions::refresh(&mut settings).await;
     if let Some(reason) = extensions::error(&settings) {
@@ -114,17 +106,24 @@ async fn answer(
         let failure = Error::Provider(description);
         return Err(failure);
     }
-    let provider = extensions::active(&settings);
+    Ok(settings)
+}
+
+fn launch(
+    settings: &extensions::Settings,
+    config: &mut extensions::Renderer,
+    dir: &Path,
+    port: Option<u16>,
+) -> Result<orchestration::Parent, Error> {
     let policy = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder().redirect(policy).build()?;
     let tools = modules::file(Extension::Tools);
     let policy_file = modules::file(Extension::Instructions);
     let handlers = dir.join(tools);
     let instructions = dir.join(policy_file);
-    let context = extensions::model_details(&settings).context;
-    let parent = orchestration::parent(roles, context, &client, port, &handlers, &instructions)?;
-    let response = session::answer(state, &provider, &parent, message).await?;
-    Ok(response)
+    let parent =
+        orchestration::configured(settings, config, &client, port, &handlers, &instructions)?;
+    Ok(parent)
 }
 
 fn report(notices: &mut host::Notices) -> io::Result<()> {
@@ -169,17 +168,18 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     let mut conversation = history(&root, &project, &opening).await?;
     let message = opened((&root, &project), &dir, &opening, message).await?;
     let changes = watch::extensions(&dir)?;
-    let mut settings = extensions::connected(&dir, Extension::Config, &changes)?;
-    extensions::initialize(&mut settings).await?;
-    let profile = extensions::profile(&settings)?;
-    let name = modules::file(Extension::Instructions);
-    let policy = dir.join(name);
-    conversation.instructions = instructions::load(&profile, &policy).await?;
+    let mut config = extensions::connected(&dir, Extension::Config, &changes)?;
+    extensions::initialize(&mut config).await?;
+    let settings = settings(&dir).await?;
+    let parent = launch(&settings, &mut config, &dir, args.local_port)?;
+    let profile = extensions::launch_profile(&settings, &config)?;
+    conversation.instructions = instructions::load(&profile, &parent.launch.instructions).await?;
     let mut state = session::new(root, project, conversation)?;
-    let roles = extensions::roles(&mut settings)?;
     let (bus, mut notices) = host::start(&dir, &changes, args.local_port);
-    session::connect(&mut state, bus);
-    let response = answer(&mut state, &dir, args.local_port, roles, message).await;
+    let role = extensions::role(&settings);
+    session::connect(&mut state, bus, role);
+    let provider = extensions::active(&settings);
+    let response = session::answer(&mut state, &provider, &parent, message).await;
     report(&mut notices)?;
     let (text, metrics) = response?;
     let id = state.id;

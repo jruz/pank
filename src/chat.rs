@@ -105,14 +105,19 @@ pub struct Reply {
     pub text: String,
 }
 
+pub enum Agent<'session> {
+    Delegated(&'session std::collections::BTreeSet<String>),
+    Main(Option<runtime::Delegation>),
+    Standalone(&'session std::collections::BTreeSet<String>),
+}
+
 pub struct Turn<'session> {
+    pub agent: Agent<'session>,
     pub context: Option<u32>,
-    pub delegation: Option<runtime::Delegation>,
     pub handlers: Option<&'session std::path::Path>,
     pub progress: Option<tokio::sync::watch::Sender<Metrics>>,
     pub registry: &'session jobs::Registry,
     pub steering: Steering,
-    pub worker_tools: Option<&'session std::collections::BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -994,8 +999,7 @@ pub async fn send(
     let steering = Steering::default();
     let turn = Turn {
         context: None,
-        delegation: None,
-        worker_tools: None,
+        agent: Agent::Main(None),
         handlers: None,
         progress: None,
         registry: &registry,
@@ -1027,16 +1031,16 @@ async fn assemble(
     let mut runtime = runtime::runtime(directory).await?;
     let extensions = events::tools(emitter).await?;
     runtime::extend(&mut runtime, extensions)?;
-    match (turn.worker_tools, &turn.delegation) {
-        (Some(names), _) => {
+    match &turn.agent {
+        Agent::Standalone(names) | Agent::Delegated(names) => {
             let recall = !input.omitted.is_empty();
             runtime::restrict(&mut runtime, names, recall)?;
         }
-        (None, Some(channel)) => {
+        Agent::Main(Some(channel)) => {
             let delegation = channel.clone();
             runtime::delegate(&mut runtime, delegation)?;
         }
-        (None, None) => {}
+        Agent::Main(None) => {}
     }
     Ok(runtime)
 }
@@ -1056,8 +1060,11 @@ async fn subagents(runtime: &Runtime) -> Result<serde_json::Value, Error> {
 }
 
 fn assignment<'input>(input: &'input Conversation, turn: &Turn<'_>) -> Option<&'input str> {
-    turn.worker_tools?;
-    input.history.first()?.get("content")?.as_str()
+    if matches!(turn.agent, Agent::Main(_)) {
+        return None;
+    }
+    let assigned = input.history.iter().find(|item| context::user(item))?;
+    assigned.get("content")?.as_str()
 }
 
 async fn hand_off(
@@ -1452,6 +1459,10 @@ pub async fn run_turn(
     result
 }
 
+fn delegated(agent: &Agent<'_>) -> bool {
+    matches!(agent, Agent::Delegated(_))
+}
+
 async fn converse(
     client: &reqwest::Client,
     local_port: Option<u16>,
@@ -1469,7 +1480,7 @@ async fn converse(
     let mut active = assemble(directory, emitter, input, &turn).await?;
     let mut answered = context::unanswered(input);
     let mut note = reminder(input, handlers).await?;
-    let worker = turn.worker_tools.is_some();
+    let worker = delegated(&turn.agent);
     let mut guard = None;
     let text = loop {
         check_delivery(worker, registry).await?;

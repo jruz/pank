@@ -1,5 +1,5 @@
 use crate::{
-    config, roles, runtime,
+    config, extensions, roles, runtime,
     workers::{model, pool as workers},
 };
 use std::{env, path};
@@ -9,6 +9,7 @@ pub struct Parent {
     pub context: Option<u32>,
     pub launch: model::Launch,
     pub roles: roles::Roles,
+    pub tools: Option<std::collections::BTreeSet<String>>,
 }
 
 pub struct Turn {
@@ -22,8 +23,29 @@ pub enum Error {
     Config(#[from] env::VarError),
     #[error("Parent dropped the delegation reply")]
     Disconnected,
+    #[error("config.scm: {0}")]
+    Roles(#[from] roles::Error),
     #[error(transparent)]
     Worker(#[from] model::Error),
+}
+
+pub fn configured(
+    settings: &extensions::Settings,
+    config: &mut extensions::Renderer,
+    client: &reqwest::Client,
+    port: Option<u16>,
+    handlers: &path::Path,
+    instructions: &path::Path,
+) -> Result<Parent, Error> {
+    let context = extensions::model_details(settings).context;
+    let role = extensions::role(settings);
+    let roles = match role {
+        None => extensions::roles(config)?,
+        Some(_) => roles::Roles::new(),
+    };
+    let mut launch = parent(roles, context, client, port, handlers, instructions)?;
+    launch.tools = role.map(|named| named.tools.clone());
+    Ok(launch)
 }
 
 pub fn parent(
@@ -44,6 +66,7 @@ pub fn parent(
     let parent = Parent {
         context,
         launch,
+        tools: None,
         roles,
     };
     Ok(parent)

@@ -113,11 +113,7 @@ pub fn dispatch(
     }
     match action {
         Action::Spawn { role, message, cwd } => {
-            let Some(config) = roles.get(&role) else {
-                let error = Error::Role(role);
-                return Err(error);
-            };
-            let config = config.clone().map_err(|source| Error::Settings {
+            let config = roles::select(roles, &role).map_err(|source| Error::Settings {
                 role: role.clone(),
                 source,
             })?;

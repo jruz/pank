@@ -1159,9 +1159,8 @@ async fn live_policy() {
     let first = "first".to_owned();
     steering::push(&steering, first);
     let turn = chat::Turn {
-        delegation: None,
         context: None,
-        worker_tools: None,
+        agent: chat::Agent::Main(None),
         registry: &registry,
         steering,
         handlers: Some(&handlers),
@@ -1307,10 +1306,10 @@ async fn delegation_channel_errors_are_distinct() {
         let roles = vec!["builder".to_owned()];
         let delegation = pank::runtime::Delegation { roles, sender };
         let steering = steering::Steering::default();
+        let channel = Some(delegation);
         let turn = chat::Turn {
-            delegation: Some(delegation),
+            agent: chat::Agent::Main(channel),
             context: None,
-            worker_tools: None,
             handlers: None,
             progress: None,
             registry: &registry,

@@ -50,9 +50,8 @@ async fn execute(
     let role = &session.role;
     let history = &mut session.history;
     let turn = chat::Turn {
-        delegation: None,
         context: role.context,
-        worker_tools: Some(&role.tools),
+        agent: chat::Agent::Delegated(&role.tools),
         handlers: Some(&launch.handlers),
         progress: Some(progress),
         registry: &registry,

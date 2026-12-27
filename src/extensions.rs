@@ -1,9 +1,9 @@
 use crate::config::{self, Script, evaluate};
-use crate::diagnostics;
 use crate::modules::{self, Extension};
 use crate::provider::{self, Provider};
 use crate::watch::{self, Changes};
 use crate::watchdog;
+use crate::{diagnostics, roles};
 use std::{io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 
@@ -72,6 +72,7 @@ pub struct Settings {
     preset: Provider,
     presets: Vec<Provider>,
     revision: usize,
+    role: Option<roles::Role>,
     thinking: Option<provider::ThinkingLevel>,
     working: Vec<Script>,
 }
@@ -82,6 +83,7 @@ struct Selection {
     issue: Option<SelectionIssue>,
     prepared: Prepared,
     presets: Vec<Provider>,
+    role: Option<roles::Role>,
     thinking: Option<provider::ThinkingLevel>,
 }
 
@@ -112,6 +114,23 @@ fn declared_roles(engine: &mut Engine) -> Result<crate::roles::Roles, crate::rol
     })
 }
 
+fn configured_role(engine: &mut Engine) -> Result<Option<roles::Role>, roles::Error> {
+    match engine.extract_value("role") {
+        Ok(SteelVal::BoolV(false)) => Ok(None),
+        Ok(SteelVal::StringV(name)) if !name.trim().is_empty() => {
+            let definitions = declared_roles(engine)?;
+            let key = name.as_str();
+            roles::select(&definitions, key).map(Some)
+        }
+        _ => Err(roles::Error::Selection),
+    }
+}
+
+#[must_use]
+pub fn role(settings: &Settings) -> Option<&roles::Role> {
+    settings.role.as_ref()
+}
+
 pub fn roles(renderer: &mut Renderer) -> Result<crate::roles::Roles, crate::roles::Error> {
     let version = renderer.active.as_mut().ok_or_else(|| {
         let reason = "extension is not loaded".to_owned();
@@ -136,6 +155,19 @@ fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
         agents_md: load_agents_md.then_some(crate::instructions::Scope::All),
         prompt,
     })
+}
+
+pub fn launch_profile(
+    settings: &Settings,
+    config: &Renderer,
+) -> io::Result<crate::instructions::Profile> {
+    match role(settings) {
+        Some(named) => {
+            let profile = named.profile.clone();
+            Ok(profile)
+        }
+        None => profile(config),
+    }
 }
 
 pub fn profile(config: &Renderer) -> io::Result<crate::instructions::Profile> {
@@ -1273,8 +1305,16 @@ fn selected(
     selection_value(presets, &result)
 }
 
-fn model_policy(mut engine: Engine, sources: &[Script]) -> io::Result<(Engine, Vec<Provider>)> {
+fn model_policy(
+    mut engine: Engine,
+    sources: &[Script],
+) -> io::Result<(Engine, Vec<Provider>, Option<roles::Role>)> {
     load(&mut engine, sources)?;
+    if let Some(role) = configured_role(&mut engine).map_err(io::Error::other)? {
+        let presets = vec![role.provider.clone()];
+        let selected = Some(role);
+        return Ok((engine, presets, selected));
+    }
     let Ok(SteelVal::ListV(models)) = engine.extract_value("models") else {
         let error = io::Error::other("config.scm: models must be a nonempty list of presets");
         return Err(error);
@@ -1287,7 +1327,7 @@ fn model_policy(mut engine: Engine, sources: &[Script]) -> io::Result<(Engine, V
     for value in models.iter() {
         presets.push(resolve(&mut engine, value)?);
     }
-    Ok((engine, presets))
+    Ok((engine, presets, None))
 }
 
 pub fn reset_options(settings: &mut Settings) {
@@ -1395,13 +1435,14 @@ pub fn settings() -> io::Result<Settings> {
 pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
     let sources = modules::bundled(Extension::Config);
     let engine = Engine::new();
-    let (mut policy, presets) = model_policy(engine, &sources)?;
+    let (mut policy, presets, role) = model_policy(engine, &sources)?;
     let preset = selected(&mut policy, &presets, None)?;
     let details = details(&mut policy, &preset)?;
     Ok(Settings {
         details,
         directory: directory.to_owned(),
         preset,
+        role,
         thinking: None,
         presets,
         initialized: false,
@@ -1428,6 +1469,7 @@ pub fn start_refresh(settings: &mut Settings) {
     let observed = settings.observed.clone();
     let working = settings.working.clone();
     let current = settings.initialized.then(|| settings.preset.clone());
+    let main = settings.role.is_none();
     let thinking = settings.thinking.clone();
     let task = tokio::spawn(async move {
         let candidate = modules::scripts(Extension::Config, &directory).await?;
@@ -1436,14 +1478,14 @@ pub fn start_refresh(settings: &mut Settings) {
         }
         let names = suspects(Extension::Config, &candidate, &working);
         supervised(names, move |engine| {
-            let (mut engine, presets) = model_policy(engine, &candidate)?;
-            let previous = current.as_ref();
-            let active = selected(&mut engine, &presets, previous)?;
+            let (mut engine, presets, role) = model_policy(engine, &candidate)?;
+            let previous = current.as_ref().filter(|_| main && role.is_none());
+            let active = match &role {
+                Some(named_role) => named_role.provider.clone(),
+                None => selected(&mut engine, &presets, previous)?,
+            };
             let details = details(&mut engine, &active)?;
-            let thinking = if current
-                .as_ref()
-                .is_some_and(|item| item.preset == active.preset)
-            {
+            let thinking = if previous.is_some_and(|item| item.preset == active.preset) {
                 thinking
             } else {
                 None
@@ -1469,6 +1511,7 @@ pub fn start_refresh(settings: &mut Settings) {
                 issue,
                 prepared,
                 presets,
+                role,
                 thinking,
             };
             let ready = Some(selection);
@@ -1500,16 +1543,19 @@ pub async fn refresh(settings: &mut Settings) -> bool {
     match outcome {
         Ok(Some(selection)) => {
             let before = active(settings);
+            let profile_changed = settings.role.as_ref().map(|named| &named.profile)
+                != selection.role.as_ref().map(|named| &named.profile);
             settings.working.clone_from(&selection.prepared.sources);
             settings.observed = selection.prepared.sources;
             settings.details = selection.details;
             settings.error = selection.issue;
             settings.initialized = true;
             settings.policy = selection.prepared.engine;
+            settings.role = selection.role;
             settings.preset = selection.active;
             settings.thinking = selection.thinking;
             settings.presets = selection.presets;
-            before != active(settings)
+            profile_changed || before != active(settings)
         }
         Ok(None) => {
             settings.initialized = true;

@@ -1048,6 +1048,13 @@ try {
     puts [screen "both settled"]
     absent "Agents:"
     statuses {idle working idle working done}
+    extension config {
+        (define role "inspector")
+        (define subagents '(((name "inspector") (model "codex/gpt-6.3-astra")
+            (effort "ultra") (fast #t) (load-agents-md "project")
+            (system-prompt "Inspect fixture") (tools ("read")))))
+    }
+    puts [screen "codex/gpt-6.3-astra:ultra"]
     set states {idle working idle working done clear}
     } elseif {$argv eq "tools"} {
     configured {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("codemode" "background_start" "shell"))))))}

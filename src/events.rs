@@ -188,6 +188,11 @@ pub fn emitter(bus: Option<Bus>, agent: String, session: String, steering: Steer
 }
 
 #[must_use]
+pub fn agent(emitter: &Emitter) -> &str {
+    &emitter.agent
+}
+
+#[must_use]
 pub fn session(emitter: &Emitter) -> &str {
     &emitter.session
 }

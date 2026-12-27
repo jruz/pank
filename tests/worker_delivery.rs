@@ -35,13 +35,12 @@ async fn worker(
     let tools = std::collections::BTreeSet::new();
     let steering = steering::Steering::default();
     let turn = chat::Turn {
-        delegation: None,
         handlers: None,
         progress: None,
         registry,
         steering,
         context: None,
-        worker_tools: Some(&tools),
+        agent: chat::Agent::Delegated(&tools),
     };
     let (sender, mut updates) = mpsc::channel(8);
     let client = reqwest::Client::new();
