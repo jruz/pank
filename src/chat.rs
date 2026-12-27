@@ -52,6 +52,11 @@ pub enum Error {
     Quota(String),
     #[error(transparent)]
     Receiver(#[from] mpsc::error::SendError<Update>),
+    #[error("{message}")]
+    Rejected {
+        message: String,
+        status: reqwest::StatusCode,
+    },
     #[error("stop.scm: {0}")]
     Reminder(&'static str),
 
@@ -72,6 +77,11 @@ pub enum Error {
     Transport(#[from] transport::Error),
     #[error("Subagent stopped: {0}")]
     Undelivered(String),
+    #[error("HTTP {status}: {source}")]
+    Unexplained {
+        source: Box<Self>,
+        status: reqwest::StatusCode,
+    },
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -341,6 +351,34 @@ async fn request(
     Ok((source, record))
 }
 
+async fn explain(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    reply: reqwest::Response,
+) -> Result<String, Error> {
+    let name = provider.name.clone();
+    let status = reply.status().to_string();
+    let body = reply.text().await?;
+    let now = time::SystemTime::now()
+        .duration_since(time::UNIX_EPOCH)?
+        .as_secs()
+        .to_string();
+    let args = vec![name, status, body, now];
+    let message = runtime::adapter(runtime, "provider-rejection", args)?;
+    Ok(message)
+}
+
+async fn rejected(runtime: &mut Runtime, provider: &Provider, reply: reqwest::Response) -> Error {
+    let status = reply.status();
+    match explain(runtime, provider, reply).await {
+        Ok(message) => Error::Rejected { message, status },
+        Err(error) => {
+            let source = Box::new(error);
+            Error::Unexplained { source, status }
+        }
+    }
+}
+
 async fn dispatch(
     runtime: &mut Runtime,
     client: &reqwest::Client,
@@ -368,8 +406,12 @@ async fn dispatch(
             .fold(builder, |pending, name| pending.header(name, session))
     };
     let reply = transport::send(client, local_port, &settings, request).await?;
-    let success = reply.error_for_status()?;
-    Ok(success)
+    if !reply.status().is_success() {
+        let explanation = rejected(runtime, provider, reply);
+        let failure = Box::pin(explanation).await;
+        return Err(failure);
+    }
+    Ok(reply)
 }
 
 fn failed(provider: &Provider, reason: String) -> Error {
@@ -384,6 +426,14 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         Error::ResponseStream { source, .. } => return diagnose(source, stage),
         Error::Transport(failure) => return transport::diagnose(failure),
         Error::Http(failure) => return transport::rejected(failure, Stage::Response),
+        Error::Rejected { status, .. } | Error::Unexplained { status, .. } => {
+            let number = status.as_u16();
+            return Diagnosis {
+                failure: Failure::Http,
+                stage: Stage::Response,
+                status: Some(number),
+            };
+        }
         Error::Stream(eventsource_stream::EventStreamError::Transport(failure))
             if failure.is_timeout() =>
         {

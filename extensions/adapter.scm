@@ -27,6 +27,25 @@
     ((or (equal? type "response.failed") (equal? type "response.incomplete")) "failed /response")
     (else "ignore")))
 
+(define (json-document raw)
+  (with-handler (lambda (failure) "null")
+    (car (json-items (string-append "[" raw "]")))))
+
+(define (rejection-text document path)
+  (with-handler (lambda (failure) "")
+    (trim (json-text (json-at document path)))))
+
+(define (rejection status body now)
+  (define document (json-document body))
+  (define texts
+    (filter (lambda (text) (not (equal? text "")))
+      (map (lambda (path) (rejection-text document path)) '("/error/message" "/detail"))))
+  (string-append "HTTP " status (if (null? texts) "" (string-append ": " (car texts)))))
+
+(define (provider-rejection name status body now)
+  (define field (assoc 'rejection (provider-fields name)))
+  (json-string ((if field (cdr field) rejection) status body now)))
+
 (define (event-kind raw)
   (define type (json-at raw "/type"))
   (cond

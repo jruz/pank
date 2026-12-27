@@ -29,6 +29,7 @@
     (cons 'request-body request-body)
     (cons 'event-kind event-kind)
     (cons 'response-event response-event)
+    (cons 'rejection rejection)
     (cons 'normalize-complete normalize-complete)
     (cons 'normalize-item normalize-item)
     (cons 'quota-headers '())

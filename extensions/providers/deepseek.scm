@@ -62,6 +62,7 @@
     (cons 'request-body deepseek-body)
     (cons 'event-kind event-kind)
     (cons 'response-event response-event)
+    (cons 'rejection rejection)
     (cons 'normalize-complete normalize-complete)
     (cons 'normalize-item deepseek-item)
     (cons 'quota-headers '())

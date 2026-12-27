@@ -1331,7 +1331,7 @@ try {
     touch failure-steered
     screen "turn_end: error"
     herdr error
-    screen "failed submission\n  Not delivered: HTTP status client error (400"
+    screen "failed submission\n  Not delivered: HTTP 400 Bad Request"
     screen "failure steering\n"
     screen "│ draft "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /new Enter /continue Enter

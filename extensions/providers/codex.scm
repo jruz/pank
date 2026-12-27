@@ -39,6 +39,35 @@
 (define (codex-response-event type)
   (if (equal? type "codex.rate_limits") "limits /rate_limits" (response-event type)))
 
+(define (codex-reset-seconds failure now)
+  (define remaining (json-at failure "/resets_in_seconds"))
+  (define moment (json-at failure "/resets_at"))
+  (cond
+    ((not (equal? remaining "null")) (string->number remaining))
+    ((equal? moment "null") #f)
+    (else (- (string->number moment) (string->number now)))))
+
+(define (codex-duration seconds)
+  (define minutes (quotient seconds 60))
+  (define hours (quotient minutes 60))
+  (define (pair major major-unit minor minor-unit)
+    (string-append (number->string major) major-unit
+      (if (zero? minor) "" (string-append " " (number->string minor) minor-unit))))
+  (cond
+    ((< minutes 1) "less than a minute")
+    ((< hours 1) (pair minutes "m" 0 ""))
+    ((< hours 24) (pair hours "h" (modulo minutes 60) "m"))
+    (else (pair (quotient hours 24) "d" (modulo hours 24) "h"))))
+
+(define (codex-rejection status body now)
+  (define failure (json-at (json-document body) "/error"))
+  (define limited (equal? (json-at failure "/type") "\"usage_limit_reached\""))
+  (define seconds (and limited (codex-reset-seconds failure now)))
+  (cond
+    ((not limited) (rejection status body now))
+    (seconds (string-append "Codex usage limit reached, resets in " (codex-duration seconds)))
+    (else "Codex usage limit reached")))
+
 (define (codex-limits payload) payload)
 
 (define (codex-quota-slot minutes)
@@ -73,6 +102,7 @@
     (cons 'request-options codex-options)
     (cons 'event-kind event-kind)
     (cons 'response-event codex-response-event)
+    (cons 'rejection codex-rejection)
     (cons 'normalize-complete normalize-complete)
     (cons 'normalize-item normalize-item)
     (cons 'normalize-limits codex-limits)
