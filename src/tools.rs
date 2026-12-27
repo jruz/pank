@@ -74,12 +74,20 @@ pub enum Capability {
     Preview,
     Read,
     Scheme,
+    Sessions(Query),
     Shell,
-    Transcript,
     #[serde(alias = "selection")]
     Unavailable,
     Usage,
     Write,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Query {
+    List,
+    Read,
+    Search,
 }
 
 pub struct Registry {

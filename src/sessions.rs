@@ -32,6 +32,18 @@ pub enum Preview {
     Text(String),
 }
 
+pub enum Scope {
+    All,
+    Project(String),
+}
+
+pub struct CatalogEntry {
+    pub active: u64,
+    pub current: bool,
+    pub id: String,
+    pub project: String,
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Entry {
     pub active: u64,
@@ -611,6 +623,181 @@ pub async fn find(root: &Path, project: &str, id: &str) -> Result<Conversation, 
         return Err(Error::InvalidId);
     }
     load(root, project, id).await
+}
+
+fn stored_project(root: &Path, file: &Path) -> Result<Option<String>, Error> {
+    let source = fs::File::open(file)?;
+    let native = file.extension().is_some_and(|ext| ext == "jsonl");
+    let header: Value = if native {
+        let mut reader = io::BufReader::new(source);
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line)?;
+        if !line.ends_with(b"\n") {
+            return Ok(None);
+        }
+        serde_json::from_slice(&line)?
+    } else {
+        serde_json::from_reader(source)?
+    };
+    let Some(name) = header.get("project").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let expected = directory(root, name);
+    if native
+        && (header.get("type").and_then(Value::as_str) != Some("pank_session")
+            || file.parent() != Some(&expected))
+    {
+        return Ok(None);
+    }
+    let name = name.to_owned();
+    let project = Some(name);
+    Ok(project)
+}
+
+fn files(root: &Path, scope: &Scope) -> Result<Vec<Candidate>, Error> {
+    let legacy = root.join("rust");
+    let mut files = Vec::new();
+    for folder in fs::read_dir(root)? {
+        let folder = folder?;
+        let dir = folder.path();
+        let native = dir != legacy;
+        let selected = match scope {
+            Scope::All => folder.file_name().to_string_lossy().starts_with("project-"),
+            Scope::Project(name) => dir == directory(root, name),
+        };
+        if (native && !selected) || !folder.file_type()?.is_dir() {
+            continue;
+        }
+        let extension = if native { "jsonl" } else { "json" };
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let file = entry.path();
+            if entry.file_type()?.is_symlink()
+                || file.extension().is_none_or(|ext| ext != extension)
+            {
+                continue;
+            }
+            let metadata = entry.metadata()?;
+            if metadata.is_file() {
+                let modified = metadata.modified()?;
+                files.push(Candidate { file, modified });
+            }
+        }
+    }
+    files.sort_unstable_by(|left, right| {
+        right
+            .modified
+            .cmp(&left.modified)
+            .then_with(|| left.file.cmp(&right.file))
+    });
+    Ok(files)
+}
+
+fn worker(root: &Path) -> bool {
+    root.ends_with("subagents") && crate::config::options().session_dir.as_deref() != Some(root)
+}
+
+pub async fn visit<T, F>(
+    location: &Target,
+    scope: Scope,
+    mut results: T,
+    mut collect: F,
+) -> Result<T, Error>
+where
+    F: FnMut(&mut T, CatalogEntry, &Conversation) -> bool + Send + 'static,
+    T: Send + 'static,
+{
+    if !tokio::fs::try_exists(&location.root).await? {
+        return Ok(results);
+    }
+    let current = location.id.clone();
+    inspect(&location.root, &location.project, move |root, here| {
+        for candidate in files(root, &scope)? {
+            let file = &candidate.file;
+            let Some(id) = file.file_stem().and_then(std::ffi::OsStr::to_str) else {
+                continue;
+            };
+            if !valid_id(id) || (worker(root) && id != current) {
+                continue;
+            }
+            let Some(project) = stored_project(root, file)? else {
+                continue;
+            };
+            if (worker(root) && project != here)
+                || matches!(&scope, Scope::Project(name) if name != &project)
+            {
+                continue;
+            }
+            let Some(saved) = read(root, &project, file, None)? else {
+                continue;
+            };
+            let active = candidate
+                .modified
+                .duration_since(time::UNIX_EPOCH)?
+                .as_secs();
+            let record = CatalogEntry {
+                active,
+                current: id == current && project == here,
+                id: id.to_owned(),
+                project,
+            };
+            if !collect(&mut results, record, &saved) {
+                break;
+            }
+        }
+        Ok(results)
+    })
+    .await
+}
+
+pub async fn resolve(
+    location: &Target,
+    path: Option<String>,
+    prefix: &str,
+) -> Result<(String, Conversation), Error> {
+    let mut target = location.clone();
+    if let Some(project) = &path {
+        target.project.clone_from(project);
+    }
+    let requested = prefix.to_owned();
+    if worker(&target.root) {
+        if !valid_id(prefix) || target.project != location.project || !target.id.starts_with(prefix)
+        {
+            let unknown = Error::Unknown(requested);
+            return Err(unknown);
+        }
+        let saved = find(&target.root, &target.project, &target.id).await?;
+        return Ok((target.id, saved));
+    }
+    let exact = if path.is_some() {
+        find(&target.root, &target.project, prefix).await
+    } else {
+        transcript(&target, prefix).await
+    };
+    match exact {
+        Ok(saved) => Ok((requested, saved)),
+        Err(error) if missing(&error) && valid_id(prefix) => {
+            let found = inspect(&target.root, &target.project, move |root, name| {
+                let mut selected = None;
+                for (id, candidate) in resumable(root, name)? {
+                    if !id.starts_with(&requested) {
+                        continue;
+                    }
+                    if let Some(saved) = read(root, name, &candidate.file, None)? {
+                        if selected.is_some() {
+                            let ambiguous = Error::Ambiguous(requested);
+                            return Err(ambiguous);
+                        }
+                        selected = Some((id, saved));
+                    }
+                }
+                Ok(selected)
+            })
+            .await?;
+            found.ok_or(error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn child_project(file: &Path, owner: &str) -> Result<Option<String>, Error> {

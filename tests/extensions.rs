@@ -402,7 +402,9 @@ async fn role_request(
             } else if message.contains("original assignment") {
                 assert!(message.contains("Phase 5"));
                 let tools = body.get("tools").expect("recall").to_string();
-                assert!(tools.contains("read_session"));
+                assert!(tools.contains("sessions_read"));
+                assert!(!tools.contains("sessions_list"));
+                assert!(!tools.contains("sessions_search"));
                 recovered = true;
                 reply("finished")
             } else if message.contains("Phase 5") {
@@ -476,7 +478,7 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         let tools = delegated.get("tools").expect("tools").to_string();
         assert!(tools.contains("background_start"));
         assert_eq!(tools.contains("\"edit\""), name == "worker");
-        assert!(!tools.contains("read_session"));
+        assert!(!tools.contains("sessions_read"));
         assert!(!tools.contains("subagents_spawn"));
         let flags = ["--role", name, "--phase", "5", "--print"];
         let task = cli(&fixture, &flags);
@@ -1014,6 +1016,18 @@ async fn preview_without_services() {
 }
 
 #[tokio::test]
+async fn legacy_session_allowlist_grants_only_read() {
+    let fixture = fixture("session-alias", &[]).await;
+    let flags = ["--no-mcp", "--show-config", "--tools", "read_session"];
+    let output = cli(&fixture, &flags).await;
+    success(&output);
+    let settings: serde_json::Value = serde_json::from_slice(&output.stdout).expect("preview");
+    let tools = settings.get("tools").expect("tools");
+    assert_eq!(tools, &serde_json::json!(["sessions_read"]));
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
 async fn excluded_tool_is_not_callable() {
     let fixture = fixture("exclude", &[]).await;
     let flags = [
@@ -1162,7 +1176,7 @@ async fn workspace_child(server: &net::TcpListener) {
     let terminated = format!("Subagent {id} terminated.");
     assert!(last(&result).contains(&terminated));
     let lookup = call(
-        "read_session",
+        "sessions_read",
         "lookup",
         &serde_json::json!({"id":id,"tools":true}),
     );

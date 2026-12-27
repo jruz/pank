@@ -3,6 +3,7 @@ use crate::{
     hooks,
     modules::Extension,
     sessions, tool_log,
+    tools::Query,
 };
 use serde_json::Value;
 use std::{num::NonZeroUsize, path::Path};
@@ -17,8 +18,14 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("No page {page}; the last page is {pages}")]
     Page { page: NonZeroUsize, pages: usize },
+    #[error("Provide a non-empty project path")]
+    Path,
     #[error("sessions.scm: {0}")]
     Policy(&'static str),
+    #[error("Provide a non-empty search query")]
+    Query,
+    #[error("Choose a project path or all, not both")]
+    Scope,
     #[error(transparent)]
     Sessions(#[from] sessions::Error),
     #[error("No turn {turn}; the last turn is {turns}")]
@@ -27,10 +34,21 @@ pub enum Error {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Browse {
+    all: bool,
+    limit: usize,
+    offset: usize,
+    path: Option<String>,
+    query: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Request {
     id: String,
     limit: NonZeroUsize,
     page: NonZeroUsize,
+    path: Option<String>,
     tools: bool,
     turn: Option<usize>,
 }
@@ -97,18 +115,18 @@ fn tool(entry: &Value) -> Option<(Speaker, String)> {
     Some((Speaker::Result { call, status }, output))
 }
 
-fn entries(saved: &Conversation, request: &Request) -> Vec<Entry> {
+fn entries(saved: &Conversation, selected: Option<usize>, tools: bool) -> Vec<Entry> {
     let mut turn = 0_usize;
     let mut found = Vec::new();
     for (index, item) in saved.history.iter().enumerate() {
         if context::user(item) {
             turn += 1;
         }
-        if request.turn.is_some_and(|selected| selected != turn) {
+        if selected.is_some_and(|number| number != turn) {
             continue;
         }
         let spoken = match tool_log::entry(saved, index, item) {
-            Some(entry) if request.tools => tool(&entry),
+            Some(entry) if tools => tool(&entry),
             Some(_) => None,
             None => message(item),
         };
@@ -179,7 +197,7 @@ fn select(saved: &Conversation, request: &Request) -> Result<Value, Error> {
     {
         return Err(Error::Turn { turn, turns });
     }
-    let entries = entries(saved, request);
+    let entries = entries(saved, request.turn, request.tools);
     let pages = paginate(&entries, request.limit);
     let page = request.page;
     let missing = Error::Page {
@@ -210,7 +228,105 @@ async fn policy(
         .ok_or(missing)
 }
 
-pub async fn read(
+fn project(path: Option<String>, current: &str) -> Result<Option<String>, Error> {
+    match path.as_deref() {
+        Some(name) if name.trim().is_empty() => Err(Error::Path),
+        Some(".") => {
+            let name = current.to_owned();
+            let here = Some(name);
+            Ok(here)
+        }
+        _ => Ok(path),
+    }
+}
+
+fn scope(request: &Browse, current: &str) -> Result<sessions::Scope, Error> {
+    let requested = request.path.clone();
+    let path = project(requested, current)?;
+    let selected = match (request.all, path) {
+        (true, Some(_)) => return Err(Error::Scope),
+        (true, None) => sessions::Scope::All,
+        (false, Some(name)) => sessions::Scope::Project(name),
+        (false, None) => {
+            let name = current.to_owned();
+            sessions::Scope::Project(name)
+        }
+    };
+    Ok(selected)
+}
+
+fn excerpt(text: &str, query: &str) -> Option<String> {
+    let index = text.find(query)?;
+    let before = text.get(..index)?;
+    let after = text.get(index + query.len()..)?;
+    let start = before
+        .char_indices()
+        .rev()
+        .nth(79)
+        .map_or(0, |(pos, _)| pos);
+    let lead = before.get(start..)?;
+    let tail: String = after.chars().take(80).collect();
+    let snippet = format!("{lead}{query}{tail}");
+    Some(snippet)
+}
+
+fn rows(saved: &Conversation, query: Option<&str>) -> Vec<Value> {
+    if let Some(term) = query {
+        return entries(saved, None, false)
+            .into_iter()
+            .filter_map(|entry| {
+                let text = excerpt(&entry.text, term)?;
+                let hit = serde_json::json!(Entry { text, ..entry });
+                Some(hit)
+            })
+            .collect();
+    }
+    let text: String = saved
+        .history
+        .iter()
+        .find(|item| context::user(item))
+        .map(context::headline)
+        .into_iter()
+        .collect();
+    let text: String = text.chars().take(160).collect();
+    vec![serde_json::json!({"text":text,"turns":context::turns(saved)})]
+}
+
+async fn browse(
+    location: &crate::journal::Target,
+    request: Browse,
+    search: bool,
+) -> Result<String, Error> {
+    let selected = scope(&request, &location.project)?;
+    let query = match (search, request.query) {
+        (true, Some(term)) if !term.trim().is_empty() => Some(term),
+        (false, None) => None,
+        _ => return Err(Error::Query),
+    };
+    let mut skip = request.offset;
+    let initial = Vec::new();
+    let results = sessions::visit(location, selected, initial, move |page, record, saved| {
+        let term = query.as_deref();
+        for row in rows(saved, term) {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            page.push(serde_json::json!({"project":record.project,"id":record.id,"active":record.active,"current":record.current,"message":row}));
+            if page.len() == request.limit { return false; }
+        }
+        true
+    }).await?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(sessions::Error::Time)?
+        .as_secs();
+    let page = serde_json::json!({"now":now,"rows":results}).to_string();
+    Ok(page)
+}
+
+pub async fn execute(
+    query: Query,
     conversation: &Conversation,
     file: Option<&Path>,
     arguments: &str,
@@ -220,9 +336,18 @@ pub async fn read(
         .target
         .as_ref()
         .ok_or(Error::Detached)?;
+    if !matches!(query, Query::Read) {
+        let requested = policy(file, "session-index-request", arguments).await?;
+        let request = serde_json::from_str::<Browse>(&requested)?;
+        let page = browse(location, request, matches!(query, Query::Search)).await?;
+        return policy(file, "session-index-page", &page).await;
+    }
     let requested = policy(file, "read-session-request", arguments).await?;
-    let request = serde_json::from_str::<Request>(&requested)?;
-    let saved = sessions::transcript(location, &request.id).await?;
+    let mut request = serde_json::from_str::<Request>(&requested)?;
+    let requested_path = request.path.take();
+    let path = project(requested_path, &location.project)?;
+    let (id, saved) = sessions::resolve(location, path, &request.id).await?;
+    request.id = id;
     let page = select(&saved, &request)?.to_string();
     policy(file, "read-session-page", &page).await
 }

@@ -31,7 +31,7 @@ async fn handed_off(server: &net::TcpListener, steering: &str) -> (net::TcpStrea
     assert_eq!(body.pointer("/input/0"), Some(&kept));
     assert_eq!(body.pointer("/input/1/role"), Some(&json!("developer")));
     let offered = body.get("tools").expect("tools").to_string();
-    assert!(offered.contains("read_session"), "{offered}");
+    assert!(offered.contains("sessions_read"), "{offered}");
     (socket, super::messenger::latest(&body))
 }
 
@@ -42,7 +42,7 @@ async fn recalled(
     expected: &str,
 ) -> net::TcpStream {
     let arguments = json!({"id":session(pointer)});
-    call(socket, "read_session", &arguments, 100).await;
+    call(socket, "sessions_read", &arguments, 100).await;
     let (next, body, _) = super::capture(server).await;
     let text = super::messenger::latest(&body);
     assert!(text.contains(expected), "{text}");

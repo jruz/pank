@@ -1,3 +1,12 @@
+(define (session-index-tool action name description query required)
+  (string-append "[{\"sessions\":\"" action "\"},{\"type\":\"function\",\"name\":\"" name
+    "\",\"description\":\"" description
+    " Defaults to this project. Set path to a project or all:true for all projects. Skip offset results; limit defaults to 20, 0 returns all.\",\"strict\":false,"
+    "\"parameters\":{\"type\":\"object\",\"properties\":{" query
+    "\"path\":{\"type\":\"string\",\"minLength\":1},\"all\":{\"type\":\"boolean\"},"
+    "\"offset\":{\"type\":\"integer\",\"minimum\":0},\"limit\":{\"type\":\"integer\",\"minimum\":0}},"
+    "\"required\":[" required "],\"additionalProperties\":false}}]"))
+
 (define (tool-registry)
   (string-append "["
       "[\"edit\",{\"type\":\"function\",\"name\":\"edit\",\"description\":\"Atomically replace 1-64 exact text spans in one UTF-8 file up to 1 MiB. Each nonempty old must occur exactly once in the original. Spans cannot overlap. Use empty new to delete.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"edits\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"old\":{\"type\":\"string\"},\"new\":{\"type\":\"string\"}},\"required\":[\"old\",\"new\"],\"additionalProperties\":false}}},\"required\":[\"path\",\"edits\"],\"additionalProperties\":false}}]"
@@ -10,7 +19,12 @@
       "," "[\"usage\",{\"type\":\"function\",\"name\":\"usage_status\",\"description\":\"Read the current context selection, estimated space remaining and per-request token counts for this turn, including this request. Cached tokens are a subset of input. -- means unavailable. Does not change the selection.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}}]"
       "," "[\"unavailable\",{\"name\":\"select_turn\"}]"
       "," "[\"shell\",{\"type\":\"function\",\"name\":\"shell\",\"description\":\"Run a Bash command from the current directory with the user environment. Maximum 65536 output bytes per stream.\",\"strict\":false,\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Seconds per command at launch. Omit for the configured deadline, 0 for unlimited.\"}},\"required\":[\"command\"],\"additionalProperties\":false}}]"
-      "," "[\"transcript\",{\"type\":\"function\",\"name\":\"read_session\",\"description\":\"Read a saved conversation of this project by session ID. Returns the user and assistant text in order, labelled by turn. Tool calls and outputs are left out unless tools is true. Set turn to read a single turn, such as with tools:true for its tool details. Long conversations are split into pages.\",\"strict\":false,\"parameters\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1},\"page\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Omit for the first page.\"},\"turn\":{\"type\":\"integer\",\"minimum\":1},\"tools\":{\"type\":\"boolean\"}},\"required\":[\"id\"],\"additionalProperties\":false}}]"
+      "," (session-index-tool "list" "sessions_list"
+             "List saved Pank sessions by recent activity with first user messages." "" "")
+      "," (session-index-tool "search" "sessions_search"
+             "Search saved Pank user and assistant messages for literal text. Read matching turns with sessions_read."
+             "\"query\":{\"type\":\"string\",\"minLength\":1}," "\"query\"")
+      "," "[{\"sessions\":\"read\"},{\"type\":\"function\",\"name\":\"sessions_read\",\"description\":\"Read a saved Pank conversation by ID or unique prefix in this project or another project specified by path. Returns the user and assistant text in order, labelled by turn. Tool calls and outputs are left out unless tools is true. Set turn to read a single turn, such as with tools:true for its tool details. Long conversations are split into pages.\",\"strict\":false,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"minLength\":1},\"id\":{\"type\":\"string\",\"minLength\":1},\"page\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Omit for the first page.\"},\"turn\":{\"type\":\"integer\",\"minimum\":1},\"tools\":{\"type\":\"boolean\"}},\"required\":[\"id\"],\"additionalProperties\":false}}]"
       "," "[\"read\",{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a regular file by absolute or relative path, up to 65536 bytes.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}}]"
       "," "[\"write\",{\"type\":\"function\",\"name\":\"write\",\"description\":\"Write a regular file by absolute or relative path, up to 1048576 bytes. Parent directories must exist.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"],\"additionalProperties\":false}}]"
       "]"))

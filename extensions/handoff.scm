@@ -31,7 +31,7 @@
                ". Inspect them before restarting work.")))))
 
 (define (reference-prompt id message)
-  (string-append "Read saved session " id " with read_session before anything else. "
+  (string-append "Read saved session " id " with sessions_read before anything else. "
     "It is an earlier conversation in this project. Read its pages until you know its goal, decisions and state."
     (if (equal? message "") " Then summarize where it stands in a few lines and wait for my next message."
         (string-append "\n\n" message))))
@@ -57,7 +57,7 @@
   (string-append
     "Your working context reached its budget and was replaced by this message. "
     "The conversation continues and is saved in full as session " (ui-field facts "session") ". "
-    "Read that session with read_session before anything else. "
+    "Read that session with sessions_read before anything else. "
     "Read its pages until you know the goal, decisions and state. "
     "Set turn and tools:true for the tool details of a turn. "
     "Then continue the work where it stopped without asking. "

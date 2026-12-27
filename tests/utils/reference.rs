@@ -20,9 +20,21 @@ async fn foreign() {
         ..Conversation::default()
     };
     let root = root();
-    sessions::create(&root, "another-project", "foreign", &secret)
-        .await
-        .expect("foreign session");
+    let sample = Conversation {
+        history: vec![json!({"role":"user","content":"pagination probe"})],
+        ..Conversation::default()
+    };
+    for number in 1_u8..=21 {
+        let id = format!("page-{number:02}");
+        sessions::create(&root, "pagination", &id, &sample)
+            .await
+            .expect("pagination fixture");
+    }
+    for id in ["foreign", "forest"] {
+        sessions::create(&root, "another-project", id, &secret)
+            .await
+            .expect("foreign session");
+    }
 }
 
 async fn original(port: u16) -> (String, Vec<Value>) {
@@ -57,7 +69,16 @@ async fn read(
     socket: net::TcpStream,
     arguments: &Value,
 ) -> (net::TcpStream, String) {
-    super::exa::call(socket, 0, "read_session", arguments).await;
+    query(server, socket, "sessions_read", arguments).await
+}
+
+async fn query(
+    server: &net::TcpListener,
+    socket: net::TcpStream,
+    name: &str,
+    arguments: &Value,
+) -> (net::TcpStream, String) {
+    super::exa::call(socket, 0, name, arguments).await;
     let (next, body, _) = super::capture(server).await;
     (next, super::messenger::latest(&body))
 }
@@ -72,10 +93,94 @@ async fn opened(server: &net::TcpListener, id: &str) -> (net::TcpStream, String)
     }
     let prompt = super::messenger::latest(&body);
     assert!(
-        prompt.contains(id) && prompt.contains("read_session"),
+        prompt.contains(id) && prompt.contains("sessions_read"),
         "{prompt}"
     );
     (socket, prompt)
+}
+
+async fn pagination(server: &net::TcpListener, mut socket: net::TcpStream) -> net::TcpStream {
+    let listing = [
+        json!({"path":"pagination"}),
+        json!({"path":"pagination","offset":20_u8}),
+        json!({"path":"pagination","limit":0_u8}),
+    ];
+    let searching = [
+        json!({"path":"pagination","query":"pagination probe"}),
+        json!({"path":"pagination","query":"pagination probe","offset":20_u8}),
+        json!({"path":"pagination","query":"pagination probe","limit":0_u8}),
+    ];
+    for (tool, [defaults, remaining, unlimited]) in
+        [("sessions_list", listing), ("sessions_search", searching)]
+    {
+        let (first, page) = query(server, socket, tool, &defaults).await;
+        assert_eq!(page.matches("pagination probe").count(), 20, "{page}");
+        let (next, last) = query(server, first, tool, &remaining).await;
+        assert_eq!(last.matches("pagination probe").count(), 1, "{last}");
+        let (done, all) = query(server, next, tool, &unlimited).await;
+        assert_eq!(all, format!("{page}\n\n{last}"));
+        socket = done;
+    }
+    socket
+}
+
+async fn catalog(server: &net::TcpListener, socket: net::TcpStream, id: &str) -> net::TcpStream {
+    let (socket, local) = query(server, socket, "sessions_list", &json!({})).await;
+    assert!(
+        local.contains(id) && local.contains("alpha prompt"),
+        "{local}"
+    );
+    assert!(
+        local.contains("(current)") && local.contains("2 turns"),
+        "{local}"
+    );
+    assert!(
+        !local.contains("another-project") && !local.contains("pagination probe"),
+        "{local}"
+    );
+    let (socket, all_projects) = query(
+        server,
+        socket,
+        "sessions_list",
+        &json!({"all":true,"limit":0_u8}),
+    )
+    .await;
+    assert!(
+        all_projects.contains("another-project") && all_projects.contains(id),
+        "{all_projects}"
+    );
+    let search = "sessions_search";
+    let (socket, tools) = query(server, socket, search, &json!({"query":"fixture-stage"})).await;
+    assert_eq!(tools, "No results.");
+    let args = json!({"query":"foreign secret"});
+    let (socket, matches) = query(server, socket, search, &args).await;
+    assert_eq!(matches, "No results.");
+    let page = |limit: u8, offset: u8| json!({"query":"foreign secret","all":true,"limit":limit,"offset":offset});
+    let unlimited = page(0, 0);
+    let (socket, all) = query(server, socket, search, &unlimited).await;
+    assert!(
+        all.contains("another-project") && all.contains("Turn 1"),
+        "{all}"
+    );
+    assert!(all.contains("foreign") && all.contains("forest"), "{all}");
+    let start = page(1, 0);
+    let (socket, first) = query(server, socket, search, &start).await;
+    let next = page(1, 1);
+    let (socket, second) = query(server, socket, search, &next).await;
+    assert_eq!(all, format!("{first}\n\n{second}"));
+    let ambiguous = json!({"path":"another-project","id":"fore"});
+    let (socket, error) = read(server, socket, &ambiguous).await;
+    assert!(
+        error.contains("Ambiguous") && !error.contains("secret"),
+        "{error}"
+    );
+    let selected = json!({"path":"another-project","id":"forei","turn":1_u8});
+    let (socket, text) = read(server, socket, &selected).await;
+    assert!(
+        text.contains("Session foreign, turn 1") && text.contains("foreign secret"),
+        "{text}"
+    );
+    socket
 }
 
 async fn picked(server: &net::TcpListener, id: &str) {
@@ -108,6 +213,8 @@ async fn picked(server: &net::TcpListener, id: &str) {
     assert_eq!(escaped, "Tool failed: Invalid session id");
     let (socket, empty) = read(server, socket, &json!({"id":""})).await;
     assert_eq!(empty, "Tool failed: Invalid session id");
+    let socket = catalog(server, socket, id).await;
+    let socket = pagination(server, socket).await;
     super::respond(socket, "picked referenced").await;
 }
 

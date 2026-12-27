@@ -7,6 +7,8 @@ use std::{collections, io, path::PathBuf, time};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Ambiguous session ID {0}; use a longer prefix")]
+    Ambiguous(String),
     #[error("Session changed; resume before appending")]
     Conflict,
     #[error("Session checkpoint already exists: {0}")]

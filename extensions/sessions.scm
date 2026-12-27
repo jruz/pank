@@ -21,13 +21,16 @@
     (sessions-empty state filter detail)
     "\n2 1"))
 
-(define (session-age active)
-  (define seconds (max 0 (- (string->number (ui-field (ui-snapshot) "time")) (string->number active))))
+(define (activity-age now active)
+  (define seconds (max 0 (- (string->number now) (string->number active))))
   (define (ago size unit) (string-append (number->string (quotient seconds size)) unit " ago"))
   (cond ((< seconds 60) "just now")
         ((< seconds 3600) (ago 60 "m"))
         ((< seconds 86400) (ago 3600 "h"))
         (else (ago 86400 "d"))))
+
+(define (session-age active)
+  (activity-age (ui-field (ui-snapshot) "time") active))
 
 (define (fit-column text columns)
   (define size (string-length text))
@@ -56,11 +59,35 @@
 
 (define session-page-bytes 32000)
 
+(define (session-argument arguments path otherwise)
+  (define value (json-at arguments path))
+  (if (equal? value "null") otherwise value))
+
+(define (session-index-request arguments)
+  (string-append "{\"path\":" (json-at arguments "/path")
+    ",\"all\":" (session-argument arguments "/all" "false")
+    ",\"limit\":" (session-argument arguments "/limit" "20")
+    ",\"offset\":" (session-argument arguments "/offset" "0")
+    ",\"query\":" (json-at arguments "/query") "}"))
+
+(define (session-index-page raw)
+  (define page (ui-json raw))
+  (define rows (ui-field page "rows"))
+  (define (render row)
+    (define message (ui-field row "message"))
+    (define turn (ui-field message "turn"))
+    (string-append (ui-field row "project") " · " (ui-field row "id")
+      (if (ui-field row "current") " (current)" "")
+      (if turn (string-append " · Turn " turn " · " (session-speaker message))
+          (string-append " · " (ui-field message "turns") " turns · "
+            (activity-age (ui-field page "now") (ui-field row "active"))))
+      "\n" (ui-field message "text")))
+  (if (null? rows) "No results." (string-join (map render rows) "\n\n")))
+
 (define (read-session-request arguments)
-  (define (given path otherwise)
-    (define value (json-at arguments path))
-    (if (equal? value "null") otherwise value))
+  (define (given path otherwise) (session-argument arguments path otherwise))
   (string-append "{\"id\":" (json-at arguments "/id")
+    ",\"path\":" (json-at arguments "/path")
     ",\"limit\":" (number->string session-page-bytes)
     ",\"page\":" (given "/page" "1")
     ",\"tools\":" (given "/tools" "false")
@@ -90,5 +117,5 @@
     ", page " number " of " pages "\n\n"
     (if (null? entries) "No messages." (string-join (map session-entry-text entries) "\n\n"))
     (if (equal? number pages) ""
-        (string-append "\n\nMore follows. Call read_session with the same arguments and page "
+        (string-append "\n\nMore follows. Call sessions_read with the same arguments and page "
           (number->string (+ (string->number number) 1)) "."))))

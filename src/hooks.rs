@@ -50,7 +50,7 @@ fn call(
         return Err("cannot evaluate extension");
     };
     let limit = match function {
-        "job-command" | "job-feedback" | "job-complete" => {
+        "job-command" | "job-feedback" | "job-complete" | "session-index-page" => {
             let input = args
                 .iter()
                 .map(|arg| {

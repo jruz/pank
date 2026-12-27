@@ -52,7 +52,7 @@ Bundled functions use your constants, lists and helpers.
 | [conversation](extensions/conversation.scm) | `render-response`, `render-markdown` | Conversation redraw                    |
 | [context](extensions/context.scm)           | `context-view`, `context-card`       | Context manager redraw                 |
 | [sessions](extensions/sessions.scm)         | `sessions-view`, `session-card`      | Session picker redraw                  |
-| [sessions](extensions/sessions.scm)         | `read-session-page`                  | `read_session` calls                   |
+| [sessions](extensions/sessions.scm)         | `read-session-page`                  | `sessions_read` calls                  |
 | [layout](extensions/layout.scm)             | `layout`, `layout-blocks`            | Terminal redraw                        |
 | [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
 | [messenger](extensions/messenger.scm)       | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
@@ -292,11 +292,11 @@ The agent searches the web through `exa_search`.
 
 ### Session references
 
-`/reference` starts a new session whose agent reads a saved one through `read_session`.
+`/reference` starts a new session whose agent reads a saved one through `sessions_read`.
 
 - The new session starts without the earlier transcript.
 - The saved session stays unchanged.
-- `read_session` only reads sessions of the current project.
+- `sessions_read` resolves a full ID or unique prefix in the current project or the requested `path`.
 - It returns user and assistant text unless the agent asks for tool details.
 - Set `session-page-bytes` to change the size of each page, up to 65,536 bytes including labels.
 - Define `reference-prompt` to change the first message.
@@ -571,8 +571,8 @@ Remaining space uses a 400,000-token display budget, not a provider guarantee.
 Pank hands off before a request once the context reaches 400,000 tokens or 75% of the model's window.
 
 - The main agent and each subagent continue in the same session with a fresh context.
-- The fresh context points to the saved conversation, which the agent reads through `read_session`.
-- A subagent gets `read_session` after its handoff, even if its role does not list it.
+- The fresh context points to the saved conversation, which the agent reads through `sessions_read`.
+- A subagent gets `sessions_read` after its handoff, even if its role does not list it.
 - Subagents, background jobs and queued steering are kept.
 - `/context` shows the earlier turns as omitted and can restore them.
 - Set `context-budget` or `window-percent` in [usage.scm](extensions/usage.scm) to change the budget.

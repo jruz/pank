@@ -351,6 +351,15 @@ fn verify_fast(model: &str, body: &serde_json::Value) {
             assert!(tier.is_none());
         }
         "gpt-6-luna" => {
+            let tools = body
+                .get("tools")
+                .and_then(serde_json::Value::as_array)
+                .expect("tools");
+            let names = tools
+                .iter()
+                .filter_map(|tool| tool.get("name")?.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(names, ["sessions_read", "read"]);
             assert_eq!(effort, "medium");
             assert_eq!(tier.expect("Fast"), "priority");
         }

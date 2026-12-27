@@ -228,7 +228,7 @@ pub fn select_tools(
     };
     if recall && !exact {
         for (name, capability) in &runtime.tools.actions {
-            if matches!(capability, tools::Capability::Transcript) {
+            if matches!(capability, tools::Capability::Sessions(tools::Query::Read)) {
                 let key = name.clone();
                 allowed.insert(key);
             }
@@ -532,7 +532,7 @@ pub fn body(
 #[must_use]
 pub fn transcript_reader(runtime: &Runtime) -> Option<&str> {
     runtime.tools.actions.iter().find_map(|(name, action)| {
-        matches!(action, tools::Capability::Transcript).then_some(name.as_str())
+        matches!(action, tools::Capability::Sessions(tools::Query::Read)).then_some(name.as_str())
     })
 }
 
