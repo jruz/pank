@@ -3,7 +3,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     env, fs,
     io::{self, BufRead as _, Read as _, Write as _},
-    os::unix::{fs::MetadataExt as _, net::UnixStream},
+    os::unix::{
+        fs::{self as unix, DirBuilderExt as _, MetadataExt as _},
+        net::{SocketAddr, UnixStream},
+    },
     path, time,
 };
 
@@ -187,6 +190,41 @@ pub fn socket(directory: &path::Path, id: &Id) -> path::PathBuf {
     directory.join(name)
 }
 
+pub fn with_socket_path<T, F>(socket: &path::Path, operation: F) -> io::Result<T>
+where
+    F: FnOnce(&path::Path) -> io::Result<T>,
+{
+    match SocketAddr::from_pathname(socket) {
+        Ok(_) => return operation(socket),
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => tracing::trace!(%error),
+        Err(error) => return Err(error),
+    }
+    let parent = socket.parent().expect("socket directory");
+    let target = path::absolute(parent)?;
+    let name = socket.file_name().expect("session socket filename");
+    let nonce = getrandom::u64().map_err(io::Error::other)?;
+    let directory = format!("/tmp/pank-{nonce:016x}");
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    scopeguard::defer! {
+        if let Err(error) = fs::remove_dir(&directory) {
+            tracing::warn!(%error);
+        }
+    }
+    let link = path::Path::new(&directory).join("s");
+    unix::symlink(target, &link)?;
+    scopeguard::defer! {
+        if let Err(error) = fs::remove_file(&link) {
+            tracing::warn!(%error);
+        }
+    }
+    let short = link.join(name);
+    operation(&short)
+}
+
+fn connect(socket: &path::Path) -> io::Result<UnixStream> {
+    with_socket_path(socket, |file| UnixStream::connect(file))
+}
+
 pub fn inode(socket: &path::Path) -> Result<Option<u64>, Error> {
     match fs::metadata(socket) {
         Ok(metadata) => {
@@ -251,7 +289,7 @@ pub fn find(directory: &path::Path, id: &Id) -> Result<Option<Agent>, Error> {
     let Some(owned) = inode(&file)? else {
         return Ok(None);
     };
-    let stream = match UnixStream::connect(&file) {
+    let stream = match connect(&file) {
         Ok(stream) => stream,
         Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
             tracing::debug!(%error);
@@ -339,7 +377,7 @@ pub fn send(directory: &path::Path, draft: &str) -> Result<Message, Error> {
     };
     let agent = find(directory, &draft.recipient_id)?.ok_or_else(offline)?;
     let file = socket(directory, &agent.id);
-    let stream = UnixStream::connect(file)?;
+    let stream = connect(&file)?;
     let elapsed = time::SystemTime::now()
         .duration_since(time::UNIX_EPOCH)
         .map_err(io::Error::other)?;

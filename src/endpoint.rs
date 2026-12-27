@@ -151,7 +151,8 @@ pub async fn listen(
         Error::Listen(file, error)
     };
     let project = std::env::current_dir().map_err(failed)?;
-    let listener = UnixListener::bind(&socket).map_err(failed)?;
+    let listener =
+        peers::with_socket_path(&socket, |file| UnixListener::bind(file)).map_err(failed)?;
     let (agent, identity) = watch::channel(Agent {
         id,
         instance_id,
