@@ -176,33 +176,77 @@ fn known(tools: &tools::Registry, name: &str) -> bool {
         || tools.missing.iter().any(|prefix| name.starts_with(prefix))
 }
 
-pub fn restrict(
-    runtime: &mut Runtime,
-    names: &std::collections::BTreeSet<String>,
-    recall: bool,
-) -> Result<(), Error> {
+pub async fn phase(
+    directory: &std::path::Path,
+    number: std::num::NonZeroU32,
+) -> Result<String, Error> {
+    let path = Some(directory);
+    let mut engine = load(path, Extension::Agent).await?;
+    call(&mut engine, "phase-assignment", vec![number.to_string()])
+}
+
+fn expand(runtime: &mut Runtime, names: &BTreeSet<String>) -> Result<BTreeSet<String>, Error> {
     let encoded = serde_json::to_string(names)?;
     let expanded = call(&mut runtime.agent, "role-tools", vec![encoded])?;
-    let allowed: std::collections::BTreeSet<String> = serde_json::from_str(&expanded)?;
-    let tools = &mut runtime.tools;
-    for name in &allowed {
-        if !known(tools, name) {
+    let values: BTreeSet<String> = serde_json::from_str(&expanded)?;
+    for name in &values {
+        if !known(&runtime.tools, name) && channel(runtime, name).is_none() {
             let key = name.clone();
             let error = Error::Tool(key);
             return Err(error);
         }
     }
-    tools.actions.retain(|name, capability| {
-        allowed.contains(name) || (recall && matches!(capability, tools::Capability::Transcript))
-    });
+    Ok(values)
+}
+
+pub fn select_tools(
+    runtime: &mut Runtime,
+    names: Option<&BTreeSet<String>>,
+    recall: bool,
+    options: &crate::config::Options,
+) -> Result<(), Error> {
+    let exact = options.no_tools || !options.tools.is_empty();
+    let mut allowed = if exact {
+        let requested = options.tools.iter().cloned().collect();
+        expand(runtime, &requested)?
+    } else if let Some(selected) = names {
+        expand(runtime, selected)?
+    } else {
+        let mut available: BTreeSet<String> = runtime.tools.actions.keys().cloned().collect();
+        if let Some(requests) = &runtime.delegation {
+            let delegation = requests.names.iter().cloned();
+            available.extend(delegation);
+        }
+        available
+    };
+    if recall && !exact {
+        for (name, capability) in &runtime.tools.actions {
+            if matches!(capability, tools::Capability::Transcript) {
+                let key = name.clone();
+                allowed.insert(key);
+            }
+        }
+    }
+    if !options.exclude_tools.is_empty() {
+        let excluded = options.exclude_tools.iter().cloned().collect();
+        let removed = expand(runtime, &excluded)?;
+        allowed.retain(|name| !removed.contains(name));
+    }
+    if let Some(requests) = &mut runtime.delegation {
+        requests.names.retain(|name| allowed.contains(name));
+        if requests.names.is_empty() {
+            runtime.delegation = None;
+        }
+    }
+    let tools = &mut runtime.tools;
+    tools.actions.retain(|name, _| allowed.contains(name));
     let invalid = Error::Action("tool-registry");
     let definitions = tools.definitions.as_array_mut().ok_or(invalid)?;
-    let actions = &tools.actions;
     definitions.retain(|schema| {
         schema
             .get("name")
             .and_then(Value::as_str)
-            .is_some_and(|name| actions.contains_key(name))
+            .is_some_and(|name| allowed.contains(name))
     });
     Ok(())
 }

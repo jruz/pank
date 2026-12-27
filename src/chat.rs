@@ -1031,17 +1031,19 @@ async fn assemble(
     let mut runtime = runtime::runtime(directory).await?;
     let extensions = events::tools(emitter).await?;
     runtime::extend(&mut runtime, extensions)?;
-    match &turn.agent {
-        Agent::Standalone(names) | Agent::Delegated(names) => {
-            let recall = !input.omitted.is_empty();
-            runtime::restrict(&mut runtime, names, recall)?;
+    let recall = !input.omitted.is_empty();
+    let (names, options) = match &turn.agent {
+        Agent::Standalone(names) => (Some(*names), crate::config::options()),
+        Agent::Delegated(names) => (Some(*names), &crate::config::Options::default()),
+        Agent::Main(channel) => {
+            if let Some(delegation) = channel {
+                let connection = delegation.clone();
+                runtime::delegate(&mut runtime, connection)?;
+            }
+            (None, crate::config::options())
         }
-        Agent::Main(Some(channel)) => {
-            let delegation = channel.clone();
-            runtime::delegate(&mut runtime, delegation)?;
-        }
-        Agent::Main(None) => {}
-    }
+    };
+    runtime::select_tools(&mut runtime, names, recall, options)?;
     Ok(runtime)
 }
 

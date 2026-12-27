@@ -59,6 +59,7 @@ async fn setup(port: u16, case: Case) -> Core {
     };
     fs::write(&config, roles).await.expect("role config");
     let sources = pank::config::Sources {
+        options: pank::config::Options::default(),
         config: Some(config),
         discover: true,
         files: std::collections::BTreeMap::new(),

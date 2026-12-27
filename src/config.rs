@@ -31,10 +31,63 @@ pub enum Script {
     },
 }
 
+#[derive(Debug, Default, clap::Args)]
+pub struct Options {
+    #[arg(long, value_name = "TEXT_OR_FILE")]
+    pub append_system_prompt: Vec<String>,
+    #[arg(long)]
+    pub effort: Option<String>,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "NAME,...",
+        conflicts_with = "no_tools"
+    )]
+    pub exclude_tools: Vec<String>,
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    pub fast: Option<bool>,
+    #[arg(long, value_name = "true|false|project|FILE")]
+    pub load_agents_md: Option<String>,
+    #[arg(long, value_name = "PROVIDER/ID[:EFFORT]")]
+    pub model: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "config",
+        help = "Skip personal config.scm without changing credentials"
+    )]
+    pub no_config: bool,
+    #[arg(long, help = "Disable MCP servers and tools")]
+    pub no_mcp: bool,
+    #[arg(long)]
+    pub no_system_prompt: bool,
+    #[arg(long)]
+    pub no_tools: bool,
+    #[arg(long, help = "Run as a configured subagent")]
+    pub role: Option<String>,
+    #[arg(long, value_name = "TEXT_OR_FILE", conflicts_with = "no_system_prompt")]
+    pub system_prompt: Option<String>,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "NAME,...",
+        conflicts_with = "no_tools"
+    )]
+    pub tools: Vec<String>,
+}
+
 pub struct Sources {
     pub config: Option<path::PathBuf>,
     pub discover: bool,
     pub files: BTreeMap<String, Vec<path::PathBuf>>,
+    pub options: Options,
+}
+
+#[must_use]
+pub fn options() -> &'static Options {
+    static EMPTY_OPTIONS: std::sync::LazyLock<Options> = std::sync::LazyLock::new(Options::default);
+    SOURCES
+        .get()
+        .map_or(&EMPTY_OPTIONS, |sources| &sources.options)
 }
 
 #[must_use]
@@ -175,13 +228,15 @@ pub fn configure(sources: Sources) -> io::Result<()> {
 pub fn selected() -> io::Result<Vec<path::PathBuf>> {
     let mut paths = Vec::new();
     let sources = SOURCES.get();
-    if let Some(file) = sources.and_then(|selected| selected.config.as_ref()) {
-        let config = path::absolute(file)?;
-        paths.push(config);
-    } else {
-        let root = directory().map_err(io::Error::other)?;
-        let config = root.join("config.scm");
-        paths.push(config);
+    if !options().no_config {
+        if let Some(file) = sources.and_then(|selected| selected.config.as_ref()) {
+            let config = path::absolute(file)?;
+            paths.push(config);
+        } else {
+            let root = directory().map_err(io::Error::other)?;
+            let config = root.join("config.scm");
+            paths.push(config);
+        }
     }
     for file in sources
         .into_iter()
@@ -323,6 +378,9 @@ pub async fn source(path: &path::Path, name: &str) -> io::Result<Vec<Script>> {
     let mut scripts = Vec::new();
     let settings = SOURCES.get();
     if name == "config.scm" {
+        if options().no_config {
+            return Ok(scripts);
+        }
         if let Some(file) = settings.and_then(|selected| selected.config.as_deref()) {
             let config = required(file).await?;
             scripts.push(config);

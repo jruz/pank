@@ -7,9 +7,10 @@ use tokio::{fs, io::AsyncReadExt as _};
 
 const LIMIT: usize = 0x0001_0000;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Scope {
     All,
+    File(PathBuf),
     Project,
 }
 
@@ -42,15 +43,38 @@ pub enum Error {
 
 pub async fn load(profile: &Profile, policy: &Path) -> Result<Snapshot, Error> {
     let cwd = std::env::current_dir()?;
-    load_in(profile, policy, &cwd).await
+    let mut snapshot = load_in(profile, policy, &cwd).await?;
+    for addition in &crate::config::options().append_system_prompt {
+        if addition.trim().is_empty() {
+            let error = Error::Policy("expected nonempty --append-system-prompt");
+            return Err(error);
+        }
+        if !snapshot.prompt.is_empty() {
+            snapshot.prompt.push_str("\n\n");
+        }
+        snapshot.prompt.push_str(addition);
+    }
+    Ok(snapshot)
 }
 
 pub async fn load_in(profile: &Profile, policy: &Path, cwd: &Path) -> Result<Snapshot, Error> {
-    let mut snapshot = if let Some(scope) = profile.agents_md {
-        let (home, codex) = crate::config::instruction_roots()?;
-        discover(scope, &home, &codex, cwd, policy).await?
-    } else {
-        Snapshot::default()
+    let mut snapshot = match &profile.agents_md {
+        None => Snapshot::default(),
+        Some(Scope::File(file)) => {
+            let path = cwd.join(file);
+            let text = read(&path).await.map_err(|error| {
+                let source = path.clone();
+                Error::File(source, error)
+            })?;
+            let mut selected = Snapshot::default();
+            append(&mut selected, path, &text)?;
+            selected
+        }
+        Some(scope) => {
+            let (home, codex) = crate::config::instruction_roots()?;
+            let selected = scope.clone();
+            discover(selected, &home, &codex, cwd, policy).await?
+        }
     };
     snapshot.prompt.insert_str(0, &profile.prompt);
     Ok(snapshot)
@@ -83,6 +107,30 @@ async fn read(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
+pub async fn cli_prompt(value: &str) -> Result<String, Error> {
+    if value.is_empty() || value.contains('\n') || value.len() > LIMIT {
+        let literal = value.to_owned();
+        return Ok(literal);
+    }
+    let path = PathBuf::from(value);
+    let explicit = ["/", "./", "../"]
+        .iter()
+        .any(|prefix| value.starts_with(prefix));
+    if !explicit && (value.len() > 255 || !fs::try_exists(&path).await?) {
+        let literal = value.to_owned();
+        return Ok(literal);
+    }
+    let text = read(&path).await.map_err(|error| {
+        let file = path.clone();
+        Error::File(file, error)
+    })?;
+    if text.len() > LIMIT {
+        let error = Error::Limit(path);
+        return Err(error);
+    }
+    Ok(text)
+}
+
 async fn first(snapshot: &mut Snapshot, directories: &[PathBuf]) -> Result<(), Error> {
     'search: for directory in directories {
         for name in ["AGENTS.override.md", "AGENTS.md"] {
@@ -104,25 +152,30 @@ async fn first(snapshot: &mut Snapshot, directories: &[PathBuf]) -> Result<(), E
             if text.trim().is_empty() {
                 continue;
             }
-            let header = if snapshot.files.is_empty() {
-                "\n\nWorkspace instructions, in order. More specific instructions below take precedence:\n"
-            } else {
-                "\n\n---\n\n"
-            };
-            snapshot.prompt.push_str(header);
-            let body = text.trim();
-            snapshot.prompt.push_str(body);
-            if snapshot.prompt.len() > LIMIT {
-                let failure = Error::Limit(path);
-                return Err(failure);
-            }
-            let source = path.display().to_string();
-            let fingerprint = digest::text(body);
-            snapshot.digests.insert(source, fingerprint);
-            snapshot.files.push(path);
+            append(snapshot, path, &text)?;
             break 'search;
         }
     }
+    Ok(())
+}
+
+fn append(snapshot: &mut Snapshot, path: PathBuf, text: &str) -> Result<(), Error> {
+    let header = if snapshot.files.is_empty() {
+        "\n\nWorkspace instructions, in order. More specific instructions below take precedence:\n"
+    } else {
+        "\n\n---\n\n"
+    };
+    snapshot.prompt.push_str(header);
+    let body = text.trim();
+    snapshot.prompt.push_str(body);
+    if snapshot.prompt.len() > LIMIT {
+        let failure = Error::Limit(path);
+        return Err(failure);
+    }
+    let source = path.display().to_string();
+    let fingerprint = digest::text(body);
+    snapshot.digests.insert(source, fingerprint);
+    snapshot.files.push(path);
     Ok(())
 }
 

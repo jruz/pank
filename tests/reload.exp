@@ -334,6 +334,18 @@ try {
     screen "before restart"
     quit
     restored standalone
+    set personal $home/.config/pank/config.scm
+    file mkdir [file dirname $personal]
+    set saved [open $personal w]
+    puts $saved {(define models (list "codex/gpt-6.3-astra:medium"))}
+    close $saved
+    set before [exec cat $personal]
+    exec tmux send-keys -t $pane "($launch --effort high --no-mcp --tools read; $finish; echo override-exited:\$result)" Enter
+    screen "codex/gpt-6.3-astra:high"
+    quit
+    restored override
+    if {[exec cat $personal] ne $before} {error "CLI changed config.scm"}
+    file delete $personal
     absent "Session ID:"
     local input {(define (render-prompt draft) (if (extension-state) "unexpected" "fresh state"))}
     statuses {}

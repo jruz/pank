@@ -66,16 +66,28 @@ fn tools(value: &rvals::SteelVal) -> Result<collections::BTreeSet<String>, Error
     Ok(keys)
 }
 
-fn scope(value: &rvals::SteelVal) -> Result<Option<instructions::Scope>, Error> {
+pub fn scope(value: &rvals::SteelVal) -> Result<Option<instructions::Scope>, Error> {
     if let rvals::SteelVal::BoolV(load) = value {
         let global = load.then_some(instructions::Scope::All);
         return Ok(global);
     }
-    if let rvals::SteelVal::StringV(text) = value
-        && text.as_str() == "project"
-    {
+    if let rvals::SteelVal::StringV(text) = value {
+        return scope_text(text);
+    }
+    let error = Error::Field("load-agents-md");
+    Err(error)
+}
+
+pub fn scope_text(text: &str) -> Result<Option<instructions::Scope>, Error> {
+    if text == "project" {
         let project = Some(instructions::Scope::Project);
         return Ok(project);
+    }
+    if !text.trim().is_empty() {
+        let path = std::path::PathBuf::from(text);
+        let file = instructions::Scope::File(path);
+        let selected = Some(file);
+        return Ok(selected);
     }
     let error = Error::Field("load-agents-md");
     Err(error)
@@ -150,9 +162,9 @@ fn build<Resolve>(
     resolve: &mut Resolve,
 ) -> Result<Role, Error>
 where
-    Resolve: FnMut(&rvals::SteelVal) -> Result<(provider::Provider, Option<u32>), Error>,
+    Resolve: FnMut(&str, &rvals::SteelVal) -> Result<(provider::Provider, Option<u32>), Error>,
 {
-    let (provider, context) = resolve(&model)?;
+    let (provider, context) = resolve(name, &model)?;
     let role = Role {
         context,
         name: name.to_owned(),
@@ -165,7 +177,7 @@ where
 
 pub fn parse<Resolve>(value: &rvals::SteelVal, mut resolve: Resolve) -> Result<Roles, Error>
 where
-    Resolve: FnMut(&rvals::SteelVal) -> Result<(provider::Provider, Option<u32>), Error>,
+    Resolve: FnMut(&str, &rvals::SteelVal) -> Result<(provider::Provider, Option<u32>), Error>,
 {
     let rvals::SteelVal::ListV(entries) = value else {
         return Err(Error::Shape);

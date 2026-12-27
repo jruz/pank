@@ -113,6 +113,9 @@ fn text(result: io::Result<Vec<Script>>) -> Result<Vec<Script>, String> {
 async fn discover(directory: &path::Path) -> io::Result<Sources> {
     let mut sources = Sources::new();
     for extension in Extension::value_variants() {
+        if matches!(extension, Extension::Mcp) && config::options().no_mcp {
+            continue;
+        }
         if matches!(
             extension,
             Extension::Adapter

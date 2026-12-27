@@ -68,6 +68,8 @@
 (define (delegation-schema roles)
   (delegation-schema-with-limit roles 16000))
 
+(define (phase-assignment phase) (string-append "Phase " phase))
+
 (define (delegation-request name raw)
   (define (field key) (json-at raw key))
   (cond
@@ -77,7 +79,7 @@
             (directory (if (json-fields? raw "role phase cwd") (field "/cwd") "\".\"")))
        (if (and (int? phase) (> phase 0) (not (equal? directory "null")))
            (string-append "{\"action\":\"spawn\",\"role\":" (field "/role")
-             ",\"message\":\"Phase " (number->string phase) "\""
+             ",\"message\":" (json-string (phase-assignment (number->string phase)))
              ",\"cwd\":" directory "}")
            "")))
     ((and (equal? name "subagents_list") (json-fields? raw ""))

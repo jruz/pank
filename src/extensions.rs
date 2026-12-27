@@ -77,6 +77,13 @@ pub struct Settings {
     working: Vec<Script>,
 }
 
+struct ModelPolicy {
+    active: Provider,
+    engine: Engine,
+    presets: Vec<Provider>,
+    role: Option<roles::Role>,
+}
+
 struct Selection {
     active: Provider,
     details: Details,
@@ -97,7 +104,10 @@ pub struct Initialization {
     sources: Vec<Script>,
 }
 
-fn declared_roles(engine: &mut Engine) -> Result<crate::roles::Roles, crate::roles::Error> {
+fn declared_roles(
+    engine: &mut Engine,
+    selected_role: Option<(&str, &config::Options)>,
+) -> Result<crate::roles::Roles, crate::roles::Error> {
     let value = engine.extract_value("subagents").map_err(|error| {
         let reason = error.to_string();
         crate::roles::Error::Config(reason)
@@ -105,21 +115,39 @@ fn declared_roles(engine: &mut Engine) -> Result<crate::roles::Roles, crate::rol
     let roles = engine
         .call_function_by_name_with_args("subagent-presets", vec![value])
         .map_err(|error| crate::roles::Error::Config(error.to_string()))?;
-    crate::roles::parse(&roles, |preset| {
-        let provider = resolve(engine, preset)
-            .map_err(|error| crate::roles::Error::Config(error.to_string()))?;
+    crate::roles::parse(&roles, |name, preset| {
+        let provider = match selected_role {
+            Some((key, options)) if key == name => run_model(engine, preset, options),
+            _ => resolve(engine, preset),
+        }
+        .map_err(|error| {
+            let reason = error.to_string();
+            roles::Error::Config(reason)
+        })?;
         let context = context_window(engine, &provider)
             .map_err(|error| crate::roles::Error::Config(error.to_string()))?;
         Ok((provider, context))
     })
 }
 
-fn configured_role(engine: &mut Engine) -> Result<Option<roles::Role>, roles::Error> {
-    match engine.extract_value("role") {
+fn configured_role(
+    engine: &mut Engine,
+    options: &config::Options,
+) -> Result<Option<roles::Role>, roles::Error> {
+    let selected = match &options.role {
+        None => engine.extract_value("role"),
+        Some(name) => {
+            let value = name.clone().into();
+            let key = SteelVal::StringV(value);
+            Ok(key)
+        }
+    };
+    match selected {
         Ok(SteelVal::BoolV(false)) => Ok(None),
         Ok(SteelVal::StringV(name)) if !name.trim().is_empty() => {
-            let definitions = declared_roles(engine)?;
             let key = name.as_str();
+            let target = Some((key, options));
+            let definitions = declared_roles(engine, target)?;
             roles::select(&definitions, key).map(Some)
         }
         _ => Err(roles::Error::Selection),
@@ -136,14 +164,14 @@ pub fn roles(renderer: &mut Renderer) -> Result<crate::roles::Roles, crate::role
         let reason = "extension is not loaded".to_owned();
         crate::roles::Error::Config(reason)
     })?;
-    declared_roles(&mut version.engine)
+    declared_roles(&mut version.engine, None)
 }
 
 fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
-    let Ok(SteelVal::BoolV(load_agents_md)) = engine.extract_value("load-agents-md") else {
-        let error = io::Error::other("config.scm: expected boolean load-agents-md");
-        return Err(error);
-    };
+    let scope = engine
+        .extract_value("load-agents-md")
+        .map_err(io::Error::other)?;
+    let agents_md = roles::scope(&scope).map_err(io::Error::other)?;
     let prompt = match engine.extract_value("system-prompt") {
         Ok(SteelVal::StringV(value)) if !value.trim().is_empty() => value.to_string(),
         _ => {
@@ -151,23 +179,90 @@ fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
             return Err(error);
         }
     };
-    Ok(crate::instructions::Profile {
-        agents_md: load_agents_md.then_some(crate::instructions::Scope::All),
-        prompt,
-    })
+    Ok(crate::instructions::Profile { agents_md, prompt })
 }
 
 pub fn launch_profile(
     settings: &Settings,
     config: &Renderer,
 ) -> io::Result<crate::instructions::Profile> {
-    match role(settings) {
-        Some(named) => {
-            let profile = named.profile.clone();
-            Ok(profile)
+    let base = match role(settings) {
+        Some(named) => named.profile.clone(),
+        None => profile(config)?,
+    };
+    run_profile(base)
+}
+
+fn run_profile(
+    mut profile: crate::instructions::Profile,
+) -> io::Result<crate::instructions::Profile> {
+    let options = config::options();
+    if let Some(text) = &options.system_prompt {
+        if text.trim().is_empty() {
+            let error = io::Error::other("expected nonempty --system-prompt");
+            return Err(error);
         }
-        None => profile(config),
+        profile.prompt.clone_from(text);
     }
+    if options.no_system_prompt {
+        profile.prompt.clear();
+    }
+    if let Some(scope) = &options.load_agents_md {
+        profile.agents_md = match scope.as_str() {
+            "true" => Some(crate::instructions::Scope::All),
+            "false" => None,
+            value => roles::scope_text(value).map_err(io::Error::other)?,
+        };
+    }
+    Ok(profile)
+}
+
+pub fn preview_profile(settings: &Settings) -> io::Result<crate::instructions::Profile> {
+    let base = match role(settings) {
+        Some(named) => named.profile.clone(),
+        None => read_profile(&settings.policy)?,
+    };
+    run_profile(base)
+}
+
+pub fn bindings(settings: &Settings) -> io::Result<std::collections::BTreeSet<String>> {
+    let mut keys = std::collections::BTreeSet::new();
+    for script in &settings.working {
+        if let Script::Override { bundled, text, .. } = script
+            && bundled == modules::source(Extension::Config)
+        {
+            let names = crate::overrides::names(text).map_err(|error| {
+                let reason = error.to_string();
+                io::Error::other(reason)
+            })?;
+            keys.extend(names);
+        }
+    }
+    Ok(keys)
+}
+
+pub fn preview_roles(settings: &mut Settings) -> io::Result<Vec<String>> {
+    if role(settings).is_some() {
+        let empty = Vec::new();
+        return Ok(empty);
+    }
+    let roles = declared_roles(&mut settings.policy, None).map_err(io::Error::other)?;
+    let names = roles.into_keys().collect();
+    Ok(names)
+}
+
+pub fn available_models(settings: &mut Settings) -> io::Result<String> {
+    let args = Vec::new();
+    let result = settings
+        .policy
+        .call_function_by_name_with_args("available-models", args)
+        .map_err(io::Error::other)?;
+    let SteelVal::StringV(text) = result else {
+        let error = io::Error::other("models.scm: expected model list");
+        return Err(error);
+    };
+    let models = text.to_string();
+    Ok(models)
 }
 
 pub fn profile(config: &Renderer) -> io::Result<crate::instructions::Profile> {
@@ -376,7 +471,7 @@ fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result
     }
     render(extension, engine, args)?;
     if matches!(extension, Extension::Config)
-        && let Err(error) = declared_roles(engine)
+        && let Err(error) = declared_roles(engine, None)
     {
         tracing::debug!(%error, "Invalid subagents");
     }
@@ -1305,15 +1400,51 @@ fn selected(
     selection_value(presets, &result)
 }
 
+fn run_model(
+    engine: &mut Engine,
+    preset: &SteelVal,
+    options: &config::Options,
+) -> io::Result<Provider> {
+    if options.model.is_none() && options.effort.is_none() && options.fast.is_none() {
+        return resolve(engine, preset);
+    }
+    let field = |text: Option<&str>| match text {
+        Some(value) => {
+            let argument = value.to_owned().into();
+            SteelVal::StringV(argument)
+        }
+        None => SteelVal::BoolV(false),
+    };
+    let fast = options.fast.map(|value| value.to_string());
+    let args = vec![
+        preset.clone(),
+        field(options.model.as_deref()),
+        field(options.effort.as_deref()),
+        field(fast.as_deref()),
+    ];
+    let selected = engine
+        .call_function_by_name_with_args("run-model", args)
+        .map_err(io::Error::other)?;
+    resolve(engine, &selected)
+}
+
 fn model_policy(
     mut engine: Engine,
     sources: &[Script],
-) -> io::Result<(Engine, Vec<Provider>, Option<roles::Role>)> {
+    options: &config::Options,
+    previous: Option<&Provider>,
+) -> io::Result<ModelPolicy> {
     load(&mut engine, sources)?;
-    if let Some(role) = configured_role(&mut engine).map_err(io::Error::other)? {
+    if let Some(role) = configured_role(&mut engine, options).map_err(io::Error::other)? {
         let presets = vec![role.provider.clone()];
-        let selected = Some(role);
-        return Ok((engine, presets, selected));
+        let active = role.provider.clone();
+        let role = Some(role);
+        return Ok(ModelPolicy {
+            active,
+            engine,
+            presets,
+            role,
+        });
     }
     let Ok(SteelVal::ListV(models)) = engine.extract_value("models") else {
         let error = io::Error::other("config.scm: models must be a nonempty list of presets");
@@ -1323,11 +1454,42 @@ fn model_policy(
         let error = io::Error::other("config.scm: models must not be empty");
         return Err(error);
     }
+    if let Some(model) = &options.model {
+        let value = model.clone().into();
+        let preset = SteelVal::StringV(value);
+        let active = run_model(&mut engine, &preset, options)?;
+        let presets = vec![active.clone()];
+        return Ok(ModelPolicy {
+            engine,
+            presets,
+            active,
+            role: None,
+        });
+    }
     let mut presets = Vec::new();
     for value in models.iter() {
-        presets.push(resolve(&mut engine, value)?);
+        let resolved = resolve(&mut engine, value)?;
+        presets.push(resolved);
     }
-    Ok((engine, presets, None))
+    let mut active = selected(&mut engine, &presets, previous)?;
+    if options.effort.is_some() || options.fast.is_some() {
+        let definitions = models.iter();
+        let (slot, configured) = presets
+            .iter_mut()
+            .zip(definitions)
+            .find(|(preset, _)| **preset == active)
+            .ok_or_else(|| io::Error::other("models.scm: selection must be a configured preset"))?;
+        let mut overridden = run_model(&mut engine, configured, options)?;
+        overridden.preset = active.preset;
+        slot.clone_from(&overridden);
+        active = overridden;
+    }
+    Ok(ModelPolicy {
+        engine,
+        presets,
+        active,
+        role: None,
+    })
 }
 
 pub fn reset_options(settings: &mut Settings) {
@@ -1435,8 +1597,13 @@ pub fn settings() -> io::Result<Settings> {
 pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
     let sources = modules::bundled(Extension::Config);
     let engine = Engine::new();
-    let (mut policy, presets, role) = model_policy(engine, &sources)?;
-    let preset = selected(&mut policy, &presets, None)?;
+    let defaults = config::Options::default();
+    let ModelPolicy {
+        engine: mut policy,
+        presets,
+        role,
+        active: preset,
+    } = model_policy(engine, &sources, &defaults, None)?;
     let details = details(&mut policy, &preset)?;
     Ok(Settings {
         details,
@@ -1448,8 +1615,16 @@ pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
         initialized: false,
         policy,
         error: None,
-        working: sources.clone(),
-        observed: sources,
+        observed: if config::options().role.is_some()
+            || config::options().model.is_some()
+            || config::options().fast.is_some()
+            || config::options().effort.is_some()
+        {
+            Vec::new()
+        } else {
+            sources.clone()
+        },
+        working: sources,
         preparation_revision: 0,
         pending: None,
         revision: 0,
@@ -1478,12 +1653,15 @@ pub fn start_refresh(settings: &mut Settings) {
         }
         let names = suspects(Extension::Config, &candidate, &working);
         supervised(names, move |engine| {
-            let (mut engine, presets, role) = model_policy(engine, &candidate)?;
-            let previous = current.as_ref().filter(|_| main && role.is_none());
-            let active = match &role {
-                Some(named_role) => named_role.provider.clone(),
-                None => selected(&mut engine, &presets, previous)?,
-            };
+            let options = config::options();
+            let previous = current.as_ref().filter(|_| main);
+            let ModelPolicy {
+                mut engine,
+                presets,
+                role,
+                active,
+            } = model_policy(engine, &candidate, options, previous)?;
+            let previous = previous.filter(|_| role.is_none());
             let details = details(&mut engine, &active)?;
             let thinking = if previous.is_some_and(|item| item.preset == active.preset) {
                 thinking

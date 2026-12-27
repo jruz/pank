@@ -157,7 +157,7 @@ async fn serve(server: &net::TcpListener) {
             let arguments = serde_json::json!({"role":"builder","phase":1_u8});
             call("subagents_spawn", "spawn", &arguments)
         } else if message.contains("hello")
-            || message.contains("Phase 7")
+            || message.contains("Phase 5")
             || message.contains("Phase 1")
         {
             let arguments = serde_json::json!({"text":"loud"});
@@ -176,6 +176,10 @@ async fn serve(server: &net::TcpListener) {
 }
 
 async fn headless(fixture: &Fixture, prompt: &str) -> Output {
+    cli(fixture, &["-p", prompt]).await
+}
+
+async fn cli(fixture: &Fixture, args: &[&str]) -> Output {
     let port = port(fixture);
     process::Command::new(env!("CARGO_BIN_EXE_pank"))
         .kill_on_drop(true)
@@ -183,7 +187,8 @@ async fn headless(fixture: &Fixture, prompt: &str) -> Output {
         .env("PANK_CONFIG_DIR", &fixture.root)
         .env_remove("PANK_EXTENSIONS_DIR")
         .current_dir(&fixture.cwd)
-        .args(["--local-port", &port, "-p", prompt])
+        .args(["--local-port", &port])
+        .args(args)
         .output()
         .await
         .expect("process")
@@ -237,7 +242,7 @@ async fn terminal_session() {
         let key = crossterm::event::KeyEvent::new(code, modifiers);
         crossterm::event::Event::Key(key)
     };
-    let message = "Phase 7".to_owned();
+    let message = "Phase 5".to_owned();
     let paste = crossterm::event::Event::Paste(message);
     let enter = press(
         crossterm::event::KeyCode::Enter,
@@ -381,15 +386,15 @@ async fn role_request(
             let (socket, body) = capture(&fixture.server).await;
             let message = last(&body);
             let response = if message.contains("delegate") {
-                let args = serde_json::json!({"role":name,"phase":7_u8});
+                let args = serde_json::json!({"role":name,"phase":5_u8});
                 call("subagents_spawn", "spawn", &args)
             } else if message.contains("original assignment") {
-                assert!(message.contains("Phase 7"));
+                assert!(message.contains("Phase 5"));
                 let tools = body.get("tools").expect("recall").to_string();
                 assert!(tools.contains("read_session"));
                 recovered = true;
                 reply("finished")
-            } else if message.contains("Phase 7") {
+            } else if message.contains("Phase 5") {
                 captured.push(serde_json::json!({
                     "model":body.get("model"), "reasoning":body.get("reasoning"),
                     "tier":body.get("service_tier"), "instructions":body.get("instructions"),
@@ -427,6 +432,10 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         ("worker", "high", "build only"),
         ("reviewer", "low", "review only"),
     ] {
+        let collision = fixture.cwd.join(prompt);
+        fs::write(collision, "untrusted workspace text")
+            .await
+            .expect("collision");
         fs::write(&config, NAMED).await.expect("delegating config");
         let parent = headless(&fixture, "delegate");
         let delegated = role_request(&fixture, name, parent).await;
@@ -447,14 +456,311 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         assert_eq!(tools.contains("\"edit\""), name == "worker");
         assert!(!tools.contains("read_session"));
         assert!(!tools.contains("subagents_spawn"));
+        let flags = ["--role", name, "--phase", "5", "--print"];
+        let task = cli(&fixture, &flags);
+        let isolated = role_request(&fixture, name, task).await;
+        assert_eq!(delegated, isolated);
+        let unchanged = fs::read_to_string(&config).await.expect("settings");
+        assert_eq!(unchanged, NAMED);
         let selected = format!("{NAMED}\n(define role \"{name}\")");
         fs::write(&config, selected).await.expect("selected role");
-        let print = headless(&fixture, "Phase 7");
+        let print = headless(&fixture, "Phase 5");
         let printed = role_request(&fixture, name, print).await;
         assert_eq!(delegated, printed);
         let session = terminal(&fixture);
         let interactive = role_request(&fixture, name, session).await;
         assert_eq!(delegated, interactive);
+    }
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn scheme_prompt_is_literal_even_when_a_file_matches() {
+    let fixture = fixture(
+        "prompt-collision",
+        &[("selected.scm", NAMED), ("parent only", "file contents")],
+    )
+    .await;
+    for (flags, expected) in [
+        (
+            vec!["--config", "selected.scm", "--show-prompt"],
+            "parent only",
+        ),
+        (
+            vec![
+                "--config",
+                "selected.scm",
+                "--system-prompt",
+                "parent only",
+                "--show-prompt",
+            ],
+            "file contents",
+        ),
+    ] {
+        let output = cli(&fixture, &flags).await;
+        success(&output);
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            text.trim(),
+            format!("Never display credentials.\n\n{expected}")
+        );
+    }
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn only_selected_preset_receives_cli_preferences() {
+    let fixture = fixture("mixed", &[]).await;
+    let config = fixture.root.join("config.scm");
+    let astra = "codex/gpt-6.3-astra:medium";
+    let claude = "claude-agent/claude-opus-5-6:medium";
+    for (first, second, selection) in [
+        (astra, claude, ""),
+        (
+            claude,
+            astra,
+            "(define (select-model presets current advance) (cadr presets))",
+        ),
+    ] {
+        let source = format!("(define models '(\"{first}\" \"{second}\"))\n{selection}");
+        fs::write(&config, source).await.expect("mixed presets");
+        for (flags, effort, fast) in [
+            (
+                vec!["--no-extensions", "--fast", "--show-config"],
+                "medium",
+                true,
+            ),
+            (
+                vec!["--no-extensions", "--effort", "ultra", "--show-config"],
+                "ultra",
+                false,
+            ),
+        ] {
+            let output = cli(&fixture, &flags).await;
+            success(&output);
+            let settings: serde_json::Value =
+                serde_json::from_slice(&output.stdout).expect("preview");
+            assert_eq!(settings.get("model").expect("model"), "codex/gpt-6.3-astra");
+            assert_eq!(settings.get("effort").expect("effort"), effort);
+            assert_eq!(settings.get("fast").expect("fast"), fast);
+        }
+    }
+    let source = format!("(define models '(\"{claude}\" \"{astra}\"))");
+    fs::write(&config, source).await.expect("Claude selected");
+    for (flags, reason) in [
+        (vec!["--fast", "--show-config"], "Fast unavailable"),
+        (
+            vec!["--effort", "ultra", "--show-config"],
+            "invalid reasoning effort",
+        ),
+    ] {
+        let output = cli(&fixture, &flags).await;
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && error.contains(reason),
+            "{error}"
+        );
+    }
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn isolated_previews() {
+    let mut fixture = fixture("preview", &[("selected.scm", NAMED)]).await;
+    fixture.cwd = fixture.root.join("project");
+    let global = fixture.root.join(".config/pank");
+    for (dir, body) in [(&global, "global"), (&fixture.cwd, "project only")] {
+        fs::create_dir_all(dir).await.expect("directory");
+        let file = dir.join("AGENTS.md");
+        fs::write(file, body).await.expect("rules");
+    }
+    let config = fixture.root.join("config.scm");
+    fs::write(config, "(error \"unexpected personal config\")")
+        .await
+        .expect("personal config");
+    let path = fixture.cwd.join("extra.md");
+    fs::write(path, "additional").await.expect("prompt file");
+    let baseline = cli(
+        &fixture,
+        &[
+            "--no-config",
+            "--no-extensions",
+            "--show-prompt",
+            "--no-system-prompt",
+            "--load-agents-md",
+            "false",
+        ],
+    )
+    .await;
+    success(&baseline);
+    let base_text = String::from_utf8_lossy(&baseline.stdout);
+    assert_eq!(base_text.trim(), "Never display credentials.");
+    let worker = cli(
+        &fixture,
+        &[
+            "--config",
+            "../selected.scm",
+            "--no-extensions",
+            "--role",
+            "worker",
+            "--show-prompt",
+            "--append-system-prompt",
+            "extra.md",
+            "--append-system-prompt",
+            "last",
+        ],
+    )
+    .await;
+    success(&worker);
+    let text = String::from_utf8_lossy(&worker.stdout);
+    assert_eq!(text.matches("build only").count(), 1);
+    assert!(!text.contains("global") && !text.contains("parent only"));
+    assert!(
+        text.trim().ends_with("project only\n\nadditional\n\nlast"),
+        "{text}"
+    );
+    let explicit = cli(
+        &fixture,
+        &[
+            "--no-config",
+            "--load-agents-md",
+            "extra.md",
+            "--system-prompt",
+            "replacement",
+            "--show-prompt",
+        ],
+    )
+    .await;
+    success(&explicit);
+    let explicit_text = String::from_utf8_lossy(&explicit.stdout);
+    assert!(explicit_text.contains("replacement") && explicit_text.contains("additional"));
+    assert!(!explicit_text.contains("global") && !explicit_text.contains("project only"));
+    let sessions = fixture.root.join("sessions");
+    assert!(!sessions.exists());
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn preview_without_services() {
+    let fixture = fixture("services", &[]).await;
+    let config = fixture.root.join("config.scm");
+    let source = r#"(define system-prompt "private fixture")
+        (define mcp-servers '(((name "fixture") (command ("sh" "-c" "touch started")))))"#;
+    fs::write(&config, source).await.expect("config");
+    let flags = [
+        "--show-config",
+        "--model",
+        "codex/gpt-6.3-astra",
+        "--effort",
+        "high",
+        "--fast",
+        "true",
+        "--tools",
+        "background",
+        "--exclude-tools",
+        "background_stop",
+    ];
+    let output = tokio::select! {
+        result = cli(&fixture, &flags) => result,
+        _ = fixture.server.accept() => panic!("preview contacted provider"),
+    };
+    success(&output);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("private fixture") && !text.contains("touch started"));
+    let settings: serde_json::Value = serde_json::from_slice(&output.stdout).expect("preview");
+    assert_eq!(
+        settings.pointer("/sources/system-prompt").expect("source"),
+        "config"
+    );
+    assert_eq!(settings.pointer("/sources/model").expect("model"), "cli");
+    assert_eq!(settings.get("fast").expect("fast"), true);
+    assert_eq!(settings.get("effort").expect("effort"), "high");
+    let names = settings
+        .get("tools")
+        .and_then(serde_json::Value::as_array)
+        .expect("names");
+    assert_eq!(names.len(), 3);
+    assert!(!text.contains("background_stop"));
+    let sessions = fixture.root.join("sessions");
+    assert!(!sessions.exists());
+    let server = async {
+        loop {
+            let (socket, _) = capture(&fixture.server).await;
+            let done = reply("finished");
+            respond(socket, &[done], 100).await;
+        }
+    };
+    let task = cli(&fixture, &["--no-mcp", "--no-tools", "-p", "hello"]);
+    let result = bounded(server, task).await;
+    success(&result);
+    let marker = fixture.root.join("started");
+    assert!(!marker.exists());
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn excluded_tool_is_not_callable() {
+    let fixture = fixture("exclude", &[]).await;
+    let flags = [
+        "--no-config",
+        "--no-mcp",
+        "--tools",
+        "read,write",
+        "--exclude-tools",
+        "write",
+        "-p",
+        "attempt write",
+    ];
+    let server = async {
+        let (socket, body) = capture(&fixture.server).await;
+        let offered = body
+            .get("tools")
+            .and_then(serde_json::Value::as_array)
+            .expect("tools");
+        assert_eq!(offered.len(), 1);
+        assert_eq!(body.pointer("/tools/0/name").expect("tool"), "read");
+        let args = serde_json::json!({"path":"forbidden", "content":"not allowed"});
+        let write = call("write", "attempt", &args);
+        respond(socket, &[write], 100).await;
+        let (retry, request) = capture(&fixture.server).await;
+        let message = last(&request);
+        assert!(message.contains("unknown tool write"), "{message}");
+        let done = reply("finished");
+        respond(retry, &[done], 100).await;
+        std::future::pending::<()>().await;
+    };
+    let task = cli(&fixture, &flags);
+    let output = bounded(server, task).await;
+    success(&output);
+    let forbidden = fixture.cwd.join("forbidden");
+    assert!(!forbidden.exists());
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn invalid_cli_stops_before_provider_contact() {
+    let fixture = fixture("invalid-cli", &[]).await;
+    for args in [
+        vec!["--phase", "0", "--print"],
+        vec!["--phase", "5", "--print", "other"],
+        vec!["--no-config", "--config", "config.scm", "-p", "test"],
+        vec![
+            "--model",
+            "codex/gpt-6.3-astra:low",
+            "--effort",
+            "high",
+            "-p",
+            "test",
+        ],
+        vec!["--effort", "invalid", "-p", "test"],
+        vec!["--tools", "read", "--no-tools", "-p", "test"],
+        vec!["--tools", "unknown", "-p", "test"],
+    ] {
+        let output = tokio::select! {
+            result = cli(&fixture, &args) => result,
+            _ = fixture.server.accept() => panic!("contacted provider for {args:?}"),
+        };
+        assert!(!output.status.success(), "{args:?}");
     }
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
@@ -479,7 +785,7 @@ async fn bad_role_stops_before_provider_contact() {
         let selected = format!("{settings}\n(define role \"{name}\")");
         fs::write(&config, selected).await.expect("settings");
         let output = tokio::select! {
-            result = headless(&fixture, "Phase 7") => result,
+            result = headless(&fixture, "Phase 5") => result,
             _ = fixture.server.accept() => panic!("contacted provider"),
         };
         assert!(!output.status.success());

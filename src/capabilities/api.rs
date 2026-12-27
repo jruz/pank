@@ -162,6 +162,9 @@ fn register_servers(engine: &mut Engine, registrations: &watch::Sender<Registrat
               connection: String,
               describe: SteelVal,
               receive: SteelVal| {
+            if crate::config::options().no_mcp {
+                return Ok(false);
+            }
             let server = Server {
                 declaration: declaration(name, &startup, &connection)?,
                 describe,

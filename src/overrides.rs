@@ -99,7 +99,7 @@ fn definitions(source: &str) -> Result<Vec<Definition>, ParseError> {
     Ok(found)
 }
 
-fn names(source: &str) -> Result<BTreeSet<String>, ParseError> {
+pub fn names(source: &str) -> Result<BTreeSet<String>, ParseError> {
     let found = definitions(source)?;
     let unique = found.into_iter().map(|item| item.name).collect();
     Ok(unique)

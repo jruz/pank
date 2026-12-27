@@ -1,0 +1,126 @@
+use crate::{
+    Arguments,
+    headless::{self, Error},
+};
+use pank::{config, extensions, instructions, provider, runtime};
+use std::{io, path};
+
+fn directory(args: &Arguments) -> Result<path::PathBuf, Error> {
+    if let Some(dir) = &args.extensions_dir {
+        let selected = dir.clone();
+        Ok(selected)
+    } else {
+        let root = config::directory()?;
+        Ok(root)
+    }
+}
+
+pub async fn assignment(args: &Arguments, phase: std::num::NonZeroU32) -> Result<String, Error> {
+    let dir = directory(args)?;
+    let text = runtime::phase(&dir, phase).await?;
+    Ok(text)
+}
+
+fn scope(profile: &instructions::Profile) -> String {
+    match &profile.agents_md {
+        None => "false".to_owned(),
+        Some(instructions::Scope::All) => "true".to_owned(),
+        Some(instructions::Scope::Project) => "project".to_owned(),
+        Some(instructions::Scope::File(file)) => file.display().to_string(),
+    }
+}
+
+fn report(
+    settings: &extensions::Settings,
+    profile: &instructions::Profile,
+    tools: &serde_json::Value,
+) -> io::Result<String> {
+    let options = config::options();
+    let named = extensions::role(settings);
+    let active = extensions::active(settings);
+    let model = format!("{}/{}", active.name, active.model);
+    let effort = provider::thinking_text(&active.effort);
+    let fast = active
+        .settings
+        .values()
+        .any(|value| value.mode.as_deref() == Some("fast"));
+    let bindings = extensions::bindings(settings)?;
+    let origin = |key: &str| {
+        if bindings.contains(key) {
+            "config"
+        } else {
+            "bundled"
+        }
+    };
+    let source = |overridden: bool, key: &str| {
+        if overridden {
+            "cli"
+        } else if named.is_some() {
+            "role"
+        } else {
+            origin(key)
+        }
+    };
+    let model_override = options.model.is_some();
+    let offered = tools
+        .as_array()
+        .ok_or_else(|| io::Error::other("expected tools"))?
+        .iter()
+        .filter_map(|tool| tool.get("name"))
+        .collect::<Vec<_>>();
+    let prompt = if profile.prompt.is_empty() {
+        "disabled"
+    } else {
+        "enabled"
+    };
+    let result = serde_json::json!({
+        "role": named.map(|role| &role.name), "model": model, "effort": effort, "fast": fast,
+        "system-prompt": prompt, "append-system-prompt": options.append_system_prompt.len(),
+        "load-agents-md": scope(profile), "tools": offered, "mcp": !options.no_mcp,
+        "sources": {
+            "role": if options.role.is_some() { "cli" } else { origin("role") },
+            "model": source(model_override, "models"),
+            "effort": source(model_override || options.effort.is_some(), "models"),
+            "fast": source(model_override || options.fast.is_some(), "models"),
+            "system-prompt": source(options.no_system_prompt || options.system_prompt.is_some(), "system-prompt"),
+            "load-agents-md": source(options.load_agents_md.is_some(), "load-agents-md"),
+            "tools": source(options.no_tools || !options.tools.is_empty() || !options.exclude_tools.is_empty(), "tools"),
+            "mcp": if options.no_mcp { "cli" } else { origin("mcp-servers") }
+        }
+    });
+    let text = result.to_string();
+    Ok(text)
+}
+
+pub async fn run(args: &Arguments) -> Result<String, Error> {
+    let dir = directory(args)?;
+    let mut settings = headless::settings(&dir).await?;
+    if args.list_models {
+        let models = extensions::available_models(&mut settings)?;
+        return Ok(models);
+    }
+    let profile = extensions::preview_profile(&settings)?;
+    let policy = dir.join("instructions.scm");
+    let snapshot = instructions::load(&profile, &policy).await?;
+    let path = dir.as_path();
+    let directory = Some(path);
+    let mut engine = runtime::runtime(directory).await?;
+    let roles = extensions::preview_roles(&mut settings)?;
+    if !roles.is_empty() {
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        let delegation = runtime::Delegation { roles, sender };
+        runtime::delegate(&mut engine, delegation)?;
+    }
+    let names = extensions::role(&settings).map(|named| &named.tools);
+    let options = config::options();
+    runtime::select_tools(&mut engine, names, false, options)?;
+    if args.show_config {
+        let tools = runtime::definitions(&engine);
+        let text = report(&settings, &profile, tools)?;
+        Ok(text)
+    } else {
+        let omitted = "[]".to_owned();
+        let prompt = runtime::instructions(&mut engine, omitted, &snapshot.prompt)?;
+        Ok(prompt)
+    }
+}

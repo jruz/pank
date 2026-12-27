@@ -1,7 +1,8 @@
 mod commands;
 mod headless;
+mod preview;
 mod utils;
-use std::io::IsTerminal as _;
+use std::io::{IsTerminal as _, Write as _};
 
 use std::process::ExitCode;
 
@@ -57,6 +58,8 @@ struct Arguments {
         help = "Print one JSON result instead of plain text (requires -p or piped input)"
     )]
     json: bool,
+    #[arg(long, group = "preview")]
+    list_models: bool,
     #[arg(
         long,
         help = "Use a local Responses server without sending credentials"
@@ -76,9 +79,15 @@ struct Arguments {
         help = "Skip extension discovery but keep bundled behavior and explicit -e files"
     )]
     no_extensions: bool,
+    #[command(flatten)]
+    options: pank::config::Options,
+    #[arg(long, help = "Assign a positive PLAN.md phase instead of a prompt")]
+    phase: Option<std::num::NonZeroU32>,
     #[arg(
         short = 'p',
         long = "print",
+        num_args = 0..=1,
+        default_missing_value = "",
         value_name = "PROMPT",
         help = "Send one prompt with tools enabled, print the reply and exit. Piped stdin also runs one turn."
     )]
@@ -101,6 +110,10 @@ struct Arguments {
         help = "Pick a saved conversation in this project, or resume the one with this ID"
     )]
     resume: Option<String>,
+    #[arg(long, group = "preview")]
+    show_config: bool,
+    #[arg(long, group = "preview")]
+    show_prompt: bool,
 }
 
 #[derive(Clone, Copy, Debug, clap::Subcommand)]
@@ -155,7 +168,18 @@ async fn configure(args: &mut Arguments) -> std::io::Result<()> {
         let source = path.clone();
         files.entry(name).or_insert_with(Vec::new).push(source);
     }
+    if let Some(value) = &mut args.options.system_prompt {
+        *value = pank::instructions::cli_prompt(value)
+            .await
+            .map_err(std::io::Error::other)?;
+    }
+    for value in &mut args.options.append_system_prompt {
+        *value = pank::instructions::cli_prompt(value)
+            .await
+            .map_err(std::io::Error::other)?;
+    }
     let sources = pank::config::Sources {
+        options: std::mem::take(&mut args.options),
         config: args.config.take(),
         discover: !args.no_extensions,
         files,
@@ -182,6 +206,25 @@ async fn configure(args: &mut Arguments) -> std::io::Result<()> {
 
 async fn converse(mut arguments: Arguments) -> Result<ExitCode, Error> {
     configure(&mut arguments).await?;
+    if let Some(phase) = arguments.phase {
+        if arguments
+            .print
+            .as_ref()
+            .is_some_and(|text| !text.is_empty())
+        {
+            let error = std::io::Error::other("Use --phase or a prompt, not both");
+            let failure = Error::Configuration(error);
+            return Err(failure);
+        }
+        let assignment = preview::assignment(&arguments, phase).await?;
+        arguments.print = Some(assignment);
+    }
+    if arguments.show_config || arguments.show_prompt || arguments.list_models {
+        let text = preview::run(&arguments).await?;
+        let mut output = std::io::stdout().lock();
+        writeln!(output, "{text}")?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if arguments.print.is_some() || arguments.json || !std::io::stdin().is_terminal() {
         let code = headless::run(arguments).await?;
         return Ok(code);
@@ -209,16 +252,22 @@ fn main() -> ExitCode {
         }
     };
     let context = runtime.enter();
-    let journal = match logs::start(arguments.log_level) {
-        Ok(journal) => journal,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
+    let journal = if arguments.list_models || arguments.show_prompt || arguments.show_config {
+        None
+    } else {
+        match logs::start(arguments.log_level) {
+            Ok(journal) => Some(journal),
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
         }
     };
     let session = converse(arguments);
     let result = runtime.block_on(session);
-    if let Err(error) = logs::finish(&journal) {
+    if let Some(journal) = journal
+        && let Err(error) = logs::finish(&journal)
+    {
         eprintln!("{error}");
     }
     drop(context);

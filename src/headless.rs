@@ -33,6 +33,8 @@ pub enum Error {
     #[error(transparent)]
     Reference(#[from] reference::Error),
     #[error(transparent)]
+    Runtime(#[from] pank::runtime::Error),
+    #[error(transparent)]
     Session(#[from] session::Error),
     #[error(transparent)]
     Sessions(#[from] sessions::Error),
@@ -98,7 +100,7 @@ async fn opened(
     Ok(request)
 }
 
-async fn settings(dir: &Path) -> Result<extensions::Settings, Error> {
+pub async fn settings(dir: &Path) -> Result<extensions::Settings, Error> {
     let mut settings = extensions::settings_in(dir)?;
     extensions::refresh(&mut settings).await;
     if let Some(reason) = extensions::error(&settings) {
