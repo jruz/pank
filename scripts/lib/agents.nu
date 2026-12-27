@@ -26,11 +26,11 @@ export def terminal [address: string]: nothing -> record {
     {
         address: $address
         shell: $t.pid
-        pid: $t.foreground.pid?
-        name: $t.foreground.name?
-        cwd: $t.foreground.cwd?
-        app: $t.status.app?
-        state: $t.status.state?
+        pid: $t.foreground?.pid?
+        name: $t.foreground?.name?
+        cwd: $t.foreground?.cwd?
+        app: $t.status?.app?
+        state: $t.status?.state?
     }
 }
 
