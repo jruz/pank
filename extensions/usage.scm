@@ -8,11 +8,13 @@
   (define used (+ (string->number count) (/ (string->number added) bytes-per-token)))
   (if (>= used (handoff-budget window)) "handoff" "continue"))
 
-(define (usage-report summary count requests)
+(define (usage-report summary count requests . windows)
+  (define window (if (null? windows) "" (car windows)))
+  (define budget (handoff-budget window))
   (define remaining (if (equal? count "") "--"
-    (number->string (max 0 (- context-budget (string->number count))))))
+    (number->string (max 0 (- budget (string->number count))))))
   (string-append summary "\nLast request: " remaining " input tokens left against Pank's "
-    (number->string context-budget) " budget.\n" requests))
+    (number->string budget) " budget.\n" requests))
 
 (define cache-rows 10)
 (define (component-label component)

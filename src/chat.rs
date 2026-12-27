@@ -670,6 +670,7 @@ async fn stream(
 pub async fn usage_report(
     input: &Conversation,
     metrics: &Metrics,
+    window: Option<u32>,
     handlers: Option<&std::path::Path>,
 ) -> String {
     let summary = context::report(input);
@@ -678,7 +679,9 @@ pub async fn usage_report(
         Some(usage) => usage.input_tokens.to_string(),
     };
     let requests = cache_report(&metrics.cache, 0, handlers).await;
-    let args = [summary.as_str(), &count, &requests];
+    let size = window.map(|tokens| tokens.to_string());
+    let mut args = vec![summary.as_str(), &count, &requests];
+    args.extend(size.as_deref());
     let file = handlers.map(|path| path.with_file_name("usage.scm"));
     let path = file.as_deref();
     match hooks::policy(path, Extension::Usage, "usage-report", &args).await {
@@ -889,12 +892,13 @@ async fn job_outcome(
 async fn run(
     runtime: &mut Runtime,
     call: Invocation,
-    handlers: Option<&std::path::Path>,
-    registry: &jobs::Registry,
+    turn: &Turn<'_>,
     metrics: &Metrics,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<(serde_json::Value, Outcome), Error> {
+    let handlers = turn.handlers;
+    let registry = turn.registry;
     let id = call.call_id.clone();
     let labelled = |label: String| Update::Tool {
         call: id.clone(),
@@ -938,7 +942,7 @@ async fn run(
     } else if matches!(action, Some(Capability::Usage)) {
         let label = labelled(call.name);
         output.send(label).await?;
-        let report = usage_report(input, metrics, handlers).await;
+        let report = usage_report(input, metrics, turn.context, handlers).await;
         outcome(report, true)
     } else {
         let name = call.name.clone();
@@ -1317,12 +1321,12 @@ pub async fn record_jobs(
 async fn execute(
     runtime: &mut Runtime,
     call: Invocation,
-    handlers: Option<&std::path::Path>,
-    registry: &jobs::Registry,
+    turn: &Turn<'_>,
     metrics: &Metrics,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<(), Error> {
+    let registry = turn.registry;
     let emitter = jobs::emitter(registry);
     let id = call.call_id.clone();
     let tool = call.name.clone();
@@ -1340,7 +1344,7 @@ async fn execute(
     };
     events::emit(emitter, &started);
     let clock = std::time::Instant::now();
-    let (result, content) = run(runtime, call, handlers, registry, metrics, input, output).await?;
+    let (result, content) = run(runtime, call, turn, metrics, input, output).await?;
     let duration = clock.elapsed().as_millis();
     let args = vec![
         serde_json::to_string(&id)?,
@@ -1368,13 +1372,13 @@ async fn execute(
 async fn run_calls(
     runtime: &mut Runtime,
     invocations: Vec<Invocation>,
-    handlers: Option<&std::path::Path>,
-    registry: &jobs::Registry,
-    (metrics, steering): (&Metrics, &Steering),
+    turn: &Turn<'_>,
+    metrics: &Metrics,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<usize, Error> {
-    let emitter = jobs::emitter(registry);
+    let emitter = jobs::emitter(turn.registry);
+    let steering = &turn.steering;
     let mut calls = std::collections::VecDeque::from(invocations);
     let mut messages = 0;
     let mut pending = None;
@@ -1396,7 +1400,7 @@ async fn run_calls(
             pending = Some(waiting - 1);
             continue;
         };
-        execute(runtime, call, handlers, registry, metrics, input, output).await?;
+        execute(runtime, call, turn, metrics, input, output).await?;
         pending = None;
     }
 }
@@ -1440,7 +1444,6 @@ async fn converse(
     output: &mpsc::Sender<Update>,
     turn: Turn<'_>,
 ) -> Result<Reply, Error> {
-    let steering = turn.steering.clone();
     let handlers = turn.handlers;
     let registry = turn.registry;
     let mut metrics = Metrics::default();
@@ -1502,11 +1505,9 @@ async fn converse(
             crate::sessions::flush(input, false).await?;
         }
         let count = calls.len();
-        let context = (&metrics, &steering);
-        let mut messages =
-            run_calls(runtime, calls, handlers, registry, context, input, output).await?;
+        let mut messages = run_calls(runtime, calls, &turn, &metrics, input, output).await?;
         if count == 0 && messages == 0 {
-            messages = job_messages(worker, registry, &steering, input, output).await?;
+            messages = job_messages(worker, registry, &turn.steering, input, output).await?;
         }
         match runtime::round_action(runtime, count, messages)? {
             runtime::Round::Continue => {}

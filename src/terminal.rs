@@ -674,6 +674,7 @@ async fn command_alias(commands: std::path::PathBuf, draft: String) -> Alias {
 
 async fn context_command(
     handlers: &std::path::Path,
+    settings: &Settings,
     conversation: &mut Conversation,
     command: Command,
     arguments: &str,
@@ -682,8 +683,9 @@ async fn context_command(
     let mut words = arguments.split_whitespace();
     let include = match command {
         Command::Usage => {
+            let window = extensions::model_details(settings).context;
             let path = Some(handlers);
-            let report = chat::usage_report(conversation, metrics, path).await;
+            let report = chat::usage_report(conversation, metrics, window, path).await;
             return Some(report);
         }
         Command::Cache => {
@@ -2262,6 +2264,7 @@ async fn handle_context(
     let previous = state.conversation.omitted.clone();
     if let Some(notice) = context_command(
         &screen.views.handlers,
+        &screen.views.settings,
         &mut state.conversation,
         command,
         args,
