@@ -38,6 +38,7 @@
     ((equal? event "startup") (string-append "" detail ". Starting fresh.\n"))
     ((equal? event "selection") (string-append "Cannot save selection: " detail "\n"))
     ((equal? event "save") (string-append "\nCannot save conversation: " detail ""))
+    ((equal? event "recovered") (string-append "Summary interrupted. Continuing from saved session: " detail "\n"))
     ((equal? event "transferred") (string-append "Handoff complete. Previous session: " detail "\n"))
     ((equal? event "context-handoff") "Context budget reached. Continuing here with a fresh context; the full conversation is kept.\n")
     ((equal? event "steered") "Handoff cancelled by steering. Session unchanged.\n")

@@ -29,6 +29,7 @@ use std::{
     io::{self, Write as _},
     time::Duration,
 };
+use tracing::Instrument as _;
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Destination {
@@ -2843,6 +2844,38 @@ fn display_request(screen: &mut Screen, request: &Request) -> Option<String> {
     Some(draft)
 }
 
+async fn recover_summary(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+    failure: crate::diagnostics::Failure,
+    reader: &str,
+) -> Result<Option<String>, Error> {
+    if config::options().no_session {
+        return Ok(None);
+    }
+    let Some(id) = state.conversation.saved_id.as_deref() else {
+        return Ok(None);
+    };
+    let file = screen.views.handoff.clone();
+    let ids = session::running_jobs(&state.execution).await;
+    let jobs = format!("{ids:?}");
+    let category = crate::diagnostics::failure_name(failure);
+    let args = [category, id, reader, &jobs];
+    let path = Some(file.as_path());
+    let policy = hooks::policy(path, Extension::Handoff, "recover-summary", &args);
+    let execution = &mut state.execution;
+    match responsive(terminal, events, screen, execution, policy).await? {
+        Ok(prompt) => Ok(prompt),
+        Err(reason) => {
+            let error = Error::Policy(reason);
+            report_feedback(terminal, events, screen, execution, "handoff", &error).await?;
+            Ok(None)
+        }
+    }
+}
+
 async fn after_reply(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
@@ -2851,14 +2884,6 @@ async fn after_reply(
     request: Request,
     outcome: ui::TurnOutcome,
 ) -> Result<Option<String>, Error> {
-    let answer = match outcome {
-        ui::TurnOutcome::Completed(text) => Some(text),
-        ui::TurnOutcome::Cancelled | ui::TurnOutcome::Failed => None,
-    };
-    let response = answer
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
     let kind = match request {
         Request::Continue(_) => "continuation",
         Request::Summarize(_) if matches!(screen.flow, Flow::Steered) => {
@@ -2874,13 +2899,13 @@ async fn after_reply(
             return Ok(None);
         }
         Request::Summarize(_) => {
-            let handoff = transfer(terminal, events, screen, state, response);
+            let handoff = transfer(terminal, events, screen, state, outcome);
             return Box::pin(handoff).await;
         }
         Request::Message(_) => "message",
         Request::WorkerNotice => "notice",
     };
-    let Some(text) = answer else {
+    let ui::TurnOutcome::Completed(text) = outcome else {
         return Ok(None);
     };
     let file = screen.views.handoff.clone();
@@ -2901,8 +2926,23 @@ async fn transfer(
     events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
-    response: Option<&str>,
+    outcome: ui::TurnOutcome,
 ) -> Result<Option<String>, Error> {
+    let (answer, notice) = match outcome {
+        ui::TurnOutcome::Completed(text) => (Some(text), "transferred"),
+        ui::TurnOutcome::StreamFailed { failure, reader } => {
+            let prompt = recover_summary(terminal, events, screen, state, failure, &reader).await?;
+            if matches!(screen.flow, Flow::Exit) {
+                return Ok(None);
+            }
+            (prompt, "recovered")
+        }
+        ui::TurnOutcome::Cancelled | ui::TurnOutcome::Failed => (None, "summary"),
+    };
+    let response = answer
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
     let Some(summary) = response else {
         report_feedback(
             terminal,
@@ -2937,7 +2977,7 @@ async fn transfer(
         events,
         screen,
         &mut state.execution,
-        "transferred",
+        notice,
         &previous,
     )
     .await?;
@@ -3026,7 +3066,16 @@ pub async fn drive(
             let draft = display_request(&mut screen, &request);
             let checkpoint = session::submit(&mut state, draft);
             let work = (&mut state.conversation, &mut state.execution);
-            let result = run_turn(terminal, &mut screen, events, work, &client, port).await;
+            let turn_kind = match &request {
+                Request::Summarize(_) => "summary",
+                Request::Continue(_) => "continuation",
+                Request::Message(_) => "message",
+                Request::WorkerNotice => "notice",
+            };
+            let span = tracing::error_span!("turn", turn_kind);
+            let result = run_turn(terminal, &mut screen, events, work, &client, port)
+                .instrument(span)
+                .await;
             let finished = matches!(&result, Ok(ui::TurnOutcome::Completed(_)));
             let pending = sessions::complete(&mut state.conversation);
             responsive(terminal, events, &mut screen, &mut state.execution, pending).await??;

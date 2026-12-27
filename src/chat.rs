@@ -58,6 +58,8 @@ pub enum Error {
     #[error(transparent)]
     Reserve(#[from] mpsc::error::SendError<()>),
 
+    #[error("{source}")]
+    ResponseStream { source: Box<Self>, reader: String },
     #[error(transparent)]
     Runtime(#[from] runtime::Error),
     #[error(transparent)]
@@ -379,6 +381,7 @@ fn failed(provider: &Provider, reason: String) -> Error {
 
 fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
     let failure = match error {
+        Error::ResponseStream { source, .. } => return diagnose(source, stage),
         Error::Transport(failure) => return transport::diagnose(failure),
         Error::Http(failure) => return transport::rejected(failure, Stage::Response),
         Error::Stream(eventsource_stream::EventStreamError::Transport(failure))
@@ -398,7 +401,8 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
                 status: None,
             };
         }
-        Error::Runtime(runtime::Error::Json(_)) | Error::Json(_) => Failure::Protocol,
+        Error::Runtime(runtime::Error::Json(_) | runtime::Error::StreamField { .. })
+        | Error::Json(_) => Failure::Protocol,
         Error::Runtime(_) => Failure::Extension,
         Error::Agent(_)
         | Error::Cancelled
@@ -551,6 +555,25 @@ async fn follow(
     }
 }
 
+fn stream_error(runtime: &Runtime, error: Error) -> Error {
+    let Some(reader) = runtime::transcript_reader(runtime) else {
+        return error;
+    };
+    Error::ResponseStream {
+        source: Box::new(error),
+        reader: reader.to_owned(),
+    }
+}
+
+#[must_use]
+pub fn stream_failure(error: &Error) -> Option<(Failure, &str)> {
+    let Error::ResponseStream { source, reader } = error else {
+        return None;
+    };
+    let diagnosis = diagnose(source, Stage::Stream);
+    Some((diagnosis.failure, reader))
+}
+
 async fn receive(
     runtime: &mut Runtime,
     provider: &Provider,
@@ -562,7 +585,9 @@ async fn receive(
     match source {
         Source::Http(reply) => {
             let history = &mut input.history;
-            let items = stream(runtime, provider, reply, metrics, output, history).await?;
+            let items = stream(runtime, provider, reply, metrics, output, history)
+                .await
+                .map_err(|error| stream_error(runtime, error))?;
             let session = None;
             Ok(Round { items, session })
         }

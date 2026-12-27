@@ -25,12 +25,15 @@ use tracing_subscriber::{
 pub const ARCHIVES: u8 = 3;
 pub const FILE: &str = "pank.jsonl";
 pub const FILE_LIMIT: u64 = 0x0010_0000;
-const FIELDS: [&str; 14] = [
+const FIELDS: [&str; 18] = [
+    "actual",
     "attempt",
     "elapsed_seconds",
     "event",
+    "expected",
     "extension",
     "failure",
+    "field",
     "hook",
     "kind",
     "model",
@@ -39,6 +42,7 @@ const FIELDS: [&str; 14] = [
     "request",
     "stage",
     "status",
+    "turn_kind",
     "version",
 ];
 const FLUSH_LIMIT: Duration = Duration::from_millis(500);

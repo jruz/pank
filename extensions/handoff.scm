@@ -19,6 +19,17 @@
       (string-append (handoff "summary") " Running background job IDs: " jobs
                      ". Include relevant job IDs and their purpose. These jobs survive handoff. Inspect them with background_list or background_status before restarting anything.")))
 
+(define (recover-summary failure id reader jobs)
+  (and (member failure '("protocol" "streaming" "timeout" "provider"))
+       (string-append
+         "The handoff summary stream failed. Read saved session " id " with " reader
+         " before doing anything else. Read its pages until you know the goal, decisions and state. "
+         "Ignore the final handoff summary request and any partial summary. "
+         "Continue the original work automatically without requesting another handoff."
+         (if (equal? jobs "[]") ""
+             (string-append " Running background job IDs: " jobs
+               ". Inspect them before restarting work.")))))
+
 (define (reference-prompt id message)
   (string-append "Read saved session " id " with read_session before anything else. "
     "It is an earlier conversation in this project. Read its pages until you know its goal, decisions and state."

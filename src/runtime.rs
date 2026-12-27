@@ -30,6 +30,13 @@ pub enum Error {
         name: &'static str,
         reason: watchdog::Error,
     },
+    #[error("Invalid {kind} event: expected {expected} at {field}, got {actual}")]
+    StreamField {
+        kind: &'static str,
+        field: String,
+        expected: &'static str,
+        actual: &'static str,
+    },
     #[error("Unknown subagent tool: {0}")]
     Tool(String),
 }
@@ -522,11 +529,52 @@ pub fn body(
     Ok(body)
 }
 
+#[must_use]
+pub fn transcript_reader(runtime: &Runtime) -> Option<&str> {
+    runtime.tools.actions.iter().find_map(|(name, action)| {
+        matches!(action, tools::Capability::Transcript).then_some(name.as_str())
+    })
+}
+
+fn invalid_field(
+    kind: &'static str,
+    field: &str,
+    expected: &'static str,
+    actual: &'static str,
+) -> Error {
+    tracing::error!(
+        event = "invalid_stream_field",
+        kind,
+        field,
+        expected,
+        actual
+    );
+    Error::StreamField {
+        kind,
+        field: field.to_owned(),
+        expected,
+        actual,
+    }
+}
+
+fn event_string(kind: &'static str, field: &str, value: Value) -> Result<String, Error> {
+    let actual = match value {
+        Value::String(text) => return Ok(text),
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+        Value::Number(_) => "number",
+        Value::Bool(_) => "boolean",
+        Value::Null => "null",
+    };
+    Err(invalid_field(kind, field, "string", actual))
+}
+
 pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<Event, Error> {
     let mut raw: Value = serde_json::from_str(data)?;
     let args = vec![data.to_owned()];
     let encoded = operation(adapter, provider, "event-kind", args)?;
-    let kind = serde_json::from_str(&encoded)?;
+    let decoded = serde_json::from_str(&encoded)?;
+    let kind = event_string("response", "event-kind", decoded)?;
     let route_args = vec![kind];
     let route = operation(adapter, provider, "response-event", route_args)?;
     let (label, path) = match route.split_once(' ') {
@@ -549,10 +597,21 @@ pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<E
         let reason = Error::Action("response-event");
         return Err(reason);
     }
-    let payload = raw.pointer_mut(path).map_or(Value::Null, Value::take);
+    let payload = raw.pointer_mut(path).map(Value::take).ok_or_else(|| {
+        if matches!(action, ResponseAction::Text) {
+            return invalid_field("text", path, "string", "missing");
+        }
+        if matches!(action, ResponseAction::Error) {
+            return invalid_field("error", path, "string", "missing");
+        }
+        invalid_field("response", path, "value", "missing")
+    })?;
     let event = match action {
         ResponseAction::Text => Event::Delta {
-            delta: serde_json::from_value(payload)?,
+            delta: event_string("text", path, payload)?,
+        },
+        ResponseAction::Error => Event::Failure {
+            message: event_string("error", path, payload)?,
         },
         ResponseAction::Complete => {
             let content = payload.to_string();
@@ -560,9 +619,6 @@ pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<E
             Event::Completed { response }
         }
         ResponseAction::Failed => Event::Failed { response: payload },
-        ResponseAction::Error => Event::Failure {
-            message: serde_json::from_value(payload)?,
-        },
         ResponseAction::Limits => {
             let content = payload.to_string();
             let rate_limits = translate(adapter, provider, "normalize-limits", content)?;

@@ -110,6 +110,10 @@ pub enum TurnOutcome {
     Cancelled,
     Completed(String),
     Failed,
+    StreamFailed {
+        failure: crate::diagnostics::Failure,
+        reader: String,
+    },
 }
 
 pub enum Effect {
@@ -357,7 +361,14 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
                 let notice = format!(" [error: {reason}]");
                 feedback::prepend(&mut model.feedback, &notice);
             }
-            return Effect::End(TurnOutcome::Failed);
+            let outcome = match chat::stream_failure(&error) {
+                Some((failure, reader)) => TurnOutcome::StreamFailed {
+                    failure,
+                    reader: reader.to_owned(),
+                },
+                None => TurnOutcome::Failed,
+            };
+            return Effect::End(outcome);
         }
     }
     Effect::None
