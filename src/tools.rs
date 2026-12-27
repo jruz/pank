@@ -62,6 +62,7 @@ enum Source {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Read {
     path: PathBuf,
     #[serde(flatten)]
