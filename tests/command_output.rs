@@ -27,15 +27,15 @@ async fn investigate() {
     assert!(report.contains("sample.rs:42"), "{report}");
     let search = read(
         &worker,
-        json!({"path":"job://1","pattern":"assertion","context":1}),
+        json!({"path":"job://1","pattern":"assertion","context":1_usize}),
     )
     .await;
     assert!(search.contains("job://1/2:2: assertion failed"), "{search}");
     assert!(search.contains("3: after"));
-    let request=json!({"paths":[{"path":"job://1/2","start":2,"end":2},"Cargo.toml"],"source":"(define (run log source) (string-append log (substring source 0 9)))"}).to_string();
+    let code=json!({"paths":[{"path":"job://1/2","start":2_usize,"end":2_usize},"Cargo.toml"],"source":"(define (run log source) (string-append log (substring source 0 9)))"}).to_string();
     let (progress, _steps) = tokio::sync::mpsc::unbounded_channel();
     let registry = Some(&worker);
-    let combined = tools::code_observed(&request, &progress, None, None, "", registry)
+    let combined = tools::code_observed(&code, &progress, None, None, "", registry)
         .await
         .expect("codemode");
     assert!(
@@ -43,23 +43,19 @@ async fn investigate() {
         "{combined}"
     );
     let path = r#"{"path":"job://1"}"#;
-    assert!(
-        tools::read_observed(path, None, None, "", Some(&main))
-            .await
-            .is_err()
-    );
+    tools::read_observed(path, None, None, "", Some(&main))
+        .await
+        .expect_err("another owner must not read the worker's output");
     let (text, success) = jobs::run(&main, None, r#"{"command":"echo own; seq 25000"}"#)
         .await
         .expect("shell");
     assert!(success && text.contains("job://2/1"), "{text}");
     jobs::release(&worker).await.expect("close");
+    tools::read_observed(path, None, None, "", Some(&worker))
+        .await
+        .expect_err("closed worker output must be unavailable");
     assert!(
-        tools::read_observed(path, None, None, "", Some(&worker))
-            .await
-            .is_err()
-    );
-    assert!(
-        read(&main, json!({"path":"job://2","tail":1}))
+        read(&main, json!({"path":"job://2","tail":1_usize}))
             .await
             .contains("25000")
     );
@@ -68,14 +64,15 @@ async fn investigate() {
 #[tokio::test]
 async fn long_unicode_line_resumes_across_handoff() {
     let owner = jobs::Registry::default();
-    let script = "printf 'before\\n'; printf '%016382d' 0; printf 'needle'; printf '€%.0s' {1..50000}; printf '\\nafter'";
+    let script = "printf 'before\\n'; printf '%016382d' 0; printf 'needle'; printf '\u{20ac}%.0s' {1..50000}; printf '\\nafter'";
     let args = json!({"command":script}).to_string();
     let (report, success) = jobs::run(&owner, None, &args).await.expect("shell");
     assert!(success, "{report}");
-    let mut query = json!({"path":"job://1/1","pattern":"needle","context":1});
+    let mut after = None::<String>;
     let mut result = String::new();
-    for _ in 0..6 {
-        let request = query.clone();
+    for _ in 0..6_usize {
+        let request =
+            json!({"path":"job://1/1","pattern":"needle","context":1_usize,"after":after});
         let page = read(&owner, request).await;
         let (body, cursor) = page.rsplit_once("after: ").expect("cursor");
         for row in body.lines() {
@@ -86,18 +83,18 @@ async fn long_unicode_line_resumes_across_handoff() {
             break;
         }
         assert!(cursor.starts_with("1+"), "{cursor}");
-        assert_ne!(query["after"], cursor);
+        assert_ne!(after.as_deref(), Some(cursor));
         jobs::set_delivery(&owner, jobs::DeliveryMode::Handoff).await;
         jobs::set_delivery(&owner, jobs::DeliveryMode::Open).await;
-        query["after"] = json!(cursor);
+        after = Some(cursor.to_owned());
     }
     let expected = format!(
         "before{}needle{}after",
         "0".repeat(16382),
-        "€".repeat(50000)
+        "\u{20ac}".repeat(50000)
     );
     assert_eq!(result.len(), expected.len());
-    assert!(result == expected);
+    assert_eq!(result, expected);
 }
 
 #[tokio::test]
