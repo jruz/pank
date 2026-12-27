@@ -1,6 +1,7 @@
 use crate::chat::Update;
 use crate::context;
 use crate::editor::{Binding, Wheel};
+use crate::retry::Retry;
 use crate::tool_log;
 use serde_json::Value;
 
@@ -27,6 +28,7 @@ pub enum Delivery {
 pub struct Transcript {
     pub queued: Vec<Row>,
     pub reasoning: bool,
+    pub retry: Option<Retry>,
     pub rows: Vec<Row>,
     pub scroll: Scroll,
     pub speaking: bool,
@@ -53,8 +55,10 @@ pub fn tool(log: &mut tool_log::History, update: Update) {
         Update::Tool { call, label } => tool_log::label(log, &call, label),
         Update::Reasoning(_)
         | Update::Accepted
+        | Update::Discarded(_)
         | Update::Message
         | Update::Notice(_)
+        | Update::Retrying(_)
         | Update::Steered(_)
         | Update::Text(_) => {}
     }
@@ -64,6 +68,13 @@ pub fn append(view: &mut Transcript, row: Update) {
     match row {
         Update::Accepted => {
             accept(view);
+            view.retry = None;
+            view.speaking = false;
+        }
+        Update::Discarded(messages) => {
+            for text in messages.iter().rev() {
+                discard(view, text);
+            }
             view.speaking = false;
         }
         Update::Reasoning(active) => view.reasoning = active,
@@ -72,6 +83,10 @@ pub fn append(view: &mut Transcript, row: Update) {
             let notice = Row::Notice(text);
             view.rows.push(notice);
             view.speaking = false;
+        }
+        Update::Retrying(retry) => {
+            view.reasoning = false;
+            view.retry = Some(retry);
         }
         Update::Steered(message) => {
             dequeue(view, &message);
@@ -99,6 +114,16 @@ fn speak(view: &mut Transcript, value: String) {
     let assistant = Row::Assistant(value);
     view.rows.push(assistant);
     view.speaking = true;
+}
+
+fn discard(view: &mut Transcript, message: &str) {
+    let position = view
+        .rows
+        .iter()
+        .rposition(|row| matches!(row, Row::Assistant(text) if text == message));
+    if let Some(index) = position {
+        view.rows.remove(index);
+    }
 }
 
 pub fn user(view: &mut Transcript, value: String, delivery: Delivery) {

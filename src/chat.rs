@@ -9,6 +9,7 @@ use crate::{
     process::{self, Guard},
     provider::Provider,
     requests::{self, Record},
+    retry::{self, Retry},
     runtime::{self, Activity, Event, Runtime},
     shell,
     steering::{self, Steering},
@@ -50,11 +51,15 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("Invalid quota header {0}")]
     Quota(String),
+    #[error("Cannot schedule a retry: {0}")]
+    Random(#[from] getrandom::Error),
     #[error(transparent)]
     Receiver(#[from] mpsc::error::SendError<Update>),
     #[error("{message}")]
     Rejected {
+        limit: Option<UsageLimit>,
         message: String,
+        retry_after: Option<u32>,
         status: reqwest::StatusCode,
     },
     #[error("stop.scm: {0}")]
@@ -87,6 +92,7 @@ pub enum Error {
 #[derive(Debug, Eq, PartialEq)]
 pub enum Update {
     Accepted,
+    Discarded(Vec<String>),
     Failed {
         call: String,
         output: String,
@@ -99,6 +105,7 @@ pub enum Update {
     Notice(String),
     Progress(Change),
     Reasoning(bool),
+    Retrying(Retry),
     Started {
         arguments: String,
         call: String,
@@ -115,6 +122,17 @@ pub enum Update {
 pub struct Reply {
     pub metrics: Metrics,
     pub text: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct Policy {
+    pub retries: u32,
+    pub strategy: crate::edit::Strategy,
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+pub struct UsageLimit {
+    pub resets_at: Option<u64>,
 }
 
 pub enum Agent<'session> {
@@ -153,6 +171,21 @@ pub struct Window {
     pub used_percent: f64,
 }
 
+#[derive(serde::Deserialize)]
+struct Rejection {
+    limit: Option<UsageLimit>,
+    message: String,
+}
+
+struct Link<'turn> {
+    client: &'turn reqwest::Client,
+    local_port: Option<u16>,
+    output: &'turn mpsc::Sender<Update>,
+    provider: &'turn Provider,
+    retries: u32,
+}
+
+#[derive(Clone, Copy)]
 struct Notes<'turn> {
     completion: Option<&'turn serde_json::Value>,
     reminder: Option<&'turn serde_json::Value>,
@@ -355,7 +388,7 @@ async fn explain(
     runtime: &mut Runtime,
     provider: &Provider,
     reply: reqwest::Response,
-) -> Result<String, Error> {
+) -> Result<Rejection, Error> {
     let name = provider.name.clone();
     let status = reply.status().to_string();
     let body = reply.text().await?;
@@ -364,14 +397,21 @@ async fn explain(
         .as_secs()
         .to_string();
     let args = vec![name, status, body, now];
-    let message = runtime::adapter(runtime, "provider-rejection", args)?;
-    Ok(message)
+    let rejection = runtime::adapter(runtime, "provider-rejection", args)?;
+    Ok(rejection)
 }
 
 async fn rejected(runtime: &mut Runtime, provider: &Provider, reply: reqwest::Response) -> Error {
     let status = reply.status();
+    let headers = reply.headers();
+    let retry_after = transport::retry_after(headers);
     match explain(runtime, provider, reply).await {
-        Ok(message) => Error::Rejected { message, status },
+        Ok(Rejection { limit, message }) => Error::Rejected {
+            limit,
+            message,
+            retry_after,
+            status,
+        },
         Err(error) => {
             let source = Box::new(error);
             Error::Unexplained { source, status }
@@ -463,6 +503,7 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         | Error::ExecutionShutdown(..)
         | Error::Handoff(_)
         | Error::Quota(_)
+        | Error::Random(_)
         | Error::Receiver(_)
         | Error::Reminder(_)
         | Error::Reserve(_)
@@ -475,6 +516,50 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         stage,
         status: None,
     }
+}
+
+fn permanent(error: &Error) -> bool {
+    if let Error::ResponseStream { source, .. } = error {
+        return permanent(source);
+    }
+    if let Error::Unexplained { source, .. } = error {
+        return !matches!(**source, Error::Http(_));
+    }
+    matches!(
+        error,
+        Error::Rejected { limit: Some(_), .. }
+            | Error::Stream(
+                eventsource_stream::EventStreamError::Utf8(_)
+                    | eventsource_stream::EventStreamError::Parser(_)
+            )
+    )
+}
+
+fn temporary(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500..=599)
+}
+
+fn transient(error: &Error) -> Option<Diagnosis> {
+    let diagnosis = diagnose(error, Stage::Stream);
+    let recoverable = match diagnosis.failure {
+        Failure::Connection | Failure::Dns | Failure::Streaming | Failure::Timeout => true,
+        Failure::Http => diagnosis.status.is_some_and(temporary),
+        Failure::Authentication
+        | Failure::Configuration
+        | Failure::Extension
+        | Failure::Internal
+        | Failure::Protocol
+        | Failure::Provider
+        | Failure::Tls => false,
+    };
+    (recoverable && !permanent(error)).then_some(diagnosis)
+}
+
+const fn requested_delay(error: &Error) -> Option<u32> {
+    if let Error::Rejected { retry_after, .. } = error {
+        return *retry_after;
+    }
+    None
 }
 
 async fn observe<T>(
@@ -1360,8 +1445,11 @@ pub async fn send_with_handlers(
     output: &mpsc::Sender<Update>,
     turn: Turn<'_>,
 ) -> Result<Metrics, Error> {
-    let strategy = crate::edit::Strategy::Exact;
-    let reply = run_turn(client, local_port, provider, input, output, turn, strategy).await?;
+    let policy = Policy {
+        retries: 0,
+        strategy: crate::edit::Strategy::Exact,
+    };
+    let reply = run_turn(client, local_port, provider, input, output, turn, policy).await?;
     Ok(reply.metrics)
 }
 
@@ -1540,14 +1628,14 @@ pub async fn run_turn(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
     turn: Turn<'_>,
-    strategy: crate::edit::Strategy,
+    policy: Policy,
 ) -> Result<Reply, Error> {
     let emitter = jobs::emitter(turn.registry);
     events::select_model(emitter, provider);
     let running = events::begin_turn(emitter);
     announce_submission(emitter, input);
     let result = tokio::select! {
-        result = converse(client, local_port, provider, input, output, turn, strategy) => result,
+        result = converse(client, local_port, provider, input, output, turn, policy) => result,
         () = events::cancelled(emitter) => Err(Error::Cancelled),
     };
     let outcome = match &result {
@@ -1562,6 +1650,91 @@ fn delegated(agent: &Agent<'_>) -> bool {
     matches!(agent, Agent::Delegated(_))
 }
 
+async fn attempt(
+    link: &Link<'_>,
+    turn: &Turn<'_>,
+    runtime: &mut Runtime,
+    input: &mut Conversation,
+    (guard, metrics): (&mut Option<Guard>, &mut Metrics),
+    notes: Notes<'_>,
+    trace: &mut diagnostics::Request,
+) -> Result<(Round, Record), Error> {
+    let Link {
+        client,
+        local_port,
+        output,
+        provider,
+        ..
+    } = *link;
+    let pending = request(runtime, client, local_port, provider, input, guard, notes);
+    let (source, record) = observe(trace, Stage::Send, pending).await?;
+    let progress = turn.progress.as_ref();
+    report_accepted(progress, output).await?;
+    let emitter = jobs::emitter(turn.registry);
+    events::emit(emitter, &events::Event::RequestAccepted);
+    let origin = (source, guard.as_ref());
+    let receiving = receive(runtime, provider, origin, metrics, output, input);
+    let round = observe(trace, Stage::Stream, receiving).await?;
+    Ok((round, record))
+}
+
+async fn discard(
+    history: &mut Vec<serde_json::Value>,
+    start: usize,
+    output: &mpsc::Sender<Update>,
+) -> Result<(), Error> {
+    let partial = history
+        .drain(start..)
+        .filter_map(|item| assistant_text(&item))
+        .collect::<Vec<_>>();
+    if !partial.is_empty() {
+        let update = Update::Discarded(partial);
+        output.send(update).await?;
+    }
+    Ok(())
+}
+
+async fn wait(retry: Retry, output: &mpsc::Sender<Update>) -> Result<(), Error> {
+    let until = retry.until;
+    let update = Update::Retrying(retry);
+    output.send(update).await?;
+    tokio::time::sleep_until(until).await;
+    Ok(())
+}
+
+async fn complete_round(
+    link: &Link<'_>,
+    turn: &Turn<'_>,
+    runtime: &mut Runtime,
+    input: &mut Conversation,
+    (guard, metrics): (&mut Option<Guard>, &mut Metrics),
+    notes: Notes<'_>,
+) -> Result<(Round, Record), Error> {
+    let start = input.history.len();
+    let mut trace = diagnostics::begin("reply", link.provider);
+    let mut retried = 0;
+    loop {
+        let state = (&mut *guard, &mut *metrics);
+        let attempting = attempt(link, turn, runtime, input, state, notes, &mut trace);
+        let error = match Box::pin(attempting).await {
+            Ok(completed) => {
+                diagnostics::complete(trace);
+                return Ok(completed);
+            }
+            Err(error) => error,
+        };
+        let Some(cause) = transient(&error).filter(|_| retried < link.retries) else {
+            return Err(error);
+        };
+        retried += 1;
+        discard(&mut input.history, start, link.output).await?;
+        let requested = requested_delay(&error);
+        let span = diagnostics::enter(&mut trace, cause.stage);
+        let retry = span.in_scope(|| retry::schedule(retried, link.retries, cause, requested))?;
+        wait(retry, link.output).await?;
+    }
+}
+
 async fn converse(
     client: &reqwest::Client,
     local_port: Option<u16>,
@@ -1569,7 +1742,7 @@ async fn converse(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
     turn: Turn<'_>,
-    strategy: crate::edit::Strategy,
+    policy: Policy,
 ) -> Result<Reply, Error> {
     let handlers = turn.handlers;
     let registry = turn.registry;
@@ -1577,7 +1750,20 @@ async fn converse(
     let directory = handlers.and_then(std::path::Path::parent);
     let emitter = jobs::emitter(registry);
     events::settle(emitter).await?;
+    let strategy = policy.strategy;
     let mut active = assemble(directory, emitter, input, &turn, strategy).await?;
+    let retries = if runtime::is_process(&mut active, provider)? {
+        0
+    } else {
+        policy.retries
+    };
+    let link = Link {
+        client,
+        local_port,
+        output,
+        provider,
+        retries,
+    };
     let mut answered = context::unanswered(input);
     let mut note = reminder(input, handlers).await?;
     let worker = delegated(&turn.agent);
@@ -1599,20 +1785,11 @@ async fn converse(
             completion: notification,
             reminder: stop,
         };
-        let mut trace = diagnostics::begin("reply", provider);
-        let pending = request(
-            runtime, client, local_port, provider, input, &mut guard, notes,
-        );
-        let (source, record) = observe(&mut trace, Stage::Send, pending).await?;
-        let progress = turn.progress.as_ref();
-        report_accepted(progress, output).await?;
-        events::emit(emitter, &events::Event::RequestAccepted);
         let start = input.history.len();
         answered = start;
-        let origin = (source, guard.as_ref());
-        let receiving = receive(runtime, provider, origin, &mut metrics, output, input);
-        let Round { items, session } = observe(&mut trace, Stage::Stream, receiving).await?;
-        diagnostics::complete(trace);
+        let state = (&mut guard, &mut metrics);
+        let completing = complete_round(&link, &turn, runtime, input, state, notes);
+        let (Round { items, session }, record) = completing.await?;
         let end = input.history.len();
         let streamed = input.history.get(start..end).ok_or(Error::Interrupted)?;
         let reply_text = round_text(&items, streamed, output).await?;

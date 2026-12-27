@@ -35,16 +35,23 @@
   (with-handler (lambda (failure) "")
     (trim (json-text (json-at document path)))))
 
+(define (rejected message)
+  (string-append "{\"message\":" (json-string message) ",\"limit\":null}"))
+
+(define (usage-limited message resets-at)
+  (string-append "{\"message\":" (json-string message)
+    ",\"limit\":{\"resets_at\":" (if resets-at (number->string resets-at) "null") "}}"))
+
 (define (rejection status body now)
   (define document (json-document body))
   (define texts
     (filter (lambda (text) (not (equal? text "")))
       (map (lambda (path) (rejection-text document path)) '("/error/message" "/detail"))))
-  (string-append "HTTP " status (if (null? texts) "" (string-append ": " (car texts)))))
+  (rejected (string-append "HTTP " status (if (null? texts) "" (string-append ": " (car texts))))))
 
 (define (provider-rejection name status body now)
   (define field (assoc 'rejection (provider-fields name)))
-  (json-string ((if field (cdr field) rejection) status body now)))
+  ((if field (cdr field) rejection) status body now))
 
 (define (event-kind raw)
   (define type (json-at raw "/type"))

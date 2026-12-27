@@ -39,13 +39,13 @@
 (define (codex-response-event type)
   (if (equal? type "codex.rate_limits") "limits /rate_limits" (response-event type)))
 
-(define (codex-reset-seconds failure now)
+(define (codex-reset-time failure now)
   (define remaining (json-at failure "/resets_in_seconds"))
   (define moment (json-at failure "/resets_at"))
   (cond
-    ((not (equal? remaining "null")) (string->number remaining))
+    ((not (equal? remaining "null")) (+ (string->number now) (string->number remaining)))
     ((equal? moment "null") #f)
-    (else (- (string->number moment) (string->number now)))))
+    (else (string->number moment))))
 
 (define (codex-duration seconds)
   (define minutes (quotient seconds 60))
@@ -62,11 +62,15 @@
 (define (codex-rejection status body now)
   (define failure (json-at (json-document body) "/error"))
   (define limited (equal? (json-at failure "/type") "\"usage_limit_reached\""))
-  (define seconds (and limited (codex-reset-seconds failure now)))
+  (define resets-at (and limited (codex-reset-time failure now)))
   (cond
     ((not limited) (rejection status body now))
-    (seconds (string-append "Codex usage limit reached, resets in " (codex-duration seconds)))
-    (else "Codex usage limit reached")))
+    (resets-at
+      (usage-limited
+        (string-append "Codex usage limit reached, resets in "
+          (codex-duration (- resets-at (string->number now))))
+        resets-at))
+    (else (usage-limited "Codex usage limit reached" #f))))
 
 (define (codex-limits payload) payload)
 

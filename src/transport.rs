@@ -128,6 +128,19 @@ pub async fn headers(
 }
 
 #[must_use]
+pub fn retry_after(headers: &header::HeaderMap) -> Option<u32> {
+    let value = headers.get(header::RETRY_AFTER)?;
+    let bytes = value.as_bytes();
+    match serde_json::from_slice(bytes) {
+        Ok(seconds) => Some(seconds),
+        Err(error) => {
+            tracing::debug!(%error);
+            None
+        }
+    }
+}
+
+#[must_use]
 pub fn rejected(error: &reqwest::Error, stage: Stage) -> Diagnosis {
     let status = error.status().map(|code| code.as_u16());
     Diagnosis {

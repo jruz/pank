@@ -434,7 +434,7 @@ Use `#f` when the context window is unknown.
 | `request-body`       | Function of model, effort, instructions, input, tools and cache as JSON              |
 | `event-kind`         | Function from a stream event to its JSON kind                                        |
 | `response-event`     | Function from a kind to an action and JSON pointer                                   |
-| `rejection`          | Function from a rejected status, body and Unix time to the message shown to the user |
+| `rejection`          | Function from a rejected status, body and Unix time to its message and usage limit   |
 | `normalize-complete` | Function from the final payload to `output` and `usage` JSON                         |
 | `normalize-item`     | Function applied to each output item                                                 |
 | `normalize-limits`   | Function applied to streamed quota limits                                            |

@@ -1,6 +1,7 @@
 use crate::{
-    chat, context, editor, feedback, herdr, measurements, modal, picker, requests, session,
-    sessions, tool_log, transcript,
+    chat, context, editor, feedback, herdr, measurements, modal, picker, requests,
+    retry::{self, Retry},
+    session, sessions, tool_log, transcript,
 };
 use std::{path, time};
 use tokio::time as clock;
@@ -172,6 +173,28 @@ pub fn phase(model: &Model) -> &'static str {
     } else {
         "idle"
     }
+}
+
+pub fn retries(model: &Model) -> impl Iterator<Item = (Option<&str>, &Retry)> {
+    let main = model
+        .transcript
+        .retry
+        .iter()
+        .filter(|_| model.state == herdr::State::Working)
+        .map(|retry| (None, retry));
+    let workers = model.worker_calls.iter().filter_map(|worker| {
+        let retry = worker.retry.as_ref()?;
+        let agent = worker.agent.as_str();
+        Some((Some(agent), retry))
+    });
+    main.chain(workers)
+}
+
+#[must_use]
+pub fn next_countdown(model: &Model) -> Option<clock::Instant> {
+    retries(model)
+        .filter_map(|(_, retry)| retry::next_change(retry))
+        .min()
 }
 
 #[must_use]
@@ -409,6 +432,7 @@ fn begin(model: &mut Model, provider: &crate::provider::Provider) {
     model.requesting = Some(owner);
     model.request_revision = model.provider_revision;
     model.transcript.reasoning = false;
+    model.transcript.retry = None;
     model.state = herdr::State::Working;
 }
 

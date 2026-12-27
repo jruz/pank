@@ -1,5 +1,6 @@
 use crate::{
-    chat, context, instructions, jobs, roles, sessions, steering::Steering, tool_log, transcript,
+    chat, context, instructions, jobs, retry::Retry, roles, sessions, steering::Steering, tool_log,
+    transcript,
 };
 use futures_util::stream;
 use std::{collections, path, sync};
@@ -50,6 +51,7 @@ pub struct Launch {
     pub handlers: path::PathBuf,
     pub instructions: path::PathBuf,
     pub port: Option<u16>,
+    pub request_retries: u32,
     pub root: path::PathBuf,
 }
 
@@ -126,6 +128,7 @@ pub struct Worker {
     pub pending: Steering,
     pub policy: path::PathBuf,
     pub registry: jobs::Registry,
+    pub retry: Option<Retry>,
     pub session: String,
     pub state: State,
     pub tokens: Option<u32>,
@@ -177,7 +180,12 @@ pub fn drain(worker: &mut Worker) {
     let State::Running(running) = &mut worker.state else {
         return;
     };
-    let Worker { tools, output, .. } = worker;
+    let Worker {
+        tools,
+        output,
+        retry,
+        ..
+    } = worker;
     for _ in 0..running.updates.len() {
         let update = match running.updates.try_recv() {
             Ok(event) => event,
@@ -186,17 +194,32 @@ pub fn drain(worker: &mut Worker) {
                 break;
             }
         };
-        apply(tools, output, update);
+        apply(tools, output, retry, update);
     }
 }
 
-pub fn apply(tools: &mut sync::Arc<tool_log::History>, output: &mut String, update: chat::Update) {
+fn discard(output: &mut String, message: &str) {
+    if let Some(kept) = output.strip_suffix(message) {
+        output.truncate(kept.len());
+    }
+}
+
+pub fn apply(
+    tools: &mut sync::Arc<tool_log::History>,
+    output: &mut String,
+    retry: &mut Option<Retry>,
+    update: chat::Update,
+) {
     let tools = sync::Arc::make_mut(tools);
     match update {
-        chat::Update::Accepted
-        | chat::Update::Reasoning(_)
-        | chat::Update::Message
-        | chat::Update::Notice(_) => {}
+        chat::Update::Accepted => *retry = None,
+        chat::Update::Discarded(messages) => {
+            for message in messages.iter().rev() {
+                discard(output, message);
+            }
+        }
+        chat::Update::Retrying(waiting) => *retry = Some(waiting),
+        chat::Update::Reasoning(_) | chat::Update::Message | chat::Update::Notice(_) => {}
         chat::Update::Failed { .. }
         | chat::Update::Finished { .. }
         | chat::Update::Progress(_)

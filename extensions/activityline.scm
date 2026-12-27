@@ -70,7 +70,37 @@
 (define (activity-linger)
   (if (reasoning? (activity-session)) 0 activityline-seconds))
 
+(define (retry-reason retry)
+  (define status (ui-field retry "status"))
+  (define failure (ui-field retry "failure"))
+  (cond ((equal? status "429") "Rate limited")
+        ((or (equal? status "408") (equal? failure "timeout")) "Request timed out")
+        (status (string-append "Provider error HTTP " status))
+        ((equal? failure "dns") "Provider not found")
+        (else "Connection lost")))
+
+(define (retry-text retry)
+  (define seconds (ui-field retry "seconds"))
+  (string-append (retry-reason retry) ", "
+    (if (equal? seconds "0") "retrying now" (string-append "retrying in " (elapsed-label seconds)))
+    " (" (ui-field retry "attempt") "/" (ui-field retry "limit") ")"))
+
+(define (retry-row retry)
+  (define agent (ui-field retry "agent"))
+  (ui-row (if agent (ui-row (ui-target "activity.agent" agent) "  ") "")
+    (ui-target "activity.retry" (retry-text retry))))
+
+(define (activity-retries)
+  (define facts (ui-measurements))
+  (or (and facts (ui-field facts "retries")) '()))
+
 (define (render-activityline event)
+  (define retries (map retry-row (activity-retries)))
+  (cond ((null? retries) (activity-row event))
+        (event (apply ui-column (append retries (list (activity-row event)))))
+        (else (apply ui-column retries))))
+
+(define (activity-row event)
   (define session (activity-session))
   (define busy (and session (equal? (ui-field session "state") "streaming")))
   (define frame (and busy (ui-field session "frame")))

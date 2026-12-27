@@ -57,6 +57,10 @@ async fn execute(
         registry: &registry,
         steering,
     };
+    let policy = chat::Policy {
+        retries: launch.request_retries,
+        strategy: launch.edit_strategy,
+    };
     let request = chat::run_turn(
         &launch.client,
         launch.port,
@@ -64,7 +68,7 @@ async fn execute(
         history,
         &sender,
         turn,
-        launch.edit_strategy,
+        policy,
     );
     let result = run_request(request, &sender).await;
     drop(sender);
@@ -141,6 +145,7 @@ pub fn resume(
     }) = worker.state
     {
         worker.output.clear();
+        worker.retry = None;
         worker.state = begin(tasks, session, &worker.registry, &worker.pending);
     }
     worker

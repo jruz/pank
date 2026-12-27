@@ -54,6 +54,7 @@ pub mod process;
 pub mod provider;
 pub mod reference;
 pub mod requests;
+pub mod retry;
 pub mod roles;
 pub mod runtime;
 mod secrets;

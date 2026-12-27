@@ -43,6 +43,7 @@ target syntax.comment fg:muted
 target syntax.function fg:accent
 target activity.spinner fg:accent
 target activity.reasoning fg:accent
+target activity.retry fg:number
 target activity.agent fg:keyword
 target activity.tool.name fg:accent bold
 target activity.tool.command fg:reset

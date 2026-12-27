@@ -1,5 +1,6 @@
 (define models '("codex/gpt-6.3-astra:medium"))
 (define edit-strategy "exact")
+(define request-retries 6)
 (define spinner #f)
 (define system-prompt "You are Pank, a coding assistant. Work in the current project.")
 (define load-agents-md #t)

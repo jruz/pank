@@ -45,6 +45,7 @@ pub fn configured(
     };
     let mut parent = parent(roles, context, client, port, handlers, instructions)?;
     parent.launch.edit_strategy = extensions::edit_strategy(settings);
+    parent.launch.request_retries = extensions::request_retries(settings);
     parent.tools = role.map(|named| named.tools.clone());
     Ok(parent)
 }
@@ -63,6 +64,7 @@ pub fn parent(
         experiment: None,
         client: client.clone(),
         port,
+        request_retries: 0,
         handlers: handlers.to_owned(),
         instructions: instructions.to_owned(),
         root: crate::sessions::subagents(&directory),

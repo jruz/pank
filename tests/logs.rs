@@ -33,7 +33,11 @@ async fn fixture(origin: &str) -> Fixture {
     let provider = providers.join("acme.scm");
     fs::write(provider, definition).expect("provider");
     let settings = home.join("config.scm");
-    fs::write(settings, "(define models '(\"acme/rocket:low\"))").expect("config");
+    fs::write(
+        settings,
+        "(define models '(\"acme/rocket:low\")) (define request-retries 0)",
+    )
+    .expect("config");
     Fixture { home, server }
 }
 

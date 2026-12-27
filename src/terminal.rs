@@ -1297,12 +1297,14 @@ fn expiry(screen: &Screen) -> impl Future<Output = ui::Message<'static>> + use<>
     let exit = after(model.exit_until);
     let copied = after(model.copied_until);
     let stop = after(model.stop_until);
+    let countdown = after(ui::next_countdown(model));
     async move {
         tokio::select! {
             () = activity => ui::Message::Refresh,
             () = exit => ui::Message::ExitExpired,
             () = copied => ui::Message::CopyExpired,
             () = stop => ui::Message::StopExpired,
+            () = countdown => ui::Message::Refresh,
         }
     }
 }

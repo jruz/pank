@@ -78,6 +78,7 @@ fn report(
         "skills": snapshot.skills, "inject-skills": profile.skills.inject,
         "load-skills": profile.skills.discovery, "exclude-skills": profile.skills.excluded,
         "edit-strategy": extensions::edit_strategy(settings),
+        "request-retries": extensions::request_retries(settings),
         "extensions": pank::flags::report(&options.flags),
         "sources": {
             "skills": source(!options.skills.is_empty(), "skills"),
@@ -86,6 +87,7 @@ fn report(
             "inject-skills": source(options.inject_skills, "inject-skills"),
             "role": if options.role.is_some() { "cli" } else { origin("role") },
             "edit-strategy": if options.edit_strategy.is_some() { "cli" } else { origin("edit-strategy") },
+            "request-retries": origin("request-retries"),
             "model": source(model_override, "models"),
             "effort": source(model_override || options.effort.is_some(), "models"),
             "fast": source(model_override || options.fast.is_some(), "models"),

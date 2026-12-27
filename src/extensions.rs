@@ -72,6 +72,7 @@ pub struct Settings {
     preparation_revision: usize,
     preset: Provider,
     presets: Vec<Provider>,
+    request_retries: u32,
     revision: usize,
     role: Option<roles::Role>,
     thinking: Option<provider::ThinkingLevel>,
@@ -92,6 +93,7 @@ struct Selection {
     issue: Option<SelectionIssue>,
     prepared: Prepared,
     presets: Vec<Provider>,
+    request_retries: u32,
     role: Option<roles::Role>,
     thinking: Option<provider::ThinkingLevel>,
 }
@@ -175,6 +177,21 @@ fn selected_strategy(engine: &Engine) -> io::Result<crate::edit::Strategy> {
         let reason = format!("config.scm: edit-strategy: {error}");
         io::Error::other(reason)
     })
+}
+
+#[must_use]
+pub const fn request_retries(settings: &Settings) -> u32 {
+    settings.request_retries
+}
+
+fn selected_retries(engine: &Engine) -> io::Result<u32> {
+    if let Ok(SteelVal::IntV(value)) = engine.extract_value("request-retries")
+        && let Ok(count) = u32::try_from(value)
+    {
+        return Ok(count);
+    }
+    let error = io::Error::other("config.scm: request-retries must be zero or a positive integer");
+    Err(error)
 }
 
 #[must_use]
@@ -524,6 +541,7 @@ fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result
 
 fn spinner(engine: &Engine) -> io::Result<String> {
     read_profile(engine)?;
+    selected_retries(engine)?;
     let Ok(SteelVal::BoolV(enabled)) = engine.extract_value("spinner") else {
         let error = io::Error::other("config.scm: expected boolean spinner");
         return Err(error);
@@ -1665,10 +1683,12 @@ pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
     } = model_policy(engine, &sources, &defaults, None)?;
     let details = details(&mut policy, &preset)?;
     let edit_strategy = selected_strategy(&policy)?;
+    let request_retries = selected_retries(&policy)?;
     Ok(Settings {
         details,
         directory: directory.to_owned(),
         edit_strategy,
+        request_retries,
         preset,
         role,
         thinking: None,
@@ -1723,6 +1743,7 @@ pub fn start_refresh(settings: &mut Settings) {
                 active,
             } = model_policy(engine, &candidate, options, previous)?;
             let edit_strategy = selected_strategy(&engine)?;
+            let request_retries = selected_retries(&engine)?;
             let previous = previous.filter(|_| role.is_none());
             let details = details(&mut engine, &active)?;
             let thinking = if previous.is_some_and(|item| item.preset == active.preset) {
@@ -1752,6 +1773,7 @@ pub fn start_refresh(settings: &mut Settings) {
                 issue,
                 prepared,
                 presets,
+                request_retries,
                 role,
                 thinking,
             };
@@ -1789,6 +1811,7 @@ pub async fn refresh(settings: &mut Settings) -> bool {
             settings.working.clone_from(&selection.prepared.sources);
             settings.observed = selection.prepared.sources;
             settings.edit_strategy = selection.edit_strategy;
+            settings.request_retries = selection.request_retries;
             settings.details = selection.details;
             settings.error = selection.issue;
             settings.initialized = true;

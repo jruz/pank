@@ -71,18 +71,6 @@ fn is_json(headers: &header::HeaderMap) -> bool {
         .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"))
 }
 
-fn retry_after(headers: &header::HeaderMap) -> Option<u64> {
-    let value = headers.get(header::RETRY_AFTER)?;
-    let bytes = value.as_bytes();
-    match serde_json::from_slice(bytes) {
-        Ok(seconds) => Some(seconds),
-        Err(error) => {
-            tracing::debug!(%error);
-            None
-        }
-    }
-}
-
 async fn read(mut response: reqwest::Response) -> Result<Value, Error> {
     let headers = response.headers();
     let json = is_json(headers);
@@ -125,7 +113,7 @@ async fn request(
     let response = transport::send(client, local_port, &fetch.transport, request).await?;
     let status = response.status();
     let headers = response.headers();
-    let delay = retry_after(headers);
+    let delay = transport::retry_after(headers).map(u64::from);
     let body = if status.is_success() {
         read(response).await?
     } else {
