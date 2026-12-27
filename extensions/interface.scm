@@ -20,6 +20,7 @@
     ((equal? event "message-failed") "Not delivered: %reason%")
     ((equal? event "copied") "Selection sent to the terminal clipboard")
     ((equal? event "exit") "Press Ctrl-C again to exit")
+    ((equal? event "closing") "Closing Pank. Stopping any background jobs and subagents…")
     ((equal? event "job") "Usage: /job N or /stop-job N")
     ((equal? event "cancelled") " [cancelled]")
     (else #f)))

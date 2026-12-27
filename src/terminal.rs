@@ -1533,6 +1533,13 @@ async fn local_action(
     Ok(true)
 }
 
+fn begin_exit(terminal: &mut Render<'_>, screen: &mut Screen) -> Result<(), Error> {
+    screen.flow = Flow::Exit;
+    let notice = extensions::text(&mut screen.views.interface, &["closing"]);
+    show_text(screen, &notice);
+    terminal(screen, false)
+}
+
 fn provider_ready(screen: &Screen) -> bool {
     !extensions::loading(&screen.views.settings)
         && extensions::error(&screen.views.settings).is_none()
@@ -1553,7 +1560,7 @@ async fn provider_settled(
         match effect(screen, execution, None, message).await? {
             Outcome::Refresh | Outcome::End(_) => {}
             Outcome::Exit => {
-                screen.flow = Flow::Exit;
+                begin_exit(terminal, screen)?;
                 return Ok(false);
             }
             Outcome::Submit(submission) => enqueue(screen, submission),
@@ -1933,7 +1940,7 @@ async fn attend<T>(
         match effect(screen, foreground, None, message).await? {
             Outcome::Refresh | Outcome::End(_) => {}
             Outcome::Exit => {
-                screen.flow = Flow::Exit;
+                begin_exit(terminal, screen)?;
                 return Ok(None);
             }
             Outcome::Submit(submission) => enqueue(screen, submission),
@@ -2749,7 +2756,10 @@ async fn next_message(
         };
         match effect(screen, execution, None, message).await? {
             Outcome::Refresh | Outcome::End(_) => {}
-            Outcome::Exit => return Ok(None),
+            Outcome::Exit => {
+                begin_exit(terminal, screen)?;
+                return Ok(None);
+            }
             Outcome::Submit(message) => enqueue(screen, message),
         }
     }
