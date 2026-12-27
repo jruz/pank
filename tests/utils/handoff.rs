@@ -59,7 +59,7 @@ async fn spawned(server: &net::TcpListener) -> (net::TcpStream, net::TcpStream) 
     (first, second)
 }
 
-async fn main_agent(server: &net::TcpListener, parent: net::TcpStream) {
+async fn main_agent(server: &net::TcpListener, parent: net::TcpStream) -> String {
     let example = json!({"path":"example.txt"});
     let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
     let marker = std::path::PathBuf::from(home).join("main-requested");
@@ -69,17 +69,23 @@ async fn main_agent(server: &net::TcpListener, parent: net::TcpStream) {
     super::wait_for_terminal("main-steered").await;
     call(parent, "read", &example, BUDGET).await;
     let (fresh, pointer) = handed_off(server, "keep this steering").await;
-    assert!(
-        pointer.contains("- 1 builder (running): inspect the stage"),
-        "{pointer}"
-    );
+    let row = pointer
+        .lines()
+        .find(|line| line.contains(" builder (running) in "))
+        .expect("active child");
+    assert!(row.ends_with(": Phase 1"), "{row}");
+    let id = row.split_whitespace().nth(1).expect("session").to_owned();
     assert!(!pointer.contains("original assignment"), "{pointer}");
     let informed = recalled(server, fresh, &pointer, "first prompt").await;
-    let steer = json!({"action":"steer","id":1_u8,"message":"check the lights"});
-    call(informed, "subagents", &steer, 200).await;
+    let steer = json!({"id":id,"message":"check the lights"});
+    call(informed, "subagents_steer", &steer, 200).await;
     let (last, body, _) = super::capture(server).await;
-    assert_eq!(super::messenger::latest(&body), "Queued steering for 1");
+    assert_eq!(
+        super::messenger::latest(&body),
+        format!("Message queued for subagent {id}.")
+    );
     super::respond(last, "main continued").await;
+    id
 }
 
 async fn subagent(server: &net::TcpListener, worker: net::TcpStream) {
@@ -87,24 +93,27 @@ async fn subagent(server: &net::TcpListener, worker: net::TcpStream) {
     call(worker, "read", &example, BUDGET).await;
     let (fresh, pointer) = handed_off(server, "check the lights").await;
     assert!(
-        pointer.contains("Your original assignment:\ninspect the stage"),
+        pointer.contains("Your original assignment:\nPhase 1"),
         "{pointer}"
     );
-    let informed = recalled(server, fresh, &pointer, "inspect the stage").await;
+    let informed = recalled(server, fresh, &pointer, "Phase 1").await;
     super::respond(informed, "stage inspected").await;
 }
 
 pub async fn fixture(server: &net::TcpListener) {
     let (socket, _, _) = super::capture(server).await;
-    let spawn = json!({"action":"spawn","role":"builder","message":"inspect the stage"});
-    call(socket, "subagents", &spawn, 100).await;
+    let spawn = json!({"role":"builder","phase":1_u8});
+    call(socket, "subagents_spawn", &spawn, 100).await;
     let (parent, worker) = spawned(server).await;
-    main_agent(server, parent).await;
+    let child = main_agent(server, parent).await;
     super::wait_for_terminal("main-continued").await;
     subagent(server, worker).await;
     let (report, body, _) = super::capture(server).await;
     let notice = super::messenger::latest(&body);
-    assert_eq!(notice, "Subagent 1 (builder): stage inspected");
+    assert_eq!(
+        notice,
+        format!("Subagent {child} (builder): stage inspected")
+    );
     super::respond(report, "both continued").await;
     let (resumed, continued, _) = super::capture(server).await;
     let kept = json!({"role":"user","content":"keep this steering"});

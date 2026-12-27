@@ -140,7 +140,7 @@ async fn events(
             }
             session::Event::Job(notice) => jobs.push(notice.text),
             session::Event::WorkersChanged if draft == Some("bulk") && !released => {
-                if worker_pair(execution, "interrupted-first", "interrupted-second").await {
+                if worker_pair(execution, "interrupted-Phase 1", "interrupted-Phase 2").await {
                     signal("allow-close").await;
                     released = true;
                 }
@@ -304,7 +304,7 @@ async fn cancel_workers(core: &mut Core) {
     let draft = Some("bulk");
     exchange(core, draft, Outcome::Done).await;
     let execution = &mut core.state.execution;
-    while !worker_pair(execution, "interrupted-esc-one", "interrupted-esc-two").await {
+    while !worker_pair(execution, "interrupted-Phase 3", "interrupted-Phase 4").await {
         session::poll(None, execution)
             .await
             .expect("worker replies");
@@ -315,20 +315,13 @@ async fn cancel_workers(core: &mut Core) {
     exchange(core, verify, Outcome::Done).await;
     session::shutdown(&mut core.state).await.expect("shutdown");
     let files = histories().await;
-    for (id, label) in [
-        ("1", "first"),
-        ("2", "second"),
-        ("3", "esc-one"),
-        ("4", "esc-two"),
-    ] {
-        let suffix = format!("-{id}.jsonl");
-        let (_, history) = files
+    for phase in 1_u8..=4 {
+        let marker = format!("interrupted-Phase {phase}");
+        let count = files
             .iter()
-            .filter(|(name, _)| name.ends_with(&suffix))
-            .max_by_key(|(name, _)| name)
-            .expect("worker");
-        let marker = format!("interrupted-{label}");
-        assert_eq!(history.matches(&marker).count(), 1);
+            .map(|(_, history)| history.matches(&marker).count())
+            .sum::<usize>();
+        assert_eq!(count, 1, "{marker}");
     }
 }
 
@@ -507,9 +500,9 @@ async fn retire_during_worker_checkpoint(core: &mut Core) {
     .await
     .expect("lock task");
     signal("finish-under-contention").await;
-    loop {
+    let id = loop {
         let activity = session::activity(execution, true).await;
-        if activity.workers.iter().any(|worker| {
+        if let Some(settling) = activity.workers.iter().find(|worker| {
             worker.output.contains("worker server ready")
                 && worker
                     .arguments
@@ -517,15 +510,21 @@ async fn retire_during_worker_checkpoint(core: &mut Core) {
                     .and_then(serde_json::Value::as_str)
                     == Some("settling")
         }) {
-            break;
+            break settling
+                .arguments
+                .get("session")
+                .and_then(serde_json::Value::as_str)
+                .expect("session")
+                .to_owned();
         }
         tokio::task::yield_now().await;
-    }
+    };
     let mut turn = session::stream(&core.parent, execution, async |channels| {
         let delegation = channels.delegation.expect("delegation");
         let (reply, received) = tokio::sync::oneshot::channel();
         let message =
-            r#"{"action":"steer","id":1,"message":"late checkpoint steering"}"#.to_owned();
+            serde_json::json!({"action":"steer","id":id,"message":"late checkpoint steering"})
+                .to_string();
         delegation
             .sender
             .send((message, 4096, reply))
@@ -536,7 +535,7 @@ async fn retire_during_worker_checkpoint(core: &mut Core) {
                 .await
                 .expect("steering response")
                 .expect("steering"),
-            "Queued steering for 1"
+            id
         );
         Ok(chat::Reply {
             text: String::new(),

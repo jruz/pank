@@ -9,9 +9,8 @@ use crate::{
     transport::Transport,
     watchdog,
 };
-use serde::Deserialize as _;
 use serde_json::Value;
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeSet};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 
 #[derive(Debug, thiserror::Error)]
@@ -131,8 +130,15 @@ pub type Action = (
     tokio::sync::oneshot::Sender<Result<String, String>>,
 );
 
+#[derive(serde::Deserialize)]
+struct DelegationSchema {
+    limit: usize,
+    tools: Vec<Value>,
+}
+
 pub struct Requests {
     pub limit: usize,
+    pub names: BTreeSet<String>,
     pub sender: tokio::sync::mpsc::Sender<Action>,
 }
 
@@ -149,17 +155,19 @@ pub struct Adapter {
 pub struct Runtime {
     adapter: Adapter,
     agent: Engine,
-    delegation: Option<(String, Requests)>,
+    delegation: Option<Requests>,
     tools: tools::Registry,
 }
 #[must_use]
 pub fn channel<'runtime>(runtime: &'runtime Runtime, name: &str) -> Option<&'runtime Requests> {
-    let (tool, sender) = runtime.delegation.as_ref()?;
-    (tool == name).then_some(sender)
+    runtime
+        .delegation
+        .as_ref()
+        .filter(|requests| requests.names.contains(name))
 }
 #[must_use]
 pub fn delegates(runtime: &Runtime) -> Option<&Requests> {
-    runtime.delegation.as_ref().map(|(_, requests)| requests)
+    runtime.delegation.as_ref()
 }
 
 fn known(tools: &tools::Registry, name: &str) -> bool {
@@ -228,25 +236,25 @@ pub fn extend(runtime: &mut Runtime, offers: Vec<Offer>) -> Result<(), Error> {
 pub fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Error> {
     let roles = serde_json::to_string(&delegation.roles)?;
     let text = call(&mut runtime.agent, "delegation-schema", vec![roles])?;
-    let schema: Value = serde_json::from_str(&text)?;
-    let invalid = Error::Action("delegation-schema");
-    let name = schema
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or(invalid)?
-        .to_owned();
+    let schema: DelegationSchema = serde_json::from_str(&text)?;
+    let mut names = BTreeSet::new();
+    for tool in &schema.tools {
+        let invalid = Error::Action("delegation-schema");
+        let name = tool.get("name").and_then(Value::as_str).ok_or(invalid)?;
+        let key = name.to_owned();
+        if known(&runtime.tools, name) || !names.insert(key) {
+            let duplicate = Error::Action("duplicate delegation tool");
+            return Err(duplicate);
+        }
+    }
     let registry = Error::Action("tool-registry");
     let definitions = runtime.tools.definitions.as_array_mut().ok_or(registry)?;
-    let missing = Error::Action("delegation-schema message maxLength");
-    let limit = schema
-        .pointer("/parameters/properties/message/maxLength")
-        .ok_or(missing)?;
-    let requests = Requests {
-        limit: usize::deserialize(limit)?,
+    definitions.extend(schema.tools);
+    runtime.delegation = Some(Requests {
+        limit: schema.limit,
+        names,
         sender: delegation.sender,
-    };
-    definitions.push(schema);
-    runtime.delegation = Some((name, requests));
+    });
     Ok(())
 }
 
@@ -560,6 +568,41 @@ pub fn slot(adapter: &mut Adapter, provider: &Provider, minutes: u32) -> Result<
 pub fn instructions(runtime: &mut Runtime, omitted: String, prompt: &str) -> Result<String, Error> {
     let args = vec![omitted, prompt.to_owned()];
     call(&mut runtime.agent, "agent-instructions", args)
+}
+
+pub async fn delegation_request(
+    runtime: &mut Runtime,
+    name: &str,
+    arguments: &str,
+) -> Result<String, Error> {
+    let args = vec![name.to_owned(), arguments.to_owned()];
+    let raw = call(&mut runtime.agent, "delegation-request", args)?;
+    if raw.is_empty() {
+        let invalid = Error::Action("delegation-request");
+        return Err(invalid);
+    }
+    let mut request: Value = serde_json::from_str(&raw)?;
+    let Some(cwd) = request.get_mut("cwd") else {
+        return Ok(raw);
+    };
+    let invalid = Error::Action("subagent workspace");
+    let path = cwd.as_str().ok_or(invalid)?;
+    let directory = tokio::fs::canonicalize(path).await?;
+    let entries = tokio::fs::read_dir(&directory).await?;
+    drop(entries);
+    *cwd = serde_json::to_value(directory)?;
+    let resolved = request.to_string();
+    Ok(resolved)
+}
+
+pub fn delegation_result(
+    runtime: &mut Runtime,
+    name: &str,
+    response: String,
+    arguments: &str,
+) -> Result<String, Error> {
+    let args = vec![name.to_owned(), response, arguments.to_owned()];
+    call(&mut runtime.agent, "delegation-result", args)
 }
 
 pub fn job_request(

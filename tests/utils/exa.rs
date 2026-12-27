@@ -100,13 +100,19 @@ pub async fn fixture(server: &net::TcpListener) {
         let (socket, body, _) = super::capture(server).await;
         let serialized = body.to_string();
         assert!(!serialized.contains(KEY) && !serialized.contains(SAVED));
-        let text = super::messenger::latest(&body);
+        let message = super::messenger::latest(&body);
+        let text = match message.as_str() {
+            "Phase 1" => "search worker".to_owned(),
+            "Phase 2" => "offered".to_owned(),
+            _ => message,
+        };
         if let Some(query) = text.strip_prefix("search ") {
             assert!(offered(&body), "{serialized}");
             call(socket, id, "exa_search", &json!({"query":query})).await;
         } else if let Some(task) = text.strip_prefix("delegate ") {
-            let arguments = json!({"action":"spawn","role":"researcher","message":task});
-            call(socket, id, "subagents", &arguments).await;
+            let phase = if task == "offered" { 2_u8 } else { 1_u8 };
+            let arguments = json!({"role":"researcher","phase":phase});
+            call(socket, id, "subagents_spawn", &arguments).await;
         } else if text.starts_with("Web results") {
             let reply = format!("found: {}", verify(&text));
             super::respond(socket, &reply).await;

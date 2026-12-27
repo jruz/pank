@@ -1,3 +1,6 @@
+#[path = "utils/delegation.rs"]
+mod delegation;
+
 use pank::terminal;
 use std::{env, path, process::Output, time::Duration};
 use tokio::{
@@ -133,17 +136,16 @@ async fn serve(server: &net::TcpListener) {
         let (socket, request) = capture(server).await;
         let message = last(&request);
         let output = if message.contains("delegate") {
-            let arguments =
-                serde_json::json!({"action":"spawn","role":"builder","message":"hello"});
-            call("subagents", "spawn", &arguments)
-        } else if message.contains("hello") {
+            let arguments = serde_json::json!({"role":"builder","phase":1_u8});
+            call("subagents_spawn", "spawn", &arguments)
+        } else if message.contains("hello") || message.contains("Phase 1") {
             let arguments = serde_json::json!({"text":"loud"});
             call("shout", "shout", &arguments)
-        } else if message.contains("Queued 1") {
+        } else if message.contains("(builder) started.") {
             reply("waiting")
         } else {
             assert!(
-                message.contains("LOUD!") || message.contains("Subagent 1"),
+                message.contains("LOUD!") || message.contains("(builder):"),
                 "{message}"
             );
             reply("finished")
@@ -345,6 +347,85 @@ async fn handlers_cancel_the_running_turn() {
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
 
+async fn workspace_child(server: &net::TcpListener) {
+    let (parent, _) = capture(server).await;
+    let args = serde_json::json!({"role":"builder", "phase":7_u8,"cwd":"worker"});
+    let spawn = call("subagents_spawn", "workspace", &args);
+    respond(parent, &[spawn], 100).await;
+    let (one, first) = capture(server).await;
+    let (two, second) = capture(server).await;
+    let (worker, request, waiting, body) = if last(&first).contains("Phase 7") {
+        (one, first, two, second)
+    } else {
+        (two, second, one, first)
+    };
+    assert_eq!(
+        request.get("input"),
+        Some(&serde_json::json!([{"role":"user","content":"Phase 7"}]))
+    );
+    let prompt = request
+        .get("instructions")
+        .expect("instructions")
+        .to_string();
+    assert!(prompt.contains("workspace rules"), "{prompt}");
+    let id = delegation::session(&body, "workspace");
+    respond(waiting, &[reply("waiting")], 100).await;
+    let read = call("read", "plan", &serde_json::json!({"path":"PLAN.md"}));
+    respond(worker, &[read], 100).await;
+    let (child, data) = capture(server).await;
+    assert!(last(&data).contains("workspace plan"));
+    respond(child, &[reply("read assignment")], 100).await;
+    let (review, notice) = capture(server).await;
+    let expected = format!("Subagent {id} (builder): read assignment");
+    assert!(last(&notice).contains(&expected));
+    let close = call(
+        "subagents_terminate",
+        "terminate",
+        &serde_json::json!({"id":id}),
+    );
+    respond(review, &[close], 100).await;
+    let (reader, result) = capture(server).await;
+    let terminated = format!("Subagent {id} terminated.");
+    assert!(last(&result).contains(&terminated));
+    let lookup = call(
+        "read_session",
+        "lookup",
+        &serde_json::json!({"id":id,"tools":true}),
+    );
+    respond(reader, &[lookup], 100).await;
+    let (done, transcript) = capture(server).await;
+    let page = last(&transcript);
+    for item in [id, "Phase 7", "workspace plan", "read assignment"] {
+        assert!(page.contains(item), "{page}");
+    }
+    respond(done, &[reply("finished")], 100).await;
+    std::future::pending::<()>().await;
+}
+
+#[tokio::test]
+async fn terminated_worker_keeps_its_workspace_transcript() {
+    let fixture = fixture("workspace", &[("shout.scm", SHOUT)]).await;
+    let config = CONFIG.replace(
+        "(name \"builder\") (load-agents-md #f)",
+        "(name \"builder\") (load-agents-md \"project\")",
+    );
+    let settings = fixture.root.join("config.scm");
+    fs::write(settings, config).await.expect("config");
+    let workspace = fixture.root.join("worker");
+    fs::create_dir(&workspace).await.expect("workspace");
+    let agents = workspace.join("AGENTS.md");
+    fs::write(agents, "workspace rules")
+        .await
+        .expect("instructions");
+    let plan = workspace.join("PLAN.md");
+    fs::write(plan, "workspace plan").await.expect("plan");
+    let provider = workspace_child(&fixture.server);
+    let task = headless(&fixture, "delegate");
+    let output = bounded(provider, task).await;
+    assert!(output.status.success(), "{output:?}");
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
 #[tokio::test]
 async fn worker_hands_off_within_its_context_window() {
     let fixture = fixture("window", &[("shout.scm", SHOUT)]).await;
@@ -368,15 +449,14 @@ async fn worker_hands_off_within_its_context_window() {
             if message.contains("original assignment") {
                 respond(socket, &[reply("handed off")], 100).await;
             } else if message.contains("delegate") {
-                let arguments =
-                    serde_json::json!({"action":"spawn","role":"builder","message":"inspect"});
-                respond(socket, &[call("subagents", "spawn", &arguments)], 100).await;
-            } else if message.contains("inspect") {
+                let arguments = serde_json::json!({"role":"builder","phase":1_u8});
+                respond(socket, &[call("subagents_spawn", "spawn", &arguments)], 100).await;
+            } else if message.contains("Phase 1") {
                 let arguments = serde_json::json!({"path":file});
                 let first = call("read", "first", &arguments);
                 let second = call("read", "second", &arguments);
                 respond(socket, &[first, second], 190_000).await;
-            } else if message.contains("Subagent 1") {
+            } else if message.contains("(builder):") {
                 assert!(message.contains("handed off"), "{message}");
                 respond(socket, &[reply("finished")], 100).await;
             } else {

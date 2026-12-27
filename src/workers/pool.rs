@@ -9,20 +9,29 @@ use super::{
 use crate::{
     context,
     events::{self, Event},
-    jobs, outcome, roles, sessions,
+    identity, jobs, outcome, roles, sessions,
     steering::{self, Steering},
 };
 use futures_util::{StreamExt as _, future, stream};
-use std::{collections, mem, sync, time};
+use std::{collections, io, mem, path, sync};
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
-    Close { id: usize },
+    Close {
+        id: String,
+    },
     CloseAll,
     List,
-    Spawn { message: String, role: String },
-    Steer { id: usize, message: String },
+    Spawn {
+        message: String,
+        role: String,
+        cwd: path::PathBuf,
+    },
+    Steer {
+        id: String,
+        message: String,
+    },
 }
 
 fn spawn(
@@ -31,16 +40,21 @@ fn spawn(
     name: String,
     role: roles::Role,
     message: String,
+    cwd: path::PathBuf,
 ) -> Result<String, Error> {
     let owner = pool.owner.as_ref().ok_or(Error::Owner)?;
+    let project = cwd
+        .to_str()
+        .ok_or_else(|| io::Error::other("expected a UTF-8 path"))?;
     let id = pool.last_id + 1;
-    let elapsed = time::SystemTime::now().duration_since(time::UNIX_EPOCH)?;
-    let key = format!("worker-{}-{id}", elapsed.as_nanos());
-    let path = sessions::directory(&launch.root, &owner.0).join(format!("{key}.jsonl"));
+    let key = identity::create().map_err(sessions::Error::Random)?;
+    let mut journal = sessions::journal(&launch.root, project, &key);
+    let source = owner.0.clone();
+    journal.source = Some(source);
     let model_name = role.provider.model.clone();
     let cache_key = key.clone();
     let history = context::Conversation {
-        journal: sessions::journal(&launch.root, &owner.0, &key),
+        journal,
         cache_key: Some(cache_key),
         history: vec![model::user(&message)],
         ..context::Conversation::default()
@@ -61,7 +75,8 @@ fn spawn(
     let queue = pending.clone();
     let emitter = events::emitter(bus, agent, session_key, queue);
     events::emit(&emitter, &Event::SessionStart);
-    let registry = jobs::worker(&pool.jobs, &key, emitter);
+    let workspace = Some(cwd);
+    let registry = jobs::worker_in(&pool.jobs, &key, emitter, workspace);
     let state = execution::begin(&mut pool.tasks, session, &registry, &pending);
     let worker = Worker {
         lifecycle: Lifecycle::Active,
@@ -70,6 +85,7 @@ fn spawn(
         pending,
         policy,
         registry,
+        session: key.clone(),
         state,
         tools: sync::Arc::default(),
         output: String::new(),
@@ -78,7 +94,7 @@ fn spawn(
     };
     pool.last_id = id;
     pool.entries.insert(id, worker);
-    Ok(format!("Queued {id}: {}", path.display()))
+    Ok(key)
 }
 
 pub fn dispatch(
@@ -96,7 +112,7 @@ pub fn dispatch(
         return Err(error);
     }
     match action {
-        Action::Spawn { role, message } => {
+        Action::Spawn { role, message, cwd } => {
             let Some(config) = roles.get(&role) else {
                 let error = Error::Role(role);
                 return Err(error);
@@ -106,7 +122,7 @@ pub fn dispatch(
                 source,
             })?;
             let launch = launch.clone();
-            spawn(pool, launch, role, config, message)
+            spawn(pool, launch, role, config, message, cwd)
         }
         Action::CloseAll => {
             let ids = close_all(pool);
@@ -120,27 +136,31 @@ pub fn dispatch(
             Ok(listed)
         }
         Action::Steer { id, message } => {
-            steer(pool, id, message)?;
-            Ok(format!("Queued steering for {id}"))
+            let (number, worker) = take_child(pool, &id)?;
+            steering::push(&worker.pending, message);
+            let worker = execution::resume(&mut pool.tasks, worker);
+            pool.entries.insert(number, worker);
+            Ok(id)
         }
         Action::Close { id } => {
-            let missing = Error::Missing(id);
-            let worker = pool.entries.remove(&id).ok_or(missing)?;
+            let (_, worker) = take_child(pool, &id)?;
             release_settled(pool, worker);
-            Ok(format!("Closed {id}"))
+            Ok(id)
         }
     }
 }
 
-fn steer(pool: &mut Pool, id: usize, message: String) -> Result<(), Error> {
-    let missing = Error::Missing(id);
-    let mut worker = pool.entries.remove(&id).ok_or(missing)?;
-    let queued = message.clone();
-    steering::push(&worker.pending, queued);
-    worker.assignment = message;
-    let worker = execution::resume(&mut pool.tasks, worker);
-    pool.entries.insert(id, worker);
-    Ok(())
+fn take_child(pool: &mut Pool, session: &str) -> Result<(usize, Worker), Error> {
+    let number = pool.entries.iter().find_map(|(&number, worker)| {
+        (worker.session == session && matches!(worker.lifecycle, Lifecycle::Active))
+            .then_some(number)
+    });
+    number
+        .and_then(|id| pool.entries.remove_entry(&id))
+        .ok_or_else(|| {
+            let key = session.to_owned();
+            Error::Missing(key)
+        })
 }
 
 pub fn running(pool: &Pool) -> usize {
@@ -202,9 +222,12 @@ pub fn retire(pool: &mut Pool) -> Result<(), Error> {
             running.updates.close();
             model::drain(&mut worker);
         }
-        let messages = steering::take(&worker.pending);
-        let policy = worker.policy.clone();
-        pool.retired.push((id, policy, messages));
+        pool.retired.push(model::Retired {
+            messages: steering::take(&worker.pending),
+            policy: worker.policy.clone(),
+            role: worker.name.clone(),
+            session: worker.session.clone(),
+        });
         match worker.state {
             State::Running(_) => {
                 pool.entries.insert(id, worker);
@@ -228,9 +251,9 @@ pub fn retire(pool: &mut Pool) -> Result<(), Error> {
 
 pub async fn shutdown(pool: &mut Pool) -> Result<(), Error> {
     let mut result = retire(pool);
-    for (id, policy, mut messages) in mem::take(&mut pool.retired) {
-        let rejected = settlement::reject(id, &policy, &mut messages, &mut pool.notices).await;
-        pool.notices.append(&mut messages);
+    for mut retired in mem::take(&mut pool.retired) {
+        let rejected = settlement::reject(&mut retired, &mut pool.notices).await;
+        pool.notices.append(&mut retired.messages);
         result = outcome::finish(result, rejected, Error::Multiple);
     }
     while running(pool) > 0 {

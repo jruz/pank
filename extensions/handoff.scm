@@ -34,8 +34,9 @@
       line))
 
 (define (subagent-row worker)
-  (string-append "- " (ui-field worker "id") " " (ui-field worker "role")
-    " (" (ui-field worker "state") "): " (assignment-preview (ui-field worker "message"))))
+  (string-append "- " (ui-field worker "session") " " (ui-field worker "role")
+    " (" (ui-field worker "state") ") in " (ui-field worker "cwd") ": "
+    (assignment-preview (ui-field worker "message"))))
 
 (define (context-handoff raw)
   (define facts (ui-json raw))

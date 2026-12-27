@@ -4,6 +4,9 @@ mod accounts;
 #[path = "utils/cache.rs"]
 mod cache;
 
+#[path = "utils/delegation.rs"]
+mod child;
+
 #[path = "utils/discovery.rs"]
 mod discovery;
 
@@ -176,6 +179,15 @@ async fn chat_table(server: &net::TcpListener) {
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"chat feedback\\n| Task | State |\\n\"}\n\ndata: {\"type\":\"fixture.text\",\"fragment\":\"| :- | -: |\\n| live | ok |\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("chat feedback");
 }
 
+fn child_call(name: &str, id: &str, arguments: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"type":"function_call","name":name,"call_id":id,"arguments":arguments.to_string()})
+}
+
+fn spawn_phase(id: &str, role: &str, phase: u32) -> serde_json::Value {
+    let args = serde_json::json!({"role":role,"phase":phase});
+    child_call("subagents_spawn", id, &args)
+}
+
 async fn delegation(server: &net::TcpListener, smoke: bool) {
     let (mut socket, parent, _) = capture(server).await;
     let prompt = parent
@@ -190,39 +202,33 @@ async fn delegation(server: &net::TcpListener, smoke: bool) {
         .get("tools")
         .and_then(serde_json::Value::as_array)
         .expect("tools");
-    let delegation = tools
-        .iter()
-        .find(|schema| schema.get("name").and_then(serde_json::Value::as_str) == Some("subagents"))
-        .expect("subagents");
-    assert_eq!(
-        delegation.get("strict"),
-        Some(&serde_json::Value::Bool(false))
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool.get("name").and_then(serde_json::Value::as_str) == Some("subagents"))
     );
-    assert_eq!(
-        delegation.pointer("/parameters/required"),
-        Some(&serde_json::json!(["action"]))
-    );
-    let action = |id: &str, arguments: serde_json::Value| serde_json::json!({"type":"function_call","name":"subagents","call_id":id,"arguments":arguments.to_string()});
-    let builder = action(
-        "a",
-        serde_json::json!({"action":"spawn","role":"builder","message":"task-a"}),
-    );
-    let reviewer = action(
-        "b",
-        serde_json::json!({"action":"spawn","role":"reviewer","message":"task-b"}),
-    );
-    let steer = action(
-        "s",
-        serde_json::json!({"action":"steer","id":1_u32,"message":"change-a"}),
-    );
-    let invalid = action(
-        "invalid",
-        serde_json::json!({"action":"spawn","role":"missing","message":"unknown role"}),
-    );
+    for (name, required) in [
+        ("subagents_spawn", serde_json::json!(["phase", "role"])),
+        ("subagents_list", serde_json::json!([])),
+        ("subagents_steer", serde_json::json!(["id", "message"])),
+        ("subagents_terminate", serde_json::json!(["id"])),
+    ] {
+        let schema = tools
+            .iter()
+            .find(|schema| schema.get("name").and_then(serde_json::Value::as_str) == Some(name))
+            .expect("delegation tool");
+        assert_eq!(schema.get("strict"), Some(&serde_json::Value::Bool(false)));
+        assert_eq!(schema.pointer("/parameters/required"), Some(&required));
+    }
+    let builder = spawn_phase("a", "builder", 1);
     let calls = if smoke {
         vec![builder]
     } else {
-        vec![builder, reviewer, steer, invalid]
+        vec![
+            builder,
+            spawn_phase("b", "reviewer", 2),
+            spawn_phase("invalid", "missing", 3),
+        ]
     };
     let completed = serde_json::json!({"type":"response.completed","response":{"output":calls}});
     let response = format!(
@@ -233,7 +239,7 @@ async fn delegation(server: &net::TcpListener, smoke: bool) {
 }
 async fn restricted_review(server: &net::TcpListener, mut socket: net::TcpStream) {
     let write = serde_json::json!({"type":"function_call","name":"write","call_id":"blocked","arguments":"{\"path\":\"forbidden.txt\",\"content\":\"blocked\"}"});
-    let spawn = serde_json::json!({"type":"function_call","name":"subagents","call_id":"recursive","arguments":"{}"});
+    let spawn = serde_json::json!({"type":"function_call","name":"subagents_spawn","call_id":"recursive","arguments":"{}"});
     let mut calls = vec![write, spawn];
     for index in 1_u8..=11 {
         let path = format!("review-probe-{index:02}");
@@ -250,7 +256,7 @@ async fn restricted_review(server: &net::TcpListener, mut socket: net::TcpStream
     let (mut next, body, _) = capture(server).await;
     let history = body.get("input").expect("input").to_string();
     assert!(history.contains("unknown tool write"));
-    assert!(history.contains("unknown tool subagents"));
+    assert!(history.contains("unknown tool subagents_spawn"));
     next.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"result-b\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":300000},\"output\":[{\"role\":\"assistant\",\"content\":\"result-b\"}]}}\n\n").await.expect("context boundary");
 }
 
@@ -357,10 +363,7 @@ fn verify_fast(model: &str, body: &serde_json::Value) {
 
 async fn staggered_workers(server: &net::TcpListener) {
     let (mut socket, _, _) = capture(server).await;
-    let calls = ["unsupported", "builder", "reviewer"].map(|role| {
-        let arguments = serde_json::json!({"action":"spawn","role":role,"message":role});
-        serde_json::json!({"type":"function_call","name":"subagents","call_id":role,"arguments":arguments.to_string()})
-    });
+    let calls = ["unsupported", "builder", "reviewer"].map(|role| spawn_phase(role, role, 1));
     let completed = serde_json::json!({"type":"response.completed","response":{"output":calls}});
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
@@ -400,8 +403,8 @@ async fn staggered_workers(server: &net::TcpListener) {
 async fn workers(server: &net::TcpListener) {
     delegation(server, false).await;
     let mut children = Vec::new();
-    for _ in 0_u8..3 {
-        let (connection, body, _) = capture(server).await;
+    for _ in 0_u8..4 {
+        let (mut connection, body, _) = capture(server).await;
         if body
             .get("tools")
             .expect("tools")
@@ -410,15 +413,28 @@ async fn workers(server: &net::TcpListener) {
         {
             let delivered = body.get("input").expect("parent input").to_string();
             assert!(delivered.contains("Unknown subagent role: missing"));
-            respond(connection, "delegated").await;
+            if delivered.contains("Message queued for subagent") {
+                respond(connection, "delegated").await;
+            } else {
+                let session = child::session(&body, "a");
+                let args = serde_json::json!({"id":session,"message":"change-a"});
+                let steer = child_call("subagents_steer", "s", &args);
+                let event =
+                    serde_json::json!({"type":"response.completed","response":{"output":[steer]}});
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+                );
+                let bytes = response.as_bytes();
+                connection.write_all(bytes).await.expect("steer");
+            }
             continue;
         }
         verify_role(&body);
         children.push((connection, body));
     }
     let [(left, first), (right, second)] = children.try_into().expect("two children");
-    let task_a = serde_json::json!([{"role":"user","content":"task-a"}]);
-    let task_b = serde_json::json!([{"role":"user","content":"task-b"}]);
+    let task_a = serde_json::json!([{"role":"user","content":"Phase 1"}]);
+    let task_b = serde_json::json!([{"role":"user","content":"Phase 2"}]);
     let (alpha, beta) = if first.get("input") == Some(&task_a) {
         assert_eq!(second.get("input"), Some(&task_b));
         (left, right)
@@ -429,7 +445,7 @@ async fn workers(server: &net::TcpListener) {
     };
     wait_for_terminal("worker-release").await;
     respond(alpha, "partial-a").await;
-    let expected = serde_json::json!([{"role":"user","content":"task-a"},{"role":"assistant","content":"partial-a"},{"role":"user","content":"change-a"}]);
+    let expected = serde_json::json!([{"role":"user","content":"Phase 1"},{"role":"assistant","content":"partial-a"},{"role":"user","content":"change-a"}]);
     answer(server, &expected, "result-a").await;
     recover_provider(server).await;
     restricted_review(server, beta).await;
@@ -490,11 +506,13 @@ async fn recover_provider(server: &net::TcpListener) {
     let input = parent.get("input").expect("parent input");
     assert_eq!(input.to_string().matches("result-a").count(), 1, "{input}");
     wait_for_terminal("draft-submitted").await;
-    close_first(server, socket).await;
+    let id = child::session(&parent, "a");
+    close_first(server, socket, id).await;
 }
 
-async fn close_first(server: &net::TcpListener, mut socket: net::TcpStream) {
-    let call = serde_json::json!({"type":"function_call","name":"subagents","call_id":"close","arguments":"{\"action\":\"close\",\"id\":1}"});
+async fn close_first(server: &net::TcpListener, mut socket: net::TcpStream, id: &str) {
+    let args = serde_json::json!({"id":id});
+    let call = child_call("subagents_terminate", "close", &args);
     let event = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
@@ -503,7 +521,8 @@ async fn close_first(server: &net::TcpListener, mut socket: net::TcpStream) {
     socket.write_all(bytes).await.expect("close first");
     let (next, body, _) = capture(server).await;
     let history = body.get("input").expect("input").to_string();
-    assert!(history.contains("Closed 1"));
+    let terminated = format!("Subagent {id} terminated.");
+    assert!(history.contains(&terminated));
     assert_eq!(history.matches("draft-recovery").count(), 1);
     assert_eq!(history.matches("result-a").count(), 1);
     respond(next, "reviewed first").await;
@@ -540,28 +559,30 @@ async fn cancellation_probe(server: &net::TcpListener) {
     let input = retry.get("input").expect("history").to_string();
     assert_eq!(input.matches("result-b").count(), 1);
     assert_eq!(input.matches("reviewed both").count(), 1);
-    let action = |id: &str, arguments: serde_json::Value| serde_json::json!({"type":"function_call","name":"subagents","call_id":id,"arguments":arguments.to_string()});
-    let spawn = |id: &str| {
-        action(
-            id,
-            serde_json::json!({"action":"spawn","role":"builder","message":id}),
-        )
-    };
-    let close = |id: &str| action(id, serde_json::json!({"action":"close_all"}));
-    let first = [spawn("first"), spawn("second")];
+    let first = [
+        spawn_phase("first", "builder", 1),
+        spawn_phase("second", "builder", 2),
+    ];
     let first_event = serde_json::json!({"type":"response.completed","response":{"output":first}});
     let data = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {first_event}\n\n"
     );
     let start = data.as_bytes();
     socket.write_all(start).await.expect("first pair");
-    let (mut parent, _, _first_streams) = stream_workers(server).await;
+    let (mut parent, roster, _first_streams) = stream_workers(server).await;
     wait_for_terminal("allow-close").await;
+    let terminate = |key: &str| {
+        let id = child::session(&roster, key);
+        let args = serde_json::json!({"id":id});
+        let call_id = format!("close-{key}");
+        child_call("subagents_terminate", &call_id, &args)
+    };
     let calls = [
-        close("all"),
-        close("empty"),
-        spawn("esc-one"),
-        spawn("esc-two"),
+        terminate("first"),
+        terminate("second"),
+        child_call("subagents_list", "empty", &serde_json::json!({})),
+        spawn_phase("esc-one", "builder", 3),
+        spawn_phase("esc-two", "builder", 4),
     ];
     let event = serde_json::json!({"type":"response.completed","response":{"output":calls}});
     let response = format!(
@@ -571,8 +592,12 @@ async fn cancellation_probe(server: &net::TcpListener) {
     parent.write_all(bytes).await.expect("delegation");
     let (connection, body, _second_streams) = stream_workers(server).await;
     let report = body.get("input").expect("input").to_string();
-    assert!(report.contains("[1, 2]"));
-    assert!(report.contains("[]"));
+    for key in ["first", "second"] {
+        let session = child::session(&roster, key);
+        let notice = format!("Subagent {session} terminated.");
+        assert_eq!(report.matches(&notice).count(), 1);
+    }
+    assert!(report.contains("No subagents."));
     respond(connection, "bulk cancellation ready").await;
     let (confirm, _, _) = capture(server).await;
     respond(confirm, "cancel confirmed").await;
@@ -608,9 +633,7 @@ async fn background_request(server: &net::TcpListener) {
     let long = serde_json::json!({"type":"function_call","name":"background_start","call_id":"sleep","arguments":sleeper});
     let batch = serde_json::json!({"commands":[{"command":"sleep 0.3; exit 1"}]}).to_string();
     let failure = serde_json::json!({"type":"function_call","name":"background_start","call_id":"batch","arguments":batch});
-    let assignment =
-        serde_json::json!({"action":"spawn","role":"builder","message":"with jobs"}).to_string();
-    let worker = serde_json::json!({"type":"function_call","name":"subagents","call_id":"with-jobs","arguments":assignment});
+    let worker = spawn_phase("with-jobs", "builder", 1);
     let completed = serde_json::json!({"type":"response.completed","response":{"output":[worker,call,long,failure]}});
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
@@ -1286,7 +1309,7 @@ async fn delegation_channel_errors_are_distinct() {
                 actions.close();
             }
             let (mut socket, _, _) = capture(&server).await;
-            let call = serde_json::json!({"type":"function_call","name":"subagents","call_id":"probe","arguments":"{}"});
+            let call = serde_json::json!({"type":"function_call","name":"subagents_list","call_id":"probe","arguments":"{}"});
             let event =
                 serde_json::json!({"type":"response.completed","response":{"output":[call]}});
             let response = format!(

@@ -1034,7 +1034,8 @@ try {
     exec tmux send-keys -t $pane delegate Enter
     screen "both delegated"
     screen "Agents: 2"
-    screen "Subagent reviewer  Queued"
+    exec tmux send-keys -t $pane /subagents Enter
+    screen "reviewer  ·  Phase 1  ·  running"
     statuses {idle working}
     touch first-release
     screen "one still running"
@@ -1506,8 +1507,8 @@ try {
     puts [screen "exa: search failed: HTTP 429"]
     configured $researcher
     exec tmux send-keys -t $pane "delegate search worker" Enter
-    puts [screen "noted: Subagent 1 (researcher): found: About worker"]
-    settled "noted: Subagent 1"
+    puts [screen "(researcher): found: About worker"]
+    settled "(researcher): found: About worker"
     quit
     screen "Session ID:"
     screen "codex/gpt-6.3-astra:medium"
@@ -1558,8 +1559,7 @@ try {
     puts [screen "✗ fixture_echo_text"]
     exec tmux send-keys -t $pane "/tools 0" Enter
     exec tmux send-keys -t $pane "delegate call fixture_echo_text worker" Enter
-    screen "noted: Subagent 1 (researcher): noted: echo worker"
-    settled "noted: Subagent 1"
+    settled "(researcher): noted: echo worker"
     exec tmux send-keys -t $pane "delegate offered" Enter
     settled "(researcher): offered: fixture_echo_text."
     exec tmux send-keys -t $pane "call fixture_crash now" Enter
@@ -1841,7 +1841,7 @@ try {
     settled "resumed after handoff"
     foreach {folder expected} {
         sessions {"first prompt" "fixture-stage" "keep this steering" "main continued" "both continued" "resumed after handoff"}
-        subagents {"inspect the stage" "fixture-stage" "check the lights" "stage inspected"}
+        subagents {"Phase 1" "fixture-stage" "check the lights" "stage inspected"}
     } {
         set stored [glob $home/.config/pank/$folder/project-*/*.jsonl]
         foreach text $expected {
@@ -2353,6 +2353,7 @@ try {
     screen "PLAN.md: ────────── not-available"
     exec tmux send-keys -t $pane /help Enter
     screen "/continue  /handoff"
+    binding M-PageDown "Delegation: /subagents"
     extension input {(define (render-prompt draft)
         (define plan (ui-field (ui-field (ui-snapshot) "extensions") "plan"))
         (string-append "progress: " (if plan (ui-field plan "state") "off") " " draft))}
@@ -2422,6 +2423,8 @@ try {
     absent "Config error"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}
     screen "changed: idle"
+    exec tmux send-keys -t $pane /subagents Enter
+    screen "No subagents."
     exec tmux send-keys -t $pane /workers Enter
     screen "Missing or invalid subagent field: system-prompt"
     foreach legacy {/spawn /worker /worker-steer} {

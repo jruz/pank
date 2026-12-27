@@ -45,7 +45,7 @@ fn shared(prefix: &str) -> [serde_json::Value; 3] {
 
 pub async fn fixture(server: &net::TcpListener) {
     let (mut parent, _, _) = super::capture(server).await;
-    let spawn = json!({"action":"spawn","role":"builder","message":"mirror"});
+    let spawn = json!({"role":"builder","phase":1_u8});
     let commands = [
         "until test -f ../fail-job; do sleep 0.05; done; exit 1",
         "until test -f ../pass-job; do sleep 0.05; done",
@@ -55,7 +55,7 @@ pub async fn fixture(server: &net::TcpListener) {
     let script = json!({"paths":["example.txt"],"source":source});
     let mut calls = shared("main").to_vec();
     calls.extend([
-        call("subagents", "mirror", &spawn),
+        call("subagents_spawn", "mirror", &spawn),
         call("background_start", "live-batch", &batch),
         call("codemode", "live-script", &script),
     ]);

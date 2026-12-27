@@ -25,6 +25,7 @@
     ("/resume" "Resume session" "" "Choose a saved session to resume.")
     ("/sessions" "Saved sessions" "" "Browse project sessions.")
     ("/stop-job" "Stop job" "" "Use /stop-job N to stop a background job.")
+    ("/subagents" "Subagent roster" "" "Show assignments, states, session IDs and working directories.")
     ("/toggle-tools" "Toggle tools" "Alt+O" "Show main tools." "compact")
     ("/tools" "Main tools" "Ctrl+1" "Inspect main tool calls." "compact")
     ("/usage" "Usage" "" "Show session usage.")

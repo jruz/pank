@@ -222,7 +222,7 @@ pub async fn read(
         .ok_or(Error::Detached)?;
     let requested = policy(file, "read-session-request", arguments).await?;
     let request = serde_json::from_str::<Request>(&requested)?;
-    let saved = sessions::find(&location.root, &location.project, &request.id).await?;
+    let saved = sessions::transcript(location, &request.id).await?;
     let page = select(&saved, &request)?.to_string();
     policy(file, "read-session-page", &page).await
 }

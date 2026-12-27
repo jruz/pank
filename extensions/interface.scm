@@ -7,6 +7,7 @@
     ((equal? event "internal-role") "developer")
     ((equal? event "reference-command") "/reference")
     ((equal? event "resume-command") "/resume")
+    ((equal? event "roster-command") "/subagents")
     ((equal? event "worker-tool-limit") "10")
     ((equal? event "border") "Rounded")
     ((equal? event "loading") "")

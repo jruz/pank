@@ -29,6 +29,18 @@
   (define status (ui-field (ui-field (ui-snapshot) "extensions") "messenger"))
   (if status (messenger-status status) "Messenger has not started."))
 
+(define (roster-entry agent)
+  (define cwd (ui-field agent "cwd"))
+  (string-append (ui-field agent "role") "  ·  " (ui-field agent "message")
+    "  ·  " (ui-field agent "state")
+    "\n  " (or (ui-field agent "session") (ui-field agent "id"))
+    (if cwd (string-append "\n  " cwd) "")))
+
+(define (subagent-report raw)
+  (define agents (ui-json raw))
+  (if (null? agents) "No subagents."
+      (string-append "Subagents:\n" (string-join (map roster-entry agents) "\n"))))
+
 (define (woodpecker-ago time)
   (define now (ui-field (ui-snapshot) "time"))
   (string-append (number->string (max 0 (- (string->number now) (string->number time)))) "s ago"))
@@ -84,6 +96,7 @@
        "CI watches: /woodpecker\n"
        "Codex accounts: /account [name]\n"
        "Codex models: /codex-models\n"
+       "Delegation: /subagents\n"
        "Jobs: /jobs  /job N  /stop-job N\n"
        "Scroll: mouse wheel or PgUp/PgDn  Ctrl+Home oldest  Ctrl+End latest  Alt+PgUp/PgDn messages\n"
        "Mouse: Drag selects and copies. Wheel scrolls. Shift+drag selects natively. Alt+M toggles capture.\n"

@@ -147,14 +147,18 @@ pub async fn command_timeout(
 }
 
 pub async fn text(file: Option<&path::Path>, raw: &str) -> Result<String, Error> {
-    let (text, _) = run(file, raw).await?;
+    let (text, _) = run(file, raw, None).await?;
     Ok(text)
 }
 
-pub async fn run(file: Option<&path::Path>, raw: &str) -> Result<(String, bool), Error> {
+pub async fn run(
+    file: Option<&path::Path>,
+    raw: &str,
+    cwd: Option<&path::Path>,
+) -> Result<(String, bool), Error> {
     let arguments: Shell = serde_json::from_str(raw)?;
     let timeout = command_timeout(file, arguments.timeout).await?;
-    let child = launch(&arguments.command)?;
+    let child = launch_in(&arguments.command, cwd)?;
     let (cancel, cancelled) = oneshot::channel();
     let worker = supervise(child, cancelled, timeout, async |stdout, stderr| {
         tokio::try_join!(capture(stdout), capture(stderr))

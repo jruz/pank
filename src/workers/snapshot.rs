@@ -43,7 +43,8 @@ pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
             model::State::Running(_) => (serde_json::json!("running"), None),
             model::State::Settled(finished) => (serde_json::json!(finished.destination), Some(&*finished.settlement)),
         };
-        let arguments = serde_json::json!({"id":id,"role":worker.name,"model":model,"tokens":tokens,"state":state,"message":worker.assignment});
+        let cwd = jobs::workspace(&worker.registry);
+        let arguments = serde_json::json!({"id":id,"session":worker.session,"cwd":cwd,"role":worker.name,"model":model,"tokens":tokens,"state":state,"message":worker.assignment});
         tool_log::Snapshot {
             arguments,
             output: worker.output.clone(),

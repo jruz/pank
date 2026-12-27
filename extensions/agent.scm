@@ -15,13 +15,13 @@
         (worker-rejections messages (+ i 1)
           (string-append text (if (= i 0) " Rejected steering: " "; ") (json-text item))))))
 
-(define (worker-shutdown id messages)
-  (string-append "Subagent " id ":" (worker-rejections messages 0 "")))
+(define (worker-shutdown id messages role)
+  (string-append "Subagent " id " (" role "):" (worker-rejections messages 0 "")))
 
 (define (worker-failure event)
   (define kind (json-text (json-at event "/failure/kind")))
   (define reason (json-text (json-at event "/failure/reason")))
-  (string-append "Subagent " (json-at event "/id") ": "
+  (string-append "Subagent " (json-text (json-at event "/id")) ": "
     (cond ((equal? kind "notice") "agent.scm: worker-notice: ")
           ((equal? kind "shutdown") "agent.scm: worker-shutdown: ")
           ((equal? kind "task") "Notification task failed: "))
@@ -35,16 +35,78 @@
     (if (equal? (field path) "null") "" (string-append label (text path) ". ")))
   (define outcome (text "/outcome"))
   (if (and (equal? (field "/resuming") "true") (equal? outcome "completed")) #f
-      (string-append "Subagent " (field "/id") " (" (text "/role") "): "
+      (string-append "Subagent " (text "/id") " (" (text "/role") "): "
         (failure "/save/Err" "Save failed: ") (failure "/cleanup/Err" "Cleanup failed: ")
         (cond ((equal? outcome "failed") (string-append "failed: " (text "/error")))
               (else (json-text (json-at event "/output")))))))
 
+(define (delegation-tool name description properties required)
+  (string-append "{\"type\":\"function\",\"strict\":false,\"name\":" (json-string name)
+    ",\"description\":" (json-string description)
+    ",\"parameters\":{\"type\":\"object\",\"properties\":{" properties "},\"required\":[" required
+    "],\"additionalProperties\":false}}"))
+
 (define (delegation-schema-with-limit roles limit)
-  (string-append "{\"type\":\"function\",\"name\":\"subagents\",\"strict\":false,\"description\":\"Delegate concurrent tasks. Spawn with role and message, steer with id and message, close with id, close_all without arguments to stop every subagent in this session. Replies arrive automatically; do independent work or end your turn. Do not poll.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"spawn\",\"steer\",\"close\",\"close_all\"]},\"message\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":" (number->string limit) "},\"id\":{\"type\":\"integer\",\"minimum\":1},\"role\":{\"type\":\"string\",\"enum\":" roles "}},\"required\":[\"action\"],\"additionalProperties\":false}}"))
+  (define id "\"id\":{\"type\":\"string\",\"format\":\"uuid\",\"description\":\"Subagent session UUID\"}")
+  (define spawn (delegation-tool "subagents_spawn"
+    "Spawn a subagent for a PLAN.md phase in its working directory.\nReturns its session UUID.\nYou will receive a message when the subagent finishes."
+    (string-append
+      "\"cwd\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Working directory, absolute or relative to the parent workspace. Omit to use the parent workspace.\"},"
+      "\"phase\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Phase number in PLAN.md\"},"
+      "\"role\":{\"type\":\"string\",\"enum\":" roles "}") "\"phase\",\"role\""))
+  (define roster (delegation-tool "subagents_list"
+    "List current subagents with their session UUIDs, roles, states and working directories." "" ""))
+  (define steer (delegation-tool "subagents_steer" "Send a message to a subagent in the same session."
+    (string-append id ",\"message\":{\"type\":\"string\",\"description\":\"Message to the subagent\",\"minLength\":1,\"maxLength\":"
+      (number->string limit) "}") "\"id\",\"message\""))
+  (define terminate (delegation-tool "subagents_terminate"
+    "Terminate a subagent and stop its background jobs.\nThe subagent is removed from the roster and cannot be resumed or steered.\nSaved messages and tool calls remain readable with the session UUID."
+    id "\"id\""))
+  (string-append "{\"limit\":" (number->string limit) ",\"tools\":["
+    (string-join (list spawn roster steer terminate) ",") "]}"))
 
 (define (delegation-schema roles)
   (delegation-schema-with-limit roles 16000))
+
+(define (delegation-request name raw)
+  (define (field key) (json-at raw key))
+  (cond
+    ((and (equal? name "subagents_spawn")
+          (or (json-fields? raw "role phase") (json-fields? raw "role phase cwd")))
+     (let* ((phase (string->number (field "/phase")))
+            (directory (if (json-fields? raw "role phase cwd") (field "/cwd") "\".\"")))
+       (if (and (int? phase) (> phase 0) (not (equal? directory "null")))
+           (string-append "{\"action\":\"spawn\",\"role\":" (field "/role")
+             ",\"message\":\"Phase " (number->string phase) "\""
+             ",\"cwd\":" directory "}")
+           "")))
+    ((and (equal? name "subagents_list") (json-fields? raw ""))
+     "{\"action\":\"list\"}")
+    ((and (equal? name "subagents_steer") (json-fields? raw "id message"))
+     (string-append "{\"action\":\"steer\",\"id\":" (field "/id") ",\"message\":" (field "/message") "}"))
+    ((and (equal? name "subagents_terminate") (json-fields? raw "id"))
+     (string-append "{\"action\":\"close\",\"id\":" (field "/id") "}"))
+    (else "")))
+
+(define (roster-entry row)
+  (define (text key) (json-text (json-at row key)))
+  (define state (text "/state"))
+  (define label (cond ((equal? state "ready") "Ready for review")
+                      ((equal? state "running") "Running")
+                      ((equal? state "settling") "Finishing")
+                      (else "Failed")))
+  (string-append (text "/session") " (" (text "/role") ") — " label "\ncwd: " (text "/cwd")))
+
+(define (delegation-result name raw args)
+  (cond
+    ((equal? name "subagents_list")
+     (let ((rows (json-items raw)))
+       (if (null? rows) "No subagents." (string-join (map roster-entry rows) "\n\n"))))
+    ((equal? name "subagents_spawn")
+     (string-append "Subagent " raw " (" (json-text (json-at args "/role")) ") started."))
+    ((equal? name "subagents_steer") (string-append "Message queued for subagent " raw "."))
+    ((equal? name "subagents_terminate") (string-append "Subagent " raw " terminated."))
+    (else (error "Unknown subagent action"))))
 
 (define (role-tools names)
   (define (expand name)

@@ -6,6 +6,7 @@ use crate::{
 };
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 use tokio::sync::mpsc;
 
@@ -45,21 +46,21 @@ pub enum Error {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Code {
-    paths: Vec<String>,
+    paths: Vec<PathBuf>,
     source: String,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Read {
-    path: String,
+    path: PathBuf,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Write {
     content: String,
-    path: String,
+    path: PathBuf,
 }
 
 #[derive(serde::Deserialize)]
@@ -122,7 +123,14 @@ pub async fn registry(path: Option<&std::path::Path>) -> Result<Registry, Error>
     })
 }
 
-fn open_file(value: &str, write: bool) -> Result<fs::File, Error> {
+fn resolve(cwd: Option<&Path>, path: PathBuf) -> PathBuf {
+    match cwd {
+        Some(base) if path.is_relative() => base.join(path),
+        Some(_) | None => path,
+    }
+}
+
+fn open_file(value: &Path, write: bool) -> Result<fs::File, Error> {
     let file = fs::OpenOptions::new()
         .read(!write)
         .write(write)
@@ -137,7 +145,7 @@ fn open_file(value: &str, write: bool) -> Result<fs::File, Error> {
     Ok(file)
 }
 
-fn read_file(value: &str) -> Result<String, Error> {
+fn read_file(value: &Path) -> Result<String, Error> {
     let file = open_file(value, false)?;
     let mut bytes = Vec::new();
     file.take(bounded::LIMIT + 1).read_to_end(&mut bytes)?;
@@ -156,30 +164,45 @@ fn write_file(arguments: &Write) -> Result<String, Error> {
     Ok(format!("Wrote {} bytes", arguments.content.len()))
 }
 
+pub fn execute<'call>(
+    name: &'call str,
+    arguments: &'call str,
+) -> futures_util::future::BoxFuture<'call, Result<String, Error>> {
+    let task = execute_in(name, arguments, None);
+    Box::pin(task)
+}
+
 #[tracing::instrument(skip_all)]
-pub async fn execute(name: &str, arguments: &str) -> Result<String, Error> {
+pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Result<String, Error> {
     match name {
         "edit" => {
             let edit = serde_json::from_str(arguments)?;
-            let result = tokio::task::spawn_blocking(move || crate::edit::apply(&edit)).await??;
+            let workspace = cwd.map(Path::to_owned);
+            let result = tokio::task::spawn_blocking(move || {
+                let directory = workspace.as_deref();
+                crate::edit::apply_in(&edit, directory)
+            })
+            .await??;
             Ok(result)
         }
         "codemode" => {
             let (progress, steps) = mpsc::unbounded_channel();
-            let result = codemode(arguments, &progress).await;
+            let result = codemode(arguments, &progress, cwd).await;
             drop(steps);
             result
         }
         "shell" => {
-            let output = shell::text(None, arguments).await?;
+            let (output, _) = shell::run(None, arguments, cwd).await?;
             Ok(output)
         }
         "read" => {
             let arguments: Read = serde_json::from_str(arguments)?;
-            tokio::task::spawn_blocking(move || read_file(&arguments.path)).await?
+            let path = resolve(cwd, arguments.path);
+            load(path).await
         }
         "write" => {
-            let arguments = serde_json::from_str(arguments)?;
+            let mut arguments: Write = serde_json::from_str(arguments)?;
+            arguments.path = resolve(cwd, arguments.path);
             tokio::task::spawn_blocking(move || write_file(&arguments)).await?
         }
         _ => {
@@ -204,18 +227,23 @@ async fn track<T, E>(
     Ok(result)
 }
 
-async fn load(path: String) -> Result<String, Error> {
+async fn load(path: PathBuf) -> Result<String, Error> {
     tokio::task::spawn_blocking(move || read_file(&path)).await?
 }
 
-pub async fn codemode(arguments: &str, progress: &Progress) -> Result<String, Error> {
+pub async fn codemode(
+    arguments: &str,
+    progress: &Progress,
+    cwd: Option<&Path>,
+) -> Result<String, Error> {
     let code: Code = serde_json::from_str(arguments)?;
     if code.paths.len() > 8 || code.source.len() > 0x0001_0000 {
         let error = Error::Code("expected up to eight paths and 65536 source bytes");
         return Err(error);
     }
     let reads = code.paths.into_iter().enumerate().map(|(index, path)| {
-        let task = load(path);
+        let resolved = resolve(cwd, path);
+        let task = load(resolved);
         track(progress, index, task)
     });
     let results = futures_util::future::join_all(reads).await;

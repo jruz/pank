@@ -54,6 +54,7 @@ pub struct Notice {
 #[derive(Default)]
 pub struct Scope {
     changes: watch::Sender<usize>,
+    cwd: Option<PathBuf>,
     events: Emitter,
     invocation: Option<Invocation>,
     owner: Owner,
@@ -185,10 +186,17 @@ pub enum ShutdownError {
 
 #[must_use]
 pub fn worker(parent: &Registry, key: &str, events: Emitter) -> Registry {
+    let cwd = parent.cwd.clone();
+    worker_in(parent, key, events, cwd)
+}
+
+#[must_use]
+pub fn worker_in(parent: &Registry, key: &str, events: Emitter, cwd: Option<PathBuf>) -> Registry {
     let name = key.to_owned();
     let id = WorkerId(name);
     let scope = Scope {
         changes: parent.changes.clone(),
+        cwd,
         events,
         invocation: None,
         owner: Owner::Worker(id),
@@ -201,6 +209,7 @@ pub fn worker(parent: &Registry, key: &str, events: Emitter) -> Registry {
 pub fn main(jobs: &Registry, events: Emitter) -> Registry {
     let scope = Scope {
         changes: jobs.changes.clone(),
+        cwd: None,
         events,
         invocation: None,
         owner: Owner::Main,
@@ -217,12 +226,18 @@ pub fn invocation(registry: &Registry, call: &str, tool: &str) -> Registry {
     };
     let scope = Scope {
         changes: registry.changes.clone(),
+        cwd: registry.cwd.clone(),
         events: registry.events.clone(),
         invocation: Some(source),
         owner: registry.owner.clone(),
         shared: Arc::clone(&registry.shared),
     };
     Arc::new(scope)
+}
+
+#[must_use]
+pub fn workspace(registry: &Registry) -> Option<&Path> {
+    registry.cwd.as_deref()
 }
 
 #[must_use]
@@ -320,7 +335,15 @@ fn background(
     stopped: oneshot::Receiver<()>,
 ) -> Result<(), shell::Error> {
     let start = std::time::Instant::now();
-    let child = shell::launch_in(&spec.command, spec.cwd.as_deref())?;
+    let cwd = match (workspace(registry), spec.cwd.as_deref()) {
+        (Some(base), Some(directory)) => {
+            let resolved = base.join(directory);
+            Some(resolved)
+        }
+        (base, directory) => directory.or(base).map(Path::to_owned),
+    };
+    let directory = cwd.as_deref();
+    let child = shell::launch_in(&spec.command, directory)?;
     let registry = Arc::clone(registry);
     let worker = tokio::spawn(async move {
         let result = shell::supervise(child, stopped, timeout, async |stdout, stderr| {

@@ -41,10 +41,14 @@ pub enum Error {
 }
 
 pub async fn load(profile: &Profile, policy: &Path) -> Result<Snapshot, Error> {
+    let cwd = std::env::current_dir()?;
+    load_in(profile, policy, &cwd).await
+}
+
+pub async fn load_in(profile: &Profile, policy: &Path, cwd: &Path) -> Result<Snapshot, Error> {
     let mut snapshot = if let Some(scope) = profile.agents_md {
         let (home, codex) = crate::config::instruction_roots()?;
-        let cwd = std::env::current_dir()?;
-        discover(scope, &home, &codex, &cwd, policy).await?
+        discover(scope, &home, &codex, cwd, policy).await?
     } else {
         Snapshot::default()
     };

@@ -67,6 +67,7 @@
 
 (define (worker-state state)
   (cond ((equal? state "running") "running")
+        ((equal? state "settling") "settling")
         ((equal? state "ready") "ready for review")
         ((equal? state "failed") "failed")
         ((equal? state "save_failed") "save failed")
@@ -82,17 +83,21 @@
 
 (define (worker-card event args result full)
   (define context (worker-context (ui-field args "tokens")))
+  (define session (ui-field args "session"))
+  (define cwd (ui-field args "cwd"))
   (define settlement (ui-field event "settlement"))
   (define (failure field label)
     (let* ((value (and settlement (ui-field settlement field)))
            (message (and value (if (equal? field "error") value (ui-field value "Err")))))
       (if message (ui-style "error" (string-append label message)) (ui-column))))
   (ui-column
-    (ui-row (ui-field args "id") " " (ui-style "accent" (ui-field args "role"))
-      "  " (ui-field args "model") "  " (worker-state (ui-field args "state"))
-      context)
+    (ui-row (ui-style "accent" (ui-field args "role")) "  " (worker-state (ui-field args "state"))
+      "  " (ui-field args "model") context)
+    (ui-row (or session (ui-field args "id"))
+      (if session (string-append "  " (ui-field args "message")) ""))
+    (if cwd (ui-style "muted" cwd) (ui-column))
     (if full
-        (ui-column (ui-field args "message") result
+        (ui-column (if session (ui-column) (ui-field args "message")) result
           (failure "error" "Failed: ") (failure "save" "Save failed: ")
           (failure "cleanup" "Cleanup failed: ")
           (if settlement
@@ -109,16 +114,58 @@
 
 (define (call-card event)
   (define args (ui-field event "arguments"))
-  (cond ((ui-prefix (ui-field event "label") "subagents") (delegation-card event args))
+  (define label (ui-field event "label"))
+  (cond ((delegation-tool? label) (delegation-card event args))
+        ((legacy-delegation? label) (legacy-delegation-card event args))
         ((ui-field args "commands") (launch-card event (map (lambda (item) (ui-field item "command")) (ui-field args "commands"))))
         (else (command-card event))))
+
+(define (legacy-delegation? label)
+  (or (equal? label "subagents") (ui-prefix label "subagents ")))
+
+(define (delegation-tool? label)
+  (and (ui-prefix label "subagents_")
+       (member (car (ui-split label " "))
+         '("subagents_spawn" "subagents_list" "subagents_steer" "subagents_terminate"))))
+
+(define (delegation-detail event args)
+  (define label (ui-field event "label"))
+  (define cwd (ui-field args "cwd"))
+  (define phase (ui-field args "phase"))
+  (define role (ui-field args "role"))
+  (cond ((ui-prefix label "subagents_list") "")
+        ((and (ui-prefix label "subagents_spawn") role phase)
+         (string-append role "  Phase " phase (if cwd (string-append "  " cwd) "")))
+        (else (or (ui-field args "id") (ui-field event "raw")))))
+
+(define (first-line text)
+  (define lines (ui-split text "\n"))
+  (if (null? (cdr lines)) text (string-append (car lines) " …")))
+
+(define (tool-state event)
+  (cond ((not (ui-field event "result")) "running")
+        ((ui-field event "failed") "error")
+        (else "success")))
+
+(define (delegation-card event args)
+  (define label (ui-field event "label"))
+  (define result (ui-field event "result"))
+  (define message (ui-field args "message"))
+  (define full (equal? (ui-field event "mode") "full"))
+  (ui-column
+    (tool-row (tool-state event) label (delegation-detail event args) (ui-field event "elapsed"))
+    (if message (if full message (first-line message)) (ui-column))
+    (cond ((not result) (ui-column))
+          ((ui-field event "failed") (ui-style "error" result))
+          (full result)
+          (else (ui-style "muted" (first-line result))))))
 
 (define (delegation-row event args)
   (define result (ui-field event "result"))
   (ui-row (ui-style "accent" "Subagent ") (or (ui-field args "role") (ui-field args "id") (ui-field args "action") "") "  "
     (car (ui-split (if result (car (ui-split result ": /")) (or (ui-field args "action") "")) "\n"))))
 
-(define (delegation-card event args)
+(define (legacy-delegation-card event args)
   (ui-column (delegation-row event args)
     (if (equal? (ui-field event "mode") "full") (or (ui-field args "message") "") (ui-column))))
 
@@ -131,10 +178,7 @@
   (define shell (and result (equal? label "shell") (ui-json result)))
   (define source (ui-field args "source"))
   (define time (ui-field event "elapsed"))
-  (define state
-    (cond ((not result) "running")
-          ((ui-field event "failed") "error")
-          (else "success")))
+  (define state (tool-state event))
   (define paths (or (and source (ui-field args "paths")) '()))
   (ui-column
     (cond

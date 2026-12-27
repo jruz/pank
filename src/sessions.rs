@@ -569,6 +569,91 @@ pub async fn find(root: &Path, project: &str, id: &str) -> Result<Conversation, 
     load(root, project, id).await
 }
 
+fn child_project(file: &Path, owner: &str) -> Result<Option<String>, Error> {
+    let source = fs::File::open(file)?;
+    let mut reader = io::BufReader::new(source);
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line)?;
+    let header: Value = serde_json::from_slice(&line)?;
+    if header.get("sourceSessionId").and_then(Value::as_str) != Some(owner) {
+        return Ok(None);
+    }
+    let project = field(&header, "project")?.to_owned();
+    let workspace = Some(project);
+    Ok(workspace)
+}
+
+fn child(root: &Path, owner: &str, id: &str) -> Result<Conversation, Error> {
+    let name = format!("{id}.jsonl");
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir()
+            || !entry.file_name().to_string_lossy().starts_with("project-")
+        {
+            continue;
+        }
+        let dir = entry.path();
+        let file = dir.join(&name);
+        if !file.try_exists()? || !fs::symlink_metadata(&file)?.is_file() {
+            continue;
+        }
+        let Some(project) = child_project(&file, owner)? else {
+            continue;
+        };
+        if dir != directory(root, &project) {
+            return Err(Error::InvalidSession);
+        }
+        let saved = read(root, &project, &file, None)?.ok_or(Error::NotFound)?;
+        if saved.journal.source.as_deref() == Some(owner) {
+            return Ok(saved);
+        }
+    }
+    let key = id.to_owned();
+    let unknown = Error::Unknown(key);
+    Err(unknown)
+}
+
+fn child_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            14 => byte == b'4',
+            19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+fn missing(error: &Error) -> bool {
+    matches!(error, Error::Unknown(_) | Error::NotFound)
+}
+
+pub async fn transcript(location: &Target, id: &str) -> Result<Conversation, Error> {
+    let saved = find(&location.root, &location.project, id).await;
+    let Err(error) = saved else {
+        return saved;
+    };
+    if !missing(&error) || !location.root.ends_with("sessions") {
+        return Err(error);
+    }
+    let root = location.root.with_file_name("subagents");
+    let child = find_child(&root, &location.id, id).await;
+    child.map_err(|reason| if missing(&reason) { error } else { reason })
+}
+
+async fn find_child(root: &Path, owner: &str, id: &str) -> Result<Conversation, Error> {
+    if owner.is_empty() || !valid_id(id) {
+        return Err(Error::InvalidId);
+    }
+    if id.starts_with("worker-") {
+        return find(root, owner, id).await;
+    }
+    if !child_uuid(id) {
+        return Err(Error::NotFound);
+    }
+    let key = id.to_owned();
+    inspect(root, owner, move |path, parent| child(path, parent, &key)).await
+}
+
 pub fn namespaces(saved: &Conversation) -> Result<String, Error> {
     let mut groups = collections::BTreeMap::<&str, Vec<&Value>>::new();
     for entry in saved.journal.extensions.iter().chain(&saved.journal.events) {

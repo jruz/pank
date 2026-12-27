@@ -2,7 +2,7 @@ use crate::{
     chat, context, instructions, jobs, roles, sessions, steering::Steering, tool_log, transcript,
 };
 use futures_util::stream;
-use std::{collections, path, sync, time};
+use std::{collections, path, sync};
 use tokio::{
     sync::{mpsc, watch},
     task,
@@ -12,8 +12,6 @@ use tokio::{
 pub enum Error {
     #[error("Worker job cleanup failed: {0}")]
     Cleanup(#[from] jobs::ShutdownError),
-    #[error(transparent)]
-    Clock(#[from] time::SystemTimeError),
     #[error("Worker execution failed: {0}")]
     Execution(#[from] chat::Error),
     #[error(transparent)]
@@ -25,7 +23,9 @@ pub enum Error {
     #[error("Expected a nonempty message up to {0} characters")]
     Message(usize),
     #[error("Subagent {0} is unavailable")]
-    Missing(usize),
+    Missing(String),
+    #[error("Missing worker workspace")]
+    MissingWorkspace,
     #[error("{0}; {1}")]
     Multiple(Box<Self>, Box<Self>),
     #[error("Worker request not started")]
@@ -40,6 +40,8 @@ pub enum Error {
     Save(#[from] sessions::Error),
     #[error("Invalid model settings for subagent {role}: {source}")]
     Settings { role: String, source: roles::Error },
+    #[error("Invalid subagent workspace: {0}")]
+    Workspace(#[from] std::io::Error),
 }
 
 #[derive(Clone)]
@@ -62,8 +64,15 @@ pub struct Pool {
     pub notices: collections::VecDeque<String>,
     pub owner: Option<SessionId>,
     pub policies: stream::FuturesUnordered<Notification>,
-    pub retired: Vec<(usize, path::PathBuf, collections::VecDeque<String>)>,
+    pub retired: Vec<Retired>,
     pub tasks: task::JoinSet<Completion>,
+}
+
+pub struct Retired {
+    pub messages: collections::VecDeque<String>,
+    pub policy: path::PathBuf,
+    pub role: String,
+    pub session: String,
 }
 
 pub enum State {
@@ -117,6 +126,7 @@ pub struct Worker {
     pub pending: Steering,
     pub policy: path::PathBuf,
     pub registry: jobs::Registry,
+    pub session: String,
     pub state: State,
     pub tokens: Option<u32>,
     pub tools: sync::Arc<tool_log::History>,
@@ -140,7 +150,7 @@ pub enum Report {
 #[derive(serde::Serialize)]
 pub struct Settlement {
     pub cleanup: Report,
-    pub id: usize,
+    pub id: String,
     #[serde(flatten)]
     pub outcome: Outcome,
     pub resuming: bool,

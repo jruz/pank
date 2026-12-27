@@ -10,7 +10,7 @@ enum Failure {
     Task(String),
 }
 
-async fn failure(id: usize, failure: Failure) -> Result<Option<String>, model::Error> {
+async fn failure(id: &str, failure: Failure) -> Result<Option<String>, model::Error> {
     let event = serde_json::json!({"id":id,"failure":failure});
     let raw = serde_json::to_string(&event)?;
     hooks::policy(None, Extension::Agent, "worker-failure", &[&raw])
@@ -19,13 +19,13 @@ async fn failure(id: usize, failure: Failure) -> Result<Option<String>, model::E
 }
 
 pub async fn reject(
-    id: usize,
-    policy: &path::Path,
-    pending: &mut collections::VecDeque<String>,
+    retired: &mut model::Retired,
     notices: &mut collections::VecDeque<String>,
 ) -> Result<(), model::Error> {
-    let label = id.to_string();
+    let policy = retired.policy.as_path();
     let file = Some(policy);
+    let pending = &mut retired.messages;
+    let id = retired.session.as_str();
     while !pending.is_empty() {
         let mut bytes = 0;
         let count = pending
@@ -38,7 +38,7 @@ pub async fn reject(
             .max(1);
         let messages = pending.range(..count).collect::<Vec<_>>();
         let raw = serde_json::to_string(&messages)?;
-        let args = [label.as_str(), raw.as_str()];
+        let args = [id, raw.as_str(), retired.role.as_str()];
         match hooks::policy(file, Extension::Agent, "worker-shutdown", &args).await {
             Ok(notice) => notices.extend(notice),
             Err(reason) => {
@@ -75,13 +75,14 @@ pub fn complete(pool: &mut model::Pool, done: model::Completion) -> Result<(), m
         let output = worker.output.clone();
         let notification = notify(file, policy_event, output);
         let policy = tokio::spawn(notification);
+        let session = worker.session.clone();
         let delivery = Box::pin(async move {
             match policy.await {
                 Ok(result) => result,
                 Err(error) => {
                     let reason = error.to_string();
                     let task = Failure::Task(reason);
-                    failure(id, task).await
+                    failure(&session, task).await
                 }
             }
         });
@@ -128,7 +129,7 @@ async fn notify(
         Ok(notice) => notice,
         Err(reason) => {
             let error = Failure::Notice(reason);
-            return failure(settlement.id, error).await;
+            return failure(&settlement.id, error).await;
         }
     };
     Ok(notice)
@@ -146,7 +147,7 @@ fn settle(worker: &model::Worker, done: &model::Completion) -> model::Settlement
         }
     };
     model::Settlement {
-        id: done.session.id,
+        id: worker.session.clone(),
         role: worker.name.clone(),
         outcome,
         resuming,

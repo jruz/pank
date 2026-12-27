@@ -1,9 +1,5 @@
 (define activityline-seconds 5)
 
-(define (first-line text)
-  (define lines (ui-split text "\n"))
-  (if (null? (cdr lines)) text (string-append (car lines) " …")))
-
 (define (fit text columns)
   (cond ((< columns 1) "")
         ((<= (ui-width text) columns) text)
@@ -29,7 +25,12 @@
 
 (define (call-source event args)
   (define commands (or (ui-field args "commands") '()))
-  (cond ((pair? commands) (list "shell" (ui-field (car commands) "command")))
+  (define label (ui-field event "label"))
+  (cond ((delegation-tool? label)
+         (let ((message (ui-field args "message")))
+           (list "text" (string-append (delegation-detail event args)
+             (if message (string-append "  " message) "")))))
+        ((pair? commands) (list "shell" (ui-field (car commands) "command")))
         ((ui-field args "command") (list "shell" (ui-field args "command")))
         ((ui-field args "source") (list "scheme" (ui-field args "source")))
         (else (list "text" (or (ui-field args "action") (ui-field args "path") (ui-field args "query") (ui-field event "raw"))))))
@@ -52,7 +53,8 @@
     time))
 
 (define (last-call event args columns)
-  (if (ui-prefix (ui-field event "label") "subagents")
+  (define label (ui-field event "label"))
+  (if (legacy-delegation? label)
       (delegation-row event args)
       (call-row event args columns)))
 

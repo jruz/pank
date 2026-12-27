@@ -10,11 +10,15 @@ use tokio::{
     task,
 };
 
-async fn prepare(session: &mut model::Session) -> Result<(), model::Error> {
+async fn prepare(
+    session: &mut model::Session,
+    registry: &jobs::Registry,
+) -> Result<(), model::Error> {
     sessions::flush(&mut session.history, false).await?;
     if matches!(session.preparation, model::Preparation::Assigned) {
+        let cwd = jobs::workspace(registry).ok_or(model::Error::MissingWorkspace)?;
         let snapshot =
-            instructions::load(&session.role.profile, &session.launch.instructions).await?;
+            instructions::load_in(&session.role.profile, &session.launch.instructions, cwd).await?;
         session.history.instructions = snapshot;
         session.preparation = model::Preparation::Prepared;
     }
@@ -28,7 +32,7 @@ async fn execute(
     progress: watch::Sender<chat::Metrics>,
     steering: Steering,
 ) -> model::Completion {
-    if let Err(error) = prepare(&mut session).await {
+    if let Err(error) = prepare(&mut session, &registry).await {
         let (result, save) = if let model::Error::Save(failure) = error {
             (Err(model::Error::NotStarted), Err(failure))
         } else {

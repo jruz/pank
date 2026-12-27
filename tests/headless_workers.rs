@@ -3,6 +3,9 @@ use tokio::{
     net, process,
 };
 
+#[path = "utils/delegation.rs"]
+mod delegation;
+
 enum Scenario {
     Commentary,
     Invalid,
@@ -61,14 +64,14 @@ async fn spawn_worker(server: &net::TcpListener) {
             .to_string()
             .contains("subagents")
     );
-    let args = serde_json::json!({"action":"spawn","role":"builder","message":"inspect"});
-    let call = serde_json::json!({"type":"function_call","name":"subagents","call_id":"a","arguments":args.to_string()});
+    let args = serde_json::json!({"role":"builder","phase":1_u8});
+    let call = serde_json::json!({"type":"function_call","name":"subagents_spawn","call_id":"a","arguments":args.to_string()});
     respond(socket, call, "").await;
 }
 
 async fn delegate(server: &net::TcpListener, expected: Option<&str>) {
     spawn_worker(server).await;
-    let task = serde_json::json!([{"role":"user","content":"inspect"}]);
+    let task = serde_json::json!([{"role":"user","content":"Phase 1"}]);
     let mut received_worker = false;
     let requests: usize = 2;
     for _ in 0..requests {
@@ -104,6 +107,8 @@ async fn delegate(server: &net::TcpListener, expected: Option<&str>) {
         .get("input")
         .and_then(serde_json::Value::as_array)
         .expect("history");
+    let id = delegation::session(&followup, "a");
+    let expected = expected.replace("{session}", id);
     let notice = history.last().expect("notice");
     assert_eq!(
         notice.get("role").and_then(serde_json::Value::as_str),
@@ -111,7 +116,7 @@ async fn delegate(server: &net::TcpListener, expected: Option<&str>) {
     );
     assert_eq!(
         notice.get("content").and_then(serde_json::Value::as_str),
-        Some(expected)
+        Some(expected.as_str())
     );
     answer(final_socket, "final answer").await;
 }
@@ -191,8 +196,9 @@ fn queued_message(label: &str) -> String {
 
 async fn shutdown_with_steering(server: &net::TcpListener, root: &std::path::Path) {
     spawn_worker(server).await;
-    let (initial, mut worker, _) = after_spawn(server).await;
-    let custom = r#"(define (worker-shutdown id messages)
+    let (initial, mut worker, _, spawned) = spawn_requests(server).await;
+    let id = delegation::session(&spawned, "a");
+    let custom = r#"(define (worker-shutdown id messages role)
         (define text (json-text (json-at messages "/0")))
         (if (equal? (substring text 0 1) "a") (string-append "custom rejection: " text) 42))"#;
     let shutdown = root.join("agent.scm");
@@ -200,15 +206,15 @@ async fn shutdown_with_steering(server: &net::TcpListener, root: &std::path::Pat
         .await
         .expect("shutdown policy");
     let first = queued_message("a");
-    steer(initial, "first", &first).await;
+    steer(initial, id, "first", &first).await;
     let (next, _) = capture(server).await;
     let second = queued_message("b");
-    steer(next, "second", &second).await;
+    steer(next, id, "second", &second).await;
     let (mut parent, queued) = capture(server).await;
     assert!(
         last_input(&queued)
             .to_string()
-            .contains("Queued steering for 1")
+            .contains(&format!("Message queued for subagent {id}."))
     );
     parent
         .write_all(b"HTTP/1.1 500 Failure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -236,12 +242,7 @@ async fn retry_notice(server: &net::TcpListener, scenario: &Scenario) {
         assert!(notices.contains(&expected));
         assert_eq!(notices.matches(&first).count(), 1);
         assert_eq!(notices.matches(&second).count(), 1);
-        assert_eq!(
-            input
-                .matches("Subagent 1: agent.scm: worker-shutdown")
-                .count(),
-            1
-        );
+        assert_eq!(input.matches(": agent.scm: worker-shutdown").count(), 1);
     } else {
         assert_eq!(input.matches("pending report").count(), 1);
         assert_eq!(input.matches("delegate").count(), 1, "{input}");
@@ -253,7 +254,8 @@ async fn retry_notice(server: &net::TcpListener, scenario: &Scenario) {
 
 async fn commentary(server: &net::TcpListener) {
     spawn_worker(server).await;
-    let (parent, worker, _) = after_spawn(server).await;
+    let (parent, worker, _, spawned) = spawn_requests(server).await;
+    let id = delegation::session(&spawned, "a");
     answer(parent, "waiting").await;
     let args = serde_json::json!({"path":"config.scm"});
     let tool = serde_json::json!({"type":"function_call","name":"read","call_id":"probe","arguments":args.to_string()});
@@ -270,7 +272,7 @@ async fn commentary(server: &net::TcpListener) {
         last_input(&result)
             .get("content")
             .and_then(serde_json::Value::as_str),
-        Some("Subagent 1 (builder): final report")
+        Some(format!("Subagent {id} (builder): final report").as_str())
     );
     answer(end, "final answer").await;
 }
@@ -299,8 +301,9 @@ async fn worker_server(server: &net::TcpListener) {
     );
     answer(parent, "waiting").await;
     answer(ready, "started").await;
-    let (report, _) = capture(server).await;
-    steer(report, "resume", "stop server").await;
+    let (report, notice) = capture(server).await;
+    let session = delegation::session(&notice, "a");
+    steer(report, session, "resume", "stop server").await;
     let (waiting, resumed, _) = after_spawn(server).await;
     let id: u64 = 1;
     let stop = serde_json::json!({"id":id});
@@ -317,17 +320,18 @@ async fn worker_server(server: &net::TcpListener) {
     answer(end, "final answer").await;
 }
 
+fn worker_directory(root: &std::path::Path) -> std::path::PathBuf {
+    let base = root.join("subagents");
+    let project = root.to_str().expect("project");
+    pank::sessions::directory(&base, project)
+}
+
 async fn save_failure(server: &net::TcpListener, root: &std::path::Path) {
     spawn_worker(server).await;
     let (parent, worker, _, queued) = spawn_requests(server).await;
-    let output = last_input(&queued)
-        .get("output")
-        .and_then(serde_json::Value::as_str)
-        .expect("spawn reply");
-    let path = output.strip_prefix("Queued 1: ").expect("transcript path");
-    let directory = std::path::Path::new(path)
-        .parent()
-        .expect("worker directory");
+    let id = delegation::session(&queued, "a");
+    let location = worker_directory(root);
+    let directory = location.as_path();
     let saved = root.join("saved");
     tokio::fs::rename(directory, &saved)
         .await
@@ -345,7 +349,7 @@ async fn save_failure(server: &net::TcpListener, root: &std::path::Path) {
     );
     tokio::fs::remove_file(directory).await.expect("unblock");
     tokio::fs::rename(saved, directory).await.expect("restore");
-    steer(report, "resume", "try again").await;
+    steer(report, id, "resume", "try again").await;
     let (waiting, retry, request) = after_spawn(server).await;
     assert!(
         request
@@ -361,7 +365,7 @@ async fn save_failure(server: &net::TcpListener, root: &std::path::Path) {
         last_input(&result)
             .get("content")
             .and_then(serde_json::Value::as_str),
-        Some("Subagent 1 (builder): saved")
+        Some(format!("Subagent {id} (builder): saved").as_str())
     );
     answer(end, "final answer").await;
 }
@@ -369,11 +373,8 @@ async fn save_failure(server: &net::TcpListener, root: &std::path::Path) {
 async fn verify_assignment(server: &net::TcpListener, root: &std::path::Path) {
     spawn_worker(server).await;
     let (parent, queued) = capture(server).await;
-    let output = last_input(&queued)
-        .get("output")
-        .and_then(serde_json::Value::as_str)
-        .expect("spawn output");
-    let path = output.strip_prefix("Queued 1: ").expect("transcript path");
+    let id = delegation::session(&queued, "a");
+    let path = worker_directory(root).join(format!("{id}.jsonl"));
     answer(parent, "waiting").await;
     let (socket, failure) = capture(server).await;
     let notice = last_input(&failure).to_string();
@@ -389,7 +390,7 @@ async fn verify_assignment(server: &net::TcpListener, root: &std::path::Path) {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("entry"))
         .find(|entry| entry.get("type").and_then(serde_json::Value::as_str) == Some("message"))
         .expect("assignment");
-    let assignment = serde_json::json!({"role":"user","content":"inspect"});
+    let assignment = serde_json::json!({"role":"user","content":"Phase 1"});
     assert_eq!(saved.get("provider"), Some(&assignment));
     let agents = root.join(".config/pank/AGENTS.md");
     tokio::fs::remove_dir(&agents)
@@ -398,10 +399,10 @@ async fn verify_assignment(server: &net::TcpListener, root: &std::path::Path) {
     tokio::fs::write(agents, "Repaired worker instructions")
         .await
         .expect("repair");
-    steer(socket, "b", "try again").await;
+    steer(socket, id, "b", "try again").await;
     let (waiting, worker, request) = after_spawn(server).await;
     assert!(request.to_string().contains("Repaired worker instructions"));
-    let retry = serde_json::json!([{"role":"user","content":"inspect"},{"role":"user","content":"try again"}]);
+    let retry = serde_json::json!([{"role":"user","content":"Phase 1"},{"role":"user","content":"try again"}]);
     assert_eq!(request.get("input"), Some(&retry));
     answer(waiting, "waiting").await;
     answer(worker, "prepared").await;
@@ -409,7 +410,7 @@ async fn verify_assignment(server: &net::TcpListener, root: &std::path::Path) {
     assert!(
         last_input(&result)
             .to_string()
-            .contains("Subagent 1 (builder): prepared")
+            .contains(&format!("Subagent {id} (builder): prepared"))
     );
     answer(end, "final answer").await;
 }
@@ -438,22 +439,22 @@ async fn spawn_requests(
     }
 }
 
-async fn steer(parent: net::TcpStream, call_id: &str, message: &str) {
-    let id: usize = 1;
-    let args = serde_json::json!({"action":"steer","id":id,"message":message});
-    let call = serde_json::json!({"type":"function_call","name":"subagents","call_id":call_id,"arguments":args.to_string()});
+async fn steer(parent: net::TcpStream, id: &str, call_id: &str, message: &str) {
+    let args = serde_json::json!({"id":id,"message":message});
+    let call = serde_json::json!({"type":"function_call","name":"subagents_steer","call_id":call_id,"arguments":args.to_string()});
     respond(parent, call, "").await;
 }
 
 async fn steer_during_failure(server: &net::TcpListener) {
     spawn_worker(server).await;
-    let (parent, mut worker, _) = after_spawn(server).await;
-    steer(parent, "b", "try again").await;
+    let (parent, mut worker, _, spawned) = spawn_requests(server).await;
+    let id = delegation::session(&spawned, "a");
+    steer(parent, id, "b", "try again").await;
     let (waiting, queued) = capture(server).await;
     assert!(
         last_input(&queued)
             .to_string()
-            .contains("Queued steering for 1")
+            .contains(&format!("Message queued for subagent {id}."))
     );
     worker
         .write_all(b"HTTP/1.1 500 Failure\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -498,7 +499,7 @@ async fn steer_during_failure(server: &net::TcpListener) {
         last_input(&result)
             .get("content")
             .and_then(serde_json::Value::as_str),
-        Some("Subagent 1 (builder): recovered")
+        Some(format!("Subagent {id} (builder): recovered").as_str())
     );
     answer(end, "final answer").await;
 }
@@ -691,7 +692,8 @@ async fn run(scenario: Scenario) {
                     delegate(&server, notice).await;
                 }
                 Scenario::Reply => {
-                    let expected = format!("Subagent 1 (builder): {progress}worker report");
+                    let expected =
+                        format!("Subagent {{session}} (builder): {progress}worker report");
                     let notice: Option<&str> = Some(&expected);
                     delegate(&server, notice).await;
                 }
@@ -699,12 +701,7 @@ async fn run(scenario: Scenario) {
                     delegate(&server, None).await;
                     let (socket, body) = capture(&server).await;
                     let input = body.get("input").expect("parent input").to_string();
-                    assert_eq!(
-                        input
-                            .matches("Subagent 1: agent.scm: worker-notice")
-                            .count(),
-                        1
-                    );
+                    assert_eq!(input.matches(": agent.scm: worker-notice").count(), 1);
                     answer(socket, "final answer").await;
                 }
                 Scenario::Silent => delegate(&server, None).await,

@@ -13,7 +13,7 @@ const LIMIT: usize = 0x0010_0000;
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     edits: Vec<Replacement>,
-    path: String,
+    path: path::PathBuf,
 }
 
 #[derive(serde::Deserialize)]
@@ -106,11 +106,21 @@ fn read(path: &path::Path) -> Result<(fs::File, String), Error> {
 }
 
 pub fn apply(edit: &Edit) -> Result<String, Error> {
+    apply_in(edit, None)
+}
+
+pub fn apply_in(edit: &Edit, cwd: Option<&path::Path>) -> Result<String, Error> {
     let count = edit.edits.len();
     if !(1..=64).contains(&count) {
         return Err(Error::Count);
     }
-    let path = fs::canonicalize(&edit.path)?;
+    let path = match cwd {
+        Some(base) => {
+            let target = base.join(&edit.path);
+            fs::canonicalize(target)?
+        }
+        None => fs::canonicalize(&edit.path)?,
+    };
     let (file, original) = read(&path)?;
     let result = replace(&original, &edit.edits)?;
     if result == original {

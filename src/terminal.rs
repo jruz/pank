@@ -2517,6 +2517,30 @@ fn paint(
     terminal(screen, false)
 }
 
+fn roster_command(screen: &mut Screen, message: &str) -> bool {
+    let command = message.trim();
+    command.starts_with('/')
+        && command == extensions::text(&mut screen.views.interface, &["roster-command"])
+}
+
+async fn show_roster(screen: &mut Screen, execution: &mut session::Execution) {
+    let activity = session::activity(execution, true).await;
+    let entries = activity
+        .workers
+        .into_iter()
+        .map(|worker| worker.arguments)
+        .collect();
+    let roster = serde_json::Value::Array(entries).to_string();
+    let commands = screen.views.commands.as_path();
+    let source = Some(commands);
+    let result = hooks::policy(source, Extension::Commands, "subagent-report", &[&roster]).await;
+    match result {
+        Ok(Some(text)) => show_text(screen, &text),
+        Ok(None) => show_text(screen, "commands.scm: expected a subagent report"),
+        Err(reason) => show_text(screen, &format!("commands.scm: {reason}")),
+    }
+}
+
 async fn effect(
     screen: &mut Screen,
     execution: &mut session::Execution,
@@ -2552,6 +2576,13 @@ async fn effect(
         ui::Effect::End(completed) => Outcome::End(completed),
         ui::Effect::JobNotice { shown, text } => {
             report_job(screen, shown, text);
+            Outcome::Refresh
+        }
+        ui::Effect::Queue(message)
+        | ui::Effect::Dispatch(Action::Steer(message) | Action::Submit(message))
+            if roster_command(screen, &message) =>
+        {
+            show_roster(screen, execution).await;
             Outcome::Refresh
         }
         ui::Effect::Queue(message) => {

@@ -742,13 +742,15 @@ async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
 }
 
 async fn codemode(
-    emitter: &Emitter,
+    registry: &jobs::Registry,
     call: &Invocation,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<Result<String, tools::Error>, Error> {
     let (progress, mut steps) = mpsc::unbounded_channel();
-    let work = async move { tools::codemode(&call.arguments, &progress).await };
+    let emitter = jobs::emitter(registry);
+    let workspace = jobs::workspace(registry);
+    let work = async move { tools::codemode(&call.arguments, &progress, workspace).await };
     let report = async {
         let mut operations = Operations::new();
         while let Some((index, operation)) = steps.recv().await {
@@ -784,21 +786,22 @@ async fn transcript_tool(
 }
 
 async fn native_tool(
-    emitter: &Emitter,
+    registry: &jobs::Registry,
     action: Option<&Capability>,
     call: &Invocation,
     handlers: Option<&std::path::Path>,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<Outcome, Error> {
+    let workspace = jobs::workspace(registry);
     let arguments = call.arguments.as_str();
     let result = match action {
-        Some(Capability::Read) => tools::execute("read", arguments).await,
-        Some(Capability::Write) => tools::execute("write", arguments).await,
+        Some(Capability::Read) => tools::execute_in("read", arguments, workspace).await,
+        Some(Capability::Write) => tools::execute_in("write", arguments, workspace).await,
         Some(Capability::Shell) => {
             let file = handlers.map(|path| path.with_file_name("agent.scm"));
             let path = file.as_deref();
-            match shell::run(path, arguments).await {
+            match shell::run(path, arguments, workspace).await {
                 Ok((text, success)) => {
                     let finished = outcome(text, success);
                     return Ok(finished);
@@ -809,9 +812,10 @@ async fn native_tool(
                 }
             }
         }
-        Some(Capability::Edit) => tools::execute("edit", arguments).await,
-        Some(Capability::Codemode) => codemode(emitter, call, input, output).await?,
+        Some(Capability::Edit) => tools::execute_in("edit", arguments, workspace).await,
+        Some(Capability::Codemode) => codemode(registry, call, input, output).await?,
         Some(Capability::Extension) => {
+            let emitter = jobs::emitter(registry);
             let finished = extension_tool(emitter, call).await;
             return Ok(finished);
         }
@@ -835,18 +839,33 @@ async fn native_tool(
 }
 
 async fn override_tool(
-    runtime: &Runtime,
+    runtime: &mut Runtime,
     handlers: Option<&std::path::Path>,
     call: &Invocation,
     input: &mut Conversation,
 ) -> Result<Option<Outcome>, Error> {
-    if let Some(sender) = runtime::channel(runtime, &call.name) {
-        let arguments = call.arguments.clone();
+    if let Some(channel) = runtime::channel(runtime, &call.name) {
+        let sender = channel.sender.clone();
+        let limit = channel.limit;
+        let request = runtime::delegation_request(runtime, &call.name, &call.arguments);
+        let arguments = match request.await {
+            Ok(raw) => raw,
+            Err(error) => {
+                let message = format!("Tool failed: {error}");
+                let invalid = outcome(message, false);
+                let rejected = Some(invalid);
+                return Ok(rejected);
+            }
+        };
         let (reply, response) = tokio::sync::oneshot::channel();
-        let action = (arguments, sender.limit, reply);
-        sender.sender.send(action).await?;
+        let action = (arguments, limit, reply);
+        sender.send(action).await?;
         let result = match response.await? {
-            Ok(text) => outcome(text, true),
+            Ok(text) => {
+                let result =
+                    runtime::delegation_result(runtime, &call.name, text, &call.arguments)?;
+                outcome(result, true)
+            }
             Err(text) => outcome(text, false),
         };
         let forwarded = Some(result);
@@ -910,8 +929,8 @@ async fn run(
         name: call.name.clone(),
     };
     output.send(started).await?;
-    let action = runtime::capability(runtime, &call.name);
     let replacement = override_tool(runtime, handlers, &call, input).await?;
+    let action = runtime::capability(runtime, &call.name);
     let result = if let Some(text) = replacement {
         let event = labelled(format!("{}: tools.scm", call.name));
         output.send(event).await?;
@@ -948,8 +967,8 @@ async fn run(
         let name = call.name.clone();
         let label = labelled(name);
         output.send(label).await?;
-        let emitter = jobs::emitter(registry);
-        native_tool(emitter, action, &call, handlers, input, output).await?
+        let execution = native_tool(registry, action, &call, handlers, input, output);
+        Box::pin(execution).await?
     };
     let identity = call.call_id.clone();
     let finished = tool_update(identity, &result);
