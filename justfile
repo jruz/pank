@@ -5,6 +5,7 @@ mod git '.just/git.just'
 mod tools '.just/tools.just'
 mod mockups '.just/mockups.just'
 mod nushell '.just/nushell.just'
+mod worktrees '.just/worktrees.just'
 
 check:
     just just::fmt-check
