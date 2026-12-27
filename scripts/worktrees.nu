@@ -23,6 +23,7 @@ def "main add" [
     ^git worktree add --no-track -b $name $path $start
     cd $path
     ^ln --symbolic ../main/PLAN.md PLAN.md
+    ^just setup
 }
 
 def worktree-head [name: string]: nothing -> string {
@@ -60,7 +61,7 @@ def "main merge" [
 ]: nothing -> nothing {
     let head = (worktree-head $name)
     assert ((^git status --porcelain) | is-empty) 'Commit or stash main changes first.'
-    ^git merge --squash $head
+    ^git merge --squash --ff-only $head
     ^git commit --message $title --trailer $"Worktree-Head: ($head)"
     remove-worktree $name $delete_remote
 }
