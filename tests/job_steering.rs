@@ -34,10 +34,10 @@ async fn steering_reaches_provider_before_job_completion() {
     tokio::fs::create_dir(&root).await.expect("directory");
     let path = root.join("agent.scm");
     let policy = r#"
-(define (job-command route args) (job-launch "[\"exec sleep 30\"]" "custom"))
+(define (job-command route args) (job-launch "[{\"command\":\"exec sleep 30\"}]" "custom"))
 (define (job-feedback event) "started")
-(define (job-complete id outcome group mode remaining state)
-  "{\"state\":\"\",\"model\":\"worker report\"}")"#;
+(define (job-complete row mode)
+  "{\"model\":\"worker report\"}")"#;
     tokio::fs::write(&path, policy).await.expect("policy");
     let registry = pank::jobs::Registry::default();
     let source = path.as_path();

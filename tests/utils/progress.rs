@@ -33,11 +33,11 @@ async fn request(socket: &mut net::TcpStream, calls: &[serde_json::Value]) {
 fn shared(prefix: &str) -> [serde_json::Value; 3] {
     let source = "(define (run text) text)";
     let commands = ["true", "exit 3"];
-    let batch = json!({"action":"start_batch","commands":commands});
+    let batch = json!({"commands":commands.map(|command|json!({"command":command}))});
     let script = json!({"paths":["example.txt"],"source":source});
     let shell = json!({"command":"printf shared"});
     [
-        call("background", &format!("{prefix}-batch"), &batch),
+        call("background_start", &format!("{prefix}-batch"), &batch),
         call("codemode", &format!("{prefix}-script"), &script),
         call("shell", &format!("{prefix}-shell"), &shell),
     ]
@@ -50,13 +50,13 @@ pub async fn fixture(server: &net::TcpListener) {
         "until test -f ../fail-job; do sleep 0.05; done; exit 1",
         "until test -f ../pass-job; do sleep 0.05; done",
     ];
-    let batch = json!({"action":"start_batch","commands":commands});
+    let batch = json!({"commands":commands.map(|command|json!({"command":command}))});
     let source = "(define (run text) (let loop () (loop)))";
     let script = json!({"paths":["example.txt"],"source":source});
     let mut calls = shared("main").to_vec();
     calls.extend([
         call("subagents", "mirror", &spawn),
-        call("background", "live-batch", &batch),
+        call("background_start", "live-batch", &batch),
         call("codemode", "live-script", &script),
     ]);
     request(&mut parent, &calls).await;
@@ -77,12 +77,17 @@ pub async fn fixture(server: &net::TcpListener) {
     let (reviewed, _, _) = super::capture(server).await;
     super::respond(reviewed, "all reviewed").await;
     let (mut waiting, _, _) = super::capture(server).await;
-    let command = "while ! test -f ../late-job; do sleep 0.05; done";
-    let start = json!({"action":"start","command":command});
-    let late = call("background", "late-job", &start);
+    let command = "while ! test -f ../late-job; do sleep 0.05; done; printf late-output; exit 7";
+    let start = json!({"commands":[{"command":command}]});
+    let late = call("background_start", "late-job", &start);
     let quick = json!({"command":"printf newer"});
     let newer = call("shell", "newer-shell", &quick);
     request(&mut waiting, &[late, newer]).await;
     let (started, _, _) = super::capture(server).await;
     super::respond(started, "job started").await;
+    let (wake, report, _) = super::capture(server).await;
+    let text = report.to_string();
+    assert_eq!(text.matches("Exited (7)").count(), 1);
+    assert!(text.contains("\\nlate-output"));
+    super::respond(wake, "handled late failure").await;
 }

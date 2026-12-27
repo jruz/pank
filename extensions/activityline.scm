@@ -12,7 +12,7 @@
 (define (operation-values event field)
   (map (lambda (operation) (ui-field (cadr operation) field)) (ui-field event "operations")))
 
-(define (launch? args) (member (ui-field args "action") '("start" "start_batch")))
+(define (launch? args) (ui-field args "commands"))
 
 (define (call-state event args)
   (define states (operation-values event "state"))
@@ -29,7 +29,7 @@
 
 (define (call-source event args)
   (define commands (or (ui-field args "commands") '()))
-  (cond ((pair? commands) (list "shell" (car commands)))
+  (cond ((pair? commands) (list "shell" (ui-field (car commands) "command")))
         ((ui-field args "command") (list "shell" (ui-field args "command")))
         ((ui-field args "source") (list "scheme" (ui-field args "source")))
         (else (list "text" (or (ui-field args "action") (ui-field args "path") (ui-field args "query") (ui-field event "raw"))))))

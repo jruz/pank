@@ -6,5 +6,5 @@
         (ui-column
           (ui-fill (ui-style "panel" (ui-row (ui-style "bold" (cadr (car nodes))) " / " (ui-field event "label"))))
           (ui-divider "─")
-          (ui-row (ui-field args "action") " / " (if operation (ui-field operation "state") "none"))
+          (ui-row (ui-field event "label") " / " (if operation (ui-field operation "state") "none"))
           (ui-highlight "scheme" "(define live 1)"))))

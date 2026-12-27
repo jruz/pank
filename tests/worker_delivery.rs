@@ -113,13 +113,13 @@ async fn failed_completion_policy_fails_only_the_owning_turn() {
     let source = Some(file);
     for (response, reason) in [
         ("(error! \"broken\")", "extension call failed"),
-        (r#""{}""#, "state"),
+        (r#""{\"bad\":true}""#, "bad"),
     ] {
         let policy = format!(
             r#"
-(define (job-command route args) (job-launch "[\"true\"]" "single"))
+(define (job-command route args) (job-launch "[{{\"command\":\"true\"}}]" "single"))
 (define (job-feedback event) "started")
-(define (job-complete id outcome group mode remaining state) {response})"#
+(define (job-complete row mode) {response})"#
         );
         tokio::fs::write(&path, policy).await.expect("policy");
         let (result, _) = worker(&registry, source, None).await;

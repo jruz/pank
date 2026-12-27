@@ -268,18 +268,18 @@ pub fn collect_notices(session: &mut Session) -> bool {
     matches!(session.execution.notices, NoticeState::Unsaved)
 }
 
-pub fn acknowledge_notices(execution: &mut Execution) -> bool {
+pub async fn acknowledge_notices(execution: &mut Execution) -> bool {
     if matches!(execution.notices, NoticeState::Unsaved) {
         execution.notices = NoticeState::Ready;
     }
-    matches!(execution.notices, NoticeState::Ready)
+    matches!(execution.notices, NoticeState::Ready) || jobs::wake(&execution.workers.jobs).await
 }
 
 pub async fn capture(session: &mut Session) -> Result<bool, Error> {
     if collect_notices(session) {
         save(session).await?;
     }
-    let pending = acknowledge_notices(&mut session.execution);
+    let pending = acknowledge_notices(&mut session.execution).await;
     Ok(pending)
 }
 
@@ -553,7 +553,7 @@ async fn next(turn: &mut Turn<'_>, pool: &mut model::Pool) -> Result<Event, Erro
             orchestration::dispatch(turn.parent, pool, action)?;
             Event::WorkersChanged
         }
-        result = workers::advance(pool), if workers::running(pool) > 0 => {
+        result = workers::advance(pool) => {
             result?;
             Event::WorkersChanged
         }
@@ -643,6 +643,16 @@ pub async fn answer(
     outcome::finish(response, cleanup, Error::Multiple)
 }
 
+async fn check_jobs(registry: &jobs::Registry) -> Result<(), Error> {
+    let errors = jobs::take_worker_failures(registry).await;
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Cleanup(jobs::ShutdownError::Delivery(
+        errors.join("; "),
+    )))
+}
+
 async fn drive(
     session: &mut Session,
     provider: &provider::Provider,
@@ -661,11 +671,12 @@ async fn drive(
         .await;
         let response = outcome::finish(result, saved, Error::Persistence)?;
         while !capture(session).await? {
-            let pool = &mut session.execution.workers;
-            if workers::running(pool) == 0 {
+            let pool = &session.execution.workers;
+            check_jobs(&pool.jobs).await?;
+            if workers::running(pool) == 0 && !jobs::busy(&pool.jobs).await {
                 return Ok(response);
             }
-            workers::advance(pool).await?;
+            poll(None, &mut session.execution).await?;
         }
     }
 }

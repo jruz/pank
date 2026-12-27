@@ -260,10 +260,10 @@ pub async fn select(pool: &mut Pool, owner: &str) -> Result<(), Error> {
     Ok(())
 }
 
-async fn progress(entries: &mut collections::BTreeMap<usize, Worker>) {
+async fn progress(entries: &mut collections::BTreeMap<usize, Worker>) -> Option<usize> {
     let mut events = entries
-        .values_mut()
-        .filter_map(|worker| {
+        .iter_mut()
+        .map(|(&id, worker)| async move {
             let Worker {
                 tools,
                 output,
@@ -271,26 +271,32 @@ async fn progress(entries: &mut collections::BTreeMap<usize, Worker>) {
                 ..
             } = worker;
             let State::Running(running) = state else {
-                return None;
+                jobs::wait_for_wake(&worker.registry).await;
+                return Some(id);
             };
-            let event = async move {
-                tokio::select! {
-                    Some(update) = running.updates.recv() => model::apply(tools, output, update),
-                    Ok(()) = running.progress.changed() => (),
-                    else => future::pending().await,
-                }
-            };
-            Some(event)
+            tokio::select! {
+                Some(update) = running.updates.recv() => model::apply(tools, output, update),
+                Ok(()) = running.progress.changed() => (),
+                else => future::pending().await,
+            }
+            None
         })
         .collect::<stream::FuturesUnordered<_>>();
-    if events.next().await.is_none() {
-        future::pending::<()>().await;
+    match events.next().await {
+        Some(id) => id,
+        None => future::pending().await,
     }
 }
 
 pub async fn advance(pool: &mut Pool) -> Result<(), Error> {
     let completed = tokio::select! {
-        () = progress(&mut pool.entries) => return Ok(()),
+        ready = progress(&mut pool.entries) => {
+            if let Some(id)=ready && let Some(worker)=pool.entries.remove(&id){
+                let worker=execution::resume(&mut pool.tasks,worker);
+                pool.entries.insert(id,worker);
+            }
+            return Ok(());
+        },
         Some(delivery) = pool.policies.next() => {
             pool.notices.extend(delivery?);
             return Ok(());

@@ -602,15 +602,12 @@ async fn background_request(server: &net::TcpListener) {
         items.last().expect("job").get("content").expect("content"),
         "job probe"
     );
-    let args =
-        serde_json::json!({"action":"start","command":"printf job-output","notify_on_exit":true})
-            .to_string();
-    let call = serde_json::json!({"type":"function_call","name":"background","call_id":"job","arguments":args});
-    let sleeper = serde_json::json!({"action":"start","command":"sleep 60"}).to_string();
-    let long = serde_json::json!({"type":"function_call","name":"background","call_id":"sleep","arguments":sleeper});
-    let batch =
-        serde_json::json!({"action":"start_batch","commands":["sleep 0.3; exit 1"]}).to_string();
-    let failure = serde_json::json!({"type":"function_call","name":"background","call_id":"batch","arguments":batch});
+    let args = serde_json::json!({"commands":[{"command":"printf job-output"}]}).to_string();
+    let call = serde_json::json!({"type":"function_call","name":"background_start","call_id":"job","arguments":args});
+    let sleeper = serde_json::json!({"commands":[{"command":"sleep 60"}]}).to_string();
+    let long = serde_json::json!({"type":"function_call","name":"background_start","call_id":"sleep","arguments":sleeper});
+    let batch = serde_json::json!({"commands":[{"command":"sleep 0.3; exit 1"}]}).to_string();
+    let failure = serde_json::json!({"type":"function_call","name":"background_start","call_id":"batch","arguments":batch});
     let assignment =
         serde_json::json!({"action":"spawn","role":"builder","message":"with jobs"}).to_string();
     let worker = serde_json::json!({"type":"function_call","name":"subagents","call_id":"with-jobs","arguments":assignment});
@@ -623,6 +620,7 @@ async fn background_request(server: &net::TcpListener) {
     let mut pending = Vec::new();
     let (next, continuation, _) = capture_parent(server, &mut pending).await;
     respond(next, "jobs started").await;
+    failure_notice(server, &mut pending).await;
     wait_for_terminal("launch-worker-server").await;
     let mut child = if let Some(connection) = pending.pop() {
         connection
@@ -632,30 +630,14 @@ async fn background_request(server: &net::TcpListener) {
         connection
     };
     let server_job = serde_json::json!({"type":"response.completed","response":{"output":[long]}});
-    let launch = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {server_job}\n\n"
-    );
-    let request = launch.as_bytes();
-    child.write_all(request).await.expect("worker server");
-    let (ready, body, _) = capture(server).await;
-    assert!(body.to_string().contains("Job 4 [running]"));
-    tokio::fs::write("../worker-followup", "")
-        .await
-        .expect("worker followup");
-    wait_for_terminal("finish-under-contention").await;
-    respond(ready, "worker server ready").await;
+    worker_server(server, &mut child, &server_job).await;
     let (mut stalled_socket, stalled, _) = capture_parent(server, &mut pending).await;
     let reports = continuation.to_string();
-    assert!(reports.contains("Job 1 [exit status: 0]"));
+    assert!(reports.contains("Background job 1 finished"));
     let replacement = stalled.get("input").expect("new conversation").to_string();
-    assert_eq!(
-        replacement
-            .matches("Batch 3 complete: Job 3 [exit status: 1]")
-            .count(),
-        1
-    );
-    assert!(!replacement.contains("Job 1 [exit status:"));
-    assert!(!replacement.contains("Job 4 ["));
+    assert!(!replacement.contains("Background job 3 finished"));
+    assert!(!replacement.contains("Background job 1 finished"));
+    assert!(!replacement.contains("Background job 4"));
     assert_eq!(
         stalled
             .pointer("/input/0/content")
@@ -663,6 +645,40 @@ async fn background_request(server: &net::TcpListener) {
         Some("hang")
     );
     stalled_tool(&mut stalled_socket).await;
+}
+
+async fn failure_notice(server: &net::TcpListener, pending: &mut Vec<net::TcpStream>) {
+    let (wake, report, _) = capture_parent(server, pending).await;
+    assert_eq!(
+        report
+            .to_string()
+            .matches("Background job 3 finished")
+            .count(),
+        1
+    );
+    respond(wake, "handled failure").await;
+}
+
+async fn worker_server(
+    server: &net::TcpListener,
+    child: &mut net::TcpStream,
+    server_job: &serde_json::Value,
+) {
+    let launch = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {server_job}\n\n"
+    );
+    let request = launch.as_bytes();
+    child.write_all(request).await.expect("worker server");
+    let (ready, body, _) = capture(server).await;
+    assert!(
+        body.to_string()
+            .contains("Background job 4\\n\\n1. Started")
+    );
+    tokio::fs::write("../worker-followup", "")
+        .await
+        .expect("worker followup");
+    wait_for_terminal("finish-under-contention").await;
+    respond(ready, "worker server ready").await;
 }
 
 async fn interrupted_history(server: &net::TcpListener) {
@@ -897,8 +913,8 @@ async fn handoffs(server: &net::TcpListener) {
 }
 
 async fn inspect_server(server: &net::TcpListener, mut socket: net::TcpStream) {
-    let status = serde_json::json!({"action":"status","id":1_u64}).to_string();
-    let call = serde_json::json!({"type":"function_call","name":"background","call_id":"server","arguments":status});
+    let status = serde_json::json!({"id":1_u64}).to_string();
+    let call = serde_json::json!({"type":"function_call","name":"background_status","call_id":"server","arguments":status});
     let complete = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
     let stream = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {complete}\n\n"
@@ -910,7 +926,7 @@ async fn inspect_server(server: &net::TcpListener, mut socket: net::TcpStream) {
         .pointer("/input/2/output")
         .and_then(serde_json::Value::as_str)
         .expect("server status");
-    assert!(output.contains("Job 1 [running]"));
+    assert!(output.contains("Background job 1 running"));
     assert!(output.ends_with("server-ready"));
     respond_cached(reply, "fresh reply", 0).await;
 }

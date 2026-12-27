@@ -331,27 +331,22 @@ pub async fn jobs() {
         (2, "sleep 60"),
         (3, "sleep 0.3; exit 1"),
     ] {
-        let args = if id == 3 {
-            serde_json::json!({"action":"start_batch","commands":[command]})
-        } else {
-            serde_json::json!({"action":"start","command":command})
-        };
+        let args = serde_json::json!({"commands":[{"command":command}]});
         let call = id.to_string();
         let started = chat::Update::Started {
             call: call.clone(),
-            name: "background".to_owned(),
+            name: "background_start".to_owned(),
             arguments: args.to_string(),
         };
         super::update(&mut view, started);
         assert!(super::draw(&mut view).contains("Process: 4"));
-        let output = format!("Job {id} [running]: {command}");
+        let output = format!(
+            "Background job {id}\n\n1. Started \u{2014} {command}\n\nYou will receive a message when all commands finish."
+        );
         let finished = chat::Update::Finished { call, output };
         super::update(&mut view, finished);
     }
-    for detail in [
-        "Job 1 [exit status: 0]",
-        "Batch 3 complete: Job 3 [exit status: 1]",
-    ] {
+    for detail in ["Background job 1 finished", "Background job 3 finished"] {
         let text = detail.to_owned();
         let notice = ui::Message::ToolNotice(text);
         terminal::update(&mut view.screen, notice);
@@ -367,16 +362,16 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
         let tools = super::shortcut(view, key);
         for text in [
             "Tools \u{b7} Main",
-            "Job 1 [exit status: 0]",
-            "Batch 3 complete: Job 3 [exit status: 1]",
+            "Background job 1 finished",
+            "Background job 3 finished",
             "\u{2717} shell  sleep 0.3; exit 1  0ms",
             "\u{25cf} shell  sleep 60  ",
             "\u{2713} shell  printf job-output  0ms",
         ] {
             assert!(tools.contains(text), "{tools}");
         }
-        assert_eq!(tools.matches("background").count(), 3, "{tools}");
-        assert!(!tools.contains("[running]"), "{tools}");
+        assert_eq!(tools.matches("background_start").count(), 3, "{tools}");
+        assert!(!tools.contains("1. Started"), "{tools}");
     }
     let layout = root.join("tool-view.scm");
     fs::write(&layout, include_str!("../fixtures/tool-view.scm"))
@@ -384,8 +379,8 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
         .expect("tool layout");
     let custom = reload(view, "Live layout / background").await;
     assert!(
-        custom.contains("start_batch / error")
-            && custom.contains("start / running")
+        custom.contains("background_start / error")
+            && custom.contains("background_start / running")
             && custom.contains("(define live 1)")
     );
     fs::remove_file(layout).await.expect("remove layout");
@@ -412,8 +407,8 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     let reset = ui::Message::Reset;
     terminal::update(&mut view.screen, reset);
     let items = [
-        serde_json::json!({"type":"function_call","name":"background","arguments":"{\"action\":\"start\",\"command\":\"printf job-output\"}","call_id":"job"}),
-        serde_json::json!({"type":"function_call_output","call_id":"job","output":"Job 1 [running]: printf job-output"}),
+        serde_json::json!({"type":"function_call","name":"background_start","arguments":"{\"commands\":[{\"command\":\"printf job-output\"}]}","call_id":"job"}),
+        serde_json::json!({"type":"function_call_output","call_id":"job","output":"Background job 1\n\n1. Started \u{2014} printf job-output\n\nYou will receive a message when all commands finish."}),
     ];
     let history = ui::Message::ToolHistory(&items);
     terminal::update(&mut view.screen, history);
@@ -423,7 +418,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
         unrecorded.contains("\u{25cb} shell  printf job-output"),
         "{unrecorded}"
     );
-    assert!(!unrecorded.contains("Job 1"), "{unrecorded}");
+    assert!(!unrecorded.contains("Background job 1"), "{unrecorded}");
     let running = operation::start();
     let settled = operation::settle(running, Outcome::Success);
     let operations = operation::Operations::from([(0, settled)]);

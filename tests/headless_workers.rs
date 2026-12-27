@@ -281,7 +281,7 @@ async fn settled_worker_can_stop_its_server_after_steering() {
 }
 
 async fn worker_job(socket: net::TcpStream, id: &str, action: serde_json::Value) {
-    let call = serde_json::json!({"type":"function_call","name":"background","call_id":id,"arguments":action.to_string()});
+    let call = serde_json::json!({"type":"function_call","name":format!("background_{id}"),"call_id":id,"arguments":action.to_string()});
     respond(socket, call, "").await;
 }
 
@@ -289,20 +289,28 @@ async fn worker_server(server: &net::TcpListener) {
     spawn_worker(server).await;
     let (parent, worker, _) = after_spawn(server).await;
     let timeout: u64 = 0;
-    let launch = serde_json::json!({"action":"start","command":"sleep 60","timeout":timeout});
-    worker_job(worker, "launch", launch).await;
+    let launch = serde_json::json!({"commands":[{"command":"sleep 60"}],"timeout":timeout});
+    worker_job(worker, "start", launch).await;
     let (ready, body) = capture(server).await;
-    assert!(last_input(&body).to_string().contains("Job 1 [running]"));
+    assert!(
+        last_input(&body)
+            .to_string()
+            .contains("Background job 1\\n\\n1. Started")
+    );
     answer(parent, "waiting").await;
     answer(ready, "started").await;
     let (report, _) = capture(server).await;
     steer(report, "resume", "stop server").await;
     let (waiting, resumed, _) = after_spawn(server).await;
     let id: u64 = 1;
-    let stop = serde_json::json!({"action":"stop","id":id});
+    let stop = serde_json::json!({"id":id});
     worker_job(resumed, "stop", stop).await;
     let (done, result) = capture(server).await;
-    assert!(last_input(&result).to_string().contains("Job 1 [stopping]"));
+    assert!(
+        last_input(&result)
+            .to_string()
+            .contains("Stopped background job 1")
+    );
     answer(waiting, "waiting").await;
     answer(done, "stopped").await;
     let (end, _) = capture(server).await;

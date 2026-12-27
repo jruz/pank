@@ -55,9 +55,9 @@
 
 (define (launch-failures result)
   (cond ((not result) (ui-column))
-        ((ui-prefix result "Job ")
+        ((ui-prefix result "Background job ")
          (apply ui-column (map (lambda (line) (ui-style "error" line))
-           (filter (lambda (line) (ui-prefix line "Job launch failed")) (ui-split result "\n")))))
+           (filter (lambda (line) (> (length (ui-split line ". Launch failed — ")) 1)) (ui-split result "\n")))))
         (else (ui-style "error" result))))
 
 (define (launch-card event commands)
@@ -109,10 +109,8 @@
 
 (define (call-card event)
   (define args (ui-field event "arguments"))
-  (define action (ui-field args "action"))
   (cond ((ui-prefix (ui-field event "label") "subagents") (delegation-card event args))
-        ((equal? action "start_batch") (launch-card event (or (ui-field args "commands") '())))
-        ((and (equal? action "start") (ui-field args "command")) (launch-card event (list (ui-field args "command"))))
+        ((ui-field args "commands") (launch-card event (map (lambda (item) (ui-field item "command")) (ui-field args "commands"))))
         (else (command-card event))))
 
 (define (delegation-row event args)

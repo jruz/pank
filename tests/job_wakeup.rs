@@ -12,13 +12,13 @@ async fn model_only_completion_wakes_worker_without_ui_notice() {
     let path = root.join("agent.scm");
     let policy = r#"
 (define (job-command route args)
-  (job-launch "[\"exec tail -f /dev/null\"]" args))
+  (job-launch "[{\"command\":\"sleep 1\"}]" args))
 (define (job-requires-delivery mode) (if (equal? mode "silent") "true" "false"))
 (define (job-feedback event) "started")
-(define (job-complete id outcome group mode remaining state)
+(define (job-complete row mode)
   (if (equal? mode "silent")
-      "{\"state\":\"\",\"model\":\"worker report\"}"
-      "{\"state\":\"\"}"))"#;
+      "{\"model\":\"worker report\"}"
+      "{}"))"#;
     tokio::fs::write(&path, policy).await.expect("policy");
     let policy_path = path.as_path();
     let file = Some(policy_path);
@@ -46,9 +46,9 @@ async fn model_only_completion_wakes_worker_without_ui_notice() {
             () = std::future::ready(()) => true,
         };
         assert!(waiting, "silent job requires delivery");
-        let (notice, shutdown) = tokio::join!(biased; worker, jobs::shutdown(&registry));
+        let notice = worker.await;
         assert_eq!(notice, None);
-        shutdown.expect("job shutdown");
+        jobs::shutdown(&registry).await.expect("job shutdown");
     })
     .await
     .expect("worker wakeup");

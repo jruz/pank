@@ -30,14 +30,14 @@ async fn configured_deadline_and_overrides() {
     let file = Some(policy);
     let registry = jobs::Registry::default();
     for request in [
-        r#"{"action":"start","command":"printf ready; sleep 30","timeout":0}"#,
-        r#"{"action":"start_batch","commands":["sleep 30","true"]}"#,
-        r#"{"action":"start","command":"sleep 30"}"#,
-        r#"{"action":"start_batch","commands":["sleep 1.5","sleep 30"],"timeout":4}"#,
-        r#"{"action":"start","command":"sleep 30","timeout":2,"notify_on_exit":true}"#,
+        r#"{"commands":[{"command":"printf ready; sleep 30"}],"timeout":0}"#,
+        r#"{"commands":[{"command":"sleep 30"},{"command":"true"}]}"#,
+        r#"{"commands":[{"command":"sleep 30"}]}"#,
+        r#"{"commands":[{"command":"sleep 1.5"},{"command":"sleep 30"}],"timeout":4}"#,
+        r#"{"commands":[{"command":"sleep 30"}],"timeout":2}"#,
     ] {
-        let launched = jobs::dispatch(&registry, file, "tool", request).await;
-        assert!(launched.contains("[running]"), "{launched}");
+        let launched = jobs::dispatch(&registry, file, "background_start", request).await;
+        assert!(launched.contains("1. Started"), "{launched}");
     }
     let check = async {
         let stalled = shell::text(file, r#"{"command":"sleep 30"}"#);
@@ -48,28 +48,33 @@ async fn configured_deadline_and_overrides() {
         let (failure, success) = tokio::join!(stalled, unlimited);
         assert!(matches!(failure, Err(shell::Error::Timeout(1))));
         assert!(success.expect("unlimited").contains("success"));
-        let notices: usize = 3;
+        let notices: usize = 4;
         for _notice in 0..notices {
             jobs::next_notice(&registry).await;
         }
-        let listing = jobs::dispatch(&registry, file, "jobs", "").await;
+        let listing = jobs::dispatch(
+            &registry,
+            file,
+            "background_list",
+            r#"{"include_completed":true}"#,
+        )
+        .await;
         for expected in [
-            "Job 2 [Command timed out after 1s]",
-            "Job 3 [exit status: 0]",
-            "Job 4 [Command timed out after 1s]",
-            "Job 5 [exit status: 0]",
-            "Job 6 [Command timed out after 4s]",
-            "Job 7 [Command timed out after 2s]",
+            "Background job 2\n1. Command timed out after 1s",
+            "Background job 3\n1. Command timed out after 1s",
+            "Background job 4\n1. Exited (0)",
+            "2. Command timed out after 4s",
+            "Background job 5\n1. Command timed out after 2s",
         ] {
             assert!(listing.contains(expected), "{listing}");
         }
         let status = jobs::dispatch(&registry, file, "job", "1").await;
-        assert!(status.contains("[running]") && status.ends_with("ready"));
+        assert!(status.contains("1. Running") && status.ends_with("ready"));
         let stop = jobs::dispatch(&registry, file, "stop-job", "1").await;
-        assert!(stop.contains("[stopping]"));
+        assert!(stop.contains("Stopped background job 1"));
         jobs::shutdown(&registry).await.expect("stop");
         let final_status = jobs::dispatch(&registry, file, "job", "1").await;
-        assert!(final_status.contains("[stopped]"));
+        assert_eq!(final_status, "unknown background job: 1");
     };
     let limit = Duration::from_secs(60);
     time::timeout(limit, check).await.expect("commands settled");

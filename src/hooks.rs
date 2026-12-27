@@ -49,6 +49,22 @@ fn call(
     let Ok(()) = load(program, engine) else {
         return Err("cannot evaluate extension");
     };
+    let limit = match function {
+        "job-command" | "job-feedback" | "job-complete" => {
+            let input = args
+                .iter()
+                .map(|arg| {
+                    if let SteelVal::StringV(value) = arg {
+                        value.len()
+                    } else {
+                        0
+                    }
+                })
+                .sum::<usize>();
+            RESULT_LIMIT + 2 * input
+        }
+        _ => RESULT_LIMIT,
+    };
     let value = engine
         .call_function_by_name_with_args(function, args)
         .map_err(|error| {
@@ -58,13 +74,15 @@ fn call(
     if matches!(value, SteelVal::BoolV(false)) {
         Ok(None)
     } else if let SteelVal::StringV(text) = value
-        && text.len() <= RESULT_LIMIT
+        && text.len() <= limit
     {
         let notice = text.to_string();
         let message = Some(notice);
         Ok(message)
-    } else {
+    } else if limit == RESULT_LIMIT {
         Err("expected #f or a string of at most 65536 bytes")
+    } else {
+        Err("expected #f or a string within the extension result limit")
     }
 }
 

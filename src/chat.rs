@@ -874,9 +874,10 @@ async fn override_tool(
 async fn job_outcome(
     registry: &jobs::Registry,
     path: Option<&std::path::Path>,
+    route: &str,
     request: &str,
 ) -> Outcome {
-    match jobs::workflow(registry, path, "tool", request).await {
+    match jobs::workflow(registry, path, route, request).await {
         Ok(text) => outcome(text, true),
         Err(error) => {
             let text = error.to_string();
@@ -933,7 +934,7 @@ async fn run(
         let event = labelled(label);
         output.send(event).await?;
         let scoped = jobs::invocation(registry, &call.call_id, &call.name);
-        job_outcome(&scoped, path, &request).await
+        job_outcome(&scoped, path, &call.name, &request).await
     } else if matches!(action, Some(Capability::Usage)) {
         let label = labelled(call.name);
         output.send(label).await?;
@@ -1173,11 +1174,15 @@ async fn check_delivery(worker: bool, registry: &jobs::Registry) -> Result<(), E
 }
 
 async fn job_messages(
+    worker: bool,
     registry: &jobs::Registry,
     steering: &Steering,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<usize, Error> {
+    if !worker {
+        return Ok(usize::from(jobs::pending(registry).await.is_some()));
+    }
     tokio::select! {
         () = steering::ready(steering) => {
             let emitter = jobs::emitter(registry);
@@ -1455,7 +1460,7 @@ async fn converse(
             note = reminder(input, handlers).await?;
         }
         let runtime = &mut active;
-        let notices = jobs::pending(registry).await;
+        let notices = jobs::for_request(registry).await;
         let notice = notices.as_ref();
         let completion = completion_notice(runtime, notice)?;
         let stop = note.as_ref();
@@ -1500,8 +1505,8 @@ async fn converse(
         let context = (&metrics, &steering);
         let mut messages =
             run_calls(runtime, calls, handlers, registry, context, input, output).await?;
-        if worker && count == 0 && messages == 0 {
-            messages = job_messages(registry, &steering, input, output).await?;
+        if count == 0 && messages == 0 {
+            messages = job_messages(worker, registry, &steering, input, output).await?;
         }
         match runtime::round_action(runtime, count, messages)? {
             runtime::Round::Continue => {}

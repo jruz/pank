@@ -17,7 +17,7 @@
 (define (summary-prompt jobs)
   (if (equal? jobs "[]") (handoff "summary")
       (string-append (handoff "summary") " Running background job IDs: " jobs
-                     ". Include relevant job IDs and their purpose. These jobs survive handoff. Inspect them with background list or status before restarting anything.")))
+                     ". Include relevant job IDs and their purpose. These jobs survive handoff. Inspect them with background_list or background_status before restarting anything.")))
 
 (define (reference-prompt id message)
   (string-append "Read saved session " id " with read_session before anything else. "
@@ -56,7 +56,7 @@
           (string-join (map subagent-row subagents) "\n")))
     (if (null? jobs) ""
         (string-append "\n\nRunning background job IDs: " (string-join jobs ", ")
-          ". Inspect them with background list or status before restarting anything."))))
+          ". Inspect them with background_list or background_status before restarting anything."))))
 
 (define (agent-action kind text)
   (if (and (not (equal? kind "continuation")) (equal? text "/handoff")) "handoff" #f))

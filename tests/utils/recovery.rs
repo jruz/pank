@@ -338,7 +338,7 @@ async fn jobs(core: &mut Core, retire_completed: bool) {
     let execution = &mut core.state.execution;
     while !notices
         .iter()
-        .any(|message| message.contains("Batch 3 complete"))
+        .any(|message| message.contains("Background job 3 finished"))
     {
         if let session::Event::Job(notice) = session::poll(None, execution).await.expect("job") {
             notices.push(notice.text);
@@ -347,12 +347,12 @@ async fn jobs(core: &mut Core, retire_completed: bool) {
     assert!(
         notices
             .iter()
-            .any(|message| message.contains("Job 1 [exit status: 0]"))
+            .any(|message| message.contains("Background job 1 finished"))
     );
     assert!(
         notices
             .iter()
-            .any(|message| message.contains("Batch 3 complete: Job 3 [exit status: 1]"))
+            .any(|message| message.contains("Background job 3 finished"))
     );
     let activity = session::activity(execution, false).await;
     assert_eq!(activity.processes, 1);
@@ -361,6 +361,9 @@ async fn jobs(core: &mut Core, retire_completed: bool) {
     while session::activity(execution, false).await.processes > 0 {
         tokio::task::yield_now().await;
     }
+    assert!(session::capture(&mut core.state).await.expect("idle wake"));
+    exchange(core, None, Outcome::Done).await;
+    assert!(!session::capture(&mut core.state).await.expect("delivered"));
     count_worker_server(core, retire_completed).await;
     job_commands(core).await;
 }
@@ -383,10 +386,15 @@ async fn contend_release(execution: &mut session::Execution) {
         .expect("input during release");
     pank::terminal::update(&mut screen, event);
     drop(locked);
-    let changed = session::poll(None, execution)
-        .await
-        .expect("release resumed");
-    assert!(matches!(changed, session::Event::WorkersChanged));
+    loop {
+        let changed = session::poll(None, execution)
+            .await
+            .expect("release resumed");
+        if matches!(changed, session::Event::WorkersChanged) {
+            break;
+        }
+        assert!(matches!(changed, session::Event::JobsChanged));
+    }
 }
 
 async fn interrupt_completion(execution: &mut session::Execution) {
@@ -579,7 +587,7 @@ async fn count_worker_server(core: &mut Core, retire_completed: bool) {
     if retire_completed {
         assert_eq!(
             (settled.agents, settled.worker_jobs, settled.processes),
-            (0, 0, 1)
+            (0, 0, 0)
         );
     } else {
         assert_eq!(
@@ -590,7 +598,7 @@ async fn count_worker_server(core: &mut Core, retire_completed: bool) {
         Box::pin(retiring).await;
     }
     let retired = session::activity(&mut core.state.execution, false).await;
-    assert_eq!((retired.worker_jobs, retired.processes), (0, 1));
+    assert_eq!((retired.worker_jobs, retired.processes), (0, 0));
     session::stop_jobs(&core.state.execution).await;
     while session::activity(&mut core.state.execution, false)
         .await
@@ -604,17 +612,20 @@ async fn count_worker_server(core: &mut Core, retire_completed: bool) {
 async fn job_commands(core: &mut Core) {
     let execution = &mut core.state.execution;
     let agent = path::Path::new("extensions/agent.scm");
-    let stopped = session::job_command(execution, agent, "jobs", "").await;
-    assert!(
-        stopped.contains("Job 2 ") && !stopped.contains("Job 2 [running"),
-        "{stopped}"
-    );
-    assert!(stopped.contains("Job 1 [exit status: 0]"));
+    let stopped = session::job_command(
+        execution,
+        agent,
+        "background_list",
+        r#"{"include_completed":true}"#,
+    )
+    .await;
+    assert!(!stopped.contains("Background job 2"), "{stopped}");
+    assert!(stopped.contains("Background job 1\n1. Exited (0)"));
     let inspect = session::job_command(execution, agent, "job", "1").await;
     assert!(inspect.contains("\njob-output"));
     fs::write(
         agent,
-        r#"(define (job-command route args) (job-launch "[\"sleep 60\"]" "single"))"#,
+        r#"(define (job-command route args) (job-launch "[{\"command\":\"sleep 60\"}]" "single"))"#,
     )
     .await
     .expect("launch policy");
@@ -623,14 +634,14 @@ async fn job_commands(core: &mut Core) {
     fs::remove_file(agent).await.expect("remove policy");
     resume(&mut core.state).await;
     let active = session::job_command(&core.state.execution, agent, "jobs", "").await;
-    assert!(active.contains("Job 5 [running]"));
+    assert!(active.contains("Background job 5\n1. Running"));
     let fresh = context::Conversation::default();
     session::replace(&mut core.state, fresh, session::Transition::Switch)
         .await
         .expect("replace");
     let current = &core.state.execution;
     let running = session::job_command(current, agent, "job", "5").await;
-    assert!(running.contains("Job 5 [running]"));
+    assert!(running.contains("Background job 5 running"));
     let output = session::job_command(current, agent, "job", "1").await;
     assert!(output.contains("job-output"));
     let draft = Some("hang");

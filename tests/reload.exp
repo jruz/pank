@@ -1049,7 +1049,7 @@ try {
     statuses {idle working idle working done}
     set states {idle working idle working done clear}
     } elseif {$argv eq "tools"} {
-    configured {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("codemode" "background" "shell"))))))}
+    configured {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("codemode" "background_start" "shell"))))))}
     set main {1b 5b 34 39 3b 35 75}
     set agents {1b 5b 35 30 3b 35 75}
     proc press {keys expected limit} {
@@ -1156,7 +1156,7 @@ try {
         if {[string first $forbidden $settled] >= 0} {error "Unexpected $forbidden: $settled"}
     }
     if {![regexp {✓ shell  printf shared  [0-9]{1,3}ms} $settled]} {error "Missing elapsed time: $settled"}
-    set shared [join {"✓ shell  printf shared" "" "✓ codemode" "✓ read  example.txt" "✓ script  (define (run text) text)" "" "background" "✓ shell  true" "✗ shell  exit 3"} "\n"]
+    set shared [join {"✓ shell  printf shared" "" "✓ codemode" "✓ read  example.txt" "✓ script  (define (run text) text)" "" "background_start" "✓ shell  true" "✗ shell  exit 3"} "\n"]
     if {[string first $shared [rows $settled]] < 0} {error "Unexpected main rows: [rows $settled]"}
     press $agents "Tools · Subagents" 500
     screen "✗ shell  exit 3"
@@ -1183,11 +1183,12 @@ try {
     exec tmux send-keys -t $pane wait Enter
     puts [screen "✓ shell  printf newer"]
     settled "job started"
-    puts [screen "● background  while ! test -f ../late-job"]
+    puts [screen "● background_start  while ! test -f ../late-job"]
     absent "printf newer"
     set start [clock milliseconds]
     touch late-job
-    screen "✓ background  while ! test -f ../late-job"
+    screen "✗ background_start  while ! test -f ../late-job"
+    settled "handled late failure"
     absent "while ! test -f ../late-job"
     set visible [expr {[clock milliseconds] - $start}]
     puts "Finished call hidden after $visible ms"
@@ -1199,7 +1200,7 @@ try {
     set resumed [still]
     if {[string first "late-job" $resumed] >= 0} {error "Resumed call above the input: $resumed"}
     press $main "✗ shell  until test -f ../fail-job" 1000
-    screen "✓ shell  while ! test -f ../late-job"
+    screen "✗ shell  while ! test -f ../late-job"
     set replayed [screen "Ctrl+O output · Esc close"]
     puts $replayed
     if {[string first $shared [rows $replayed]] < 0} {error "Replay differs: [rows $replayed]"}
@@ -1208,7 +1209,7 @@ try {
     }
     if {[regexp -all {until test} $replayed] != 2} {error "Duplicate replayed rows: $replayed"}
     press $main "all reviewed" 500
-    set states {idle working done working done working done idle clear}
+    set states {idle working done working done working done working done idle clear}
     } elseif {$argv eq "interrupt"} {
     extension statusline {(define (render-statusline)
         (define facts (ui-snapshot))
@@ -2249,9 +2250,9 @@ try {
     exec tmux send-keys -t $pane /new Enter
     screen "workflow override"
     file delete $home/extensions/handoff.scm
-    extension agent {(define (job-command route args) (job-launch-with-timeout "[\"printf server-ready; sleep 90\"]" "silent" "0"))}
+    extension agent {(define (job-command route args) (job-launch-with-timeout "[{\"command\":\"printf server-ready; sleep 90\"}]" "silent" "0"))}
     exec tmux send-keys -t $pane /jobs Enter
-    screen "Job 1 \[running\]"
+    screen "Background job 1"
     file delete $home/extensions/agent.scm
     exec tmux send-keys -t $pane /new Enter
     absent " alpha"
@@ -2303,9 +2304,9 @@ try {
     puts [screen "Handoff cancelled by steering. Session unchanged."]
     extension hook {(on "job_end" (lambda (event)
         (action-tool-notice (string-append "Delivered " (ui-field event "notice")))))}
-    extension agent {(define (job-command route args) (job-launch-with-timeout "[\"while ! test -f ../release-job; do sleep 0.05; done\"]" "single" "20"))}
+    extension agent {(define (job-command route args) (job-launch-with-timeout "[{\"command\":\"while ! test -f ../release-job; do sleep 0.05; done\"}]" "single" "20"))}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
-    screen "Job 2 \[running\]"
+    screen "Background job 2"
     screen "jobs: 2"
     file delete $home/extensions/agent.scm
     exec tmux send-keys -t $pane /handoff Enter
@@ -2317,7 +2318,7 @@ try {
             (string-append \"Feedback: \" detail \"\\n\")))"
     extension handoff {(define (agent-action kind text) 42)}
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
-    puts [screen "Delivered Job 2"]
+    puts [screen "Delivered Background job 2"]
     exec tmux send-keys -t $pane Escape
     touch job-completed
     marker summary-checkpoint-locked
@@ -2340,8 +2341,8 @@ try {
     puts $manual
     puts [screen "Feedback: handoff.scm: expected #f or a string"]
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
-    set delivered [screen "Job 2 \[exit status: 0\]"]
-    if {[regexp -all {Job 2 \[exit status: 0\]} $delivered] != 1} {error "Duplicate job notice: $delivered"}
+    set delivered [screen "Background job 2 finished"]
+    if {[regexp -all {Background job 2 finished} $delivered] != 1} {error "Duplicate job notice: $delivered"}
     puts $delivered
     exec tmux send-keys -t $pane Escape
     file delete $home/extensions/handoff.scm $home/extensions/interface.scm $home/extensions/hook.scm
@@ -2404,7 +2405,7 @@ try {
     exec tmux send-keys -t $pane "/job 1" Enter
     puts [screen "\n server-ready"]
     exec tmux send-keys -t $pane "/stop-job 1" Enter
-    screen "Job 1 \[stopping\]"
+    screen "Stopped background job 1"
     extension statusline {(define (render-statusline) (define facts (ui-snapshot)) (define state (ui-field (ui-field facts "session") "state")) (string-append "changed: " state))}
     exec tmux send-keys -t $pane "/resume $original" Enter
     screen "unrelated answer"

@@ -1,14 +1,26 @@
 use serde_json::Value;
 use steel::steel_vm::{engine::Engine, register_fn::RegisterFn as _};
 
+pub fn last_chars(text: &str, limit: usize) -> String {
+    text.chars()
+        .skip(text.chars().count().saturating_sub(limit))
+        .collect()
+}
+
 pub fn register(engine: &mut Engine) {
+    engine.register_fn("string-last-chars", |text: String, limit: usize| {
+        last_chars(&text, limit)
+    });
     engine.register_fn("json-fields?", |raw: String, fields: String| {
         let mut names = fields
             .split_whitespace()
             .collect::<std::collections::BTreeSet<_>>();
-        let Ok(Value::Object(_)) = serde_json::from_str(&raw) else {
+        let Ok(Value::Object(object)) = serde_json::from_str(&raw) else {
             return false;
         };
+        if names.is_empty() {
+            return object.is_empty();
+        }
         let mut rest = raw.trim();
         while !names.is_empty() {
             let Some(entry) = rest.strip_prefix(['{', ',']) else {

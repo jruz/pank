@@ -173,8 +173,11 @@ pub fn restrict(
     names: &std::collections::BTreeSet<String>,
     recall: bool,
 ) -> Result<(), Error> {
+    let encoded = serde_json::to_string(names)?;
+    let expanded = call(&mut runtime.agent, "role-tools", vec![encoded])?;
+    let allowed: std::collections::BTreeSet<String> = serde_json::from_str(&expanded)?;
     let tools = &mut runtime.tools;
-    for name in names {
+    for name in &allowed {
         if !known(tools, name) {
             let key = name.clone();
             let error = Error::Tool(key);
@@ -182,7 +185,7 @@ pub fn restrict(
         }
     }
     tools.actions.retain(|name, capability| {
-        names.contains(name) || (recall && matches!(capability, tools::Capability::Transcript))
+        allowed.contains(name) || (recall && matches!(capability, tools::Capability::Transcript))
     });
     let invalid = Error::Action("tool-registry");
     let definitions = tools.definitions.as_array_mut().ok_or(invalid)?;

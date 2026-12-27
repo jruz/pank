@@ -63,12 +63,19 @@ pub fn server(
 }
 
 pub fn launch(script: &str) -> io::Result<tokio::process::Child> {
-    let mut command = tokio::process::Command::new("/bin/sh");
+    launch_in(script, None)
+}
+
+pub fn launch_in(script: &str, cwd: Option<&path::Path>) -> io::Result<tokio::process::Child> {
+    let mut command = tokio::process::Command::new("bash");
+    if let Some(directory) = cwd {
+        command.current_dir(directory);
+    }
     let stdin = process::Stdio::null();
     let stdout = process::Stdio::piped();
     let stderr = process::Stdio::piped();
     command
-        .args(["-c", script])
+        .args(["--noprofile", "--norc", "-c", script])
         .stdin(stdin)
         .stdout(stdout)
         .stderr(stderr)

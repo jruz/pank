@@ -2650,7 +2650,7 @@ async fn capture_notices(
         );
         responsive(terminal, events, screen, &mut state.execution, persistence).await??;
     }
-    let pending = session::acknowledge_notices(&mut state.execution);
+    let pending = session::acknowledge_notices(&mut state.execution).await;
     Ok(pending)
 }
 
