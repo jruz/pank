@@ -20,6 +20,12 @@ setup:
     direnv allow
     just git::hooks-setup
 
+agent-list:
+    nu scripts/agent-list.nu
+
+agent-restart project:
+    nu scripts/restart.nu agent {{ quote(project) }}
+
 [arg('restart', long='restart', value='yes')]
 install restart='no':
     #!/usr/bin/env nu

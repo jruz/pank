@@ -1,5 +1,6 @@
 use std/assert
 use lib/log.nu
+use lib/agents.nu
 
 const SCRIPT = path self
 const MESSAGE = 'Pank restarted. Verify the running revision and continue the previous task if work remains. Do not repeat the restart.'
@@ -33,8 +34,12 @@ def stop [address: string, target: record]: nothing -> nothing {
     assert equal $current.foreground.pid $target.pid
     assert equal (session-id $target.pid) $target.session
     assert ($current.status.state in [done idle]) 'Pank is still busy'
+    interrupt $address $target.pid
+}
+
+def interrupt [address: string, pid: int]: nothing -> nothing {
     let keys = ^herdr-core keys $address ctrl+c ctrl+c
-    ^timeout 20 tail $'--pid=($target.pid)' --follow /dev/null
+    ^timeout 20 tail $'--pid=($pid)' --follow /dev/null
 }
 
 def resume [address: string, target: record]: nothing -> nothing {
@@ -87,6 +92,32 @@ def restart-target [address: string]: nothing -> record {
         cwd: $current.foreground.cwd
         session: (session-id $pid)
     }
+}
+
+def "main agent" [project: string]: nothing -> nothing {
+    let matches = agents select-target $project
+    assert ($matches | is-not-empty) 'No local Pank found; check just agent-list'
+    assert equal ($matches | length) 1 'Multiple Pank agents match; specify a PID or unique project path'
+    let target = $matches | first
+    assert ($target.status in [done idle]) $"Cannot restart Pank ($target.pid): ($target.status)"
+    let address = $target.address
+    let binary = identity ($env.HOME | path join .cargo bin pank)
+    assert (agents installed $target.pid) 'Pank executable changed'
+    assert equal (agents cwd $target.pid) $target.cwd
+    let current = agents terminal $address
+    assert equal $current.shell $target.shell
+    let status = agents status $target $current
+    assert ($status in [done idle]) $"Cannot restart Pank ($target.pid): ($status)"
+    interrupt $address $target.pid
+    let shell = terminal $address
+    assert equal $shell.foreground.pid $target.shell
+    assert equal $shell.foreground.cwd $target.cwd
+    let sent = ^env --unset=HC_TERMINAL_ID herdr-core send $address '~/.cargo/bin/pank --continue'
+    wait-for-idle $address
+    let started = agents terminal $address
+    assert equal $started.cwd $target.cwd
+    assert equal (identity $'/proc/($started.pid)/exe') $binary
+    log ok $'Restarted Pank ($started.pid) in ($started.cwd)'
 }
 
 def main []: nothing -> nothing {
