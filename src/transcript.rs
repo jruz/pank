@@ -201,6 +201,8 @@ pub fn scroll(view: &mut Transcript, binding: Binding) -> bool {
     } else if matches!(binding, Binding::PageDown) {
         state.down += page;
     } else if matches!(binding, Binding::Bottom) {
+        state.up = 0;
+        state.down = 0;
         state.position = None;
     } else if matches!(binding, Binding::Top) {
         state.anchor = 0;

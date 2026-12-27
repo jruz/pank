@@ -237,7 +237,16 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
             }
             return Effect::SelectModel(action);
         }
-        editor::Shortcut::Key { binding, consume } => (binding, consume),
+        editor::Shortcut::Key {
+            binding,
+            consume,
+            latest,
+        } => {
+            if latest {
+                transcript::scroll(&mut model.transcript, editor::Binding::Bottom);
+            }
+            (binding, consume)
+        }
     };
     if model.palette.is_some() {
         filter_palette(model, action, &pressed.name);
@@ -282,8 +291,7 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
     }
     if matches!(action, editor::Binding::Steer) {
         let message = editor::take(&mut model.editor);
-        let command = editor::Action::Steer(message);
-        return Effect::Dispatch(command);
+        return Effect::Dispatch(editor::Action::Steer(message));
     }
     match modal::pick(&mut model.transcript.tools, action, &pressed.name) {
         picker::Reaction::Chosen(message) => {

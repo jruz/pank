@@ -15,6 +15,7 @@ pub enum Shortcut {
     Key {
         binding: Binding,
         consume: bool,
+        latest: bool,
     },
     Palette {
         consume: bool,
@@ -168,8 +169,13 @@ pub fn binding(name: &str) -> Result<Shortcut, String> {
         };
         return Ok(shortcut);
     }
-    let binding = clap::ValueEnum::from_str(action, false)?;
-    Ok(Shortcut::Key { binding, consume })
+    let latest = action.strip_prefix("latest:");
+    let binding = clap::ValueEnum::from_str(latest.unwrap_or(action), false)?;
+    Ok(Shortcut::Key {
+        binding,
+        consume,
+        latest: latest.is_some(),
+    })
 }
 
 pub fn take(editor: &mut Editor) -> String {
