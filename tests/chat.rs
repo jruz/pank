@@ -887,21 +887,40 @@ async fn handoffs(server: &net::TcpListener) {
     drop(checkpoint_lock);
     let fresh = serde_json::json!([{"role":"user","content":"continue from user summary"}]);
     answer(server, &fresh, "manual handoff resumed").await;
-    let (initiator, next, _) = capture(server).await;
+    transferred_job(server).await;
+    automatic_handoff(server).await;
+}
+
+async fn transferred_job(server: &net::TcpListener) {
+    let (wake, report, _) = capture(server).await;
     assert_eq!(
-        next.pointer("/input/3/role"),
+        report.pointer("/input/2/role"),
         Some(&serde_json::json!("developer"))
     );
-    assert_eq!(
-        next.pointer("/input/2/content"),
-        Some(&serde_json::json!("transfer"))
+    assert!(
+        report
+            .pointer("/input/2/content")
+            .and_then(serde_json::Value::as_str)
+            .expect("transferred job notice")
+            .starts_with("Background job 2 finished\n")
     );
+    respond(wake, "handled transferred job").await;
+}
+
+async fn automatic_handoff(server: &net::TcpListener) {
+    let expected = serde_json::json!([
+        {"role":"user","content":"continue from user summary"},
+        {"role":"assistant","content":"manual handoff resumed"},
+        {"role":"assistant","content":"handled transferred job"},
+        {"role":"user","content":"transfer"}
+    ]);
+    let initiator = request(server, &expected).await;
     wait_for_terminal("automatic-handoff").await;
     respond(initiator, "/handoff").await;
     let (automatic, second, _) = capture(server).await;
     assert!(
         second
-            .pointer("/input/4/content")
+            .pointer("/input/5/content")
             .expect("automatic prompt")
             .to_string()
             .contains("Summarize this conversation")

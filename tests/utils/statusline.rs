@@ -67,7 +67,7 @@ pub async fn layouts() {
     let short = Some(short_used);
     let warning = Some(warning_used);
     let long = Some(long_used);
-    let initial_metrics = metrics(320_000, 160_000, short, long);
+    let initial_metrics = metrics(100_000, 50_000, short, long);
     let bundled = report(&mut view, initial_metrics);
     let footer = bundled
         .lines()
@@ -82,7 +82,7 @@ pub async fn layouts() {
         "\u{2501}\u{2501}\u{2501}",
         ratatui::style::Color::Cyan,
     );
-    let weekly_metrics = metrics(640_000, 160_000, None, warning);
+    let weekly_metrics = metrics(200_000, 50_000, None, warning);
     let weekly = report(&mut view, weekly_metrics);
     assert!(weekly.contains("5h:"));
     assert!(weekly.contains(
@@ -98,11 +98,11 @@ pub async fn layouts() {
         .await
         .expect("personal statusline");
     super::interface::reload(&mut view, "Cache:").await;
-    let personal_metrics = metrics(320_000, 160_000, short, long);
+    let personal_metrics = metrics(100_000, 50_000, short, long);
     let personal = report(&mut view, personal_metrics);
     for value in [
-        "Context: \u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 37% (320k)",
-        "Cache:   \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 50% (160k)",
+        "Context: \u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 37% (100k)",
+        "Cache:   \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 50% (50k)",
         "5h: \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 41%",
         "7d: \u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 10%",
         "Model: gpt-6.3-astra",
@@ -114,7 +114,7 @@ pub async fn layouts() {
         "\u{2501}\u{2501}\u{2501}",
         ratatui::style::Color::Cyan,
     );
-    let miss_metrics = metrics(640_000, 0, warning, long);
+    let miss_metrics = metrics(200_000, 0, warning, long);
     let miss = report(&mut view, miss_metrics);
     assert!(miss.contains("MISS"));
     color(&view, "MISS", ratatui::style::Color::Red);
