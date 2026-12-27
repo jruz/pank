@@ -1,4 +1,4 @@
-use crate::{command_output, hooks, jobs, modules::Extension};
+use crate::{command_output, hooks, jobs, modules::Extension, theme};
 use base64::Engine as _;
 use crossterm::event::{Event, KeyCode, KeyEventKind};
 use ratatui::{Frame, style::Stylize as _};
@@ -190,7 +190,7 @@ pub async fn handle(view: &mut Viewer, event: Event) -> bool {
     false
 }
 
-pub fn render(frame: &mut Frame<'_>, view: &Viewer) {
+pub fn render(frame: &mut Frame<'_>, view: &Viewer, colors: &theme::Palette) {
     let area = frame.area();
     let available = area.height.saturating_sub(1);
     let height = usize::from(available);
@@ -201,7 +201,7 @@ pub fn render(frame: &mut Frame<'_>, view: &Viewer) {
     };
     let mut rows = vec![
         ratatui::text::Line::from(view.heading.as_str())
-            .cyan()
+            .fg(colors.accent)
             .bold(),
     ];
     for (index, line) in view.text.lines().enumerate().skip(first).take(height) {

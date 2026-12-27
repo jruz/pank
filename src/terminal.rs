@@ -2470,8 +2470,10 @@ where
     B::Error: Send + Sync + 'static,
 {
     if let Some(view) = &screen.log {
+        let palette = extensions::text(&mut screen.views.theme, &[]);
+        let colors = theme::parse(&palette)?;
         terminal
-            .draw(|frame| log_view::render(frame, view))
+            .draw(|frame| log_view::render(frame, view, &colors))
             .map_err(io::Error::other)?;
     } else {
         let layout = view(terminal, &mut screen.views, &screen.model, loading)?;
