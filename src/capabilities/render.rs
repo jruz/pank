@@ -739,3 +739,9 @@ fn draw(
     }
     Ok(lines)
 }
+
+pub fn rows(frame: &mut ratatui::Frame<'_>, rows: Vec<Line<'_>>) {
+    let area = frame.area();
+    let widget = Paragraph::new(rows);
+    frame.render_widget(widget, area);
+}

@@ -2,6 +2,7 @@ use crate::capabilities::{api, blocks, layout, render};
 use crate::completion;
 use crate::events::{Bus, Notice};
 use crate::host::{self, Notices};
+use crate::log_view;
 use crate::modal;
 use crate::modules::{self, Extension};
 use crate::orchestration;
@@ -21,7 +22,7 @@ use crate::{
     herdr::{self, Reporter, State},
     theme,
 };
-use base64::Engine as _;
+
 use crossterm::event;
 use futures_util::{FutureExt as _, StreamExt as _};
 use ratatui::style::Stylize as _;
@@ -46,6 +47,7 @@ enum Command {
     Instructions,
     Job,
     Jobs,
+    Log,
     New,
     Omit,
     Pick,
@@ -152,6 +154,7 @@ enum Flow {
 
 pub struct Screen {
     flow: Flow,
+    log: Option<log_view::Viewer>,
     model: ui::Model,
     submissions: std::collections::VecDeque<String>,
     views: Views,
@@ -419,6 +422,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         visible,
     };
     Ok(Screen {
+        log: None,
         submissions: std::collections::VecDeque::new(),
         model,
         flow: Flow::Idle,
@@ -642,6 +646,7 @@ async fn instruction_command(
         | Command::Context
         | Command::Extension
         | Command::Job
+        | Command::Log
         | Command::Jobs
         | Command::New
         | Command::Omit
@@ -706,6 +711,7 @@ async fn context_command(
         | Command::Extension
         | Command::Instructions
         | Command::Job
+        | Command::Log
         | Command::Jobs
         | Command::New
         | Command::Pick
@@ -1257,12 +1263,23 @@ pub async fn input(
     execution: &mut session::Execution,
     turn: Option<&mut session::Turn<'_>>,
 ) -> Result<ui::Message<'static>, Error> {
+    let watching = screen.log.is_some();
     let next = tokio::select! {
         biased;
         event = events.next() => event,
+        ()=tokio::time::sleep(Duration::from_millis(200)),if watching=>{
+            if let Some(view)=&mut screen.log {log_view::refresh(view).await;}
+            return Ok(ui::Message::Refresh);
+        }
         message = background(screen, execution, turn) => return message,
     };
     let event = next.ok_or(Error::Disconnected)??;
+    if let Some(view) = &mut screen.log {
+        if log_view::handle(view, event).await {
+            screen.log = None;
+        }
+        return Ok(ui::Message::Refresh);
+    }
     translate(screen, event)
 }
 
@@ -1534,6 +1551,14 @@ async fn local_action(
             let directory = screen.views.handlers.parent();
             let card = chat::preview(directory, arguments).await;
             show_text(screen, &card);
+        }
+        Command::Log => {
+            let registry = session::registry(&state.execution);
+            let file = screen.views.handlers.with_file_name("agent.scm");
+            match log_view::open(registry, file, arguments).await {
+                Ok(view) => screen.log = Some(view),
+                Err(error) => show_text(screen, &error),
+            }
         }
         Command::Jobs | Command::Job | Command::StopJob => {
             let path = screen.views.handlers.with_file_name("agent.scm");
@@ -2443,8 +2468,14 @@ where
     B: ratatui::backend::Backend,
     B::Error: Send + Sync + 'static,
 {
-    let layout = view(terminal, &mut screen.views, &screen.model, loading)?;
-    ui::update(&mut screen.model, layout);
+    if let Some(view) = &screen.log {
+        terminal
+            .draw(|frame| log_view::render(frame, view))
+            .map_err(io::Error::other)?;
+    } else {
+        let layout = view(terminal, &mut screen.views, &screen.model, loading)?;
+        ui::update(&mut screen.model, layout);
+    }
     Ok(())
 }
 
@@ -2507,13 +2538,6 @@ fn mouse_message(
         crate::selection::Gesture::Select(action) => ui::Message::Select(action, point),
     };
     Ok(message)
-}
-
-fn clipboard(text: &str) -> io::Result<()> {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
-    let mut stdout = io::stdout();
-    write!(stdout, "\x1b]52;c;{encoded}\x07")?;
-    stdout.flush()
 }
 
 pub fn translate(screen: &mut Screen, event: event::Event) -> Result<ui::Message<'static>, Error> {
@@ -2610,7 +2634,7 @@ async fn effect(
             Outcome::Refresh
         }
         ui::Effect::Copy(text) => {
-            clipboard(&text)?;
+            log_view::clipboard(&text)?;
             Outcome::Refresh
         }
         ui::Effect::None => Outcome::Refresh,

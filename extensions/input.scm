@@ -12,6 +12,7 @@
     ("/help" "Command help" "" "List slash commands and keyboard shortcuts.")
     ("/instructions" "Instructions" "" "Show loaded instructions.")
     ("/job" "Inspect job" "" "Use /job N to inspect a background job.")
+    ("/log" "Live output" "" "Use /log N/M to follow command M of job N.")
     ("/jobs" "Background jobs" "" "List background jobs.")
     ("/messenger" "Messenger" "" "Inspect the mailbox and connected sessions.")
     ("/new" "New session" "" "Start a fresh conversation.")

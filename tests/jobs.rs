@@ -100,14 +100,14 @@ async fn bounded_output_and_deferred_delivery() {
         }
     };
     assert!(status.ends_with("1tail"));
-    assert_eq!(status.lines().last().expect("tail").len(), 4096);
+    assert!(status.contains("job://1/1") && status.len() < 4096);
     assert!(!jobs::wake(&registry).await);
     assert!(jobs::pending(&registry).await.is_none());
     jobs::set_delivery(&registry, jobs::DeliveryMode::Open).await;
     assert!(jobs::wake(&registry).await);
     let report = notice(&registry).await;
     assert!(report.starts_with("Background job 1 finished\n\n1. Exited (7) ("));
-    assert_eq!(report.lines().last().expect("report tail").len(), 2048);
+    assert!(report.contains("job://1/1") && report.len() < 2048);
     assert!(report.ends_with("1tail"));
 }
 
@@ -121,12 +121,12 @@ async fn report_tails_count_characters_and_history_is_opt_in() {
     assert_eq!(
         started,
         format!(
-            "Background job 1\n\n1. Started \u{2014} {command}\n2. Started \u{2014} true\n\nYou will receive a message when all commands finish."
+            "Background job 1\n\n1. Started \u{2014} {command}  [job://1/1]\n2. Started \u{2014} true  [job://1/2]\n\nYou will receive a message when all commands finish."
         )
     );
     let report = notice(&registry).await;
     let tail = report.lines().nth(3).expect("first command output");
-    assert_eq!(tail, "\u{03bb}".repeat(1024));
+    assert_eq!(tail, letters);
     let list = call(&registry, "background_list", serde_json::json!({})).await;
     assert_eq!(list, "No active background jobs.");
     let history = call(

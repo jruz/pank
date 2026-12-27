@@ -132,7 +132,7 @@
 (define (command-timeout) "60")
 
 (define (job-launch-request args mode)
-  (string-append "{\"op\":\"launch\",\"request\":" args ",\"mode\":" (json-string mode) "}"))
+  (string-append "{\"op\":\"launch\",\"interval_ms\":5000,\"request\":" args ",\"mode\":" (json-string mode) "}"))
 
 (define (job-launch-with-timeout commands mode timeout)
   (job-launch-request (string-append "{\"commands\":" commands ",\"timeout\":" timeout "}") mode))
@@ -177,23 +177,62 @@
      (string-append "Exited (" (json-at state "/code") ") ("
                     (job-duration (string->number (json-at state "/millis"))) ")"))))
 
-(define (job-command-line item index view limit)
+(define (job-alert kind ref line) (string-append ref " " kind ": " line))
+
+(define job-errors "(?i)error(?:\\[E[0-9]+\\]| TS[0-9]+|:| )|warning:|--> |panicked at|assertion|expected:|received:|^ *(?:left|right):|^ *[0-9]+[)] .*:[0-9]+|^ *[❯›]|FAIL(?:ED|URE)?\\b|[✘×]|spec\\.[jt]s:|test\\.[jt]s:|fatal:|CONFLICT|rejected|could not apply|builder for|failed to build|last [0-9]+ log lines|trace:")
+
+(define (log-reference args)
+  (if (and (>= (string-length args) 6) (equal? (substring args 0 6) "job://")) args (string-append "job://" args)))
+(define (log-errors) job-errors)
+(define (log-heading path cursor editing query message)
+  (string-append path (if (equal? cursor "") "  FOLLOW" (string-append "  line " cursor))
+    (if (equal? editing "true") (string-append "  /" query) "  / search  n/N match  e/E error  f follow  y copy  x stop  q close") "  " message))
+(define (log-key key editing)
+  (cond
+    ((equal? editing "true") (cond ((equal? key "Esc") "cancel") ((equal? key "Enter") "find") ((equal? key "Backspace") "delete") ((= 1 (string-length key)) "insert") (else "ignore")))
+    ((member key '("q" "Esc")) "close")
+    ((member key '("Up" "k")) "up") ((member key '("Down" "j")) "down")
+    ((equal? key "f") "follow") ((equal? key "/") "search")
+    ((equal? key "n") "find") ((equal? key "N") "previous")
+    ((equal? key "e") "error") ((equal? key "E") "prior-error")
+    ((equal? key "x") "stop") ((equal? key "y") "copy") (else "ignore")))
+
+(define (job-summary-rules)
+  (string-append "{\"context\":2,\"diagnostics\":" (json-string job-errors)
+                 ",\"passed\":" (json-string "(^test .* \\.\\.\\. ok$|^ *[✓✔])")
+                 ",\"totals\":" (json-string "(?i)test result:|[0-9]+ (passed|failed|skipped)") "}"))
+
+(define (job-summary sample)
+  (define (field name) (json-text (json-at sample name)))
+  (define head (field "/head"))
+  (define passed (json-at sample "/passed"))
+  (string-append (field "/gap")
+    (if (<= (string->number (json-at sample "/size")) 2048) head
+        (if (equal? passed "0")
+            (string-append (substring head 0 300) "\n…\n" (field "/counts") (field "/errors") "…\n" (field "/tail"))
+            (string-append passed " passing tests\n" (field "/counts") (field "/errors"))))))
+
+(define (shell-result row) (job-command-line (car (json-items (json-at row "/commands"))) 1 'shell))
+
+(define (job-command-line item index view)
   (define state (json-at item "/state"))
   (define kind (json-text (json-at state "/kind")))
   (define output (cond ((equal? view 'list) "")
                        ((equal? kind "launch_failed") (json-text (json-at state "/reason")))
+                       ((not (equal? (json-at item "/summary") "null")) (json-text (json-at item "/summary")))
                        (else (json-text (json-at item "/output")))))
   (define size (string-length output))
   (string-append (number->string index) ". " (job-state state kind view) " — " (json-text (json-at item "/command"))
-                 (if (= size 0) "" "\n")
-                 (if (equal? view 'notice) (string-last-chars output limit) output)))
+                 "  [" (json-text (json-at item "/ref")) "]"
+                 (if (or (equal? kind "exited") (equal? view 'launch)) ""
+                     (string-append " (" (job-duration (string->number (json-at item "/elapsed"))) ")"))
+                 (if (= size 0) "" "\n") output))
 
 (define (job-row row view)
   (define commands (json-items (json-at row "/commands")))
-  (define limit (if (= (length commands) 1) 2048 1024))
   (define (lines items index)
     (if (null? items) '()
-        (cons (job-command-line (car items) index view limit) (lines (cdr items) (+ index 1)))))
+        (cons (job-command-line (car items) index view) (lines (cdr items) (+ index 1)))))
   (define heading (cond ((equal? view 'list) "\n")
                         ((equal? view 'launch) "\n\n")
                         ((equal? (json-at row "/active") "true") " running\n\n")

@@ -1,5 +1,5 @@
 use crate::{
-    bounded, hooks,
+    bounded, command_output, hooks, jobs,
     modules::Extension,
     operation::{self, Operation, Outcome},
     shell,
@@ -25,6 +25,10 @@ pub enum Error {
     Edit(#[from] crate::edit::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error(transparent)]
+    Job(#[from] jobs::Error),
+    #[error(transparent)]
+    Log(#[from] command_output::Error),
     #[error("Expected a regular file")]
     NotFile,
     #[error(transparent)]
@@ -46,14 +50,22 @@ pub enum Error {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Code {
-    paths: Vec<PathBuf>,
+    paths: Vec<Source>,
     source: String,
 }
 
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(untagged)]
+enum Source {
+    Path(PathBuf),
+    Query(Read),
+}
+
+#[derive(serde::Deserialize)]
 struct Read {
     path: PathBuf,
+    #[serde(flatten)]
+    query: crate::log_read::Query,
 }
 
 #[derive(serde::Deserialize)]
@@ -203,7 +215,7 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
             let (output, _) = shell::run(None, arguments, cwd).await?;
             Ok(output)
         }
-        "read" => read_observed(arguments, cwd, None, "").await,
+        "read" => read_observed(arguments, cwd, None, "", None).await,
         "write" => {
             let mut arguments: Write = serde_json::from_str(arguments)?;
             arguments.path = resolve(cwd, arguments.path);
@@ -241,8 +253,27 @@ pub async fn read_observed(
     cwd: Option<&Path>,
     observer: Option<&crate::experiment::Recorder>,
     call: &str,
+    registry: Option<&jobs::Registry>,
 ) -> Result<String, Error> {
     let arguments: Read = serde_json::from_str(arguments)?;
+    source(arguments, cwd, observer, call, registry).await
+}
+
+async fn source(
+    arguments: Read,
+    cwd: Option<&Path>,
+    observer: Option<&crate::experiment::Recorder>,
+    call: &str,
+    registry: Option<&jobs::Registry>,
+) -> Result<String, Error> {
+    if let Some(path) = arguments.path.to_str()
+        && path.starts_with("job://")
+    {
+        let owner = registry.ok_or(command_output::Error::Missing)?;
+        let logs = jobs::logs(owner, path).await?;
+        let output = crate::log_read::read(logs, arguments.query).await?;
+        return Ok(output);
+    }
     let path = resolve(cwd, arguments.path);
     let text = load(&path).await?;
     crate::experiment::read(observer, call, &path, &text).await;
@@ -254,7 +285,7 @@ pub async fn codemode(
     progress: &Progress,
     cwd: Option<&Path>,
 ) -> Result<String, Error> {
-    code_observed(arguments, progress, cwd, None, "").await
+    code_observed(arguments, progress, cwd, None, "", None).await
 }
 
 pub async fn code_observed(
@@ -263,6 +294,7 @@ pub async fn code_observed(
     cwd: Option<&Path>,
     observer: Option<&crate::experiment::Recorder>,
     call: &str,
+    registry: Option<&jobs::Registry>,
 ) -> Result<String, Error> {
     let code: Code = serde_json::from_str(arguments)?;
     if code.paths.len() > 8 || code.source.len() > 0x0001_0000 {
@@ -270,12 +302,14 @@ pub async fn code_observed(
         return Err(error);
     }
     let reads = code.paths.into_iter().enumerate().map(|(index, path)| {
-        let resolved = resolve(cwd, path);
-        let task = async move {
-            let text = load(&resolved).await?;
-            crate::experiment::read(observer, call, &resolved, &text).await;
-            Ok::<_, Error>(text)
+        let request = match path {
+            Source::Path(path) => Read {
+                path,
+                query: crate::log_read::Query::default(),
+            },
+            Source::Query(query) => query,
         };
+        let task = source(request, cwd, observer, call, registry);
         track(progress, index, task)
     });
     let results = futures_util::future::join_all(reads).await;

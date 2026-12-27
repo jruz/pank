@@ -29,10 +29,10 @@ pub enum Error {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Shell {
-    command: String,
+pub struct Shell {
+    pub command: String,
     #[serde(default, deserialize_with = "explicit_timeout")]
-    timeout: Option<u64>,
+    pub timeout: Option<u64>,
 }
 
 async fn capture(reader: impl tokio::io::AsyncRead + Unpin) -> Result<String, Error> {

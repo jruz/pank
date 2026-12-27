@@ -2,6 +2,7 @@
   (cond
     ((equal? name "/account") "extension")
     ((equal? name "/preview") "preview")
+    ((equal? name "/log") "log")
     ((equal? name "/job") "job")
     ((equal? name "/stop-job") "stop-job")
     ((equal? name "/resume") (if (equal? args "") "pick" "resume"))

@@ -1,4 +1,6 @@
 //! A per-Pank registry, shared by the UI and all tool rounds, never serialized.
+use crate::{command_alerts as alerts, command_output as output};
+
 use crate::{
     events::{self, Emitter, Event},
     hooks,
@@ -13,7 +15,7 @@ use std::{
     sync::Arc,
 };
 use tokio::{
-    io::AsyncReadExt as _,
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::{Mutex, Notify, oneshot, watch},
 };
 
@@ -90,6 +92,7 @@ pub struct Snapshot<'registry> {
 
 #[derive(Default)]
 struct Jobs {
+    archives: BTreeMap<Owner, output::Archive>,
     completed: VecDeque<Job>,
     inboxes: BTreeMap<Owner, Inbox>,
     next: u64,
@@ -101,6 +104,7 @@ struct Jobs {
 struct Job {
     commands: Vec<Process>,
     file: Option<PathBuf>,
+    foreground: Option<oneshot::Sender<(Value, bool)>>,
     id: u64,
     mode: String,
     owner: Owner,
@@ -121,17 +125,24 @@ enum State {
 
 struct Process {
     cancel: Option<oneshot::Sender<()>>,
+    elapsed: Option<u128>,
     outcome: State,
-    spec: Command,
+    spec: Spec,
+    started: std::time::Instant,
     tail: VecDeque<u8>,
     tracking: Option<Tracking>,
+    watch: alerts::Watch,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Command {
+struct Spec {
+    #[serde(default, deserialize_with = "alerts::pattern")]
+    alert: Option<regex::Regex>,
     command: String,
     cwd: Option<PathBuf>,
+    #[serde(default, deserialize_with = "alerts::pattern")]
+    ready: Option<regex::Regex>,
 }
 
 #[derive(serde::Deserialize)]
@@ -147,6 +158,7 @@ enum Action {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Launch {
+    interval_ms: u64,
     mode: String,
     request: Request,
 }
@@ -154,7 +166,7 @@ struct Launch {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
-    commands: Vec<Command>,
+    commands: Vec<Spec>,
     #[serde(default, deserialize_with = "shell::explicit_timeout")]
     timeout: Option<u64>,
 }
@@ -168,8 +180,12 @@ struct Delivery {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Shell result unavailable")]
+    Disconnected(#[from] oneshot::error::RecvError),
     #[error("agent.scm: {0}")]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Output(#[from] output::Error),
     #[error("agent.scm: {0}")]
     Policy(&'static str),
     #[error(transparent)]
@@ -270,31 +286,55 @@ fn row(job: &Job, output: bool) -> Value {
     let rows = job
         .commands
         .iter()
-        .map(|process| {
+        .enumerate()
+        .map(|(index,process)| {
+            let reference=format!("job://{}/{}",job.id,index+1);
+            let elapsed=match process.elapsed {Some(millis)=>millis,None=>process.started.elapsed().as_millis()};
             let tail = output.then(|| {
                 let bytes = process.tail.iter().copied().collect::<Vec<_>>();
                 let text = String::from_utf8_lossy(&bytes);
                 crate::capabilities::json::last_chars(&text, TAIL)
             });
-            json!({"state":process.outcome,"command":process.spec.command,"output":tail})
+            json!({"ref":reference,"elapsed":elapsed,"state":process.outcome,"command":process.spec.command,"output":tail})
         })
         .collect::<Vec<_>>();
     let active = job.commands.iter().any(active);
     json!({"id": job.id, "commands":rows, "active":active})
 }
 
-async fn append(registry: &Registry, key: (u64, usize), bytes: &[u8]) {
+async fn append(registry: &Registry, key: (u64, usize), file: &Arc<std::fs::File>, bytes: &[u8]) {
     let mut jobs = registry.shared.lock().await;
+    if let Some(log) = jobs
+        .archives
+        .get_mut(&registry.owner)
+        .and_then(|archive| archive.get_mut(&key.0))
+        .and_then(|logs| logs.get_mut(key.1))
+    {
+        output::publish(log, file, bytes);
+    }
     if let Some(job) = jobs.running.iter_mut().find(|job| job.id == key.0)
         && let Some(process) = job.commands.get_mut(key.1)
     {
         process.tail.extend(bytes);
         let excess = process.tail.len().saturating_sub(TAIL * 4);
         process.tail.drain(..excess);
+        if !job.stopped {
+            let alert = process.spec.alert.as_ref();
+            let matches =
+                alerts::observe(&mut process.watch, &mut process.spec.ready, alert, bytes);
+            let policy_path = job.file.clone();
+            drop(jobs);
+            let path = policy_path.as_deref();
+            for event in matches {
+                deliver_alert(registry, key, path, event).await;
+            }
+        }
     }
 }
 
-async fn drain_tail(
+async fn drain(
+    file: &Arc<std::fs::File>,
+    writer: &Mutex<tokio::fs::File>,
     mut reader: impl tokio::io::AsyncRead + Unpin,
     registry: &Registry,
     key: (u64, usize),
@@ -306,7 +346,11 @@ async fn drain_tail(
             break;
         }
         if let Some(chunk) = bytes.get(..size) {
-            append(registry, key, chunk).await;
+            let mut destination = writer.lock().await;
+            destination.write_all(chunk).await?;
+            destination.flush().await?;
+            append(registry, key, file, chunk).await;
+            drop(destination);
         }
     }
     Ok(())
@@ -330,7 +374,7 @@ fn exited(status: std::process::ExitStatus, elapsed: std::time::Duration) -> Sta
 fn background(
     registry: &Registry,
     key: (u64, usize),
-    spec: &Command,
+    spec: &Spec,
     timeout: u64,
     stopped: oneshot::Receiver<()>,
 ) -> Result<(), shell::Error> {
@@ -347,9 +391,11 @@ fn background(
     let registry = Arc::clone(registry);
     let worker = tokio::spawn(async move {
         let result = shell::supervise(child, stopped, timeout, async |stdout, stderr| {
+            let (file, writer) = output::spool().await?;
+            let writer = Mutex::new(writer);
             tokio::try_join!(
-                drain_tail(stdout, &registry, key),
-                drain_tail(stderr, &registry, key)
+                drain(&file, &writer, stdout, &registry, key),
+                drain(&file, &writer, stderr, &registry, key)
             )?;
             Ok(())
         })
@@ -420,6 +466,15 @@ fn settle(registry: &Registry, jobs: &mut Jobs, tracking: &Tracking, outcome: Ou
 
 async fn finish(registry: &Registry, key: (u64, usize), label: State, outcome: Outcome) {
     let mut jobs = registry.shared.lock().await;
+    if let Some(log) = jobs
+        .archives
+        .get_mut(&registry.owner)
+        .and_then(|archive| archive.get_mut(&key.0))
+        .and_then(|logs| logs.get_mut(key.1))
+    {
+        let interrupted = matches!(label, State::Stopped | State::Failed { .. });
+        output::end(log, interrupted);
+    }
     let Some(job) = jobs.running.iter_mut().find(|job| job.id == key.0) else {
         return;
     };
@@ -427,6 +482,8 @@ async fn finish(registry: &Registry, key: (u64, usize), label: State, outcome: O
         return;
     };
     process.cancel = None;
+    let elapsed = process.started.elapsed().as_millis();
+    process.elapsed = Some(elapsed);
     process.outcome = label;
     let tracking = process.tracking.clone();
     let done = !job.commands.iter().any(active);
@@ -445,12 +502,16 @@ async fn complete(registry: &Registry, id: u64) {
         let Some(job) = jobs.running.iter().find(|job| job.id == id) else {
             return;
         };
-        let data = (!job.stopped).then(|| (job.file.clone(), row(job, true), job.mode.clone()));
+        let data = (!job.stopped && job.foreground.is_none())
+            .then(|| (job.file.clone(), row(job, true), job.mode.clone()));
         drop(jobs);
         data
     };
-    let result = if let Some((file, event, mode)) = request {
-        Some(completion(file.as_deref(), &event, &mode).await)
+    let result = if let Some((file, mut event, mode)) = request {
+        let path = file.as_deref();
+        summarize(registry, path, &mut event).await;
+        let result = completion(path, &event, &mode).await;
+        Some(result)
     } else {
         None
     };
@@ -458,7 +519,18 @@ async fn complete(registry: &Registry, id: u64) {
     let Some(index) = jobs.running.iter().position(|job| job.id == id) else {
         return;
     };
-    let job = jobs.running.remove(index);
+    let mut job = jobs.running.remove(index);
+    if let Some(reply) = job.foreground.take() {
+        let success = job
+            .commands
+            .iter()
+            .all(|process| matches!(process.outcome, State::Exited { code: 0_i32, .. }));
+        let event = row(&job, true);
+        let delivery = reply.send((event, success));
+        drop(delivery);
+        jobs.ready.notify_waiters();
+        return;
+    }
     let mut notice = None;
     if !job.stopped
         && let Some(delivery) = result
@@ -720,6 +792,7 @@ pub async fn release(registry: &Registry) -> Result<(), ShutdownError> {
     shutdown(registry).await?;
     let mut jobs = registry.shared.lock().await;
     jobs.completed.retain(|job| !visible(registry, job));
+    jobs.archives.remove(&registry.owner);
     jobs.operations.remove(&registry.owner);
     let previous = jobs.inboxes.remove(&registry.owner);
     drop(jobs);
@@ -846,8 +919,9 @@ async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Resu
                 let missing = json!({"missing":id});
                 return Ok(missing);
             };
-            let entry = row(job, true);
+            let mut entry = row(job, true);
             drop(jobs);
+            summarize(registry, file, &mut entry).await;
             json!({"status":entry})
         }
         Action::Cancel { id } => {
@@ -883,7 +957,11 @@ fn launch(
     registry: &Registry,
     jobs: &mut Jobs,
     file: Option<&Path>,
-    Launch { mode, request }: Launch,
+    Launch {
+        mode,
+        request,
+        interval_ms,
+    }: Launch,
     requires_delivery: bool,
     timeout: u64,
 ) -> Value {
@@ -899,11 +977,16 @@ fn launch(
     }
     jobs.next += 1;
     let id = jobs.next;
+    let owner = registry.owner.clone();
+    jobs.archives
+        .entry(owner)
+        .or_default()
+        .insert(id, vec![output::Log::default(); request.commands.len()]);
     let commands = request
         .commands
         .into_iter()
         .enumerate()
-        .map(|(index, spec)| start(registry, jobs, (id, index), spec, timeout))
+        .map(|(index, spec)| start(registry, jobs, (id, index), spec, timeout, interval_ms))
         .collect::<Vec<_>>();
     let job = Job {
         file: file.map(Path::to_owned),
@@ -911,6 +994,7 @@ fn launch(
         mode,
         requires_delivery,
         owner: registry.owner.clone(),
+        foreground: None,
         stopped: false,
         commands,
     };
@@ -930,14 +1014,16 @@ fn start(
     registry: &Registry,
     jobs: &mut Jobs,
     key: (u64, usize),
-    spec: Command,
+    spec: Spec,
     timeout: u64,
+    interval_ms: u64,
 ) -> Process {
     let tracking = registry.invocation.clone().map(|invocation| Tracking {
         index: key.1,
         invocation,
         owner: registry.owner.clone(),
     });
+    let started_at = std::time::Instant::now();
     let running = operation::start();
     let (cancel, stopped) = oneshot::channel();
     let (cancel, outcome, operation) = match background(registry, key, &spec, timeout, stopped) {
@@ -960,11 +1046,179 @@ fn start(
     if let Some(tracked) = &tracking {
         track(registry, jobs, tracked, operation);
     }
+    let elapsed =
+        matches!(outcome, State::LaunchFailed { .. }).then(|| started_at.elapsed().as_millis());
     Process {
+        watch: alerts::watch(interval_ms),
+        started: started_at,
+        elapsed,
         cancel,
         spec,
         outcome,
         tail: VecDeque::new(),
         tracking,
+    }
+}
+
+async fn deliver_alert(
+    registry: &Registry,
+    (id, index): (u64, usize),
+    file: Option<&Path>,
+    (kind, line): (&str, String),
+) {
+    let reference = format!("job://{id}/{}", index + 1);
+    let result = policy(file, "job-alert", &[kind, &reference, &line]).await;
+    let mut jobs = registry.shared.lock().await;
+    if !jobs.running.iter().any(|job| job.id == id && !job.stopped) {
+        return;
+    }
+    let owner = registry.owner.clone();
+    let inbox = jobs.inboxes.entry(owner).or_default();
+    let notice = result.map(|text| {
+        inbox.sequence += 1;
+        inbox.delivery.push_back(Report {
+            id,
+            sequence: inbox.sequence,
+            text: text.clone(),
+        });
+        Notice { call: None, text }
+    });
+    inbox.notifications.push_back((id, notice));
+    jobs.ready.notify_waiters();
+}
+
+async fn launch_foreground(
+    registry: &Registry,
+    command: String,
+    timeout: u64,
+) -> (u64, oneshot::Receiver<(serde_json::Value, bool)>) {
+    let mut jobs = registry.shared.lock().await;
+    jobs.next += 1;
+    let id = jobs.next;
+    let spec = Spec {
+        command,
+        cwd: None,
+        ready: None,
+        alert: None,
+    };
+    let process = start(registry, &mut jobs, (id, 0), spec, timeout, 0);
+    let failed = !active(&process);
+    let (reply, receiver) = oneshot::channel();
+    let owner = registry.owner.clone();
+    jobs.archives
+        .entry(owner)
+        .or_default()
+        .insert(id, vec![output::Log::default()]);
+    jobs.running.push(Job {
+        id,
+        owner: registry.owner.clone(),
+        commands: vec![process],
+        file: None,
+        mode: String::new(),
+        foreground: Some(reply),
+        requires_delivery: false,
+        stopped: false,
+    });
+    drop(jobs);
+    if failed {
+        complete(registry, id).await;
+    }
+    (id, receiver)
+}
+
+pub async fn run(
+    registry: &Registry,
+    file: Option<&Path>,
+    raw: &str,
+) -> Result<(String, bool), Error> {
+    let args: shell::Shell = serde_json::from_str(raw)?;
+    let timeout = shell::command_timeout(file, args.timeout).await?;
+    let (id, receiver) = launch_foreground(registry, args.command, timeout).await;
+    let owner = Arc::clone(registry);
+    let guard = scopeguard::guard(id, move |key| {
+        let task = tokio::spawn(async move {
+            let mut jobs = owner.shared.lock().await;
+            if let Some(job) = jobs.running.iter_mut().find(|job| job.id == key) {
+                cancel(job);
+            }
+        });
+        drop(task);
+    });
+    let (mut row, success) = receiver.await?;
+    scopeguard::ScopeGuard::into_inner(guard);
+    summarize(registry, file, &mut row).await;
+    let data = row.to_string();
+    let text = policy(file, "shell-result", &[&data]).await?;
+    Ok((text, success))
+}
+
+pub async fn logs(
+    registry: &Registry,
+    path: &str,
+) -> Result<Vec<(String, output::Log)>, output::Error> {
+    let (id, command) = output::reference(path)?;
+    let jobs = registry.shared.lock().await;
+    let logs = jobs
+        .archives
+        .get(&registry.owner)
+        .and_then(|archive| archive.get(&id))
+        .ok_or(output::Error::Missing)?;
+    let selected = logs
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| command.is_none_or(|value| value == *index))
+        .map(|(index, log)| (format!("job://{id}/{}", index + 1), log.clone()))
+        .collect::<Vec<_>>();
+    drop(jobs);
+    if selected.is_empty() {
+        return Err(output::Error::Missing);
+    }
+    Ok(selected)
+}
+
+pub async fn log(registry: &Registry, path: &str) -> Result<output::Log, output::Error> {
+    let mut selected = logs(registry, path).await?;
+    if selected.len() != 1 {
+        return Err(output::Error::Missing);
+    }
+    let (_, log) = selected.pop().ok_or(output::Error::Missing)?;
+    Ok(log)
+}
+async fn report_output(
+    registry: &Registry,
+    file: Option<&Path>,
+    path: &str,
+) -> Result<String, Error> {
+    let source = log(registry, path).await?;
+    let raw = policy(file, "job-summary-rules", &[]).await?;
+    let rules = serde_json::from_str(&raw)?;
+    let sample = crate::command_sample::sample(source, rules).await?;
+    policy(file, "job-summary", &[&sample]).await
+}
+async fn summarize(
+    registry: &Registry,
+    file: Option<&std::path::Path>,
+    event: &mut serde_json::Value,
+) {
+    let Some(commands) = event
+        .get_mut("commands")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for item in commands {
+        let Some(path) = item.get("ref").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let summary = report_output(registry, file, path).await;
+        if let Some(fields) = item.as_object_mut() {
+            let value = match summary {
+                Ok(text) => text,
+                Err(reason) => format!("[summary unavailable: {reason}]"),
+            };
+            let field = "summary".to_owned();
+            let content = serde_json::Value::String(value);
+            fields.insert(field, content);
+        }
     }
 }

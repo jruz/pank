@@ -779,6 +779,7 @@ async fn codemode(
             workspace,
             observer,
             &call.call_id,
+            Some(registry),
         )
         .await
     };
@@ -830,19 +831,26 @@ async fn native_tool(
     let result = match action {
         Some(Capability::Read) => {
             let observer = input.experiment.as_ref();
-            tools::read_observed(arguments, workspace, observer, &call.call_id).await
+            tools::read_observed(
+                arguments,
+                workspace,
+                observer,
+                &call.call_id,
+                Some(registry),
+            )
+            .await
         }
         Some(Capability::Write) => tools::execute_in("write", arguments, workspace).await,
         Some(Capability::Shell) => {
             let file = handlers.map(|path| path.with_file_name("agent.scm"));
             let path = file.as_deref();
-            match shell::run(path, arguments, workspace).await {
+            match jobs::run(registry, path, arguments).await {
                 Ok((text, success)) => {
                     let finished = outcome(text, success);
                     return Ok(finished);
                 }
                 Err(error) => {
-                    let failure = tools::Error::Shell(error);
+                    let failure = tools::Error::Job(error);
                     Err(failure)
                 }
             }

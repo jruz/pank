@@ -30,14 +30,14 @@ if {$argc == 0 || $argv in {rust benchmark}} {
     exec expect tests/reload.exp recovery >@stdout 2>@stderr
     exit
 }
-set fixture $env(PANK_CHAT_FIXTURE)
+if {$argv eq "command-output"} {set fixture ""} else {set fixture $env(PANK_CHAT_FIXTURE)}
 set benchmark [info exists env(PANK_BENCHMARK)]
 if {$argv eq "performance" || $benchmark} {
     set binary target/docker/release/pank
 } else {
     set binary target/docker/debug/pank
 }
-if {$argv ni {completion performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
+if {$argv ni {command-output completion performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/.local/share/steel $home/fixture
@@ -226,6 +226,37 @@ exec tmux set-window-option -t $pane window-size manual
 exec tmux resize-window -t $pane -x 240 -y 24
 try {
     exec tmux pipe-pane -t $pane -o "cat > '$home/terminal.log'"
+    if {$argv eq "command-output"} {
+        extension agent {(define (job-command route args)
+          (if (equal? route "jobs")
+              (job-launch "[{\"command\":\"true\"},{\"command\":\"echo first; echo error:one; seq 40; echo error:two; until test -f ../advance; do sleep .05; done; echo appended; sleep 90\"}]" "silent")
+              (job-target "cancel" args)))}
+        set program [file normalize $binary]
+        exec tmux send-keys -t $pane "cd '$home/fixture' && env -i TERM=xterm-256color HOME='$home' PATH='$env(PATH)' PANK_CONFIG_DIR='$home' PANK_EXTENSIONS_DIR='$home/extensions' '$program'" Enter
+        screen "codex/gpt-6.3-astra:medium"
+        exec tmux send-keys -t $pane /jobs Enter
+        screen "Background job 1"
+        exec tmux send-keys -t $pane "/log 1/2" Enter
+        screen "job://1/2  FOLLOW"
+        screen "error:two"
+        exec tmux send-keys -t $pane e
+        puts [screen "line 2 "]
+        screen "error:one"
+        exec tmux send-keys -t $pane e
+        screen "line 43 "
+        exec tmux send-keys -t $pane /first Enter
+        screen "line 1 "
+        exec tmux send-keys -t $pane f
+        touch advance
+        puts [screen "appended"]
+        exec tmux send-keys -t $pane y
+        screen "Copied"
+        exec tmux send-keys -t $pane x
+        screen "Stopped background job 1"
+        exec tmux send-keys -t $pane q
+        absent "FOLLOW"
+        return
+    }
     if {$argv in {startup completion}} {
     # Smoke-test the embedded UI outside the checkout with no configured project.
     file copy target/docker/debug/pank $home/pank
