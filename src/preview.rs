@@ -41,10 +41,7 @@ fn report(
     let active = extensions::active(settings);
     let model = format!("{}/{}", active.name, active.model);
     let effort = provider::thinking_text(&active.effort);
-    let fast = active
-        .settings
-        .values()
-        .any(|value| value.mode.as_deref() == Some("fast"));
+    let fast = provider::fast(&active);
     let bindings = extensions::bindings(settings)?;
     let origin = |key: &str| {
         if bindings.contains(key) {

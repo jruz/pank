@@ -207,8 +207,11 @@
 
 (define (claude-agent-round)
   (define items (reverse claude-agent-items))
+  (define usage (claude-agent-normalized-usage))
   (set! claude-agent-items '())
-  (string-append "\"output\":" (json-array items) ",\"usage\":" (claude-agent-normalized-usage)))
+  (set! claude-agent-usage "null")
+  (set! claude-agent-output-tokens "null")
+  (string-append "\"output\":" (json-array items) ",\"usage\":" usage))
 
 (define (claude-agent-tool-name name)
   (if (ui-prefix name claude-agent-prefix)
@@ -255,9 +258,11 @@
   (cond
     ((equal? type "\"message_start\"")
       (set! claude-agent-usage (json-at raw "/event/message/usage"))
+      (set! claude-agent-output-tokens (json-at claude-agent-usage "/output_tokens"))
       claude-agent-ignored)
     ((equal? type "\"message_delta\"")
-      (set! claude-agent-output-tokens (json-at raw "/event/usage/output_tokens"))
+      (define total (json-at raw "/event/usage/output_tokens"))
+      (unless (claude-agent-null? total) (set! claude-agent-output-tokens total))
       claude-agent-ignored)
     ((or (equal? (json-at raw "/event/content_block/type") "\"thinking\"")
          (equal? (json-at raw "/event/delta/type") "\"thinking_delta\""))

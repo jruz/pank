@@ -110,6 +110,8 @@ struct Arguments {
         help = "Pick a saved conversation in this project, or resume the one with this ID"
     )]
     resume: Option<String>,
+    #[arg(long, value_name = "UUID", value_parser = sessions::identifier, conflicts_with_all = ["continue_session", "reference", "resume"], help = "Create or resume this exact conversation")]
+    session_id: Option<sessions::Identifier>,
     #[arg(long, group = "preview")]
     show_config: bool,
     #[arg(long, group = "preview")]
@@ -130,6 +132,10 @@ enum Command {
 }
 
 fn opening(arguments: &Arguments) -> sessions::Opening {
+    if let Some(id) = &arguments.session_id {
+        let selected = id.clone();
+        return sessions::Opening::Exact(selected);
+    }
     if let Some(id) = &arguments.resume {
         let selected = id.clone();
         return sessions::Opening::Resume(selected);
@@ -168,13 +174,14 @@ async fn configure(args: &mut Arguments) -> std::io::Result<()> {
         let source = path.clone();
         files.entry(name).or_insert_with(Vec::new).push(source);
     }
-    if let Some(value) = &mut args.options.system_prompt {
-        *value = pank::instructions::cli_prompt(value)
-            .await
-            .map_err(std::io::Error::other)?;
-    }
-    for value in &mut args.options.append_system_prompt {
-        *value = pank::instructions::cli_prompt(value)
+    let hashes = &mut args.options.prompt_files;
+    for value in args
+        .options
+        .system_prompt
+        .iter_mut()
+        .chain(&mut args.options.append_system_prompt)
+    {
+        *value = pank::instructions::cli_prompt(value, hashes)
             .await
             .map_err(std::io::Error::other)?;
     }

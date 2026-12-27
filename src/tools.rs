@@ -195,11 +195,7 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
             let (output, _) = shell::run(None, arguments, cwd).await?;
             Ok(output)
         }
-        "read" => {
-            let arguments: Read = serde_json::from_str(arguments)?;
-            let path = resolve(cwd, arguments.path);
-            load(path).await
-        }
+        "read" => read_observed(arguments, cwd, None, "").await,
         "write" => {
             let mut arguments: Write = serde_json::from_str(arguments)?;
             arguments.path = resolve(cwd, arguments.path);
@@ -227,14 +223,38 @@ async fn track<T, E>(
     Ok(result)
 }
 
-async fn load(path: PathBuf) -> Result<String, Error> {
+async fn load(path: &Path) -> Result<String, Error> {
+    let path = path.to_owned();
     tokio::task::spawn_blocking(move || read_file(&path)).await?
+}
+
+pub async fn read_observed(
+    arguments: &str,
+    cwd: Option<&Path>,
+    observer: Option<&crate::experiment::Recorder>,
+    call: &str,
+) -> Result<String, Error> {
+    let arguments: Read = serde_json::from_str(arguments)?;
+    let path = resolve(cwd, arguments.path);
+    let text = load(&path).await?;
+    crate::experiment::read(observer, call, &path, &text).await;
+    Ok(text)
 }
 
 pub async fn codemode(
     arguments: &str,
     progress: &Progress,
     cwd: Option<&Path>,
+) -> Result<String, Error> {
+    code_observed(arguments, progress, cwd, None, "").await
+}
+
+pub async fn code_observed(
+    arguments: &str,
+    progress: &Progress,
+    cwd: Option<&Path>,
+    observer: Option<&crate::experiment::Recorder>,
+    call: &str,
 ) -> Result<String, Error> {
     let code: Code = serde_json::from_str(arguments)?;
     if code.paths.len() > 8 || code.source.len() > 0x0001_0000 {
@@ -243,7 +263,11 @@ pub async fn codemode(
     }
     let reads = code.paths.into_iter().enumerate().map(|(index, path)| {
         let resolved = resolve(cwd, path);
-        let task = load(resolved);
+        let task = async move {
+            let text = load(&resolved).await?;
+            crate::experiment::read(observer, call, &resolved, &text).await;
+            Ok::<_, Error>(text)
+        };
         track(progress, index, task)
     });
     let results = futures_util::future::join_all(reads).await;

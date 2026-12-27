@@ -29,6 +29,7 @@ pub struct Profile {
 pub struct Snapshot {
     pub digests: Files,
     pub files: Vec<PathBuf>,
+    pub hashes: Files,
     pub prompt: String,
     pub skills: Vec<skills::Source>,
 }
@@ -52,7 +53,10 @@ pub enum Error {
 pub async fn load(profile: &Profile, policy: &Path) -> Result<Snapshot, Error> {
     let cwd = std::env::current_dir()?;
     let mut snapshot = load_in(profile, policy, &cwd).await?;
-    for addition in &crate::config::options().append_system_prompt {
+    let options = crate::config::options();
+    let hashes = options.prompt_files.clone();
+    snapshot.hashes.extend(hashes);
+    for addition in &options.append_system_prompt {
         if addition.trim().is_empty() {
             let error = Error::Policy("expected nonempty --append-system-prompt");
             return Err(error);
@@ -112,7 +116,7 @@ pub fn report(snapshot: &Snapshot) -> String {
     format!("Instructions (lowest to highest priority):\n{names}")
 }
 
-pub async fn cli_prompt(value: &str) -> Result<String, Error> {
+pub async fn cli_prompt(value: &str, hashes: &mut Files) -> Result<String, Error> {
     if value.is_empty() || value.contains('\n') || value.len() > LIMIT {
         let literal = value.to_owned();
         return Ok(literal);
@@ -133,6 +137,9 @@ pub async fn cli_prompt(value: &str) -> Result<String, Error> {
         let error = Error::Limit(path);
         return Err(error);
     }
+    let key = std::env::current_dir()?.join(path).display().to_string();
+    let hash = digest::text(&text);
+    hashes.insert(key, hash);
     Ok(text)
 }
 
@@ -178,6 +185,9 @@ fn append(snapshot: &mut Snapshot, path: PathBuf, text: &str) -> Result<(), Erro
         return Err(failure);
     }
     let source = path.display().to_string();
+    let hash = digest::text(text);
+    let key = source.clone();
+    snapshot.hashes.insert(key, hash);
     let fingerprint = digest::text(body);
     snapshot.digests.insert(source, fingerprint);
     snapshot.files.push(path);

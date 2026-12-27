@@ -1,5 +1,5 @@
 use crate::Arguments;
-use pank::{config, context::Conversation, instructions, sessions};
+use pank::{config, context::Conversation, experiment, instructions, sessions};
 use pank::{
     events::Notice,
     extensions, host,
@@ -60,6 +60,10 @@ async fn history(
     project: &str,
     opening: &sessions::Opening,
 ) -> Result<Conversation, Error> {
+    if let sessions::Opening::Exact(id) = opening {
+        let saved = sessions::exact(root, project, id).await?;
+        return Ok(saved);
+    }
     if let sessions::Opening::Resume(id) = opening {
         if id.is_empty() {
             return Err(Error::Identity);
@@ -157,8 +161,9 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     if message.trim().is_empty() {
         return Err(Error::Empty);
     }
+    let started = std::time::Instant::now();
     let directory = config::directory()?;
-    let root = directory.join("sessions");
+    let root = sessions::root(&directory);
     let dir = match args.extensions_dir {
         Some(path) => path,
         None => directory,
@@ -173,9 +178,18 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     let mut config = extensions::connected(&dir, Extension::Config, &changes)?;
     extensions::initialize(&mut config).await?;
     let settings = settings(&dir).await?;
-    let parent = launch(&settings, &mut config, &dir, args.local_port)?;
+    let mut parent = launch(&settings, &mut config, &dir, args.local_port)?;
     let profile = extensions::launch_profile(&settings, &config)?;
     conversation.instructions = instructions::load(&profile, &parent.launch.instructions).await?;
+    let (sender, events) = tokio::sync::mpsc::unbounded_channel();
+    let sources = if args.json {
+        let delegated = sender.clone();
+        parent.launch.experiment = Some(delegated);
+        conversation.experiment = Some(sender);
+        experiment::sources(&conversation.instructions).await?
+    } else {
+        Vec::new()
+    };
     let mut state = session::new(root, project, conversation)?;
     let (bus, mut notices) = host::start(&dir, &changes, args.local_port);
     let role = extensions::role(&settings);
@@ -185,13 +199,26 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     report(&mut notices)?;
     let (text, metrics) = response?;
     let id = state.id;
-    let mut output = io::stdout().lock();
     if args.json {
         let tokens = metrics.usage.as_ref().map(|usage| usage.input_tokens);
-        let result = serde_json::json!({"text":text,"session_id":id,"input_tokens":tokens});
-        writeln!(output, "{result}")?;
+        let mut result = experiment::report(events, &sources).await;
+        let saved = state.conversation.saved_id.map(|key| {
+            sessions::directory(&state.root, &state.project).join(format!("{key}.jsonl"))
+        });
+        let model = format!("{}/{}", provider.name, provider.model);
+        let metadata = serde_json::json!({"text":text,"session_id":id,"input_tokens":tokens,
+            "session_path":saved,"elapsed_ms":started.elapsed().as_millis(),
+            "model":model,"effort":pank::provider::thinking_text(&provider.effort),"fast":pank::provider::fast(&provider),
+            "role":role.map(|named| &named.name),"instruction_files":state.conversation.instructions.hashes
+        });
+        if let (serde_json::Value::Object(fields), serde_json::Value::Object(extra)) =
+            (&mut result, metadata)
+        {
+            fields.extend(extra);
+        }
+        writeln!(io::stdout().lock(), "{result}")?;
     } else {
-        writeln!(output, "{text}")?;
+        writeln!(io::stdout().lock(), "{text}")?;
     }
     Ok(ExitCode::SUCCESS)
 }

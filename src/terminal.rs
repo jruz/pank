@@ -2143,6 +2143,11 @@ async fn startup(
     let spinner = ui::Message::Spinner(enabled);
     ui::update(&mut screen.model, spinner);
     let mut conversation = Conversation::default();
+    if let sessions::Opening::Exact(id) = opening {
+        let loading = sessions::exact(root, project, id);
+        conversation = responsive(terminal, events, screen, &mut foreground, loading).await??;
+        replay_session(terminal, screen, &conversation)?;
+    }
     if matches!(opening, sessions::Opening::Latest) {
         let loading = sessions::resume(root, project);
         let result = responsive(terminal, events, screen, &mut foreground, loading).await?;
@@ -2167,7 +2172,7 @@ async fn startup(
     let selection = match opening {
         sessions::Opening::Reference(id) => Some(("reference-command", id)),
         sessions::Opening::Resume(id) => Some(("resume-command", id)),
-        sessions::Opening::Fresh | sessions::Opening::Latest => None,
+        sessions::Opening::Exact(_) | sessions::Opening::Fresh | sessions::Opening::Latest => None,
     };
     if let Some((event, id)) = selection {
         let command = extensions::text(&mut screen.views.interface, &[event]);
@@ -2207,7 +2212,7 @@ fn locations(
     port: Option<u16>,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf, String), Error> {
     let directory = config::directory()?;
-    let root = directory.join("sessions");
+    let root = sessions::root(&directory);
     let extensions = match extensions_dir {
         Some(path) => path,
         None => directory,

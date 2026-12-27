@@ -23,13 +23,17 @@ pub struct Selection {
     pub paths: Vec<String>,
 }
 
-#[derive(Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct Source {
-    description: String,
-    directory: PathBuf,
-    name: String,
-    path: PathBuf,
-    scope: &'static str,
+    pub description: String,
+    pub directory: PathBuf,
+    pub hash: String,
+    pub injected: bool,
+    pub name: String,
+    pub path: PathBuf,
+    #[serde(skip)]
+    pub references: Vec<PathBuf>,
+    pub scope: &'static str,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +114,35 @@ fn metadata(text: &str) -> Option<(String, String)> {
     Some((name, description))
 }
 
+fn references(text: &str) -> Vec<PathBuf> {
+    let links = text
+        .split("](")
+        .skip(1)
+        .filter_map(|link| link.split_once(')').map(|(target, _)| target));
+    let inline = text.split('`').skip(1).step_by(2);
+    let paths = text.split_whitespace().filter(|token| token.contains('/'));
+    links
+        .chain(inline)
+        .chain(paths)
+        .map(|value| value.split_once('#').map_or(value, |(path, _)| path))
+        .map(|value| value.trim_end_matches(['.', ',', ';', ':']))
+        .filter(|value| !value.is_empty() && value.len() < 4096)
+        .map(Path::new)
+        .filter(|path| {
+            path.components().all(|part| match part {
+                std::path::Component::Normal(name) => {
+                    name.len() <= 255 && !name.as_encoded_bytes().starts_with(b".")
+                }
+                std::path::Component::CurDir => true,
+                std::path::Component::Prefix(_)
+                | std::path::Component::RootDir
+                | std::path::Component::ParentDir => false,
+            })
+        })
+        .map(Path::to_owned)
+        .collect()
+}
+
 fn failure(path: &Path, error: io::Error) -> Error {
     let file = path.to_owned();
     Error::File(file, error)
@@ -131,6 +164,9 @@ async fn candidate(path: PathBuf, scope: &'static str, inject: bool) -> Result<C
     };
     let directory = parent.to_owned();
     let source = Source {
+        hash: crate::digest::text(&text),
+        injected: false,
+        references: references(&text),
         description,
         directory,
         name,
@@ -273,12 +309,14 @@ pub async fn load(
         serde_json::from_str(&result).map_err(io::Error::other)?;
     let mut available: BTreeMap<_, _> = items
         .into_iter()
-        .map(|item| (item.source.path.clone(), item.source))
+        .map(|item| (item.source.path.clone(), item))
         .collect();
     selected
         .into_iter()
         .map(|(path, prompt)| {
-            let source = available.remove(&path).ok_or_else(invalid)?;
+            let item = available.remove(&path).ok_or_else(invalid)?;
+            let mut source = item.source;
+            source.injected = item.text.is_some_and(|body| prompt.contains(&body));
             Ok((source, prompt))
         })
         .collect()

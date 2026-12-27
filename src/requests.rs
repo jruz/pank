@@ -84,6 +84,14 @@ fn prefixes(items: &[Cow<'_, Value>]) -> Vec<String> {
         .collect()
 }
 
+#[must_use]
+pub fn prompt_hash(record: &Record) -> Option<String> {
+    record
+        .fingerprint
+        .as_ref()
+        .map(|value| value.instructions.clone())
+}
+
 fn settings(body: &Value) -> String {
     let fields = body
         .as_object()

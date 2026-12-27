@@ -23,6 +23,8 @@ pub struct Conversation {
     #[serde(skip)]
     pub attachment: Option<Box<Attachment>>,
     pub cache_key: Option<String>,
+    #[serde(skip)]
+    pub experiment: Option<crate::experiment::Recorder>,
     pub history: Vec<Value>,
     #[serde(skip)]
     pub instructions: crate::instructions::Snapshot,

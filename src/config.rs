@@ -62,14 +62,24 @@ pub struct Options {
     pub no_config: bool,
     #[arg(long, help = "Disable MCP servers and tools")]
     pub no_mcp: bool,
+    #[arg(long, conflicts_with_all = ["continue_session", "reference", "resume", "session_id"], help = "Run without saving conversations")]
+    pub no_session: bool,
     #[arg(long, help = "Skip skill discovery, retaining explicit selections")]
     pub no_skills: bool,
     #[arg(long)]
     pub no_system_prompt: bool,
     #[arg(long)]
     pub no_tools: bool,
+    #[arg(skip)]
+    pub prompt_files: crate::requests::Files,
     #[arg(long, help = "Run as a configured subagent")]
     pub role: Option<String>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Store project conversations in this directory"
+    )]
+    pub session_dir: Option<path::PathBuf>,
     #[arg(
         long,
         value_name = "PATH",

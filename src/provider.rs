@@ -35,6 +35,14 @@ pub fn thinking_text(level: &ThinkingLevel) -> &str {
     &level.0
 }
 
+#[must_use]
+pub fn fast(active: &Provider) -> bool {
+    active
+        .settings
+        .values()
+        .any(|value| value.mode.as_deref() == Some("fast"))
+}
+
 pub fn thinking(value: &str) -> Result<ThinkingLevel, Error> {
     if value.is_empty()
         || !value

@@ -48,12 +48,17 @@ fn spawn(
         .ok_or_else(|| io::Error::other("expected a UTF-8 path"))?;
     let id = pool.last_id + 1;
     let key = identity::create().map_err(sessions::Error::Random)?;
-    let mut journal = sessions::journal(&launch.root, project, &key);
+    let mut journal = if crate::config::options().no_session {
+        sessions::Journal::default()
+    } else {
+        sessions::journal(&launch.root, project, &key)
+    };
     let source = owner.0.clone();
     journal.source = Some(source);
     let model_name = role.provider.model.clone();
     let cache_key = key.clone();
     let history = context::Conversation {
+        experiment: launch.experiment.clone(),
         journal,
         cache_key: Some(cache_key),
         history: vec![model::user(&message)],

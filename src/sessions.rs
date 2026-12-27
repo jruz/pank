@@ -18,6 +18,7 @@ pub type Journal = journal::Journal;
 
 #[derive(Clone, Debug)]
 pub enum Opening {
+    Exact(Identifier),
     Fresh,
     Latest,
     Reference(String),
@@ -38,6 +39,9 @@ pub struct Entry {
     #[serde(flatten)]
     pub preview: Preview,
 }
+
+#[derive(Clone, Debug)]
+pub struct Identifier(String);
 
 struct Candidate {
     file: PathBuf,
@@ -76,6 +80,46 @@ pub fn journal(root: &Path, project: &str, id: &str) -> Journal {
         target: Some(location),
         ..Journal::default()
     }
+}
+
+pub fn identifier(value: &str) -> Result<Identifier, &'static str> {
+    if !uuid(value) {
+        return Err("expected a UUID in xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx form");
+    }
+    let id = value.to_ascii_lowercase();
+    let key = Identifier(id);
+    Ok(key)
+}
+
+#[must_use]
+pub fn root(directory: &Path) -> PathBuf {
+    match &crate::config::options().session_dir {
+        Some(selected) => selected.clone(),
+        None => directory.join("sessions"),
+    }
+}
+
+#[must_use]
+pub fn subagents(directory: &Path) -> PathBuf {
+    let base = match &crate::config::options().session_dir {
+        Some(selected) => selected.as_path(),
+        None => directory,
+    };
+    base.join("subagents")
+}
+
+pub async fn exact(root: &Path, project: &str, id: &Identifier) -> Result<Conversation, Error> {
+    let mut conversation = match load(root, project, &id.0).await {
+        Ok(saved) => saved,
+        Err(error) if missing(&error) => {
+            tracing::debug!(%error, "Creating named session");
+            Conversation::default()
+        }
+        Err(error) => return Err(error),
+    };
+    let location = target(root, project, &id.0);
+    conversation.journal.target = Some(location);
+    Ok(conversation)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -613,12 +657,10 @@ fn child(root: &Path, owner: &str, id: &str) -> Result<Conversation, Error> {
     Err(unknown)
 }
 
-fn child_uuid(id: &str) -> bool {
+fn uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => byte == b'-',
-            14 => byte == b'4',
-            19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
             _ => byte.is_ascii_hexdigit(),
         })
 }
@@ -632,10 +674,16 @@ pub async fn transcript(location: &Target, id: &str) -> Result<Conversation, Err
     let Err(error) = saved else {
         return saved;
     };
-    if !missing(&error) || !location.root.ends_with("sessions") {
+    if !missing(&error) {
         return Err(error);
     }
-    let root = location.root.with_file_name("subagents");
+    let root = if crate::config::options().session_dir.as_ref() == Some(&location.root) {
+        location.root.join("subagents")
+    } else if location.root.ends_with("sessions") {
+        location.root.with_file_name("subagents")
+    } else {
+        return Err(error);
+    };
     let child = find_child(&root, &location.id, id).await;
     child.map_err(|reason| if missing(&reason) { error } else { reason })
 }
@@ -647,7 +695,10 @@ async fn find_child(root: &Path, owner: &str, id: &str) -> Result<Conversation, 
     if id.starts_with("worker-") {
         return find(root, owner, id).await;
     }
-    if !child_uuid(id) {
+    if !uuid(id)
+        || id.as_bytes().get(14) != Some(&b'4')
+        || !matches!(id.as_bytes().get(19), Some(b'8' | b'9' | b'a' | b'b'))
+    {
         return Err(Error::NotFound);
     }
     let key = id.to_owned();
@@ -883,7 +934,9 @@ pub async fn complete(saved: &mut Conversation) -> Result<(), Error> {
 
 pub async fn flush(saved: &mut Conversation, create: bool) -> Result<(), Error> {
     complete(saved).await?;
-    if let Some(location) = saved.journal.target.clone() {
+    if let Some(location) = saved.journal.target.clone()
+        && !crate::config::options().no_session
+    {
         let batch = batch(location, saved, create).await?;
         let task = tokio::task::spawn_blocking(move || publish(batch));
         saved.journal.pending = Some(Pending {

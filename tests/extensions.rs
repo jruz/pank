@@ -1,6 +1,9 @@
 #[path = "utils/delegation.rs"]
 mod delegation;
 
+#[path = "utils/experiments.rs"]
+mod experiments;
+
 use pank::terminal;
 use std::{env, path, process::Output, time::Duration};
 use tokio::{

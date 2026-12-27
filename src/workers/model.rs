@@ -45,6 +45,7 @@ pub enum Error {
 #[derive(Clone)]
 pub struct Launch {
     pub client: reqwest::Client,
+    pub experiment: Option<crate::experiment::Recorder>,
     pub handlers: path::PathBuf,
     pub instructions: path::PathBuf,
     pub port: Option<u16>,

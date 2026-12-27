@@ -56,12 +56,14 @@ pub fn parent(
     handlers: &path::Path,
     instructions: &path::Path,
 ) -> Result<Parent, Error> {
+    let directory = config::directory()?;
     let launch = model::Launch {
+        experiment: None,
         client: client.clone(),
         port,
         handlers: handlers.to_owned(),
         instructions: instructions.to_owned(),
-        root: config::directory()?.join("subagents"),
+        root: crate::sessions::subagents(&directory),
     };
     let parent = Parent {
         context,

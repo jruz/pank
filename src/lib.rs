@@ -16,6 +16,7 @@ pub mod edit;
 pub mod editor;
 mod endpoint;
 pub mod events;
+pub mod experiment;
 pub mod extensions;
 mod facts;
 mod feedback;

@@ -147,8 +147,9 @@ fn attach(
         Some(location) => location.id.clone(),
         None => identity::create().map_err(sessions::Error::from)?,
     };
-    let location = sessions::target(root, project, &id);
-    conversation.journal.target = Some(location);
+    let location =
+        (!crate::config::options().no_session).then(|| sessions::target(root, project, &id));
+    conversation.journal.target = location;
     Ok(id)
 }
 
@@ -244,10 +245,12 @@ pub async fn checkpoint(
     id: &str,
     conversation: &mut context::Conversation,
 ) -> Result<(), sessions::Error> {
-    let location = sessions::target(root, project, id);
-    conversation.journal.target = Some(location);
-    sessions::flush(conversation, false).await?;
-    mark_saved(conversation, id);
+    if !crate::config::options().no_session {
+        let location = sessions::target(root, project, id);
+        conversation.journal.target = Some(location);
+        sessions::flush(conversation, false).await?;
+        mark_saved(conversation, id);
+    }
     Ok(())
 }
 
@@ -316,7 +319,7 @@ pub async fn replace(
     let name = events::agent(emitter);
     identify(&mut replacement.execution, bus, &replacement.id, name);
     activate(&mut replacement).await?;
-    if matches!(transition, Transition::Handoff) {
+    if matches!(transition, Transition::Handoff) && !crate::config::options().no_session {
         let source = session.id.clone();
         replacement.conversation.journal.source = Some(source);
         sessions::flush(&mut replacement.conversation, true).await?;

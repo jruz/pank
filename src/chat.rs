@@ -5,7 +5,7 @@ use crate::{
     events::{self, Emitter},
     handoff, hooks, jobs,
     modules::Extension,
-    operation::{Calls, Change, Operations},
+    operation::{Calls, Change, Operations, Status},
     process::{self, Guard},
     provider::Provider,
     requests::{self, Record},
@@ -161,15 +161,6 @@ struct Invocation {
     arguments: String,
     call_id: String,
     name: String,
-}
-
-#[must_use]
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Status {
-    Cancelled,
-    Error,
-    Success,
 }
 
 #[derive(serde::Deserialize)]
@@ -755,7 +746,17 @@ async fn codemode(
     let (progress, mut steps) = mpsc::unbounded_channel();
     let emitter = jobs::emitter(registry);
     let workspace = jobs::workspace(registry);
-    let work = async move { tools::codemode(&call.arguments, &progress, workspace).await };
+    let observer = input.experiment.as_ref();
+    let work = async move {
+        tools::code_observed(
+            &call.arguments,
+            &progress,
+            workspace,
+            observer,
+            &call.call_id,
+        )
+        .await
+    };
     let report = async {
         let mut operations = Operations::new();
         while let Some((index, operation)) = steps.recv().await {
@@ -801,7 +802,10 @@ async fn native_tool(
     let workspace = jobs::workspace(registry);
     let arguments = call.arguments.as_str();
     let result = match action {
-        Some(Capability::Read) => tools::execute_in("read", arguments, workspace).await,
+        Some(Capability::Read) => {
+            let observer = input.experiment.as_ref();
+            tools::read_observed(arguments, workspace, observer, &call.call_id).await
+        }
         Some(Capability::Write) => tools::execute_in("write", arguments, workspace).await,
         Some(Capability::Shell) => {
             let file = handlers.map(|path| path.with_file_name("agent.scm"));
@@ -1299,6 +1303,9 @@ fn record_round(
         input.history.append(&mut items);
     }
     record.usage.clone_from(&metrics.reported);
+    if let Some(observer) = &input.experiment {
+        crate::experiment::request(observer, &record);
+    }
     let event = serde_json::to_value(&record)?;
     input.journal.events.push(event);
     let request = record.clone();
@@ -1371,6 +1378,9 @@ async fn execute(
     let clock = std::time::Instant::now();
     let (result, content) = run(runtime, call, turn, metrics, input, output).await?;
     let duration = clock.elapsed().as_millis();
+    if let Some(observer) = &input.experiment {
+        crate::experiment::tool(observer, &id, &tool, content.status, duration);
+    }
     let args = vec![
         serde_json::to_string(&id)?,
         serde_json::to_string(&content.content)?,
@@ -1387,7 +1397,7 @@ async fn execute(
     let ended = events::Event::ToolEnd {
         call: id,
         output: content.content,
-        status: serde_json::to_value(&content.status)?,
+        status: serde_json::to_value(content.status)?,
         tool,
     };
     events::emit(emitter, &ended);

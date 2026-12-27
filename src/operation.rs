@@ -36,6 +36,15 @@ pub struct Change {
     pub operation: Operation,
 }
 
+#[must_use]
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Cancelled,
+    Error,
+    Success,
+}
+
 pub type Operations = BTreeMap<usize, Operation>;
 pub type Calls = BTreeMap<String, Operations>;
 

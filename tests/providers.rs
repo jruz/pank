@@ -51,6 +51,37 @@ async fn claude(fixture: &Fixture, prompt: &str) -> process::Output {
     child.output().await.expect("process")
 }
 
+#[tokio::test]
+async fn claude_tool_rounds_report_each_messages_usage_once() {
+    let fixture = fixture(CLAUDE).await;
+    let file = fixture.home.join("example.txt");
+    std::fs::write(file, "fixture-stage").expect("tool input");
+    let mut child = command(&fixture, true);
+    let output = child
+        .env("PATH", STAND_IN)
+        .env("CLAUDE_FIXTURE", &fixture.home)
+        .args([
+            "--model",
+            "claude-agent/claude-opus-5-6:high",
+            "--json",
+            "--print",
+            "tools",
+        ])
+        .output()
+        .await
+        .expect("process");
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
+    assert_eq!(report.get("request_count"), Some(&serde_json::json!(2_u32)));
+    assert_eq!(
+        report.get("totals"),
+        Some(
+            &serde_json::json!({"input_tokens":6200_u32,"cached_input_tokens":6000_u32,"output_tokens":10_u32})
+        )
+    );
+    std::fs::remove_dir_all(fixture.home).expect("cleanup");
+}
+
 fn recorded(fixture: &Fixture, name: &str) -> String {
     let path = fixture.home.join(name);
     std::fs::read_to_string(path).expect("record")
