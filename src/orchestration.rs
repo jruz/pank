@@ -43,9 +43,10 @@ pub fn configured(
         None => extensions::roles(config)?,
         Some(_) => roles::Roles::new(),
     };
-    let mut launch = parent(roles, context, client, port, handlers, instructions)?;
-    launch.tools = role.map(|named| named.tools.clone());
-    Ok(launch)
+    let mut parent = parent(roles, context, client, port, handlers, instructions)?;
+    parent.launch.edit_strategy = extensions::edit_strategy(settings);
+    parent.tools = role.map(|named| named.tools.clone());
+    Ok(parent)
 }
 
 pub fn parent(
@@ -58,6 +59,7 @@ pub fn parent(
 ) -> Result<Parent, Error> {
     let directory = config::directory()?;
     let launch = model::Launch {
+        edit_strategy: crate::edit::Strategy::Exact,
         experiment: None,
         client: client.clone(),
         port,

@@ -349,12 +349,18 @@ pub async fn adapter_policy(directory: Option<&std::path::Path>) -> Result<Adapt
     Ok(Adapter { engine })
 }
 
-pub async fn runtime(directory: Option<&std::path::Path>) -> Result<Runtime, Error> {
+pub async fn runtime(
+    directory: Option<&std::path::Path>,
+    strategy: crate::edit::Strategy,
+) -> Result<Runtime, Error> {
     let adapter = adapter_policy(directory).await?;
     let agent = load(directory, Extension::Agent).await?;
     let path = directory.map(|root| root.join("tools.scm"));
     let file = path.as_deref();
-    let tools = tools::registry(file).await.map_err(|error| {
+    let registry = match strategy {
+        crate::edit::Strategy::Exact => tools::registry(file).await,
+    };
+    let tools = registry.map_err(|error| {
         tracing::error!(%error);
         Error::Action("tool-registry")
     })?;

@@ -77,6 +77,7 @@ fn report(
         "load-agents-md": scope(profile), "tools": offered, "mcp": !options.no_mcp,
         "skills": snapshot.skills, "inject-skills": profile.skills.inject,
         "load-skills": profile.skills.discovery, "exclude-skills": profile.skills.excluded,
+        "edit-strategy": extensions::edit_strategy(settings),
         "extensions": pank::flags::report(&options.flags),
         "sources": {
             "skills": source(!options.skills.is_empty(), "skills"),
@@ -84,6 +85,7 @@ fn report(
             "exclude-skills": source(!options.exclude_skills.is_empty(), "exclude-skills"),
             "inject-skills": source(options.inject_skills, "inject-skills"),
             "role": if options.role.is_some() { "cli" } else { origin("role") },
+            "edit-strategy": if options.edit_strategy.is_some() { "cli" } else { origin("edit-strategy") },
             "model": source(model_override, "models"),
             "effort": source(model_override || options.effort.is_some(), "models"),
             "fast": source(model_override || options.fast.is_some(), "models"),
@@ -109,7 +111,8 @@ pub async fn run(args: &Arguments) -> Result<String, Error> {
     let snapshot = instructions::load(&profile, &policy).await?;
     let path = dir.as_path();
     let directory = Some(path);
-    let mut engine = runtime::runtime(directory).await?;
+    let strategy = extensions::edit_strategy(&settings);
+    let mut engine = runtime::runtime(directory, strategy).await?;
     let roles = extensions::preview_roles(&mut settings)?;
     if !roles.is_empty() {
         let (sender, _receiver) = tokio::sync::mpsc::channel(1);

@@ -63,6 +63,7 @@ pub struct Details {
 pub struct Settings {
     details: Details,
     directory: path::PathBuf,
+    edit_strategy: crate::edit::Strategy,
     error: Option<SelectionIssue>,
     initialized: bool,
     observed: Vec<Script>,
@@ -87,6 +88,7 @@ struct ModelPolicy {
 struct Selection {
     active: Provider,
     details: Details,
+    edit_strategy: crate::edit::Strategy,
     issue: Option<SelectionIssue>,
     prepared: Prepared,
     presets: Vec<Provider>,
@@ -152,6 +154,27 @@ fn configured_role(
         }
         _ => Err(roles::Error::Selection),
     }
+}
+
+#[must_use]
+pub const fn edit_strategy(settings: &Settings) -> crate::edit::Strategy {
+    settings.edit_strategy
+}
+
+fn selected_strategy(engine: &Engine) -> io::Result<crate::edit::Strategy> {
+    use clap::ValueEnum as _;
+
+    if let Some(strategy) = config::options().edit_strategy {
+        return Ok(strategy);
+    }
+    let Ok(SteelVal::StringV(name)) = engine.extract_value("edit-strategy") else {
+        let error = io::Error::other("config.scm: expected a string for edit-strategy");
+        return Err(error);
+    };
+    crate::edit::Strategy::from_str(&name, false).map_err(|error| {
+        let reason = format!("config.scm: edit-strategy: {error}");
+        io::Error::other(reason)
+    })
 }
 
 #[must_use]
@@ -1641,9 +1664,11 @@ pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
         active: preset,
     } = model_policy(engine, &sources, &defaults, None)?;
     let details = details(&mut policy, &preset)?;
+    let edit_strategy = selected_strategy(&policy)?;
     Ok(Settings {
         details,
         directory: directory.to_owned(),
+        edit_strategy,
         preset,
         role,
         thinking: None,
@@ -1697,6 +1722,7 @@ pub fn start_refresh(settings: &mut Settings) {
                 role,
                 active,
             } = model_policy(engine, &candidate, options, previous)?;
+            let edit_strategy = selected_strategy(&engine)?;
             let previous = previous.filter(|_| role.is_none());
             let details = details(&mut engine, &active)?;
             let thinking = if previous.is_some_and(|item| item.preset == active.preset) {
@@ -1722,6 +1748,7 @@ pub fn start_refresh(settings: &mut Settings) {
             let selection = Selection {
                 active,
                 details,
+                edit_strategy,
                 issue,
                 prepared,
                 presets,
@@ -1761,6 +1788,7 @@ pub async fn refresh(settings: &mut Settings) -> bool {
                 != selection.role.as_ref().map(|named| &named.profile);
             settings.working.clone_from(&selection.prepared.sources);
             settings.observed = selection.prepared.sources;
+            settings.edit_strategy = selection.edit_strategy;
             settings.details = selection.details;
             settings.error = selection.issue;
             settings.initialized = true;

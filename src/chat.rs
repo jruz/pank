@@ -1065,8 +1065,9 @@ async fn assemble(
     emitter: &Emitter,
     input: &Conversation,
     turn: &Turn<'_>,
+    strategy: crate::edit::Strategy,
 ) -> Result<Runtime, Error> {
-    let mut runtime = runtime::runtime(directory).await?;
+    let mut runtime = runtime::runtime(directory, strategy).await?;
     let extensions = events::tools(emitter).await?;
     runtime::extend(&mut runtime, extensions)?;
     let recall = !input.omitted.is_empty();
@@ -1309,7 +1310,8 @@ pub async fn send_with_handlers(
     output: &mpsc::Sender<Update>,
     turn: Turn<'_>,
 ) -> Result<Metrics, Error> {
-    let reply = run_turn(client, local_port, provider, input, output, turn).await?;
+    let strategy = crate::edit::Strategy::Exact;
+    let reply = run_turn(client, local_port, provider, input, output, turn, strategy).await?;
     Ok(reply.metrics)
 }
 
@@ -1488,13 +1490,14 @@ pub async fn run_turn(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
     turn: Turn<'_>,
+    strategy: crate::edit::Strategy,
 ) -> Result<Reply, Error> {
     let emitter = jobs::emitter(turn.registry);
     events::select_model(emitter, provider);
     let running = events::begin_turn(emitter);
     announce_submission(emitter, input);
     let result = tokio::select! {
-        result = converse(client, local_port, provider, input, output, turn) => result,
+        result = converse(client, local_port, provider, input, output, turn, strategy) => result,
         () = events::cancelled(emitter) => Err(Error::Cancelled),
     };
     let outcome = match &result {
@@ -1516,6 +1519,7 @@ async fn converse(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
     turn: Turn<'_>,
+    strategy: crate::edit::Strategy,
 ) -> Result<Reply, Error> {
     let handlers = turn.handlers;
     let registry = turn.registry;
@@ -1523,7 +1527,7 @@ async fn converse(
     let directory = handlers.and_then(std::path::Path::parent);
     let emitter = jobs::emitter(registry);
     events::settle(emitter).await?;
-    let mut active = assemble(directory, emitter, input, &turn).await?;
+    let mut active = assemble(directory, emitter, input, &turn, strategy).await?;
     let mut answered = context::unanswered(input);
     let mut note = reminder(input, handlers).await?;
     let worker = delegated(&turn.agent);
@@ -1531,7 +1535,7 @@ async fn converse(
     let text = loop {
         check_delivery(worker, registry).await?;
         if hand_off(&active, directory, input, answered, &turn, output).await? {
-            active = assemble(directory, emitter, input, &turn).await?;
+            active = assemble(directory, emitter, input, &turn, strategy).await?;
             guard = None;
             note = reminder(input, handlers).await?;
         }

@@ -463,7 +463,8 @@ pub fn start<'turn>(
             registry: &registry,
             steering: messages,
         };
-        chat::run_turn(client, port, provider, history, &sender, turn).await
+        let strategy = launch.edit_strategy;
+        chat::run_turn(client, port, provider, history, &sender, turn, strategy).await
     })
 }
 

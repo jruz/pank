@@ -207,6 +207,7 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
         });
         let model = format!("{}/{}", provider.name, provider.model);
         let metadata = serde_json::json!({"text":text,"session_id":id,"input_tokens":tokens,
+            "edit_strategy":extensions::edit_strategy(&settings),
             "session_path":saved,"elapsed_ms":started.elapsed().as_millis(),
             "model":model,"effort":pank::provider::thinking_text(&provider.effort),"fast":pank::provider::fast(&provider),
             "role":role.map(|named| &named.name),"instruction_files":state.conversation.instructions.hashes

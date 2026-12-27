@@ -35,6 +35,8 @@ pub enum Script {
 pub struct Options {
     #[arg(long, value_name = "TEXT_OR_FILE")]
     pub append_system_prompt: Vec<String>,
+    #[arg(long, value_enum, help = "Select the editing strategy for this run")]
+    pub edit_strategy: Option<crate::edit::Strategy>,
     #[arg(long)]
     pub effort: Option<String>,
     #[arg(long, value_delimiter = ',', value_name = "NAME,...")]

@@ -64,6 +64,7 @@ async fn execute(
         history,
         &sender,
         turn,
+        launch.edit_strategy,
     );
     let result = run_request(request, &sender).await;
     drop(sender);

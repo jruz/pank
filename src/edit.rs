@@ -23,6 +23,12 @@ struct Replacement {
     old: String,
 }
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Strategy {
+    Exact,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("Edit {0} matches multiple locations; include more context")]
