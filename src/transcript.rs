@@ -1,7 +1,7 @@
 use crate::chat::Update;
 use crate::context;
+use crate::delay::Delay;
 use crate::editor::{Binding, Wheel};
-use crate::retry::Retry;
 use crate::tool_log;
 use serde_json::Value;
 
@@ -26,9 +26,9 @@ pub enum Delivery {
 
 #[derive(Default)]
 pub struct Transcript {
+    pub delay: Option<Delay>,
     pub queued: Vec<Row>,
     pub reasoning: bool,
-    pub retry: Option<Retry>,
     pub rows: Vec<Row>,
     pub scroll: Scroll,
     pub speaking: bool,
@@ -58,9 +58,11 @@ pub fn tool(log: &mut tool_log::History, update: Update) {
         | Update::Discarded(_)
         | Update::Message
         | Update::Notice(_)
-        | Update::Retrying(_)
+        | Update::Resumed
         | Update::Steered(_)
-        | Update::Text(_) => {}
+        | Update::Switched(_)
+        | Update::Text(_)
+        | Update::Waiting(_) => {}
     }
 }
 
@@ -68,7 +70,7 @@ pub fn append(view: &mut Transcript, row: Update) {
     match row {
         Update::Accepted => {
             accept(view);
-            view.retry = None;
+            view.delay = None;
             view.speaking = false;
         }
         Update::Discarded(messages) => {
@@ -84,15 +86,17 @@ pub fn append(view: &mut Transcript, row: Update) {
             view.rows.push(notice);
             view.speaking = false;
         }
-        Update::Retrying(retry) => {
-            view.reasoning = false;
-            view.retry = Some(retry);
-        }
+        Update::Resumed => view.delay = None,
         Update::Steered(message) => {
             dequeue(view, &message);
             user(view, message, Delivery::Sending);
         }
+        Update::Switched(_) => {}
         Update::Text(value) => speak(view, value),
+        Update::Waiting(delay) => {
+            view.reasoning = false;
+            view.delay = Some(delay);
+        }
         Update::Failed { .. }
         | Update::Finished { .. }
         | Update::Progress(_)

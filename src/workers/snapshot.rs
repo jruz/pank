@@ -27,8 +27,8 @@ pub fn calls(pool: &model::Pool) -> Vec<tool_log::Worker> {
         .map(|worker| tool_log::Worker {
             agent: worker.name.clone(),
             history: sync::Arc::clone(&worker.tools),
-            retry: worker
-                .retry
+            delay: worker
+                .delay
                 .clone()
                 .filter(|_| matches!(worker.state, model::State::Running(_))),
         })

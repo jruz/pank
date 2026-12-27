@@ -58,6 +58,7 @@ async fn execute(
         steering,
     };
     let policy = chat::Policy {
+        resume: launch.resume_after_limit,
         retries: launch.request_retries,
         strategy: launch.edit_strategy,
     };
@@ -145,7 +146,7 @@ pub fn resume(
     }) = worker.state
     {
         worker.output.clear();
-        worker.retry = None;
+        worker.delay = None;
         worker.state = begin(tasks, session, &worker.registry, &worker.pending);
     }
     worker

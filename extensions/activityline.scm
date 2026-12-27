@@ -85,20 +85,30 @@
     (if (equal? seconds "0") "retrying now" (string-append "retrying in " (elapsed-label seconds)))
     " (" (ui-field retry "attempt") "/" (ui-field retry "limit") ")"))
 
-(define (retry-row retry)
-  (define agent (ui-field retry "agent"))
-  (ui-row (if agent (ui-row (ui-target "activity.agent" agent) "  ") "")
-    (ui-target "activity.retry" (retry-text retry))))
+(define (pause-moment now until)
+  (string-append
+    (if (equal? (ui-field now "date") (ui-field until "date")) ""
+        (string-append (ui-field until "weekday") " " (ui-field until "day") " " (ui-field until "month") " "))
+    "at " (ui-field until "time")))
 
-(define (activity-retries)
+(define (pause-text pause)
+  (string-append (ui-field pause "provider") " usage limit reached, resuming "
+    (pause-moment (ui-field pause "now") (ui-field pause "until"))))
+
+(define (delay-row text delay)
+  (define agent (ui-field delay "agent"))
+  (ui-row (if agent (ui-row (ui-target "activity.agent" agent) "  ") "")
+    (ui-target "activity.retry" (text delay))))
+
+(define (activity-delays name text)
   (define facts (ui-measurements))
-  (or (and facts (ui-field facts "retries")) '()))
+  (map (lambda (delay) (delay-row text delay)) (or (and facts (ui-field facts name)) '())))
 
 (define (render-activityline event)
-  (define retries (map retry-row (activity-retries)))
-  (cond ((null? retries) (activity-row event))
-        (event (apply ui-column (append retries (list (activity-row event)))))
-        (else (apply ui-column retries))))
+  (define delays (append (activity-delays "pauses" pause-text) (activity-delays "retries" retry-text)))
+  (cond ((null? delays) (activity-row event))
+        (event (apply ui-column (append delays (list (activity-row event)))))
+        (else (apply ui-column delays))))
 
 (define (activity-row event)
   (define session (activity-session))

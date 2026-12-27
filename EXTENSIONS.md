@@ -178,7 +178,7 @@ Return `#f`, one action or a list of actions.
 | `(action-fetch key url token-variable)`           | Request a URL with the bearer token in that environment variable      |
 | `(action-request key url authentication headers)` | Request a URL with a provider's `authentication` and `headers` values |
 | `(action-timer key milliseconds)`                 | Wait without blocking                                                 |
-| `(action-refresh-quotas provider)`                | Discard a provider's displayed quotas and request them again          |
+| `(action-refresh-quotas provider)`                | Reload a provider's quotas and resend its paused requests             |
 
 - Handlers run in file name order, then in the order they were registered.
 - Each file keeps its own state until it is edited.
@@ -456,6 +456,7 @@ Define these fields instead of the request fields to run a local process that ex
 
 - Return `text`, `calls`, `finished`, `failed`, `limits`, `message`, `reply`, `ready`, `started` or `ignore` as the activity `type`.
 - Return `text`, `message`, `complete`, `limits`, `error`, `failed` or `ignore` from `response-event`.
+- Add `limit` with `resets_at` in Unix seconds to a `failed` activity caused by a usage limit.
 - Return `message` when the text that follows belongs to a new message.
 - Follow every action except `ignore` and `message` with a space and a JSON pointer.
 - Translate history from Responses items in `request-body`.

@@ -198,9 +198,9 @@ pub fn command(execution: &Execution, name: &str, arguments: &str) {
     emit(execution, &event);
 }
 
-pub fn select_model(execution: &Execution, provider: &provider::Provider) {
+pub fn select_model(execution: &Execution, provider: &provider::Provider, context: Option<u32>) {
     let emitter = jobs::emitter(&execution.workers.jobs);
-    events::select_model(emitter, provider);
+    events::select_model(emitter, provider, context);
 }
 
 pub async fn activate(session: &mut Session) -> Result<(), Error> {
@@ -464,6 +464,7 @@ pub fn start<'turn>(
             steering: messages,
         };
         let policy = chat::Policy {
+            resume: launch.resume_after_limit,
             retries: launch.request_retries,
             strategy: launch.edit_strategy,
         };

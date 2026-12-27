@@ -1,8 +1,8 @@
 use crate::{
     config::Script,
-    extensions, hooks,
+    delay, extensions, hooks,
     modules::{self, Extension},
-    provider, retry, ui,
+    pause, provider, retry, ui,
     watch::{self as files, Changes},
 };
 use serde_json::Value;
@@ -51,8 +51,11 @@ pub fn snapshot(
         .values()
         .filter_map(|setting| setting.mode.as_deref())
         .collect();
-    let retries = ui::retries(model)
-        .map(|(agent, waiting)| retry::fact(agent, waiting))
+    let pauses = ui::delays(model)
+        .filter_map(|(agent, waiting)| Some(pause::fact(agent, delay::pause(waiting)?)))
+        .collect::<Vec<_>>();
+    let retries = ui::delays(model)
+        .filter_map(|(agent, waiting)| Some(retry::fact(agent, delay::retry(waiting)?)))
         .collect::<Vec<_>>();
     let data = &model.measurements;
     let clock = match time::SystemTime::now().duration_since(time::UNIX_EPOCH) {
@@ -88,6 +91,7 @@ pub fn snapshot(
             "path":model.path
         },
         "measurements":{"input":data.input,"requests":data.requests,"quotas":data.quotas},
+        "pauses":pauses,
         "retries":retries,
         "time":clock,
         "main":{"jobs":model.processes,"tools":model.transcript.tools.log.running},

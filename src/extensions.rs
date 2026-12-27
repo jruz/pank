@@ -73,6 +73,7 @@ pub struct Settings {
     preset: Provider,
     presets: Vec<Provider>,
     request_retries: u32,
+    resume_after_limit: bool,
     revision: usize,
     role: Option<roles::Role>,
     thinking: Option<provider::ThinkingLevel>,
@@ -94,6 +95,7 @@ struct Selection {
     prepared: Prepared,
     presets: Vec<Provider>,
     request_retries: u32,
+    resume_after_limit: bool,
     role: Option<roles::Role>,
     thinking: Option<provider::ThinkingLevel>,
 }
@@ -191,6 +193,19 @@ fn selected_retries(engine: &Engine) -> io::Result<u32> {
         return Ok(count);
     }
     let error = io::Error::other("config.scm: request-retries must be zero or a positive integer");
+    Err(error)
+}
+
+#[must_use]
+pub const fn resume_after_limit(settings: &Settings) -> bool {
+    settings.resume_after_limit
+}
+
+fn selected_resume(engine: &Engine) -> io::Result<bool> {
+    if let Ok(SteelVal::BoolV(enabled)) = engine.extract_value("resume-after-limit") {
+        return Ok(enabled);
+    }
+    let error = io::Error::other("config.scm: expected boolean resume-after-limit");
     Err(error)
 }
 
@@ -542,6 +557,7 @@ fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result
 fn spinner(engine: &Engine) -> io::Result<String> {
     read_profile(engine)?;
     selected_retries(engine)?;
+    selected_resume(engine)?;
     let Ok(SteelVal::BoolV(enabled)) = engine.extract_value("spinner") else {
         let error = io::Error::other("config.scm: expected boolean spinner");
         return Err(error);
@@ -1684,11 +1700,13 @@ pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
     let details = details(&mut policy, &preset)?;
     let edit_strategy = selected_strategy(&policy)?;
     let request_retries = selected_retries(&policy)?;
+    let resume_after_limit = selected_resume(&policy)?;
     Ok(Settings {
         details,
         directory: directory.to_owned(),
         edit_strategy,
         request_retries,
+        resume_after_limit,
         preset,
         role,
         thinking: None,
@@ -1744,6 +1762,7 @@ pub fn start_refresh(settings: &mut Settings) {
             } = model_policy(engine, &candidate, options, previous)?;
             let edit_strategy = selected_strategy(&engine)?;
             let request_retries = selected_retries(&engine)?;
+            let resume_after_limit = selected_resume(&engine)?;
             let previous = previous.filter(|_| role.is_none());
             let details = details(&mut engine, &active)?;
             let thinking = if previous.is_some_and(|item| item.preset == active.preset) {
@@ -1774,6 +1793,7 @@ pub fn start_refresh(settings: &mut Settings) {
                 prepared,
                 presets,
                 request_retries,
+                resume_after_limit,
                 role,
                 thinking,
             };
@@ -1812,6 +1832,7 @@ pub async fn refresh(settings: &mut Settings) -> bool {
             settings.observed = selection.prepared.sources;
             settings.edit_strategy = selection.edit_strategy;
             settings.request_retries = selection.request_retries;
+            settings.resume_after_limit = selection.resume_after_limit;
             settings.details = selection.details;
             settings.error = selection.issue;
             settings.initialized = true;

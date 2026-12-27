@@ -1,5 +1,5 @@
 use crate::{
-    chat, context, instructions, jobs, retry::Retry, roles, sessions, steering::Steering, tool_log,
+    chat, context, delay::Delay, instructions, jobs, roles, sessions, steering::Steering, tool_log,
     transcript,
 };
 use futures_util::stream;
@@ -52,6 +52,7 @@ pub struct Launch {
     pub instructions: path::PathBuf,
     pub port: Option<u16>,
     pub request_retries: u32,
+    pub resume_after_limit: bool,
     pub root: path::PathBuf,
 }
 
@@ -121,6 +122,7 @@ pub enum Lifecycle {
 
 pub struct Worker {
     pub assignment: String,
+    pub delay: Option<Delay>,
     pub lifecycle: Lifecycle,
     pub model: String,
     pub name: String,
@@ -128,7 +130,6 @@ pub struct Worker {
     pub pending: Steering,
     pub policy: path::PathBuf,
     pub registry: jobs::Registry,
-    pub retry: Option<Retry>,
     pub session: String,
     pub state: State,
     pub tokens: Option<u32>,
@@ -181,9 +182,9 @@ pub fn drain(worker: &mut Worker) {
         return;
     };
     let Worker {
-        tools,
+        delay,
         output,
-        retry,
+        tools,
         ..
     } = worker;
     for _ in 0..running.updates.len() {
@@ -194,7 +195,7 @@ pub fn drain(worker: &mut Worker) {
                 break;
             }
         };
-        apply(tools, output, retry, update);
+        apply(tools, output, delay, update);
     }
 }
 
@@ -207,19 +208,22 @@ fn discard(output: &mut String, message: &str) {
 pub fn apply(
     tools: &mut sync::Arc<tool_log::History>,
     output: &mut String,
-    retry: &mut Option<Retry>,
+    delay: &mut Option<Delay>,
     update: chat::Update,
 ) {
     let tools = sync::Arc::make_mut(tools);
     match update {
-        chat::Update::Accepted => *retry = None,
+        chat::Update::Accepted | chat::Update::Resumed => *delay = None,
         chat::Update::Discarded(messages) => {
             for message in messages.iter().rev() {
                 discard(output, message);
             }
         }
-        chat::Update::Retrying(waiting) => *retry = Some(waiting),
-        chat::Update::Reasoning(_) | chat::Update::Message | chat::Update::Notice(_) => {}
+        chat::Update::Waiting(waiting) => *delay = Some(waiting),
+        chat::Update::Message
+        | chat::Update::Notice(_)
+        | chat::Update::Reasoning(_)
+        | chat::Update::Switched(_) => {}
         chat::Update::Failed { .. }
         | chat::Update::Finished { .. }
         | chat::Update::Progress(_)

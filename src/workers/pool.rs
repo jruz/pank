@@ -94,7 +94,7 @@ fn spawn(
         state,
         tools: sync::Arc::default(),
         output: String::new(),
-        retry: None,
+        delay: None,
         assignment: message,
         tokens: None,
     };
@@ -292,7 +292,7 @@ async fn progress(entries: &mut collections::BTreeMap<usize, Worker>) -> Option<
             let Worker {
                 tools,
                 output,
-                retry,
+                delay,
                 state,
                 ..
             } = worker;
@@ -301,7 +301,7 @@ async fn progress(entries: &mut collections::BTreeMap<usize, Worker>) -> Option<
                 return Some(id);
             };
             tokio::select! {
-                Some(update) = running.updates.recv() => model::apply(tools, output, retry, update),
+                Some(update) = running.updates.recv() => model::apply(tools, output, delay, update),
                 Ok(()) = running.progress.changed() => (),
                 else => future::pending().await,
             }

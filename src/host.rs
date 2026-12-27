@@ -20,7 +20,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::{collections::BTreeMap, io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 const RESULT_LIMIT: usize = 0x0001_0000;
 
@@ -889,7 +889,11 @@ pub fn start(directory: &path::Path, changes: &Changes, local_port: Option<u16>)
     let (commands, received) = mpsc::unbounded_channel();
     let (notices, reports) = mpsc::unbounded_channel();
     let stopped = notices.clone();
-    let bus = Bus { commands, notices };
+    let bus = Bus {
+        commands,
+        notices,
+        renewals: watch::Sender::default(),
+    };
     let mut updates = changes.clone();
     updates.mark_changed();
     let (servers, connections) = servers::new();

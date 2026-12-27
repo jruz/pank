@@ -127,8 +127,9 @@ fn launch(
     let policy_file = modules::file(Extension::Instructions);
     let handlers = dir.join(tools);
     let instructions = dir.join(policy_file);
-    let parent =
+    let mut parent =
         orchestration::configured(settings, config, &client, port, &handlers, &instructions)?;
+    parent.launch.resume_after_limit = false;
     Ok(parent)
 }
 

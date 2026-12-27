@@ -1,5 +1,5 @@
+use crate::delay::Delay;
 use crate::operation::{self, Calls, Change, Operation, Operations, Outcome};
-use crate::retry::Retry;
 use serde_json::Value;
 use std::{collections, sync::Arc};
 
@@ -43,8 +43,8 @@ pub struct Shown {
 
 pub struct Worker {
     pub agent: String,
+    pub delay: Option<Delay>,
     pub history: Arc<History>,
-    pub retry: Option<Retry>,
 }
 
 #[derive(Clone, Default)]

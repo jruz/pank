@@ -52,6 +52,11 @@ pub enum Event {
     Reasoning(bool),
 }
 
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+pub struct UsageLimit {
+    pub resets_at: Option<u64>,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Activity {
@@ -60,6 +65,7 @@ pub enum Activity {
         usage: Option<Value>,
     },
     Failed {
+        limit: Option<UsageLimit>,
         message: String,
         settled: bool,
     },
@@ -456,6 +462,11 @@ where
 pub fn is_process(runtime: &mut Runtime, provider: &Provider) -> Result<bool, Error> {
     let args = vec![provider.name.clone()];
     adapter(runtime, "provider-process", args)
+}
+
+pub fn label(runtime: &mut Runtime, provider: &Provider) -> Result<String, Error> {
+    let name = provider.name.clone();
+    call(&mut runtime.adapter.engine, "provider-label", vec![name])
 }
 
 pub fn launch(

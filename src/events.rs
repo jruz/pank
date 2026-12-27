@@ -4,6 +4,7 @@ use crate::{
     steering::{self, Steering},
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use tokio::sync::{mpsc, oneshot, watch};
 
 const NAMES: [&str; 16] = [
@@ -151,6 +152,13 @@ pub enum Command {
 pub struct Bus {
     pub commands: mpsc::UnboundedSender<Command>,
     pub notices: mpsc::UnboundedSender<Notice>,
+    pub renewals: watch::Sender<BTreeMap<String, u64>>,
+}
+
+#[derive(Clone)]
+pub struct Choice {
+    pub context: Option<u32>,
+    pub provider: provider::Provider,
 }
 
 #[derive(Clone, Default)]
@@ -158,7 +166,7 @@ pub struct Emitter {
     agent: String,
     bus: Option<Bus>,
     cancelled: watch::Sender<Option<u64>>,
-    model: watch::Sender<Option<provider::Provider>>,
+    model: watch::Sender<Option<Choice>>,
     session: String,
     steering: Steering,
     turn: watch::Sender<u64>,
@@ -253,12 +261,18 @@ pub fn progress(emitter: &Emitter, tool: &str, change: &Change) {
     emit(emitter, &event);
 }
 
-pub fn select_model(emitter: &Emitter, provider: &provider::Provider) {
+pub fn select_model(emitter: &Emitter, provider: &provider::Provider, context: Option<u32>) {
     let changed = emitter.model.send_if_modified(|current| {
-        if current.as_ref() == Some(provider) {
+        if current
+            .as_ref()
+            .is_some_and(|choice| choice.provider == *provider)
+        {
             return false;
         }
-        let next = provider.clone();
+        let next = Choice {
+            context,
+            provider: provider.clone(),
+        };
         *current = Some(next);
         true
     });
@@ -270,6 +284,43 @@ pub fn select_model(emitter: &Emitter, provider: &provider::Provider) {
         };
         emit(emitter, &event);
     }
+}
+
+pub async fn reselected(emitter: &Emitter, active: &provider::Provider) -> Result<Choice, Error> {
+    let mut selections = emitter.model.subscribe();
+    let selection = selections
+        .wait_for(|current| {
+            current.as_ref().is_some_and(|choice| {
+                choice.provider.name != active.name || choice.provider.model != active.model
+            })
+        })
+        .await
+        .map_err(stopped)?;
+    selection
+        .clone()
+        .ok_or_else(|| stopped("no model selected"))
+}
+
+#[must_use]
+pub fn renewal(emitter: &Emitter, provider: &str) -> Option<u64> {
+    let bus = emitter.bus.as_ref()?;
+    bus.renewals.borrow().get(provider).copied()
+}
+
+pub async fn renewed(
+    emitter: &Emitter,
+    provider: &str,
+    observed: Option<u64>,
+) -> Result<(), Error> {
+    let Some(bus) = &emitter.bus else {
+        return std::future::pending().await;
+    };
+    let mut renewals = bus.renewals.subscribe();
+    renewals
+        .wait_for(|current| current.get(provider).copied() != observed)
+        .await
+        .map_err(stopped)?;
+    Ok(())
 }
 
 fn conclude(progress: Progress) {
@@ -322,6 +373,11 @@ pub fn apply(delivery: &Delivery, action: Action) {
 }
 
 pub fn notify(bus: &Bus, notice: Notice) {
+    if let Notice::Quotas(provider) = &notice {
+        let name = provider.clone();
+        bus.renewals
+            .send_modify(|current| *current.entry(name).or_default() += 1);
+    }
     if let Err(error) = bus.notices.send(notice) {
         tracing::error!(%error);
     }

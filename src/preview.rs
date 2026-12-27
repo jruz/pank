@@ -79,6 +79,7 @@ fn report(
         "load-skills": profile.skills.discovery, "exclude-skills": profile.skills.excluded,
         "edit-strategy": extensions::edit_strategy(settings),
         "request-retries": extensions::request_retries(settings),
+        "resume-after-limit": extensions::resume_after_limit(settings),
         "extensions": pank::flags::report(&options.flags),
         "sources": {
             "skills": source(!options.skills.is_empty(), "skills"),
@@ -88,6 +89,7 @@ fn report(
             "role": if options.role.is_some() { "cli" } else { origin("role") },
             "edit-strategy": if options.edit_strategy.is_some() { "cli" } else { origin("edit-strategy") },
             "request-retries": origin("request-retries"),
+            "resume-after-limit": origin("resume-after-limit"),
             "model": source(model_override, "models"),
             "effort": source(model_override || options.effort.is_some(), "models"),
             "fast": source(model_override || options.fast.is_some(), "models"),

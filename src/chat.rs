@@ -1,16 +1,18 @@
 use crate::{
     agent, archive,
     context::{self, Conversation},
+    delay::Delay,
     diagnostics::{self, Diagnosis, Failure, Stage},
     events::{self, Emitter},
     handoff, hooks, jobs,
     modules::Extension,
     operation::{Calls, Change, Operations, Status},
+    pause,
     process::{self, Guard},
     provider::Provider,
     requests::{self, Record},
-    retry::{self, Retry},
-    runtime::{self, Activity, Event, Runtime},
+    retry,
+    runtime::{self, Activity, Event, Runtime, UsageLimit},
     shell,
     steering::{self, Steering},
     tools::{self, Capability},
@@ -40,7 +42,11 @@ pub enum Error {
     #[error("{0}; {1}")]
     ExecutionShutdown(Box<Self>, jobs::ShutdownError),
     #[error("{provider} stopped: {reason}")]
-    Failed { provider: String, reason: String },
+    Failed {
+        limit: Option<UsageLimit>,
+        provider: String,
+        reason: String,
+    },
     #[error(transparent)]
     Handoff(#[from] handoff::Error),
     #[error(transparent)]
@@ -49,6 +55,8 @@ pub enum Error {
     Interrupted,
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("Cannot schedule the resume: {0}")]
+    Pause(#[from] jiff::Error),
     #[error("Invalid quota header {0}")]
     Quota(String),
     #[error("Cannot schedule a retry: {0}")]
@@ -105,18 +113,20 @@ pub enum Update {
     Notice(String),
     Progress(Change),
     Reasoning(bool),
-    Retrying(Retry),
+    Resumed,
     Started {
         arguments: String,
         call: String,
         name: String,
     },
     Steered(String),
+    Switched(Box<Provider>),
     Text(String),
     Tool {
         call: String,
         label: String,
     },
+    Waiting(Delay),
 }
 
 pub struct Reply {
@@ -126,13 +136,9 @@ pub struct Reply {
 
 #[derive(Clone, Copy)]
 pub struct Policy {
+    pub resume: bool,
     pub retries: u32,
     pub strategy: crate::edit::Strategy,
-}
-
-#[derive(Clone, Copy, Debug, serde::Deserialize)]
-pub struct UsageLimit {
-    pub resets_at: Option<u64>,
 }
 
 pub enum Agent<'session> {
@@ -182,6 +188,7 @@ struct Link<'turn> {
     local_port: Option<u16>,
     output: &'turn mpsc::Sender<Update>,
     provider: &'turn Provider,
+    resume: bool,
     retries: u32,
 }
 
@@ -199,6 +206,23 @@ enum Source {
 struct Round {
     items: Vec<serde_json::Value>,
     session: Option<serde_json::Value>,
+}
+
+struct Rejected {
+    observed: Option<u64>,
+    rejections: u32,
+    resets_at: u64,
+}
+
+enum Wake {
+    Renewed,
+    Reset,
+    Switched(events::Choice),
+}
+
+enum Completion {
+    Finished(Round, Record),
+    Switched(events::Choice),
 }
 
 #[derive(serde::Deserialize)]
@@ -454,8 +478,9 @@ async fn dispatch(
     Ok(reply)
 }
 
-fn failed(provider: &Provider, reason: String) -> Error {
+fn failed(provider: &Provider, reason: String, limit: Option<UsageLimit>) -> Error {
     Error::Failed {
+        limit,
         provider: provider.name.clone(),
         reason,
     }
@@ -502,6 +527,7 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         | Error::Events(_)
         | Error::ExecutionShutdown(..)
         | Error::Handoff(_)
+        | Error::Pause(_)
         | Error::Quota(_)
         | Error::Random(_)
         | Error::Receiver(_)
@@ -553,6 +579,16 @@ fn transient(error: &Error) -> Option<Diagnosis> {
         | Failure::Tls => false,
     };
     (recoverable && !permanent(error)).then_some(diagnosis)
+}
+
+fn reset_time(error: &Error) -> Option<u64> {
+    if let Error::ResponseStream { source, .. } = error {
+        return reset_time(source);
+    }
+    if let Error::Rejected { limit, .. } | Error::Failed { limit, .. } = error {
+        return limit.as_ref()?.resets_at;
+    }
+    None
 }
 
 const fn requested_delay(error: &Error) -> Option<u32> {
@@ -677,8 +713,8 @@ async fn follow(
                 let session = Some(identity);
                 return Ok(Round { items, session });
             }
-            Activity::Failed { message, .. } => {
-                let failure = failed(provider, message);
+            Activity::Failed { limit, message, .. } => {
+                let failure = failed(provider, message, limit);
                 return Err(failure);
             }
             Activity::Reasoning { .. }
@@ -809,12 +845,12 @@ async fn stream(
                 }
             }
             Event::Failure { message } => {
-                let failure = failed(provider, message);
+                let failure = failed(provider, message, None);
                 break Err(failure);
             }
             Event::Failed { response } => {
                 let message = response.to_string();
-                let failure = failed(provider, message);
+                let failure = failed(provider, message, None);
                 break Err(failure);
             }
             Event::Reasoning(_) | Event::Metadata => {}
@@ -1446,6 +1482,7 @@ pub async fn send_with_handlers(
     turn: Turn<'_>,
 ) -> Result<Metrics, Error> {
     let policy = Policy {
+        resume: false,
         retries: 0,
         strategy: crate::edit::Strategy::Exact,
     };
@@ -1631,7 +1668,7 @@ pub async fn run_turn(
     policy: Policy,
 ) -> Result<Reply, Error> {
     let emitter = jobs::emitter(turn.registry);
-    events::select_model(emitter, provider);
+    events::select_model(emitter, provider, turn.context);
     let running = events::begin_turn(emitter);
     announce_submission(emitter, input);
     let result = tokio::select! {
@@ -1694,12 +1731,44 @@ async fn discard(
     Ok(())
 }
 
-async fn wait(retry: Retry, output: &mpsc::Sender<Update>) -> Result<(), Error> {
+async fn wait(retry: retry::Retry, output: &mpsc::Sender<Update>) -> Result<(), Error> {
     let until = retry.until;
-    let update = Update::Retrying(retry);
-    output.send(update).await?;
+    let delay = Delay::Retrying(retry);
+    output.send(Update::Waiting(delay)).await?;
     tokio::time::sleep_until(until).await;
     Ok(())
+}
+
+async fn hold(
+    link: &Link<'_>,
+    emitter: &Emitter,
+    runtime: &mut Runtime,
+    rejected: Rejected,
+) -> Result<Wake, Error> {
+    let Rejected {
+        observed,
+        rejections,
+        resets_at,
+    } = rejected;
+    let name = &link.provider.name;
+    let label = runtime::label(runtime, link.provider)?;
+    let pause = pause::schedule(label, resets_at, rejections)?;
+    let until = pause.until;
+    let delay = Delay::Paused(pause);
+    link.output.send(Update::Waiting(delay)).await?;
+    let wake = tokio::select! {
+        () = pause::elapsed(until) => Wake::Reset,
+        renewed = events::renewed(emitter, name, observed) => renewed.map(|()| Wake::Renewed)?,
+        choice = events::reselected(emitter, link.provider) => Wake::Switched(choice?),
+    };
+    let reason = match &wake {
+        Wake::Renewed => "account",
+        Wake::Reset => "reset",
+        Wake::Switched(_) => "model",
+    };
+    tracing::info!(event = "request_resumed", reason);
+    link.output.send(Update::Resumed).await?;
+    Ok(wake)
 }
 
 async fn complete_round(
@@ -1709,20 +1778,42 @@ async fn complete_round(
     input: &mut Conversation,
     (guard, metrics): (&mut Option<Guard>, &mut Metrics),
     notes: Notes<'_>,
-) -> Result<(Round, Record), Error> {
+) -> Result<Completion, Error> {
     let start = input.history.len();
+    let emitter = jobs::emitter(turn.registry);
     let mut trace = diagnostics::begin("reply", link.provider);
+    let mut rejections = 0;
     let mut retried = 0;
     loop {
+        let observed = events::renewal(emitter, &link.provider.name);
         let state = (&mut *guard, &mut *metrics);
         let attempting = attempt(link, turn, runtime, input, state, notes, &mut trace);
         let error = match Box::pin(attempting).await {
-            Ok(completed) => {
+            Ok((round, record)) => {
                 diagnostics::complete(trace);
-                return Ok(completed);
+                return Ok(Completion::Finished(round, record));
             }
             Err(error) => error,
         };
+        if let Some(resets_at) = reset_time(&error).filter(|_| link.resume) {
+            discard(&mut input.history, start, link.output).await?;
+            *guard = None;
+            rejections += 1;
+            retried = 0;
+            let rejected = Rejected {
+                observed,
+                rejections,
+                resets_at,
+            };
+            let span = diagnostics::enter(&mut trace, Stage::Response);
+            let holding = hold(link, emitter, runtime, rejected).instrument(span);
+            match holding.await? {
+                Wake::Renewed => rejections = 0,
+                Wake::Reset => {}
+                Wake::Switched(choice) => return Ok(Completion::Switched(choice)),
+            }
+            continue;
+        }
         let Some(cause) = transient(&error).filter(|_| retried < link.retries) else {
             return Err(error);
         };
@@ -1735,13 +1826,24 @@ async fn complete_round(
     }
 }
 
+fn permitted_retries(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    policy: Policy,
+) -> Result<u32, Error> {
+    if runtime::is_process(runtime, provider)? {
+        return Ok(0);
+    }
+    Ok(policy.retries)
+}
+
 async fn converse(
     client: &reqwest::Client,
     local_port: Option<u16>,
     provider: &Provider,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
-    turn: Turn<'_>,
+    mut turn: Turn<'_>,
     policy: Policy,
 ) -> Result<Reply, Error> {
     let handlers = turn.handlers;
@@ -1752,18 +1854,7 @@ async fn converse(
     events::settle(emitter).await?;
     let strategy = policy.strategy;
     let mut active = assemble(directory, emitter, input, &turn, strategy).await?;
-    let retries = if runtime::is_process(&mut active, provider)? {
-        0
-    } else {
-        policy.retries
-    };
-    let link = Link {
-        client,
-        local_port,
-        output,
-        provider,
-        retries,
-    };
+    let mut selected = provider.clone();
     let mut answered = context::unanswered(input);
     let mut note = reminder(input, handlers).await?;
     let worker = delegated(&turn.agent);
@@ -1785,17 +1876,35 @@ async fn converse(
             completion: notification,
             reminder: stop,
         };
+        let retries = permitted_retries(runtime, &selected, policy)?;
+        let link = Link {
+            client,
+            local_port,
+            output,
+            provider: &selected,
+            resume: policy.resume,
+            retries,
+        };
         let start = input.history.len();
-        answered = start;
         let state = (&mut guard, &mut metrics);
         let completing = complete_round(&link, &turn, runtime, input, state, notes);
-        let (Round { items, session }, record) = completing.await?;
+        let (Round { items, session }, record) = match completing.await? {
+            Completion::Finished(round, record) => (round, record),
+            Completion::Switched(choice) => {
+                turn.context = choice.context;
+                selected = choice.provider;
+                let switched = Box::new(selected.clone());
+                output.send(Update::Switched(switched)).await?;
+                continue;
+            }
+        };
+        answered = start;
         let end = input.history.len();
         let streamed = input.history.get(start..end).ok_or(Error::Interrupted)?;
         let reply_text = round_text(&items, streamed, output).await?;
         let calls = record_round(runtime, input, record, &mut metrics, start, items)?;
         if let Some(identity) = session {
-            agent::finish(input, provider, identity)?;
+            agent::finish(input, &selected, identity)?;
         }
         let spoken = reply_text.clone();
         announce(emitter, "assistant", spoken);

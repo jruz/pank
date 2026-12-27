@@ -1,7 +1,8 @@
 use crate::{
-    chat, context, editor, feedback, herdr, measurements, modal, picker, requests,
-    retry::{self, Retry},
-    session, sessions, tool_log, transcript,
+    chat, context,
+    delay::{self, Delay},
+    editor, feedback, herdr, measurements, modal, picker, requests, retry, session, sessions,
+    tool_log, transcript,
 };
 use std::{path, time};
 use tokio::time as clock;
@@ -175,25 +176,31 @@ pub fn phase(model: &Model) -> &'static str {
     }
 }
 
-pub fn retries(model: &Model) -> impl Iterator<Item = (Option<&str>, &Retry)> {
+pub fn delays(model: &Model) -> impl Iterator<Item = (Option<&str>, &Delay)> {
     let main = model
         .transcript
-        .retry
+        .delay
         .iter()
         .filter(|_| model.state == herdr::State::Working)
-        .map(|retry| (None, retry));
+        .map(|delay| (None, delay));
     let workers = model.worker_calls.iter().filter_map(|worker| {
-        let retry = worker.retry.as_ref()?;
+        let delay = worker.delay.as_ref()?;
         let agent = worker.agent.as_str();
-        Some((Some(agent), retry))
+        Some((Some(agent), delay))
     });
     main.chain(workers)
 }
 
 #[must_use]
+pub fn paused(model: &Model) -> bool {
+    delays(model).any(|(_, delay)| delay::pause(delay).is_some())
+}
+
+#[must_use]
 pub fn next_countdown(model: &Model) -> Option<clock::Instant> {
-    retries(model)
-        .filter_map(|(_, retry)| retry::next_change(retry))
+    delays(model)
+        .filter_map(|(_, delay)| delay::retry(delay))
+        .filter_map(retry::next_change)
         .min()
 }
 
@@ -357,6 +364,10 @@ fn record_request(model: &mut Model, metrics: chat::Metrics) {
 
 fn agent(model: &mut Model, event: session::Event) -> Effect {
     match event {
+        session::Event::Update(chat::Update::Switched(provider)) => {
+            model.requesting = Some(*provider);
+            model.request_revision = model.provider_revision;
+        }
         session::Event::Update(delta) => transcript::append(&mut model.transcript, delta),
         session::Event::Progress(metrics) => record_request(model, metrics),
         session::Event::JobsChanged | session::Event::WorkersChanged => {}
@@ -432,7 +443,7 @@ fn begin(model: &mut Model, provider: &crate::provider::Provider) {
     model.requesting = Some(owner);
     model.request_revision = model.provider_revision;
     model.transcript.reasoning = false;
-    model.transcript.retry = None;
+    model.transcript.delay = None;
     model.state = herdr::State::Working;
 }
 

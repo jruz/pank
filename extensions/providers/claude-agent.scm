@@ -28,6 +28,7 @@
 (define claude-agent-usage "null")
 (define claude-agent-output-tokens "null")
 (define claude-agent-error "null")
+(define claude-agent-rejected "null")
 (define claude-agent-anchor "null")
 (define claude-agent-results '())
 (define claude-agent-waiting '())
@@ -117,6 +118,7 @@
 (define (claude-agent-begin)
   (set! claude-agent-items '())
   (set! claude-agent-error "null")
+  (set! claude-agent-rejected "null")
   (claude-agent-control "usage" "{\"subtype\":\"get_usage\",\"skip_behaviors\":true}"))
 
 (define (claude-agent-answer-waiting)
@@ -273,8 +275,23 @@
       (string-append "{\"type\":\"text\",\"delta\":" (json-at raw "/event/delta/text") "}"))
     (else claude-agent-ignored)))
 
-(define (claude-agent-failed message settled)
-  (string-append "{\"type\":\"failed\",\"message\":" (json-string message) ",\"settled\":" settled "}"))
+(define (claude-agent-failed message settled limit)
+  (string-append "{\"type\":\"failed\",\"message\":" (json-string message) ",\"settled\":" settled
+    ",\"limit\":" limit "}"))
+
+(define (claude-agent-rate-limit raw)
+  (define info (json-at raw "/rate_limit_info"))
+  (set! claude-agent-rejected (if (equal? (json-at info "/status") "\"rejected\"") info "null"))
+  claude-agent-ignored)
+
+(define (claude-agent-limit)
+  (define needs-credits (equal? (json-at claude-agent-rejected "/errorCode") "\"credits_required\""))
+  (cond
+    ((claude-agent-null? claude-agent-rejected) "null")
+    ((not (equal? claude-agent-error "\"rate_limit\"")) "null")
+    (else
+      (string-append "{\"resets_at\":"
+        (if needs-credits "null" (json-at claude-agent-rejected "/resetsAt")) "}"))))
 
 (define (claude-agent-reason raw)
   (define result (json-at raw "/result"))
@@ -287,7 +304,7 @@
 
 (define (claude-agent-result raw)
   (cond
-    ((equal? (json-at raw "/is_error") "true") (claude-agent-failed (claude-agent-reason raw) "true"))
+    ((equal? (json-at raw "/is_error") "true") (claude-agent-failed (claude-agent-reason raw) "true" (claude-agent-limit)))
     ((not (member (json-at raw "/queued_turn_count") '("null" "0"))) claude-agent-ignored)
     (else
       (string-append "{\"type\":\"finished\"," (claude-agent-round)
@@ -324,7 +341,7 @@
   (define failed (equal? (json-at raw "/response/subtype") "\"error\""))
   (cond
     ((and failed (member id '("\"usage\"" "\"interrupt\""))) claude-agent-ignored)
-    (failed (claude-agent-failed (json-text (json-at raw "/response/error")) "false"))
+    (failed (claude-agent-failed (json-text (json-at raw "/response/error")) "false" "null"))
     ((equal? id "\"initialize\"") "{\"type\":\"ready\"}")
     ((equal? id "\"usage\"") (claude-agent-limits raw))
     (else claude-agent-ignored)))
@@ -337,6 +354,7 @@
     ((equal? type "user") (claude-agent-echo raw))
     ((equal? type "control_request") (claude-agent-request raw))
     ((equal? type "control_response") (claude-agent-response raw))
+    ((equal? type "rate_limit_event") (claude-agent-rate-limit raw))
     ((equal? type "result") (claude-agent-result raw))
     ((and (equal? type "system") (equal? (json-at raw "/subtype") "\"status\"")) "{\"type\":\"started\"}")
     (else claude-agent-ignored)))

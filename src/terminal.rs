@@ -2593,6 +2593,12 @@ fn roster_command(screen: &mut Screen, message: &str) -> bool {
         && command == extensions::text(&mut screen.views.interface, &["roster-command"])
 }
 
+fn extension_command(screen: &mut Screen, message: &str) -> bool {
+    let (route, _, _) = route_message(screen, message);
+    let command: Result<Command, String> = clap::ValueEnum::from_str(&route, false);
+    command.is_ok_and(|known| known == Command::Extension)
+}
+
 async fn show_roster(screen: &mut Screen, execution: &mut session::Execution) {
     let activity = session::activity(execution, true).await;
     let entries = activity
@@ -2617,6 +2623,7 @@ async fn effect(
     turn: Option<&mut session::Turn<'_>>,
     message: ui::Message<'_>,
 ) -> Result<Outcome, Error> {
+    let paused = turn.is_some() && ui::paused(&screen.model);
     let outcome = match ui::update(&mut screen.model, message) {
         ui::Effect::SelectModel(action) => {
             let name = editor::selection_name(&action);
@@ -2624,7 +2631,8 @@ async fn effect(
                 Ok((changed, notice)) => {
                     if changed {
                         let provider = extensions::active(&screen.views.settings);
-                        session::select_model(execution, &provider);
+                        let context = extensions::model_details(&screen.views.settings).context;
+                        session::select_model(execution, &provider, context);
                         selection_changed(screen);
                     }
                     if let Some(text) = notice {
@@ -2653,6 +2661,14 @@ async fn effect(
             if roster_command(screen, &message) =>
         {
             show_roster(screen, execution).await;
+            Outcome::Refresh
+        }
+        ui::Effect::Queue(message)
+        | ui::Effect::Dispatch(Action::Steer(message) | Action::Submit(message))
+            if paused && extension_command(screen, &message) =>
+        {
+            let (_, name, arguments) = route_message(screen, &message);
+            session::command(execution, name, arguments);
             Outcome::Refresh
         }
         ui::Effect::Queue(message) => {

@@ -25,8 +25,9 @@
   (if (null? later) (car names) (car later)))
 
 (define (account-continuation)
-  (define session (ui-field (ui-snapshot) "session"))
-  (if (and account-follow-up (ui-field session "has-user-input"))
+  (define facts (ui-snapshot))
+  (define session (ui-field facts "session"))
+  (if (and account-follow-up (ui-field session "has-user-input") (null? (ui-field facts "pauses")))
       (list (action-submit account-follow-up))
       '()))
 
