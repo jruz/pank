@@ -182,10 +182,21 @@ proc output {} {
     close $file
     return $raw
 }
+proc herdr {state {prompt ""}} {
+    if {$prompt ne ""} {append state ":kind=question:msg=[binary encode base64 $prompt]"}
+    set expected "\x1b\]7501;state=$state:app=pank\x1b\\"
+    until {[lindex [regexp -all -inline {\x1b\]7501;[^\x1b]*\x1b\\} [output]] end] eq $expected} {Expected Herdr $state: [capture]}
+}
 proc states {} {
     set seen {}
-    foreach {record state} [regexp -all -inline {\x1b\]7501;state=([a-z]+):app=pank\x1b\\} [output]] {
-        lappend seen $state
+    set restoring 0
+    foreach {record state} [regexp -all -inline {\x1b\]7501;state=([a-z]+)(?::kind=question:msg=[A-Za-z0-9+/=]+)?:app=pank\x1b\\} [output]] {
+        if {$state eq "blocked"} {
+            set restoring 1
+            continue
+        }
+        if {!$restoring || [lindex $seen end] ne $state} {lappend seen $state}
+        set restoring 0
     }
     return $seen
 }
@@ -1054,7 +1065,10 @@ try {
     exec tmux send-keys -t $pane C-c
     screen "cancelled"
     puts [screen "Agents: 1"]
-    after 500
+    herdr working
+    exec tmux send-keys -t $pane Escape
+    herdr blocked "Press Esc to stop subagents"
+    herdr working
     statuses {idle working}
     touch second-release
     puts [screen "both settled"]
@@ -1236,6 +1250,25 @@ try {
         (string-append "changed: " (ui-field (ui-field facts "session") "state")
                        " tokens=" (or (ui-field (ui-field facts "usage") "input") "")))}
     screen "changed: idle tokens="
+    herdr idle
+    exec tmux send-keys -t $pane /palette Enter xyz
+    screen "Commands › xyz"
+    herdr blocked "Choose a command"
+    exec tmux send-keys -t $pane Escape
+    herdr idle
+    exec tmux send-keys -t $pane C-c
+    herdr blocked "Confirm exit with Ctrl-C"
+    herdr idle
+    extension agent {(define (job-command route args) (job-launch "[{\"command\":\"exec sleep 30\"}]" "custom"))
+        (define (job-feedback event) "fixture job started")
+        (define (job-complete row mode) "{}")}
+    exec tmux send-keys -t $pane /jobs Enter
+    screen "fixture job started"
+    exec tmux send-keys -t $pane Escape
+    herdr blocked "Press Esc to stop background jobs"
+    exec tmux send-keys -t $pane Escape
+    herdr idle
+    file delete $home/extensions/agent.scm
     extension hook "[signal start-hook] (on \"turn_start\" (lambda (event) 42))"
     marker start-hook
     exec tmux send-keys -t $pane hang Enter
@@ -1250,8 +1283,10 @@ try {
     exec tmux send-keys -t $pane Escape
     screen "changed: streaming"
     marker fixture/tool-started
+    herdr working
     exec tmux send-keys -t $pane Escape
     screen "turn_end: cancelled"
+    herdr idle
     screen "changed: idle"
     exec tmux send-keys -t $pane follow Enter
     screen "partial-parent"
@@ -1264,6 +1299,7 @@ try {
     screen "│ draft "
     touch failure-steered
     screen "turn_end: error"
+    herdr error
     screen "failed submission\n  Not delivered: HTTP status client error (400"
     screen "failure steering\n"
     screen "│ draft "
@@ -1795,20 +1831,24 @@ try {
     }
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 2 of 2 turns active · 4k of 204k tokens left after the last request"
+    herdr blocked "Select context turns"
     puts [screen "› ✓ 1  first prompt"]
     screen "✓ 2  second prompt"
     exec tmux send-keys -t $pane Down
     screen "› ✓ 2  second prompt"
     exec tmux send-keys -t $pane ?
     screen "Help · Keyboard shortcuts"
+    herdr done
     exec tmux send-keys -t $pane Escape
     absent "Help · Keyboard shortcuts"
+    herdr blocked "Select context turns"
     exec tmux send-keys -t $pane Up Space
     screen "Context: 1 of 2 turns active"
     puts [screen "› ○ 1  first prompt"]
     exec tmux send-keys -t $pane Escape
     absent "turns active"
     screen "first answered"
+    herdr done
     exec tmux send-keys -t $pane "third prompt" Enter
     settled "third answered"
     quit
@@ -1899,6 +1939,7 @@ try {
     screen "› just now  alpha prompt"
     exec tmux send-keys -t $pane zzz
     screen "No session matches zzz"
+    herdr blocked "Choose a session"
     exec tmux send-keys -t $pane Enter C-u
     screen "Sessions · 2"
     exec tmux send-keys -t $pane "PROMPT alp"
@@ -1910,6 +1951,7 @@ try {
     absent "Sessions ·"
     screen "beta answered"
     screen "│ kept "
+    herdr done
     exec tmux send-keys -t $pane C-u "/resume missing" Enter
     puts [screen "Cannot resume: No session missing in this project"]
     screen "beta answered"

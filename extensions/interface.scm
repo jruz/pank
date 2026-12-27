@@ -1,5 +1,16 @@
 (define message-pending-style "muted italic")
 
+(define (herdr-prompt mode armed activity)
+  (cond
+    ((equal? armed "true") "Confirm exit with Ctrl-C")
+    ((equal? armed "workers") "Press Esc to stop subagents")
+    ((equal? armed "jobs") "Press Esc to stop background jobs")
+    ((equal? activity "working") "")
+    ((equal? mode "palette") "Choose a command")
+    ((equal? mode "sessions") "Choose a session")
+    ((equal? mode "context") "Select context turns")
+    (else "")))
+
 (define (interface event)
   (cond
     ((equal? event "job_complete") "tools")

@@ -1412,6 +1412,28 @@ fn choose_palette(
     Ok(ui::Message::PaletteChosen(pressed))
 }
 
+fn input_mode(model: &ui::Model) -> &'static str {
+    if model.palette.is_some() {
+        return "palette";
+    }
+    modal::mode(&model.transcript.tools)
+}
+
+fn armed_action(model: &ui::Model, now: tokio::time::Instant) -> &'static str {
+    if model.stop_until.is_some_and(|time| now < time) {
+        if model.stop_workers && model.agents > 0 {
+            return "workers";
+        }
+        if !model.stop_workers && model.processes > 0 {
+            return "jobs";
+        }
+    }
+    if model.exit_until.is_some_and(|time| now < time) {
+        return "true";
+    }
+    "false"
+}
+
 fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<'static>, Error> {
     let name = if let event::KeyCode::Char(ch) = key.code {
         ch.to_string()
@@ -1425,24 +1447,10 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<
             "false"
         }
     };
-    let mode = if screen.model.palette.is_some() {
-        "palette"
-    } else {
-        modal::mode(&screen.model.transcript.tools)
-    };
+    let mode = input_mode(&screen.model);
     let character = matches!(key.code, event::KeyCode::Char(_)).to_string();
     let now = tokio::time::Instant::now();
-    let armed = if screen.model.stop_until.is_some_and(|time| now < time) {
-        if screen.model.stop_workers {
-            "workers"
-        } else {
-            "jobs"
-        }
-    } else if screen.model.exit_until.is_some_and(|time| now < time) {
-        "true"
-    } else {
-        "false"
-    };
+    let armed = armed_action(&screen.model, now);
     let modifiers = [
         name.as_str(),
         flag(event::KeyModifiers::CONTROL),
@@ -2410,7 +2418,7 @@ pub async fn run(
         Box::pin(task).await
     }
     .await;
-    let clear = herdr::write(State::Clear);
+    let clear = herdr::clear();
     let cleanup = crossterm::execute!(
         io::stdout(),
         event::PopKeyboardEnhancementFlags,
@@ -2540,8 +2548,12 @@ fn paint(
         ui::update(&mut screen.model, message);
     }
     let state = ui::reported(&screen.model);
-    if counted || state == State::Working {
-        herdr::publish(&mut screen.views.reporter, state)?;
+    if crate::config::herdr() && (counted || state == State::Working) {
+        let mode = input_mode(&screen.model);
+        let now = tokio::time::Instant::now();
+        let armed = armed_action(&screen.model, now);
+        let report = extensions::herdr_report(&mut screen.views.interface, mode, armed, state)?;
+        herdr::publish(&mut screen.views.reporter, report)?;
     }
     terminal(screen, false)
 }

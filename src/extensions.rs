@@ -1102,6 +1102,21 @@ pub fn completion_source(renderer: &mut Renderer, args: &[&str]) -> io::Result<S
     })
 }
 
+pub fn herdr_report(
+    renderer: &mut Renderer,
+    mode: &str,
+    armed: &str,
+    state: crate::herdr::State,
+) -> io::Result<crate::herdr::Report> {
+    let activity = crate::herdr::activity(state);
+    let values = strings(&[mode, armed, activity]);
+    recover(renderer, &move |engine| {
+        let arguments = values.clone();
+        let label = string_value_with(engine, "herdr-prompt", arguments)?;
+        crate::herdr::report(state, label)
+    })
+}
+
 pub fn completion_action(
     renderer: &mut Renderer,
     args: &[&str],
