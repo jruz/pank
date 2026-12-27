@@ -343,7 +343,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
     let settings = extensions::settings_in(extensions)?;
     let model = ui::init(&cwd);
     let provider = extensions::active(&settings);
-    let initial_facts = crate::facts::snapshot(&model, &provider, &settings);
+    let initial_facts = crate::facts::snapshot(&model, &provider, &settings, None);
     api::publish(&initial_facts);
     let changes = watch::extensions(extensions).map_err(io::Error::other)?;
     let (bus, notices) = host::start(extensions, &changes, port);
@@ -1163,7 +1163,8 @@ fn view(
 ) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size().map_err(io::Error::other)?;
     let provider = extensions::active(&views.settings);
-    let facts = crate::facts::snapshot(model, &provider, &views.settings);
+    let dimensions = Some(area);
+    let facts = crate::facts::snapshot(model, &provider, &views.settings, dimensions);
     api::publish(&facts);
     let prepared = prepare_layout(views)?;
     let spacing = prepared.spacing;

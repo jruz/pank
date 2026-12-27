@@ -34,7 +34,10 @@ pub fn snapshot(
     model: &ui::Model,
     provider: &provider::Provider,
     settings: &extensions::Settings,
+    dimensions: Option<ratatui::layout::Size>,
 ) -> Value {
+    let terminal =
+        dimensions.map(|area| serde_json::json!({"width":area.width,"height":area.height}));
     let details = extensions::model_details(settings);
     let presets: Vec<_> = extensions::presets(settings)
         .iter()
@@ -60,6 +63,7 @@ pub fn snapshot(
         }
     };
     serde_json::json!({
+        "terminal": terminal,
         "status": match &model.status {
             ui::Status::Pending => "pending",
             ui::Status::Unavailable => "unavailable",
