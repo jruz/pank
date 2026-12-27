@@ -1,4 +1,5 @@
 use crate::{
+    acp,
     capabilities::api,
     config, diagnostics,
     events::Offer,
@@ -89,6 +90,23 @@ pub enum Activity {
     Started,
     Text {
         delta: String,
+    },
+    ToolFailed {
+        call: String,
+        output: String,
+    },
+    ToolFinished {
+        call: String,
+        output: String,
+    },
+    ToolLabel {
+        call: String,
+        label: String,
+    },
+    ToolStarted {
+        arguments: String,
+        call: String,
+        name: String,
     },
 }
 
@@ -462,6 +480,24 @@ where
 pub fn is_process(runtime: &mut Runtime, provider: &Provider) -> Result<bool, Error> {
     let args = vec![provider.name.clone()];
     adapter(runtime, "provider-process", args)
+}
+
+pub fn is_acp(runtime: &mut Runtime, provider: &Provider) -> Result<bool, Error> {
+    let args = vec![provider.name.clone()];
+    adapter(runtime, "provider-acp", args)
+}
+
+pub fn acp_config(runtime: &mut Runtime, provider: &Provider) -> Result<acp::Config, Error> {
+    provide(runtime, provider, "acp-config", Vec::new())
+}
+
+pub async fn acp_mcp_servers(
+    directory: Option<&std::path::Path>,
+) -> Result<Vec<acp::McpServer>, Error> {
+    let mut engine = load(directory, Extension::Config).await?;
+    let json = call(&mut engine, "declared-acp-mcp-servers", Vec::new())?;
+    let servers = serde_json::from_str(&json)?;
+    Ok(servers)
 }
 
 pub fn label(runtime: &mut Runtime, provider: &Provider) -> Result<String, Error> {

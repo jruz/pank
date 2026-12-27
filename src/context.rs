@@ -1,4 +1,4 @@
-use crate::{digest, process, provider::Provider};
+use crate::{acp, digest, process, provider::Provider};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -10,11 +10,17 @@ pub struct Mark {
 }
 
 #[derive(Debug)]
+pub enum AttachmentSession {
+    Acp(Box<acp::State>),
+    Process(process::Launch),
+}
+
+#[derive(Debug)]
 pub struct Attachment {
-    pub launch: process::Launch,
     pub mark: Mark,
     pub process: process::Process,
     pub provider: Provider,
+    pub session: AttachmentSession,
     pub settled: bool,
 }
 

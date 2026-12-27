@@ -13,3 +13,4 @@
 (define role #f)
 (define subagents (list))
 (define mcp-servers (list))
+(define (declared-acp-mcp-servers) (acp-mcp-servers mcp-servers))

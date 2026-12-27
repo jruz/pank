@@ -42,6 +42,7 @@ pub type Guard = watch::Sender<Phase>;
 
 #[derive(Debug)]
 enum Command {
+    Interrupt(String),
     Send(String),
     Watch(watch::Receiver<Phase>),
 }
@@ -104,7 +105,7 @@ async fn send(input: &mut ChildStdin, line: &str) -> io::Result<()> {
 
 async fn exchange(
     pipes: &mut Pipes,
-    interrupt: &str,
+    interrupt: &mut String,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     lines: &mpsc::UnboundedSender<String>,
 ) -> io::Result<()> {
@@ -113,6 +114,7 @@ async fn exchange(
         tokio::select! {
             command = commands.recv() => match command {
                 None => return Ok(()),
+                Some(Command::Interrupt(line)) => *interrupt = line,
                 Some(Command::Send(line)) => send(&mut pipes.input, &line).await?,
                 Some(Command::Watch(receiver)) => phase = Some(receiver),
             },
@@ -128,7 +130,11 @@ async fn exchange(
                 phase = None;
                 match last {
                     Phase::Idle => {}
-                    Phase::Running => send(&mut pipes.input, interrupt).await?,
+                    Phase::Running => {
+                        if !interrupt.is_empty() {
+                            send(&mut pipes.input, interrupt).await?;
+                        }
+                    }
                     Phase::Submitted => return Ok(()),
                 }
             }
@@ -139,11 +145,11 @@ async fn exchange(
 async fn supervise(
     mut child: Child,
     mut pipes: Pipes,
-    interrupt: String,
+    mut interrupt: String,
     mut commands: mpsc::UnboundedReceiver<Command>,
     lines: mpsc::UnboundedSender<String>,
 ) -> io::Result<String> {
-    let exchanged = exchange(&mut pipes, &interrupt, &mut commands, &lines).await;
+    let exchanged = exchange(&mut pipes, &mut interrupt, &mut commands, &lines).await;
     let Pipes { errors, input, .. } = pipes;
     drop(input);
     let finish = async {
@@ -226,6 +232,11 @@ pub fn write(process: &Process, lines: &[String]) {
         let message = Command::Send(text);
         command(process, message);
     }
+}
+
+pub fn set_interrupt(process: &Process, line: String) {
+    let message = Command::Interrupt(line);
+    command(process, message);
 }
 
 #[must_use]

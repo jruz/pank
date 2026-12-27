@@ -71,6 +71,32 @@
 (define (provider-process name)
   (if (assoc 'process-launch (provider-fields name)) "true" "false"))
 
+(define (provider-acp name)
+  (if (assoc 'acp-config (provider-fields name)) "true" "false"))
+
+(define (acp-mcp-field server key)
+  (define entry (assoc key server))
+  (and entry (cadr entry)))
+
+(define (acp-mcp-headers pairs)
+  (if (pair? pairs) (json-array (map json-strings pairs)) "null"))
+
+(define (acp-mcp-server server)
+  (define name (acp-mcp-field server 'name))
+  (define command (acp-mcp-field server 'command))
+  (define url (acp-mcp-field server 'url))
+  (define headers (acp-mcp-field server 'headers))
+  (string-append "{\"name\":" (json-string name)
+    ",\"command\":" (if (pair? command) (json-string (car command)) "null")
+    ",\"args\":" (if (pair? command) (json-strings (cdr command)) "null")
+    ",\"url\":" (if (string? url) (json-string url) "null")
+    ",\"headers\":" (acp-mcp-headers headers) "}"))
+
+(define (acp-mcp-servers servers)
+  (if (pair? servers)
+      (json-array (map acp-mcp-server servers))
+      "[]"))
+
 (define (provider-status name)
   (define endpoint (provider-field name 'status-endpoint))
   (if endpoint (json-string endpoint) "null"))

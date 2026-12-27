@@ -1,5 +1,6 @@
 use crate::{
-    context::{self, Attachment, Conversation},
+    acp,
+    context::{self, Attachment, AttachmentSession, Conversation},
     process::{self, Guard, Launch, Phase},
     provider::{self, Provider},
     runtime::{self, Activity, Runtime},
@@ -10,6 +11,8 @@ use serde_json::Value;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Acp(#[from] acp::Error),
     #[error("Provider process is not attached")]
     Detached,
     #[error(transparent)]
@@ -26,6 +29,8 @@ pub enum Error {
 
 pub struct Prompt<'prompt> {
     pub completion: Option<&'prompt Value>,
+    pub cwd: Option<&'prompt std::path::Path>,
+    pub directory: Option<&'prompt std::path::Path>,
     pub instructions: &'prompt str,
     pub note: Option<&'prompt Value>,
 }
@@ -67,15 +72,59 @@ fn checkpoint(input: &Conversation, provider: &Provider) -> Result<Option<Checkp
     Ok(current)
 }
 
-pub async fn advance(
+fn map_acp_event(event: acp::Event) -> Activity {
+    match event {
+        acp::Event::Failed { message, settled } => Activity::Failed {
+            limit: None,
+            message,
+            settled,
+        },
+        acp::Event::Finished {
+            items,
+            session,
+            usage,
+        } => Activity::Finished {
+            output: items,
+            session,
+            usage,
+        },
+        acp::Event::Ignore => Activity::Ignore,
+        acp::Event::Reasoning(active) => Activity::Reasoning { active },
+        acp::Event::Started => Activity::Started,
+        acp::Event::Text(delta) => Activity::Text { delta },
+        acp::Event::ToolFailed { call, output } => Activity::ToolFailed { call, output },
+        acp::Event::ToolFinished { call, output } => Activity::ToolFinished { call, output },
+        acp::Event::ToolLabel { call, label } => Activity::ToolLabel { call, label },
+        acp::Event::ToolStarted {
+            arguments,
+            call,
+            name,
+        } => Activity::ToolStarted {
+            arguments,
+            call,
+            name,
+        },
+    }
+}
+
+async fn step(
     runtime: &mut Runtime,
     provider: &Provider,
     attachment: &mut Attachment,
     guard: Option<&Guard>,
+    cancelling: bool,
 ) -> Result<Activity, Error> {
     loop {
-        let line = process::read(&mut attachment.process).await?;
-        let activity = runtime::activity(runtime, provider, line)?;
+        let activity = match &mut attachment.session {
+            AttachmentSession::Acp(state) => {
+                let event = acp::advance(&mut attachment.process, state, cancelling).await?;
+                map_acp_event(event)
+            }
+            AttachmentSession::Process(_) => {
+                let line = process::read(&mut attachment.process).await?;
+                runtime::activity(runtime, provider, line)?
+            }
+        };
         match &activity {
             Activity::Ignore => continue,
             Activity::Reply { input } => {
@@ -100,9 +149,29 @@ pub async fn advance(
             | Activity::Reasoning { .. }
             | Activity::Message
             | Activity::Ready
-            | Activity::Text { .. } => {}
+            | Activity::Text { .. }
+            | Activity::ToolFailed { .. }
+            | Activity::ToolFinished { .. }
+            | Activity::ToolLabel { .. }
+            | Activity::ToolStarted { .. } => {}
         }
         return Ok(activity);
+    }
+}
+
+pub async fn advance(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    attachment: &mut Attachment,
+    guard: Option<&Guard>,
+) -> Result<Activity, Error> {
+    step(runtime, provider, attachment, guard, false).await
+}
+
+pub fn drain_open_tool(attachment: &mut Attachment) -> Option<String> {
+    match &mut attachment.session {
+        AttachmentSession::Acp(state) => acp::drain_open_tool(state),
+        AttachmentSession::Process(_) => None,
     }
 }
 
@@ -112,7 +181,7 @@ async fn settle(
     attachment: &mut Attachment,
 ) -> Result<(), Error> {
     while !attachment.settled {
-        advance(runtime, provider, attachment, None).await?;
+        step(runtime, provider, attachment, None, true).await?;
     }
     Ok(())
 }
@@ -128,10 +197,10 @@ async fn launch(
     let extra = [selected.arguments.as_slice(), resume].concat();
     let process = process::start(launch, &extra)?;
     let started = Attachment {
-        launch: launch.clone(),
         mark,
         process,
         provider: provider.clone(),
+        session: AttachmentSession::Process(launch.clone()),
         settled: true,
     };
     let mut attachment = Box::new(started);
@@ -150,7 +219,11 @@ async fn launch(
             | Activity::Message
             | Activity::Reply { .. }
             | Activity::Started
-            | Activity::Text { .. } => {}
+            | Activity::Text { .. }
+            | Activity::ToolFailed { .. }
+            | Activity::ToolFinished { .. }
+            | Activity::ToolLabel { .. }
+            | Activity::ToolStarted { .. } => {}
         }
     }
 }
@@ -202,7 +275,11 @@ async fn reuse(
     settings: &Launch,
     mut attachment: Box<Attachment>,
 ) -> Option<Box<Attachment>> {
-    if attachment.launch != *settings
+    let matches_launch = match &attachment.session {
+        AttachmentSession::Process(existing) => existing == settings,
+        AttachmentSession::Acp(_) => false,
+    };
+    if !matches_launch
         || attachment.provider.name != provider.name
         || !process::alive(&attachment.process)
         || !context::extends(input, &attachment.mark)
@@ -214,6 +291,120 @@ async fn reuse(
         return None;
     }
     Some(attachment)
+}
+
+async fn reuse_acp(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    input: &Conversation,
+    config: &acp::Config,
+    mut attachment: Box<Attachment>,
+) -> Option<Box<Attachment>> {
+    let matches_config = match &attachment.session {
+        AttachmentSession::Acp(state) => acp::config(state) == config,
+        AttachmentSession::Process(_) => false,
+    };
+    if !matches_config
+        || attachment.provider.name != provider.name
+        || !process::alive(&attachment.process)
+        || !context::extends(input, &attachment.mark)
+    {
+        return None;
+    }
+    if let Err(error) = settle(runtime, provider, &mut attachment).await {
+        tracing::warn!(event = "acp_process_lost", %error);
+        return None;
+    }
+    Some(attachment)
+}
+
+async fn submit_acp(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    input: &mut Conversation,
+    guard: &mut Option<Guard>,
+    prompt: Prompt<'_>,
+) -> Result<(), Error> {
+    let phase = guard.as_ref();
+    let continued = running(phase);
+    let current = input.attachment.take();
+    let config = runtime::acp_config(runtime, provider)?;
+    let selection = acp::selection(provider);
+    let active = match current {
+        Some(attachment) if continued => Some(attachment),
+        Some(attachment) => reuse_acp(runtime, provider, input, &config, attachment).await,
+        None => None,
+    };
+    let (mut attachment, items, mode) = if let Some(mut attachment) = active {
+        if attachment.provider != *provider
+            && let AttachmentSession::Acp(state) = &mut attachment.session
+        {
+            acp::apply_selection(&mut attachment.process, state, &selection).await?;
+        }
+        let items = unsent(input, &attachment.mark);
+        (attachment, items, "continue")
+    } else {
+        let mcp_servers = runtime::acp_mcp_servers(prompt.directory).await?;
+        let saved = checkpoint(input, provider)?;
+        let saved_id = saved
+            .as_ref()
+            .and_then(|entry| entry.session.get("id"))
+            .and_then(Value::as_str);
+        let current_dir = std::env::current_dir().map_err(process::Error::Io)?;
+        let workspace = match prompt.cwd {
+            Some(path) => path,
+            None => current_dir.as_path(),
+        };
+        let cwd = workspace.to_string_lossy();
+        let (process, state, resumed) =
+            acp::start(config, &cwd, &mcp_servers, &selection, saved_id).await?;
+        let mark = match saved {
+            Some(entry) if resumed => entry.mark,
+            _ => context::mark(input, 0),
+        };
+        let started = Attachment {
+            mark,
+            process,
+            provider: provider.clone(),
+            session: AttachmentSession::Acp(Box::new(state)),
+            settled: true,
+        };
+        let attachment = Box::new(started);
+        if resumed {
+            let items = unsent(input, &attachment.mark);
+            (attachment, items, "continue")
+        } else {
+            let items = context::working(input);
+            (attachment, items, "restore")
+        }
+    };
+    let replay = runtime::replay(runtime, items)?;
+    let owned = replay
+        .into_iter()
+        .map(std::borrow::Cow::into_owned)
+        .collect::<Vec<_>>();
+    if !continued {
+        let watched = process::guard(&attachment.process);
+        watched.send_replace(Phase::Running);
+        *guard = Some(watched);
+    }
+    if let AttachmentSession::Acp(state) = &mut attachment.session {
+        acp::submit(
+            &attachment.process,
+            state,
+            mode,
+            prompt.instructions,
+            &owned,
+            prompt.note,
+            prompt.completion,
+        )?;
+    }
+    attachment.settled = false;
+    attachment.provider = provider.clone();
+    let length = input.history.len();
+    advance_mark(input, &mut attachment, length);
+    input.attachment = Some(attachment);
+    Ok(())
 }
 
 fn deliver(
@@ -255,6 +446,9 @@ pub async fn submit(
     guard: &mut Option<Guard>,
     prompt: Prompt<'_>,
 ) -> Result<(), Error> {
+    if runtime::is_acp(runtime, provider)? {
+        return submit_acp(runtime, provider, input, guard, prompt).await;
+    }
     let phase = guard.as_ref();
     let continued = running(phase);
     let current = input.attachment.take();

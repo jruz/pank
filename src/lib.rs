@@ -1,4 +1,5 @@
 mod accounts;
+pub mod acp;
 pub mod agent;
 mod archive;
 pub mod auth;

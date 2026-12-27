@@ -339,14 +339,21 @@ async fn reminder(
 }
 
 async fn request(
+    link: &Link<'_>,
+    turn: &Turn<'_>,
     runtime: &mut Runtime,
-    client: &reqwest::Client,
-    local_port: Option<u16>,
-    provider: &Provider,
     input: &mut Conversation,
     guard: &mut Option<Guard>,
     notes: Notes<'_>,
 ) -> Result<(Source, Record), Error> {
+    let Link {
+        client,
+        local_port,
+        provider,
+        ..
+    } = *link;
+    let cwd = jobs::workspace(turn.registry);
+    let directory = turn.handlers.and_then(std::path::Path::parent);
     let Notes {
         completion,
         reminder,
@@ -371,7 +378,7 @@ async fn request(
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     });
     let replay = runtime::replay(runtime, working)?;
-    let attached = runtime::is_process(runtime, provider)?;
+    let attached = runtime::is_process(runtime, provider)? || runtime::is_acp(runtime, provider)?;
     let body = if attached {
         serde_json::json!({"model":provider.model})
     } else {
@@ -396,6 +403,8 @@ async fn request(
         let note = reminder.filter(|_| guard.is_none());
         let submission = agent::Prompt {
             completion,
+            cwd,
+            directory,
             instructions: &instructions,
             note,
         };
@@ -704,16 +713,58 @@ async fn follow(
                 let session = None;
                 return Ok(Round { items, session });
             }
+            Activity::ToolStarted {
+                arguments,
+                call,
+                name,
+            } => {
+                let update = Update::Started {
+                    arguments,
+                    call,
+                    name,
+                };
+                output.send(update).await?;
+            }
+            Activity::ToolLabel { call, label } => {
+                let update = Update::Tool { call, label };
+                output.send(update).await?;
+            }
+            Activity::ToolFinished { call, output: text } => {
+                let update = Update::Finished { call, output: text };
+                output.send(update).await?;
+            }
+            Activity::ToolFailed { call, output: text } => {
+                let update = Update::Failed { call, output: text };
+                output.send(update).await?;
+            }
             Activity::Finished {
                 output: items,
                 session: identity,
                 usage,
             } => {
+                if let Some(attached) = input.attachment.as_mut() {
+                    while let Some(call) = agent::drain_open_tool(attached) {
+                        let update = Update::Finished {
+                            call,
+                            output: String::new(),
+                        };
+                        output.send(update).await?;
+                    }
+                }
                 account(metrics, usage);
                 let session = Some(identity);
                 return Ok(Round { items, session });
             }
             Activity::Failed { limit, message, .. } => {
+                if let Some(attached) = input.attachment.as_mut() {
+                    while let Some(call) = agent::drain_open_tool(attached) {
+                        let update = Update::Failed {
+                            call,
+                            output: String::new(),
+                        };
+                        output.send(update).await?;
+                    }
+                }
                 let failure = failed(provider, message, limit);
                 return Err(failure);
             }
@@ -1697,13 +1748,9 @@ async fn attempt(
     trace: &mut diagnostics::Request,
 ) -> Result<(Round, Record), Error> {
     let Link {
-        client,
-        local_port,
-        output,
-        provider,
-        ..
+        output, provider, ..
     } = *link;
-    let pending = request(runtime, client, local_port, provider, input, guard, notes);
+    let pending = request(link, turn, runtime, input, guard, notes);
     let (source, record) = observe(trace, Stage::Send, pending).await?;
     let progress = turn.progress.as_ref();
     report_accepted(progress, output).await?;
@@ -1831,7 +1878,7 @@ fn permitted_retries(
     provider: &Provider,
     policy: Policy,
 ) -> Result<u32, Error> {
-    if runtime::is_process(runtime, provider)? {
+    if runtime::is_process(runtime, provider)? || runtime::is_acp(runtime, provider)? {
         return Ok(0);
     }
     Ok(policy.retries)

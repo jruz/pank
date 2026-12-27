@@ -454,6 +454,12 @@ Define these fields instead of the request fields to run a local process that ex
 | `process-input`  | Function of mode, new history items, note and job notice to input lines          |
 | `process-event`  | Function from an output line to an activity                                      |
 
+Or define `acp-config` instead of the request or process fields to run an ACP stdio server in Rust core:
+
+| Field        | Value                                                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `acp-config` | Zero-argument function returning command, arguments, environment, hidden, missing, signed_out, auth_method, model_option and effort_option |
+
 - Return `text`, `calls`, `finished`, `failed`, `limits`, `message`, `reply`, `ready`, `started` or `ignore` as the activity `type`.
 - Return `text`, `message`, `complete`, `limits`, `error`, `failed` or `ignore` from `response-event`.
 - Add `limit` with `resets_at` in Unix seconds to a `failed` activity caused by a usage limit.
