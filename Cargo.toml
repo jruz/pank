@@ -1,5 +1,6 @@
 [package]
 name = "pank"
+default-run = "pank"
 version = "0.1.0"
 edition = "2024"
 
@@ -102,6 +103,10 @@ struct_excessive_bools = "allow"
 tests_outside_test_module = "allow"
 
 # project entries below, everything above is managed by template-sync
+
+[workspace]
+members = ["crates/gleam"]
+default-members = [".", "crates/gleam"]
 
 [profile.release]
 codegen-units = 1
