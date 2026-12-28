@@ -53,7 +53,7 @@
     ((equal? event "transferred") (string-append "Handoff complete. Previous session: " detail "\n"))
     ((equal? event "context-handoff") "Context budget reached. Continuing here with a fresh context; the full conversation is kept.\n")
     ((equal? event "context-oversized") "Message text and current state exceed the context budget. Nothing was removed. Use /reference-this to continue in a new session that can read this one.")
-    ((equal? event "context-compact") "Context compacted. Continuing in this session; the full transcript is kept.\n")
+    ((equal? event "context-compact") "transparent 0 1 highlight\n*Context compacted*")
     ((equal? event "steered") "Handoff cancelled by steering. Session unchanged.\n")
     ((equal? event "summary") "Handoff failed. Session unchanged.\n")
     ((equal? event "handoff") (string-append "Session unchanged: " detail "\n"))

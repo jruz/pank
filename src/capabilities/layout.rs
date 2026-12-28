@@ -132,10 +132,8 @@ fn user(
     }
 }
 
-fn response(message: &str, colors: &Palette, area: Rect, renderer: &mut Renderer) -> Message {
-    let width = area.width.to_string();
-    let value = extensions::text(renderer, &[message, &width]);
-    let spec = match layout(&value) {
+fn formatted(value: &str, colors: &Palette, area: Rect, renderer: &mut Renderer) -> Message {
+    let spec = match layout(value) {
         Ok(spec) => spec,
         Err(error) => {
             let reason = error.to_string();
@@ -211,9 +209,16 @@ fn widget(
     renderer: &mut Renderer,
 ) -> Prepared {
     let message = match row {
+        Row::Notice(value) if value.starts_with("transparent ") => {
+            formatted(value, colors, area, renderer)
+        }
         Row::Notice(value) => notice(value),
         Row::User(value, delivery) => user(renderer, value, delivery, labels, colors, area),
-        Row::Assistant(value) => response(value, colors, area, renderer),
+        Row::Assistant(value) => {
+            let width = area.width.to_string();
+            let response = extensions::text(renderer, &[value, &width]);
+            formatted(&response, colors, area, renderer)
+        }
     };
     prepare(message, area.width)
 }
