@@ -30,17 +30,15 @@ pub enum Error {
 }
 
 pub fn configured(
-    settings: &extensions::Settings,
-    config: &mut extensions::Renderer,
+    settings: &mut extensions::Settings,
     client: &reqwest::Client,
     port: Option<u16>,
     handlers: &path::Path,
     instructions: &path::Path,
 ) -> Result<Parent, Error> {
     let context = extensions::model_details(settings).context;
-    let role = extensions::role(settings);
-    let roles = match role {
-        None => extensions::roles(config)?,
+    let roles = match extensions::role(settings) {
+        None => extensions::configured_roles(settings)?,
         Some(_) => roles::Roles::new(),
     };
     let mut parent = parent(roles, context, client, port, handlers, instructions)?;
@@ -48,7 +46,7 @@ pub fn configured(
     parent.launch.request_retries = extensions::request_retries(settings);
     parent.launch.response_timeout = extensions::response_timeout(settings);
     parent.launch.resume_after_limit = extensions::resume_after_limit(settings);
-    parent.tools = role.map(|named| named.tools.clone());
+    parent.tools = extensions::role(settings).map(|named| named.tools.clone());
     Ok(parent)
 }
 

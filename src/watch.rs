@@ -9,7 +9,10 @@ use tokio::sync::{mpsc, watch};
 
 const SETTLE: Duration = Duration::from_millis(20);
 
-pub type Changes = watch::Receiver<u64>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Revision(u64);
+
+pub type Changes = watch::Receiver<Revision>;
 type Events = mpsc::UnboundedReceiver<notify::Result<notify::Event>>;
 
 #[derive(Debug, thiserror::Error)]
@@ -163,7 +166,11 @@ fn drain(observation: &mut Observation, events: &mut Events) {
     }
 }
 
-async fn observe(mut observation: Observation, mut events: Events, changes: watch::Sender<u64>) {
+async fn observe(
+    mut observation: Observation,
+    mut events: Events,
+    changes: watch::Sender<Revision>,
+) {
     loop {
         let received = tokio::select! {
             () = changes.closed() => return,
@@ -180,7 +187,7 @@ async fn observe(mut observation: Observation, mut events: Events, changes: watc
         if let Err(error) = synchronize(&mut observation) {
             tracing::error!(%error);
         }
-        changes.send_modify(|revision| *revision += 1);
+        changes.send_modify(|revision| revision.0 += 1);
     }
 }
 
@@ -198,7 +205,8 @@ fn follow(targets: Targets) -> Result<Changes, Error> {
         watcher,
     };
     synchronize(&mut observation)?;
-    let (changes, mut receiver) = watch::channel(0);
+    let initial = Revision(0);
+    let (changes, mut receiver) = watch::channel(initial);
     receiver.mark_changed();
     let task = observe(observation, events, changes);
     tokio::spawn(task);
@@ -226,7 +234,7 @@ pub fn files(paths: &[PathBuf]) -> Result<Changes, Error> {
     follow(targets)
 }
 
-pub async fn after(changes: &mut Changes, seen: Option<u64>) -> u64 {
+pub async fn after(changes: &mut Changes, seen: Option<Revision>) -> Revision {
     let latest = changes
         .wait_for(|revision| Some(*revision) != seen)
         .await

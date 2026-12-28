@@ -68,6 +68,7 @@ pub struct Checkpoint {
 #[derive(Clone, Copy)]
 pub enum Transition {
     Handoff,
+    New,
     Switch,
 }
 
@@ -626,7 +627,7 @@ pub fn stop_workers(execution: &mut Execution) {
 
 pub async fn delivery(execution: &Execution, transition: Transition) {
     let mode = match transition {
-        Transition::Switch => jobs::DeliveryMode::Open,
+        Transition::New | Transition::Switch => jobs::DeliveryMode::Open,
         Transition::Handoff => jobs::DeliveryMode::Handoff,
     };
     jobs::set_delivery(&execution.workers.jobs, mode).await;

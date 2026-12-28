@@ -118,8 +118,7 @@ pub async fn settings(dir: &Path) -> Result<extensions::Settings, Error> {
 }
 
 fn launch(
-    settings: &extensions::Settings,
-    config: &mut extensions::Renderer,
+    settings: &mut extensions::Settings,
     dir: &Path,
     port: Option<u16>,
 ) -> Result<orchestration::Parent, Error> {
@@ -129,8 +128,7 @@ fn launch(
     let policy_file = modules::file(Extension::Instructions);
     let handlers = dir.join(tools);
     let instructions = dir.join(policy_file);
-    let mut parent =
-        orchestration::configured(settings, config, &client, port, &handlers, &instructions)?;
+    let mut parent = orchestration::configured(settings, &client, port, &handlers, &instructions)?;
     parent.launch.resume_after_limit = false;
     Ok(parent)
 }
@@ -178,11 +176,9 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     let mut conversation = history(&root, &project, &opening).await?;
     let message = opened((&root, &project), &dir, &opening, message).await?;
     let changes = watch::extensions(&dir)?;
-    let mut config = extensions::connected(&dir, Extension::Config, &changes)?;
-    extensions::initialize(&mut config).await?;
-    let settings = settings(&dir).await?;
-    let mut parent = launch(&settings, &mut config, &dir, args.local_port)?;
-    let profile = extensions::launch_profile(&settings, &config)?;
+    let mut settings = settings(&dir).await?;
+    let mut parent = launch(&mut settings, &dir, args.local_port)?;
+    let profile = extensions::preview_profile(&settings)?;
     conversation.instructions = instructions::load(&profile, &parent.launch.instructions).await?;
     let (sender, events) = tokio::sync::mpsc::unbounded_channel();
     let sources = if args.json {

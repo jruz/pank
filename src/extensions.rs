@@ -10,8 +10,8 @@ use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 const PATIENCE: Duration = Duration::from_millis(200);
 
 struct Version {
-    customized: bool,
     engine: Engine,
+    sources: Vec<Script>,
 }
 
 pub struct Renderer {
@@ -25,10 +25,8 @@ pub struct Renderer {
     observed: Result<Vec<Script>, String>,
     path: path::PathBuf,
     patience: Duration,
-    pending: Option<tokio::task::JoinHandle<io::Result<Prepared>>>,
-    revision: Option<u64>,
-    suspended: Option<watchdog::Supervision<Engine>>,
-    working: Vec<Script>,
+    reload: Reload,
+    suspended: Option<watchdog::Supervision<Version>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -48,9 +46,26 @@ pub enum BlockRenderer {
     Ready(Box<Renderer>),
 }
 
-enum SelectionIssue {
-    Configuration(String),
-    Override(String),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Generation(usize);
+
+enum Publication {
+    Current(Generation),
+    Initial,
+    Rejected(Generation, String),
+    Unavailable(String),
+}
+
+struct Refresh {
+    revision: watch::Revision,
+    task: tokio::task::JoinHandle<io::Result<Option<Selection>>>,
+}
+
+#[derive(Clone)]
+struct Choice {
+    details: Details,
+    preset: Provider,
+    thinking: Option<provider::ThinkingLevel>,
 }
 
 #[derive(Clone)]
@@ -61,24 +76,12 @@ pub struct Details {
 }
 
 pub struct Settings {
-    details: Details,
+    changes: Changes,
+    conversation: Choice,
     directory: path::PathBuf,
-    edit_strategy: crate::edit::Strategy,
-    error: Option<SelectionIssue>,
-    initialized: bool,
-    observed: Vec<Script>,
-    pending: Option<tokio::task::JoinHandle<io::Result<Option<Selection>>>>,
-    policy: Engine,
-    preparation_revision: usize,
-    preset: Provider,
-    presets: Vec<Provider>,
-    request_retries: u32,
-    response_timeout: Option<std::time::Duration>,
-    resume_after_limit: bool,
-    revision: usize,
-    role: Option<roles::Role>,
-    thinking: Option<provider::ThinkingLevel>,
-    working: Vec<Script>,
+    pending: Option<Refresh>,
+    publication: Publication,
+    selection: Selection,
 }
 
 struct ModelPolicy {
@@ -89,27 +92,31 @@ struct ModelPolicy {
 }
 
 struct Selection {
-    active: Provider,
-    details: Details,
+    default: Choice,
     edit_strategy: crate::edit::Strategy,
-    issue: Option<SelectionIssue>,
-    prepared: Prepared,
+    prepared: Version,
     presets: Vec<Provider>,
+    profile: crate::instructions::Profile,
     request_retries: u32,
     response_timeout: Option<std::time::Duration>,
     resume_after_limit: bool,
     role: Option<roles::Role>,
-    thinking: Option<provider::ThinkingLevel>,
+    spinner: bool,
 }
 
-pub struct Prepared {
-    engine: Engine,
-    sources: Vec<Script>,
+enum Reload {
+    Idle(Option<watch::Revision>),
+    Preparing {
+        revision: watch::Revision,
+        task: tokio::task::JoinHandle<Change>,
+    },
 }
 
-pub struct Initialization {
-    outcome: io::Result<Prepared>,
-    sources: Vec<Script>,
+enum Change {
+    Accepted(Box<Version>),
+    Rejected(Vec<Script>, io::Error),
+    Unchanged,
+    Unreadable(String),
 }
 
 fn declared_roles(
@@ -169,7 +176,7 @@ fn configured_role(
 
 #[must_use]
 pub const fn edit_strategy(settings: &Settings) -> crate::edit::Strategy {
-    settings.edit_strategy
+    settings.selection.edit_strategy
 }
 
 fn selected_strategy(engine: &Engine) -> io::Result<crate::edit::Strategy> {
@@ -190,7 +197,7 @@ fn selected_strategy(engine: &Engine) -> io::Result<crate::edit::Strategy> {
 
 #[must_use]
 pub const fn request_retries(settings: &Settings) -> u32 {
-    settings.request_retries
+    settings.selection.request_retries
 }
 
 fn selected_retries(engine: &Engine) -> io::Result<u32> {
@@ -205,7 +212,7 @@ fn selected_retries(engine: &Engine) -> io::Result<u32> {
 
 #[must_use]
 pub const fn response_timeout(settings: &Settings) -> Option<std::time::Duration> {
-    settings.response_timeout
+    settings.selection.response_timeout
 }
 
 fn selected_timeout(engine: &Engine) -> io::Result<Option<std::time::Duration>> {
@@ -223,7 +230,7 @@ fn selected_timeout(engine: &Engine) -> io::Result<Option<std::time::Duration>> 
 
 #[must_use]
 pub const fn resume_after_limit(settings: &Settings) -> bool {
-    settings.resume_after_limit
+    settings.selection.resume_after_limit
 }
 
 fn selected_resume(engine: &Engine) -> io::Result<bool> {
@@ -236,7 +243,7 @@ fn selected_resume(engine: &Engine) -> io::Result<bool> {
 
 #[must_use]
 pub fn role(settings: &Settings) -> Option<&roles::Role> {
-    settings.role.as_ref()
+    settings.selection.role.as_ref()
 }
 
 pub fn roles(renderer: &mut Renderer) -> Result<crate::roles::Roles, crate::roles::Error> {
@@ -273,15 +280,8 @@ fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
     })
 }
 
-pub fn launch_profile(
-    settings: &Settings,
-    config: &Renderer,
-) -> io::Result<crate::instructions::Profile> {
-    let base = match role(settings) {
-        Some(named) => named.profile.clone(),
-        None => profile(config)?,
-    };
-    run_profile(base)
+pub fn configured_roles(settings: &mut Settings) -> Result<roles::Roles, roles::Error> {
+    declared_roles(&mut settings.selection.prepared.engine, None)
 }
 
 fn run_profile(
@@ -319,16 +319,18 @@ fn run_profile(
 }
 
 pub fn preview_profile(settings: &Settings) -> io::Result<crate::instructions::Profile> {
-    let base = match role(settings) {
-        Some(named) => named.profile.clone(),
-        None => read_profile(&settings.policy)?,
-    };
-    run_profile(base)
+    let profile = settings.selection.profile.clone();
+    Ok(profile)
+}
+
+#[must_use]
+pub const fn spinner_enabled(settings: &Settings) -> bool {
+    settings.selection.spinner
 }
 
 pub fn bindings(settings: &Settings) -> io::Result<std::collections::BTreeSet<String>> {
     let mut keys = std::collections::BTreeSet::new();
-    for script in &settings.working {
+    for script in &settings.selection.prepared.sources {
         if let Script::Override { bundled, text, .. } = script
             && bundled == modules::source(Extension::Config)
         {
@@ -347,7 +349,8 @@ pub fn preview_roles(settings: &mut Settings) -> io::Result<Vec<String>> {
         let empty = Vec::new();
         return Ok(empty);
     }
-    let roles = declared_roles(&mut settings.policy, None).map_err(io::Error::other)?;
+    let roles =
+        declared_roles(&mut settings.selection.prepared.engine, None).map_err(io::Error::other)?;
     let names = roles.into_keys().collect();
     Ok(names)
 }
@@ -355,7 +358,9 @@ pub fn preview_roles(settings: &mut Settings) -> io::Result<Vec<String>> {
 pub fn available_models(settings: &mut Settings) -> io::Result<String> {
     let args = Vec::new();
     let result = settings
-        .policy
+        .selection
+        .prepared
+        .engine
         .call_function_by_name_with_args("available-models", args)
         .map_err(io::Error::other)?;
     let SteelVal::StringV(text) = result else {
@@ -374,36 +379,15 @@ pub fn profile(config: &Renderer) -> io::Result<crate::instructions::Profile> {
     read_profile(&version.engine)
 }
 
-pub fn initialization(
-    config: &Renderer,
-) -> futures_util::future::BoxFuture<'static, io::Result<Option<Initialization>>> {
-    let directory = config.directory.clone();
-    let extension = config.extension;
-    Box::pin(async move {
-        let sources = modules::scripts(extension, &directory).await?;
-        if !modules::customized(&sources) {
-            return Ok(None);
-        }
-        let outcome = startup(extension, &sources).await;
-        let ready = Some(Initialization { outcome, sources });
-        Ok(ready)
-    })
-}
-
-pub fn initialized(config: &mut Renderer, initialization: Option<Initialization>) {
-    let Some(Initialization { outcome, sources }) = initialization else {
-        return;
-    };
-    config.observed = Ok(sources);
-    match outcome {
-        Ok(prepared) => accept(config, prepared),
-        Err(error) => reject(config, "load", &error),
-    }
-}
-
 pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
-    let initialization = initialization(config).await?;
-    initialized(config, initialization);
+    start_trial(config, &[]);
+    loop {
+        let result = evaluated(&mut config.reload).await;
+        if finish_trial(config, result) {
+            break;
+        }
+        start_trial(config, &[]);
+    }
     match failure(config) {
         Some(reason) => {
             let description = reason.to_owned();
@@ -417,9 +401,9 @@ pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
 #[must_use]
 pub fn inputs(renderer: &Renderer) -> Inputs {
     let bundled = renderer
-        .observed
+        .active
         .as_ref()
-        .is_ok_and(|scripts| !modules::customized(scripts));
+        .is_none_or(|version| !modules::customized(&version.sources));
     let (facts, state) = if bundled {
         (None, None)
     } else {
@@ -438,9 +422,20 @@ pub fn failure(renderer: &Renderer) -> Option<&str> {
     renderer.failure.as_deref()
 }
 #[must_use]
+pub fn current_generation(settings: &Settings) -> Option<Generation> {
+    match settings.publication {
+        Publication::Current(id) if !loading(settings) => Some(id),
+        Publication::Current(_)
+        | Publication::Initial
+        | Publication::Rejected(..)
+        | Publication::Unavailable(_) => None,
+    }
+}
+
+#[must_use]
 pub fn active(settings: &Settings) -> Provider {
-    let mut provider = settings.preset.clone();
-    if let Some(level) = &settings.thinking {
+    let mut provider = settings.conversation.preset.clone();
+    if let Some(level) = &settings.conversation.thinking {
         provider.effort = level.clone();
         provider.effort_source = None;
     }
@@ -449,12 +444,12 @@ pub fn active(settings: &Settings) -> Provider {
 
 #[must_use]
 pub fn presets(settings: &Settings) -> &[Provider] {
-    &settings.presets
+    &settings.selection.presets
 }
 
 #[must_use]
 pub fn model_details(settings: &Settings) -> &Details {
-    &settings.details
+    &settings.conversation.details
 }
 
 fn optional_count(
@@ -514,8 +509,17 @@ fn details(policy: &mut Engine, provider: &Provider) -> io::Result<Details> {
 
 #[must_use]
 pub fn error(settings: &Settings) -> Option<&str> {
-    match settings.error.as_ref()? {
-        SelectionIssue::Configuration(reason) | SelectionIssue::Override(reason) => Some(reason),
+    match &settings.publication {
+        Publication::Unavailable(reason) | Publication::Rejected(_, reason) => Some(reason),
+        Publication::Initial | Publication::Current(_) => None,
+    }
+}
+
+#[must_use]
+pub const fn generation(settings: &Settings) -> Option<Generation> {
+    match settings.publication {
+        Publication::Initial | Publication::Unavailable(_) => None,
+        Publication::Current(id) | Publication::Rejected(id, _) => Some(id),
     }
 }
 
@@ -579,7 +583,7 @@ fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result
     Ok(())
 }
 
-fn spinner(engine: &Engine) -> io::Result<String> {
+fn spinner(engine: &Engine) -> io::Result<bool> {
     read_profile(engine)?;
     selected_retries(engine)?;
     selected_resume(engine)?;
@@ -587,13 +591,12 @@ fn spinner(engine: &Engine) -> io::Result<String> {
         let error = io::Error::other("config.scm: expected boolean spinner");
         return Err(error);
     };
-    let state = enabled.to_string();
-    Ok(state)
+    Ok(enabled)
 }
 
 fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result<String> {
     let (function, args) = match extension {
-        Extension::Config => return spinner(engine),
+        Extension::Config => return spinner(engine).map(|enabled| enabled.to_string()),
         Extension::Accounts
         | Extension::Activityline
         | Extension::Adapter
@@ -724,41 +727,39 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
     Ok(())
 }
 
-async fn observe(renderer: &Renderer) -> Result<Vec<Script>, String> {
-    let extension = renderer.extension;
+async fn observe(
+    extension: Extension,
+    directory: &path::Path,
+    path: &path::Path,
+) -> Result<Vec<Script>, String> {
     if !matches!(extension, Extension::Block) {
-        return modules::scripts(extension, &renderer.directory)
+        return modules::scripts(extension, directory)
             .await
-            .map_err(|error| source_failure(&renderer.path, &error));
+            .map_err(|error| source_failure(path, &error));
     }
-    let Some(name) = renderer.path.file_name().and_then(std::ffi::OsStr::to_str) else {
-        let file = renderer.path.display();
+    let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
+        let file = path.display();
         return Err(format!("Invalid renderer name: {file}"));
     };
-    match config::source(&renderer.path, name).await {
+    match config::source(path, name).await {
         Ok(scripts) if scripts.is_empty() => {
-            let file = renderer.path.display();
+            let file = path.display();
             Err(format!("Missing renderer: {file}"))
         }
         Ok(scripts) => Ok(scripts),
         Err(error) => {
-            let reason = source_failure(&renderer.path, &error);
+            let reason = source_failure(path, &error);
             Err(reason)
         }
     }
 }
 
-fn accept(renderer: &mut Renderer, candidate: Prepared) {
-    let version = Version {
-        customized: modules::customized(&candidate.sources),
-        engine: candidate.engine,
-    };
-    renderer.fallback = renderer.active.replace(version);
+fn accept(renderer: &mut Renderer, candidate: Version) {
+    renderer.fallback = renderer.active.replace(candidate);
     renderer.generation += 1;
     renderer.failure = None;
     renderer.patience = PATIENCE;
     renderer.suspended = None;
-    renderer.working = candidate.sources;
 }
 
 fn reject(renderer: &mut Renderer, phase: &str, error: &io::Error) {
@@ -768,22 +769,20 @@ fn reject(renderer: &mut Renderer, phase: &str, error: &io::Error) {
     renderer.failure = Some(reason);
 }
 
-fn resume(renderer: &mut Renderer, outcome: Result<Engine, watchdog::Error>) {
+fn resume(renderer: &mut Renderer, outcome: Result<Version, watchdog::Error>) {
     renderer.suspended = None;
     renderer.generation += 1;
     match outcome {
-        Ok(engine) => {
+        Ok(version) => {
             renderer.patience *= 2;
-            renderer.active = Some(Version {
-                customized: true,
-                engine,
-            });
+            renderer.active = Some(version);
         }
         Err(error) => {
-            let bundled = modules::bundled(renderer.extension);
-            let files = suspects(renderer.extension, &renderer.working, &bundled);
-            let failure = io::Error::other(format!("{files}: {error}"));
-            reject(renderer, "render", &failure);
+            if renderer.failure.is_none() {
+                let file = modules::file(renderer.extension);
+                let failure = io::Error::other(format!("{file}: {error}"));
+                reject(renderer, "render", &failure);
+            }
             if let Some(previous) = renderer.fallback.take() {
                 renderer.active = Some(previous);
             }
@@ -792,68 +791,110 @@ fn resume(renderer: &mut Renderer, outcome: Result<Engine, watchdog::Error>) {
 }
 
 async fn resumed(
-    suspended: Option<&mut watchdog::Supervision<Engine>>,
-) -> Result<Engine, watchdog::Error> {
+    suspended: Option<&mut watchdog::Supervision<Version>>,
+) -> Result<Version, watchdog::Error> {
     match suspended {
         Some(supervision) => watchdog::settled(supervision).await,
         None => std::future::pending().await,
     }
 }
 
-async fn evaluated(
-    pending: Option<&mut tokio::task::JoinHandle<io::Result<Prepared>>>,
-) -> io::Result<Prepared> {
-    match pending {
-        Some(task) => task.await.map_err(io::Error::other)?,
-        None => std::future::pending().await,
+fn start_trial(renderer: &mut Renderer, args: &[&str]) {
+    if let Reload::Preparing { task, .. } = &renderer.reload {
+        task.abort();
+    }
+    let revision = *renderer.changes.borrow_and_update();
+    let directory = renderer.directory.clone();
+    let path = renderer.path.clone();
+    let extension = renderer.extension;
+    let previous = renderer.observed.clone();
+    let working = renderer
+        .active
+        .as_ref()
+        .map(|version| version.sources.clone());
+    let arguments = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let task = tokio::spawn(async move {
+        let observed = observe(extension, &directory, &path).await;
+        if observed == previous {
+            return Change::Unchanged;
+        }
+        let sources = match observed {
+            Ok(value) => value,
+            Err(reason) => return Change::Unreadable(reason),
+        };
+        let base = match working {
+            Some(prior) => prior,
+            None => modules::bundled(extension),
+        };
+        let scripts = sources.clone();
+        match trial(extension, scripts, base, arguments).await {
+            Ok(candidate) => {
+                let ready = Box::new(candidate);
+                Change::Accepted(ready)
+            }
+            Err(error) => Change::Rejected(sources, error),
+        }
+    });
+    renderer.reload = Reload::Preparing { revision, task };
+}
+
+async fn evaluated(reload: &mut Reload) -> Result<Change, tokio::task::JoinError> {
+    match reload {
+        Reload::Preparing { task, .. } => task.await,
+        Reload::Idle(_) => std::future::pending().await,
     }
 }
 
-#[must_use]
-pub fn evaluating(renderer: &Renderer) -> bool {
-    renderer.pending.is_some()
+fn finish_trial(renderer: &mut Renderer, result: Result<Change, tokio::task::JoinError>) -> bool {
+    let Reload::Preparing { revision, .. } = renderer.reload else {
+        return false;
+    };
+    let seen = Some(revision);
+    renderer.reload = Reload::Idle(seen);
+    if revision != *renderer.changes.borrow() {
+        return false;
+    }
+    match result {
+        Ok(Change::Unchanged) => {}
+        Ok(Change::Accepted(candidate)) => {
+            let sources = candidate.sources.clone();
+            renderer.observed = Ok(sources);
+            accept(renderer, *candidate);
+        }
+        Ok(Change::Unreadable(reason)) => {
+            let description = reason.clone();
+            renderer.observed = Err(description);
+            renderer.failure = Some(reason);
+        }
+        Ok(Change::Rejected(sources, error)) => {
+            renderer.observed = Ok(sources);
+            reject(renderer, "reload", &error);
+        }
+        Err(error) => {
+            let failure = io::Error::other(error);
+            reject(renderer, "reload", &failure);
+        }
+    }
+    true
 }
 
 pub async fn changed(renderer: &mut Renderer, args: &[&str]) {
     loop {
-        let idle = renderer.pending.is_none();
-        let revision = tokio::select! {
+        let seen = match renderer.reload {
+            Reload::Idle(previous) => previous,
+            Reload::Preparing { revision, .. } => Some(revision),
+        };
+        tokio::select! {
             biased;
-            outcome = evaluated(renderer.pending.as_mut()) => {
-                renderer.pending = None;
-                match outcome {
-                    Ok(candidate) => accept(renderer, candidate),
-                    Err(error) => reject(renderer, "reload", &error),
-                }
-                return;
+            _revision = watch::after(&mut renderer.changes, seen) => start_trial(renderer, args),
+            result = evaluated(&mut renderer.reload) => {
+                if finish_trial(renderer, result) {return;}
             }
             outcome = resumed(renderer.suspended.as_mut()) => {
                 resume(renderer, outcome);
                 return;
             }
-            revision = watch::after(&mut renderer.changes, renderer.revision), if idle => revision,
-        };
-        let observed = observe(renderer).await;
-        renderer.revision = Some(revision);
-        if observed == renderer.observed {
-            continue;
         }
-        renderer.observed = observed;
-        let code = match &renderer.observed {
-            Ok(code) => code,
-            Err(reason) => {
-                let failure = reason.clone();
-                renderer.failure = Some(failure);
-                return;
-            }
-        };
-        let scripts = code.clone();
-        let extension = renderer.extension;
-        let arguments = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        let working = renderer.working.clone();
-        let evaluation = trial(extension, scripts, working, arguments);
-        let task = tokio::spawn(evaluation);
-        renderer.pending = Some(task);
     }
 }
 
@@ -905,33 +946,12 @@ pub async fn replacement(
     directory: &path::Path,
     extension: Extension,
     changes: &Changes,
-    sources: io::Result<Vec<Script>>,
 ) -> io::Result<Renderer> {
-    let (reason, observed) = match sources {
-        Ok(scripts) if !modules::customized(&scripts) => {
-            return bundled(directory, extension, changes).await;
-        }
-        Ok(scripts) => match startup(extension, &scripts).await {
-            Ok(prepared) => {
-                let active = Some(prepared.engine);
-                return connected_sources(directory, extension, changes, scripts, active);
-            }
-            Err(error) => (error.to_string(), Ok(scripts)),
-        },
-        Err(error) => {
-            let path = modules::location(extension, directory)?;
-            let reason = source_failure(&path, &error);
-            (reason.clone(), Err(reason))
-        }
-    };
-    let name = modules::file(extension);
-    diagnostics::extension(name, "load", "extension rejected");
-    let fallback = bundled(directory, extension, changes).await?;
-    Ok(Renderer {
-        failure: Some(reason),
-        observed,
-        ..fallback
-    })
+    let mut renderer = bundled(directory, extension, changes).await?;
+    if let Err(error) = initialize(&mut renderer).await {
+        tracing::debug!(%error, "Using bundled renderer");
+    }
+    Ok(renderer)
 }
 
 fn suspects(extension: Extension, scripts: &[Script], working: &[Script]) -> String {
@@ -959,26 +979,18 @@ async fn trial(
     scripts: Vec<Script>,
     working: Vec<Script>,
     args: Vec<String>,
-) -> io::Result<Prepared> {
+) -> io::Result<Version> {
     let names = suspects(extension, &scripts, &working);
     supervised(names, move |mut engine| {
         load(&mut engine, &scripts)?;
         let values = args.iter().map(String::as_str).collect::<Vec<_>>();
         probe(extension, &mut engine, &values)?;
-        Ok(Prepared {
+        Ok(Version {
             engine,
             sources: scripts,
         })
     })
     .await
-}
-
-async fn startup(extension: Extension, scripts: &[Script]) -> io::Result<Prepared> {
-    let candidate = scripts.to_vec();
-    let working = modules::bundled(extension);
-    let args = Vec::new();
-    let evaluation = trial(extension, candidate, working, args);
-    Box::pin(evaluation).await
 }
 
 fn connected_sources(
@@ -989,8 +1001,8 @@ fn connected_sources(
     active: Option<Engine>,
 ) -> io::Result<Renderer> {
     let active = active.map(|engine| Version {
-        customized: modules::customized(&scripts),
         engine,
+        sources: scripts.clone(),
     });
     Ok(Renderer {
         active,
@@ -1000,12 +1012,10 @@ fn connected_sources(
         failure: None,
         fallback: None,
         generation: 0,
-        working: scripts.clone(),
         observed: Ok(scripts),
         path: modules::location(extension, directory)?,
         patience: PATIENCE,
-        pending: None,
-        revision: None,
+        reload: Reload::Idle(None),
         suspended: None,
     })
 }
@@ -1401,8 +1411,8 @@ fn original(extension: Extension) -> io::Result<Version> {
     let scripts = modules::bundled(extension);
     let engine = compile(&scripts)?;
     Ok(Version {
-        customized: false,
         engine,
+        sources: scripts,
     })
 }
 
@@ -1415,23 +1425,20 @@ where
         Some(version) => version,
         None => original(renderer.extension)?,
     };
-    if !version.customized {
+    if !modules::customized(&version.sources) {
         let bundled = renderer.active.insert(version);
         return evaluate(&mut bundled.engine);
     }
-    let mut active = version.engine;
-    let control = active.get_thread_state_controller();
+    let mut active = version;
+    let control = active.engine.get_thread_state_controller();
     let evaluation = evaluate.clone();
     let work = move || {
-        let output = evaluation(&mut active);
+        let output = evaluation(&mut active.engine);
         (active, output)
     };
     match watchdog::attempt(control, renderer.patience, work) {
-        watchdog::Attempt::Finished(engine, output) => {
-            renderer.active = Some(Version {
-                customized: true,
-                engine,
-            });
+        watchdog::Attempt::Finished(finished, output) => {
+            renderer.active = Some(finished);
             output
         }
         watchdog::Attempt::Running(supervision) => {
@@ -1549,19 +1556,12 @@ fn validate_level(
     Ok(())
 }
 
-fn selected(
-    policy: &mut Engine,
-    presets: &[Provider],
-    current: Option<&Provider>,
-) -> io::Result<Provider> {
-    let value = match current {
-        Some(current) => match presets.iter().find(|item| item.preset == current.preset) {
-            Some(preset) => provider_value(preset),
-            None => provider_value(current),
-        },
-        None => SteelVal::BoolV(false),
-    };
-    let args = vec![preset_values(presets), value, SteelVal::BoolV(false)];
+fn selected(policy: &mut Engine, presets: &[Provider]) -> io::Result<Provider> {
+    let args = vec![
+        preset_values(presets),
+        SteelVal::BoolV(false),
+        SteelVal::BoolV(false),
+    ];
     let result = policy
         .call_function_by_name_with_args("select-model", args)
         .map_err(|error| {
@@ -1603,7 +1603,6 @@ fn model_policy(
     mut engine: Engine,
     sources: &[Script],
     options: &config::Options,
-    previous: Option<&Provider>,
 ) -> io::Result<ModelPolicy> {
     load(&mut engine, sources)?;
     if let Some(role) = configured_role(&mut engine, options).map_err(io::Error::other)? {
@@ -1642,7 +1641,7 @@ fn model_policy(
         let resolved = resolve(&mut engine, value)?;
         presets.push(resolved);
     }
-    let mut active = selected(&mut engine, &presets, previous)?;
+    let mut active = selected(&mut engine, &presets)?;
     if options.effort.is_some() || options.fast.is_some() {
         let definitions = models.iter();
         let (slot, configured) = presets
@@ -1663,14 +1662,10 @@ fn model_policy(
     })
 }
 
-pub fn reset_options(settings: &mut Settings) {
-    if let Some(base) = settings
-        .presets
-        .iter()
-        .find(|item| item.preset == settings.preset.preset)
-    {
-        settings.preset.settings.clone_from(&base.settings);
-    }
+pub fn new_conversation(settings: &mut Settings) {
+    settings
+        .conversation
+        .clone_from(&settings.selection.default);
 }
 
 fn toggle(options: &mut provider::Settings, data: &SteelVal, action: &str) -> io::Result<String> {
@@ -1698,12 +1693,16 @@ pub fn select(
     action: &str,
     idle: bool,
 ) -> io::Result<(bool, Option<String>)> {
-    if let Some(SelectionIssue::Configuration(reason)) = &settings.error {
-        let reason = reason.clone();
+    if let Some(reason) = error(settings) {
+        let reason = reason.to_owned();
         let error = io::Error::other(reason);
         return Err(error);
     }
-    let override_value = match &settings.thinking {
+    if generation(settings).is_none() {
+        let error = io::Error::other("Wait for the configuration to load");
+        return Err(error);
+    }
+    let override_value = match &settings.conversation.thinking {
         Some(level) => {
             let text = provider::thinking_text(level).into();
             SteelVal::StringV(text)
@@ -1712,12 +1711,14 @@ pub fn select(
     };
     let args = vec![
         SteelVal::StringV(action.into()),
-        preset_values(&settings.presets),
-        provider_value(&settings.preset),
+        preset_values(&settings.selection.presets),
+        provider_value(&settings.conversation.preset),
         override_value,
     ];
     let value = settings
-        .policy
+        .selection
+        .prepared
+        .engine
         .call_function_by_name_with_args("apply-model-action", args)
         .map_err(io::Error::other)?;
     let SteelVal::ListV(values) = value else {
@@ -1731,10 +1732,12 @@ pub fn select(
         let error = io::Error::other("models.scm: expected preset, thinking and optional toggle");
         return Err(error);
     };
-    let mut configured = selection_value(&settings.presets, configured)?;
-    if configured.preset == settings.preset.preset {
-        configured.settings.clone_from(&settings.preset.settings);
-    }
+    let pinned = &settings.conversation.preset;
+    let mut configured = if provider_value(pinned) == *configured {
+        pinned.clone()
+    } else {
+        selection_value(&settings.selection.presets, configured)?
+    };
     let notice = match change {
         Some(_) if !idle => {
             let error = io::Error::other("Wait for the current turn to finish");
@@ -1754,16 +1757,16 @@ pub fn select(
             return Err(error);
         };
         let level = provider::thinking(level).map_err(io::Error::other)?;
-        validate_level(&mut settings.policy, &configured, &level)?;
+        validate_level(&mut settings.selection.prepared.engine, &configured, &level)?;
         Some(level)
     };
-    let details = details(&mut settings.policy, &configured)?;
+    let details = details(&mut settings.selection.prepared.engine, &configured)?;
     let before = active(settings);
-    settings.details = details;
-    settings.preset = configured;
-    settings.thinking = thinking;
-    settings.error = None;
-    settings.revision += 1;
+    settings.conversation = Choice {
+        details,
+        preset: configured,
+        thinking,
+    };
     Ok((before != active(settings), notice))
 }
 
@@ -1773,176 +1776,150 @@ pub fn settings() -> io::Result<Settings> {
 }
 
 pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
+    let changes = watch::extensions(directory).map_err(io::Error::other)?;
+    connected_settings(directory, changes)
+}
+
+pub fn connected_settings(directory: &path::Path, changes: Changes) -> io::Result<Settings> {
     let sources = modules::bundled(Extension::Config);
     let engine = Engine::new();
     let defaults = config::Options::default();
+    let selection = prepare_settings(engine, sources, &defaults)?;
+    let conversation = selection.default.clone();
+    Ok(Settings {
+        changes,
+        conversation,
+        directory: directory.to_owned(),
+        pending: None,
+        publication: Publication::Initial,
+        selection,
+    })
+}
+
+fn prepare_settings(
+    engine: Engine,
+    sources: Vec<Script>,
+    options: &config::Options,
+) -> io::Result<Selection> {
     let ModelPolicy {
-        engine: mut policy,
+        mut engine,
         presets,
         role,
         active: preset,
-    } = model_policy(engine, &sources, &defaults, None)?;
-    let details = details(&mut policy, &preset)?;
-    let edit_strategy = selected_strategy(&policy)?;
-    let request_retries = selected_retries(&policy)?;
-    let response_timeout = selected_timeout(&policy)?;
-    let resume_after_limit = selected_resume(&policy)?;
-    Ok(Settings {
-        details,
-        directory: directory.to_owned(),
-        edit_strategy,
-        request_retries,
-        response_timeout,
-        resume_after_limit,
+    } = model_policy(engine, &sources, options)?;
+    let details = details(&mut engine, &preset)?;
+    let default = Choice {
         preset,
-        role,
+        details,
         thinking: None,
+    };
+    let base = match &role {
+        Some(named) => named.profile.clone(),
+        None => read_profile(&engine)?,
+    };
+    let profile = run_profile(base)?;
+    Ok(Selection {
+        default,
+        edit_strategy: selected_strategy(&engine)?,
+        profile,
+        request_retries: selected_retries(&engine)?,
+        response_timeout: selected_timeout(&engine)?,
+        resume_after_limit: selected_resume(&engine)?,
+        spinner: spinner(&engine)?,
+        prepared: Version { engine, sources },
         presets,
-        initialized: false,
-        policy,
-        error: None,
-        observed: if config::options().role.is_some()
-            || config::options().model.is_some()
-            || config::options().fast.is_some()
-            || config::options().effort.is_some()
-        {
-            Vec::new()
-        } else {
-            sources.clone()
-        },
-        working: sources,
-        preparation_revision: 0,
-        pending: None,
-        revision: 0,
+        role,
     })
 }
 
 #[must_use]
 pub fn loading(settings: &Settings) -> bool {
-    settings.pending.is_some()
+    settings.pending.is_some() || matches!(settings.changes.has_changed(), Ok(true))
 }
 
 pub fn start_refresh(settings: &mut Settings) {
-    if settings.pending.is_some() {
-        return;
+    let revision = *settings.changes.borrow_and_update();
+    if let Some(previous) = settings.pending.take() {
+        previous.task.abort();
     }
     let directory = settings.directory.clone();
-    let observed = settings.observed.clone();
-    let working = settings.working.clone();
-    let current = settings.initialized.then(|| settings.preset.clone());
-    let main = settings.role.is_none();
-    let thinking = settings.thinking.clone();
+    let working = settings.selection.prepared.sources.clone();
+    let initial = generation(settings).is_none();
     let task = tokio::spawn(async move {
         let candidate = modules::scripts(Extension::Config, &directory).await?;
-        if candidate == observed {
+        let options = config::options();
+        let overrides = options.role.is_some()
+            || options.model.is_some()
+            || options.fast.is_some()
+            || options.effort.is_some();
+        if candidate == working && !(initial && overrides) {
             return Ok(None);
         }
         let names = suspects(Extension::Config, &candidate, &working);
         supervised(names, move |engine| {
-            let options = config::options();
-            let previous = current.as_ref().filter(|_| main);
-            let ModelPolicy {
-                mut engine,
-                presets,
-                role,
-                active,
-            } = model_policy(engine, &candidate, options, previous)?;
-            let edit_strategy = selected_strategy(&engine)?;
-            let request_retries = selected_retries(&engine)?;
-            let response_timeout = selected_timeout(&engine)?;
-            let resume_after_limit = selected_resume(&engine)?;
-            let previous = previous.filter(|_| role.is_none());
-            let details = details(&mut engine, &active)?;
-            let thinking = if previous.is_some_and(|item| item.preset == active.preset) {
-                thinking
-            } else {
-                None
-            };
-            let issue = match &thinking {
-                Some(level) => match validate_level(&mut engine, &active, level) {
-                    Ok(()) => None,
-                    Err(error) => {
-                        let reason = format!("{error} — select another level or preset");
-                        let issue = SelectionIssue::Override(reason);
-                        Some(issue)
-                    }
-                },
-                None => None,
-            };
-            let prepared = Prepared {
-                engine,
-                sources: candidate,
-            };
-            let selection = Selection {
-                active,
-                details,
-                edit_strategy,
-                issue,
-                prepared,
-                presets,
-                request_retries,
-                response_timeout,
-                resume_after_limit,
-                role,
-                thinking,
-            };
-            let ready = Some(selection);
-            Ok(ready)
+            prepare_settings(engine, candidate, options).map(Some)
         })
         .await
     });
-    settings.preparation_revision = settings.revision;
-    settings.pending = Some(task);
+    settings.pending = Some(Refresh { revision, task });
 }
 
-pub async fn refresh(settings: &mut Settings) -> bool {
-    start_refresh(settings);
-    let outcome = match &mut settings.pending {
-        Some(task) => match task.await {
-            Ok(result) => result,
-            Err(error) => {
-                let error = io::Error::other(error);
-                Err(error)
-            }
-        },
-        None => return false,
-    };
-    settings.pending = None;
-    if settings.preparation_revision != settings.revision {
-        start_refresh(settings);
-        return false;
+pub async fn settings_changed(settings: &mut Settings) {
+    if settings.pending.is_none() {
+        watch::changed(&mut settings.changes).await;
     }
-    match outcome {
-        Ok(Some(selection)) => {
-            let before = active(settings);
-            let profile_changed = settings.role.as_ref().map(|named| &named.profile)
-                != selection.role.as_ref().map(|named| &named.profile);
-            settings.working.clone_from(&selection.prepared.sources);
-            settings.observed = selection.prepared.sources;
-            settings.edit_strategy = selection.edit_strategy;
-            settings.request_retries = selection.request_retries;
-            settings.response_timeout = selection.response_timeout;
-            settings.resume_after_limit = selection.resume_after_limit;
-            settings.details = selection.details;
-            settings.error = selection.issue;
-            settings.initialized = true;
-            settings.policy = selection.prepared.engine;
-            settings.role = selection.role;
-            settings.preset = selection.active;
-            settings.thinking = selection.thinking;
-            settings.presets = selection.presets;
-            profile_changed || before != active(settings)
+    refresh(settings).await;
+}
+
+pub async fn refresh(settings: &mut Settings) {
+    if settings.pending.is_none() {
+        start_refresh(settings);
+    }
+    while let Some(pending) = &mut settings.pending {
+        let result = tokio::select! {
+            biased;
+            () = watch::changed(&mut settings.changes) => {
+                start_refresh(settings);
+                continue;
+            }
+            result = &mut pending.task => result,
+        };
+        if pending.revision != *settings.changes.borrow() {
+            start_refresh(settings);
+            continue;
         }
-        Ok(None) => {
-            settings.initialized = true;
-            false
+        settings.pending = None;
+        let outcome = result
+            .map_err(io::Error::other)
+            .and_then(std::convert::identity);
+        publish(settings, outcome);
+        return;
+    }
+}
+
+fn publish(settings: &mut Settings, outcome: io::Result<Option<Selection>>) {
+    let previous = generation(settings);
+    match outcome {
+        Ok(candidate) => {
+            let id = match previous {
+                None => Generation(1),
+                Some(id) if candidate.is_none() && error(settings).is_none() => id,
+                Some(id) => Generation(id.0 + 1),
+            };
+            if let Some(selection) = candidate {
+                settings.selection = selection;
+            }
+            if previous.is_none() {
+                new_conversation(settings);
+            }
+            settings.publication = Publication::Current(id);
         }
         Err(error) => {
-            settings.observed.clear();
             let reason = error.to_string();
-            let issue = SelectionIssue::Configuration(reason);
-            settings.error = Some(issue);
-            false
+            settings.publication = match previous {
+                Some(id) => Publication::Rejected(id, reason),
+                None => Publication::Unavailable(reason),
+            };
         }
     }
 }
