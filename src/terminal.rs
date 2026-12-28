@@ -1416,8 +1416,27 @@ async fn background(
             let update = ui::Message::Facts(facts);
             Ok(update)
         },
-        () = extensions::settings_changed(&mut screen.views.settings) => {
-            settings_refreshed(screen);
+        event = extensions::settings_changed(&mut screen.views.settings) => {
+            match event {
+                extensions::SettingsEvent::Reloaded => settings_refreshed(screen),
+                extensions::SettingsEvent::Selected { changed, notice } => {
+                    if changed {
+                        let provider = extensions::active(&screen.views.settings);
+                        let context = extensions::model_details(&screen.views.settings).context;
+                        session::select_model(execution, &provider, context);
+                        selection_changed(screen);
+                    }
+                    if let Some(text) = notice {
+                        show_text(screen, &text);
+                    }
+                    return Ok(refresh);
+                }
+                extensions::SettingsEvent::Failed(error) => {
+                    let reason = error.to_string();
+                    show_text(screen, &reason);
+                    return Ok(refresh);
+                }
+            }
             let enabled = extensions::spinner_enabled(&screen.views.settings);
             Ok(ui::Message::Spinner(enabled))
         },
@@ -2706,22 +2725,9 @@ async fn effect(
         ui::Effect::SelectModel(action) => {
             let name = editor::selection_name(&action);
             let idle = turn.is_none();
-            match extensions::select(&mut screen.views.settings, name, idle) {
-                Ok((changed, notice)) => {
-                    if changed {
-                        let provider = extensions::active(&screen.views.settings);
-                        let context = extensions::model_details(&screen.views.settings).context;
-                        session::select_model(execution, &provider, context);
-                        selection_changed(screen);
-                    }
-                    if let Some(text) = notice {
-                        show_text(screen, &text);
-                    }
-                }
-                Err(error) => {
-                    let reason = error.to_string();
-                    show_text(screen, &reason);
-                }
+            if let Err(error) = extensions::select(&mut screen.views.settings, name, idle) {
+                let reason = error.to_string();
+                show_text(screen, &reason);
             }
             Outcome::Refresh
         }

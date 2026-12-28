@@ -63,6 +63,7 @@ struct Refresh {
 
 #[derive(Clone)]
 struct Choice {
+    allowed: AllowedSettings,
     details: Details,
     preset: Provider,
     thinking: Option<provider::ThinkingLevel>,
@@ -75,7 +76,25 @@ pub struct Details {
     pub label: String,
 }
 
+#[derive(Clone)]
+struct AllowedSettings(std::collections::HashMap<String, Vec<String>>);
+
+struct ModelChange {
+    choice: Choice,
+    notice: Option<String>,
+}
+
+pub enum SettingsEvent {
+    Failed(io::Error),
+    Reloaded,
+    Selected {
+        changed: bool,
+        notice: Option<String>,
+    },
+}
+
 pub struct Settings {
+    action: Option<tokio::task::JoinHandle<io::Result<ModelChange>>>,
     changes: Changes,
     conversation: Choice,
     directory: path::PathBuf,
@@ -1507,6 +1526,7 @@ fn resolve(policy: &mut Engine, value: &SteelVal) -> io::Result<Provider> {
     provider.settings = settings;
     provider.maximum = maximum;
     provider.preset = value.to_string();
+    allowed_settings(policy, &provider)?;
     Ok(provider)
 }
 
@@ -1663,17 +1683,54 @@ fn model_policy(
 }
 
 pub fn new_conversation(settings: &mut Settings) {
+    if let Some(action) = settings.action.take() {
+        action.abort();
+    }
     settings
         .conversation
         .clone_from(&settings.selection.default);
 }
 
-fn toggle(options: &mut provider::Settings, data: &SteelVal, action: &str) -> io::Result<String> {
+fn allowed_settings(engine: &mut Engine, preset: &Provider) -> io::Result<AllowedSettings> {
+    let args = strings(&[&preset.name, &preset.model]);
+    let declared = engine
+        .call_function_by_name_with_args("allowed-settings", args)
+        .map_err(io::Error::other)?;
+    let values = steel::rvals::FromSteelVal::from_steelval(&declared).map_err(io::Error::other)?;
+    let allowed = AllowedSettings(values);
+    for (name, setting) in &preset.settings {
+        require_setting(&allowed, preset, name, &setting.value)?;
+    }
+    Ok(allowed)
+}
+
+fn require_setting(
+    allowed: &AllowedSettings,
+    preset: &Provider,
+    key: &str,
+    value: &str,
+) -> io::Result<()> {
+    if allowed
+        .0
+        .get(key)
+        .is_some_and(|values| values.iter().any(|item| item == value))
+    {
+        Ok(())
+    } else {
+        let reason = format!("invalid {key} {value} for {}/{}", preset.name, preset.model);
+        let error = io::Error::other(reason);
+        Err(error)
+    }
+}
+
+fn toggle(choice: &mut Choice, data: &SteelVal, action: &str) -> io::Result<String> {
     let SteelVal::StringV(raw) = data else {
         let error = io::Error::other("models.scm: expected a setting toggle");
         return Err(error);
     };
     let [key, value, enabled, disabled]: [String; 4] = serde_json::from_str(raw)?;
+    require_setting(&choice.allowed, &choice.preset, &key, &value)?;
+    let options = &mut choice.preset.settings;
     if options.get(&key).is_some_and(|item| item.value == value) {
         options.remove(&key);
         return Ok(disabled);
@@ -1688,11 +1745,7 @@ fn toggle(options: &mut provider::Settings, data: &SteelVal, action: &str) -> io
     Ok(enabled)
 }
 
-pub fn select(
-    settings: &mut Settings,
-    action: &str,
-    idle: bool,
-) -> io::Result<(bool, Option<String>)> {
+pub fn select(settings: &mut Settings, action: &str, idle: bool) -> io::Result<()> {
     if let Some(reason) = error(settings) {
         let reason = reason.to_owned();
         let error = io::Error::other(reason);
@@ -1702,7 +1755,37 @@ pub fn select(
         let error = io::Error::other("Wait for the configuration to load");
         return Err(error);
     }
-    let override_value = match &settings.conversation.thinking {
+    if settings.action.is_some() {
+        let error = io::Error::other("A model action is already running");
+        return Err(error);
+    }
+    let mut engine = settings.selection.prepared.engine.clone();
+    let control = engine.get_thread_state_controller();
+    let presets = settings.selection.presets.clone();
+    let pinned = settings.conversation.clone();
+    let name = action.to_owned();
+    let label = format!("models.scm: apply-model-action {action}");
+    let supervised = tokio::spawn(async move {
+        let task = watchdog::run(control, move || {
+            apply_model_action(&mut engine, &presets, pinned, &name, idle)
+        });
+        task.await
+            .map_err(io::Error::other)
+            .and_then(std::convert::identity)
+            .map_err(|error| io::Error::other(format!("{label}: {error}")))
+    });
+    settings.action = Some(supervised);
+    Ok(())
+}
+
+fn apply_model_action(
+    engine: &mut Engine,
+    presets: &[Provider],
+    pinned: Choice,
+    action: &str,
+    idle: bool,
+) -> io::Result<ModelChange> {
+    let override_value = match &pinned.thinking {
         Some(level) => {
             let text = provider::thinking_text(level).into();
             SteelVal::StringV(text)
@@ -1711,14 +1794,11 @@ pub fn select(
     };
     let args = vec![
         SteelVal::StringV(action.into()),
-        preset_values(&settings.selection.presets),
-        provider_value(&settings.conversation.preset),
+        preset_values(presets),
+        provider_value(&pinned.preset),
         override_value,
     ];
-    let value = settings
-        .selection
-        .prepared
-        .engine
+    let value = engine
         .call_function_by_name_with_args("apply-model-action", args)
         .map_err(io::Error::other)?;
     let SteelVal::ListV(values) = value else {
@@ -1732,11 +1812,11 @@ pub fn select(
         let error = io::Error::other("models.scm: expected preset, thinking and optional toggle");
         return Err(error);
     };
-    let pinned = &settings.conversation.preset;
-    let mut configured = if provider_value(pinned) == *configured {
-        pinned.clone()
+    let mut choice = if provider_value(&pinned.preset) == *configured {
+        pinned
     } else {
-        selection_value(&settings.selection.presets, configured)?
+        let preset = selection_value(presets, configured)?;
+        model_choice(engine, preset)?
     };
     let notice = match change {
         Some(_) if !idle => {
@@ -1744,7 +1824,7 @@ pub fn select(
             return Err(error);
         }
         Some(data) => {
-            let notice = toggle(&mut configured.settings, data, action)?;
+            let notice = toggle(&mut choice, data, action)?;
             Some(notice)
         }
         None => None,
@@ -1757,17 +1837,20 @@ pub fn select(
             return Err(error);
         };
         let level = provider::thinking(level).map_err(io::Error::other)?;
-        validate_level(&mut settings.selection.prepared.engine, &configured, &level)?;
+        validate_level(engine, &choice.preset, &level)?;
         Some(level)
     };
-    let details = details(&mut settings.selection.prepared.engine, &configured)?;
-    let before = active(settings);
-    settings.conversation = Choice {
-        details,
-        preset: configured,
-        thinking,
-    };
-    Ok((before != active(settings), notice))
+    choice.thinking = thinking;
+    Ok(ModelChange { choice, notice })
+}
+
+fn model_choice(engine: &mut Engine, preset: Provider) -> io::Result<Choice> {
+    Ok(Choice {
+        allowed: allowed_settings(engine, &preset)?,
+        details: details(engine, &preset)?,
+        preset,
+        thinking: None,
+    })
 }
 
 pub fn settings() -> io::Result<Settings> {
@@ -1787,6 +1870,7 @@ pub fn connected_settings(directory: &path::Path, changes: Changes) -> io::Resul
     let selection = prepare_settings(engine, sources, &defaults)?;
     let conversation = selection.default.clone();
     Ok(Settings {
+        action: None,
         changes,
         conversation,
         directory: directory.to_owned(),
@@ -1807,12 +1891,7 @@ fn prepare_settings(
         role,
         active: preset,
     } = model_policy(engine, &sources, options)?;
-    let details = details(&mut engine, &preset)?;
-    let default = Choice {
-        preset,
-        details,
-        thinking: None,
-    };
+    let default = model_choice(&mut engine, preset)?;
     let base = match &role {
         Some(named) => named.profile.clone(),
         None => read_profile(&engine)?,
@@ -1834,7 +1913,9 @@ fn prepare_settings(
 
 #[must_use]
 pub fn loading(settings: &Settings) -> bool {
-    settings.pending.is_some() || matches!(settings.changes.has_changed(), Ok(true))
+    settings.action.is_some()
+        || settings.pending.is_some()
+        || matches!(settings.changes.has_changed(), Ok(true))
 }
 
 pub fn start_refresh(settings: &mut Settings) {
@@ -1864,11 +1945,30 @@ pub fn start_refresh(settings: &mut Settings) {
     settings.pending = Some(Refresh { revision, task });
 }
 
-pub async fn settings_changed(settings: &mut Settings) {
+pub async fn settings_changed(settings: &mut Settings) -> SettingsEvent {
+    if let Some(action) = &mut settings.action {
+        let outcome = action
+            .await
+            .map_err(io::Error::other)
+            .and_then(std::convert::identity);
+        settings.action = None;
+        return match outcome {
+            Ok(ModelChange { choice, notice }) => {
+                let before = active(settings);
+                settings.conversation = choice;
+                SettingsEvent::Selected {
+                    changed: before != active(settings),
+                    notice,
+                }
+            }
+            Err(error) => SettingsEvent::Failed(error),
+        };
+    }
     if settings.pending.is_none() {
         watch::changed(&mut settings.changes).await;
     }
     refresh(settings).await;
+    SettingsEvent::Reloaded
 }
 
 pub async fn refresh(settings: &mut Settings) {

@@ -22,6 +22,13 @@
   '((reasoning-summary "summaries")
     (verbosity "verbosities") (service-tier "tiers")))
 
+(define (allowed-settings provider model)
+  (define properties (model-properties provider model))
+  (define (allowed option)
+    (define supported (assoc (cadr option) properties))
+    (list (symbol->string (car option)) (if supported (cdr supported) '())))
+  (apply hash (apply append (map allowed model-options))))
+
 (define (check-preferences preferences)
   (unless (null? preferences)
     (define item (car preferences))
