@@ -1089,6 +1089,15 @@ async fn nested(
                 .await
                 .map_err(|error| error.to_string())?
         }
+        Some(Capability::Search(kind)) => {
+            drop(session);
+            let file = turn.handlers.map(|path| path.with_file_name("agent.scm"));
+            let path = file.as_deref();
+            return jobs::search(registry, path, checked, kind)
+                .await
+                .map(javascript::Output::Search)
+                .map_err(|error| error.to_string());
+        }
         Some(Capability::Shell) => {
             drop(session);
             let file = turn.handlers.map(|path| path.with_file_name("agent.scm"));
@@ -1239,6 +1248,14 @@ async fn native_tool(
             tools::read_checked(checked, observer, &call.call_id, jobs).await
         }
         Some(Capability::Write | Capability::Edit) => tools::execute_checked(checked).await,
+        Some(Capability::Search(kind)) => {
+            let file = handlers.map(|path| path.with_file_name("agent.scm"));
+            let path = file.as_deref();
+            jobs::search(registry, path, checked, kind)
+                .await
+                .map(|value| value.to_string())
+                .map_err(tools::Error::Job)
+        }
         Some(Capability::Shell) => {
             let file = handlers.map(|path| path.with_file_name("agent.scm"));
             let path = file.as_deref();
@@ -1356,6 +1373,7 @@ async fn authorize<'call>(
     let name = match action {
         Some(Capability::Edit) => "edit",
         Some(Capability::Write) => "write",
+        Some(Capability::Search(kind)) => crate::search::name(kind),
         Some(Capability::Shell) => "bash",
         Some(Capability::Read) => "read",
         Some(Capability::Codemode) => "codemode",

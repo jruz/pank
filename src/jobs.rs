@@ -169,6 +169,8 @@ struct ShellSpec {
     cwd: Option<PathBuf>,
     #[serde(default, deserialize_with = "alerts::pattern")]
     ready: Option<regex::Regex>,
+    #[serde(skip)]
+    search: Option<crate::search::Command>,
 }
 
 #[derive(serde::Deserialize)]
@@ -218,6 +220,8 @@ pub enum Error {
     Output(#[from] output::Error),
     #[error("agent.scm: {0}")]
     Policy(&'static str),
+    #[error(transparent)]
+    Search(#[from] crate::search::Error),
     #[error(transparent)]
     Shell(#[from] shell::Error),
 }
@@ -583,7 +587,13 @@ fn background(
     let start = std::time::Instant::now();
     let cwd = command_directory(registry, spec);
     let directory = cwd.as_deref();
-    let child = shell::launch_in(&spec.command, directory)?;
+    let child = match &spec.search {
+        Some(search) => {
+            let process = crate::search::process(search);
+            shell::launch_process(process, directory)?
+        }
+        None => shell::launch_in(&spec.command, directory)?,
+    };
     let registry = Arc::clone(registry);
     let worker = tokio::spawn(async move {
         let result = shell::supervise(child, stopped, timeout, async |stdout, stderr| {
@@ -1262,6 +1272,7 @@ fn start(
         }
         Spec::Tool { tool, arguments } => {
             let label = ShellSpec {
+                search: None,
                 command: tool.clone(),
                 cwd: None,
                 ready: None,
@@ -1334,6 +1345,7 @@ async fn deliver_alert(
 async fn launch_foreground(
     registry: &Registry,
     command: String,
+    search: Option<crate::search::Command>,
     timeout: u64,
 ) -> (u64, oneshot::Receiver<Job>) {
     let mut jobs = registry.shared.lock().await;
@@ -1341,6 +1353,7 @@ async fn launch_foreground(
     let id = jobs.next;
     let spec = Spec::Shell(ShellSpec {
         command,
+        search,
         cwd: None,
         ready: None,
         alert: None,
@@ -1410,7 +1423,16 @@ async fn foreground(
     let raw = lifecycle::arguments(&checked);
     let args: shell::Shell = serde_json::from_str(raw)?;
     let timeout = shell::command_timeout(file, args.timeout).await?;
-    let (id, receiver) = launch_foreground(registry, args.command, timeout).await;
+    wait_foreground(registry, args.command, None, timeout).await
+}
+
+async fn wait_foreground(
+    registry: &Registry,
+    command: String,
+    search: Option<crate::search::Command>,
+    timeout: u64,
+) -> Result<Job, Error> {
+    let (id, receiver) = launch_foreground(registry, command, search, timeout).await;
     let owner = Arc::clone(registry);
     let guard = scopeguard::guard(id, move |key| {
         let task = tokio::spawn(async move {
@@ -1432,6 +1454,44 @@ pub async fn shell_result(
     checked: lifecycle::Checked<'_>,
 ) -> Result<Value, Error> {
     let job = foreground(registry, file, checked).await?;
+    let (code, text, truncated, path, elapsed) = foreground_output(registry, &job).await?;
+    Ok(json!({
+        "output": text,
+        "truncated": truncated,
+        "exit_code": code,
+        "wall_time_seconds": elapsed.as_secs_f64(),
+        "full_output_path": path,
+    }))
+}
+
+pub async fn search(
+    registry: &Registry,
+    file: Option<&Path>,
+    checked: lifecycle::Checked<'_>,
+    kind: crate::search::Kind,
+) -> Result<Value, Error> {
+    let command = crate::search::prepare(kind, checked).await?;
+    let label = crate::search::label(&command);
+    let raw = json!({"command": label}).to_string();
+    let call = lifecycle::Tool {
+        arguments: &raw,
+        cwd: workspace(registry),
+        name: "bash",
+    };
+    lifecycle::check(&registry.reserve, file, call, &[])
+        .await
+        .map_err(Error::Denied)?;
+    let timeout = shell::command_timeout(file, None).await?;
+    let search = Some(command);
+    let job = wait_foreground(registry, label, search, timeout).await?;
+    let (code, text, truncated, path, _) = foreground_output(registry, &job).await?;
+    crate::search::result(kind, code, &text, truncated, &path).map_err(Error::Search)
+}
+
+async fn foreground_output(
+    registry: &Registry,
+    job: &Job,
+) -> Result<(i32, String, bool, String, std::time::Duration), Error> {
     let path = format!("job://{}/1", job.id);
     let process = job.commands.get(&0).ok_or(output::Error::Missing)?;
     let code = match &process.outcome {
@@ -1458,13 +1518,7 @@ pub async fn shell_result(
     let elapsed = process.elapsed.ok_or(shell::Error::Process)?;
     let source = log(registry, &path).await?;
     let (text, truncated) = output::prefix(source).await?;
-    Ok(json!({
-        "output": text,
-        "truncated": truncated,
-        "exit_code": code,
-        "wall_time_seconds": elapsed.as_secs_f64(),
-        "full_output_path": path,
-    }))
+    Ok((code, text, truncated, path, elapsed))
 }
 
 pub async fn logs(

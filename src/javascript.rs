@@ -32,6 +32,7 @@ pub enum Error {
 pub type Tool = script_catalog::Tool;
 
 pub enum Output {
+    Search(serde_json::Value),
     Shell(serde_json::Value),
     Text(String),
 }
@@ -317,7 +318,7 @@ fn finish<'js>(
             .ok_or(rquickjs::Error::WouldBlock)?;
         match reply.result {
             Ok(Output::Text(text)) => pending.resolve.call::<_, ()>((text,))?,
-            Ok(Output::Shell(value)) => {
+            Ok(Output::Shell(value) | Output::Search(value)) => {
                 let raw = value.to_string();
                 let object = ctx.json_parse(raw)?;
                 pending.resolve.call::<_, ()>((object,))?;

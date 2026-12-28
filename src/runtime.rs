@@ -356,6 +356,7 @@ pub fn script_tools(runtime: &Runtime) -> Vec<crate::javascript::Tool> {
             match action {
                 Capability::Compact | Capability::Codemode => None,
                 Capability::Read
+                | Capability::Search(_)
                 | Capability::Shell
                 | Capability::Scheme
                 | Capability::Edit

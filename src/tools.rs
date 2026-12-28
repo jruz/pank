@@ -104,6 +104,7 @@ pub enum Capability {
     Preview,
     Read,
     Scheme,
+    Search(crate::search::Kind),
     Sessions(Query),
     Shell,
     Usage,

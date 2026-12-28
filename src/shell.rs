@@ -71,6 +71,14 @@ pub fn launch(script: &str) -> io::Result<tokio::process::Child> {
 
 pub fn launch_in(script: &str, cwd: Option<&path::Path>) -> io::Result<tokio::process::Child> {
     let mut command = tokio::process::Command::new("bash");
+    command.args(["--noprofile", "--norc", "-c", script]);
+    launch_process(command, cwd)
+}
+
+pub fn launch_process(
+    mut command: tokio::process::Command,
+    cwd: Option<&path::Path>,
+) -> io::Result<tokio::process::Child> {
     if let Some(directory) = cwd {
         command.current_dir(directory);
     }
@@ -78,7 +86,6 @@ pub fn launch_in(script: &str, cwd: Option<&path::Path>) -> io::Result<tokio::pr
     let stdout = process::Stdio::piped();
     let stderr = process::Stdio::piped();
     command
-        .args(["--noprofile", "--norc", "-c", script])
         .stdin(stdin)
         .stdout(stdout)
         .stderr(stderr)
