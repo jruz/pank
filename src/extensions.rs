@@ -73,6 +73,7 @@ pub struct Settings {
     preset: Provider,
     presets: Vec<Provider>,
     request_retries: u32,
+    response_timeout: Option<std::time::Duration>,
     resume_after_limit: bool,
     revision: usize,
     role: Option<roles::Role>,
@@ -95,6 +96,7 @@ struct Selection {
     prepared: Prepared,
     presets: Vec<Provider>,
     request_retries: u32,
+    response_timeout: Option<std::time::Duration>,
     resume_after_limit: bool,
     role: Option<roles::Role>,
     thinking: Option<provider::ThinkingLevel>,
@@ -193,6 +195,23 @@ fn selected_retries(engine: &Engine) -> io::Result<u32> {
         return Ok(count);
     }
     let error = io::Error::other("config.scm: request-retries must be zero or a positive integer");
+    Err(error)
+}
+
+#[must_use]
+pub const fn response_timeout(settings: &Settings) -> Option<std::time::Duration> {
+    settings.response_timeout
+}
+
+fn selected_timeout(engine: &Engine) -> io::Result<Option<std::time::Duration>> {
+    if let Ok(SteelVal::IntV(value)) = engine.extract_value("response-timeout")
+        && let Ok(seconds) = u32::try_from(value)
+    {
+        let duration = std::time::Duration::from_secs(u64::from(seconds));
+        let limit = (seconds != 0).then_some(duration);
+        return Ok(limit);
+    }
+    let error = io::Error::other("config.scm: response-timeout must be zero or a positive integer");
     Err(error)
 }
 
@@ -1702,12 +1721,14 @@ pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
     let details = details(&mut policy, &preset)?;
     let edit_strategy = selected_strategy(&policy)?;
     let request_retries = selected_retries(&policy)?;
+    let response_timeout = selected_timeout(&policy)?;
     let resume_after_limit = selected_resume(&policy)?;
     Ok(Settings {
         details,
         directory: directory.to_owned(),
         edit_strategy,
         request_retries,
+        response_timeout,
         resume_after_limit,
         preset,
         role,
@@ -1764,6 +1785,7 @@ pub fn start_refresh(settings: &mut Settings) {
             } = model_policy(engine, &candidate, options, previous)?;
             let edit_strategy = selected_strategy(&engine)?;
             let request_retries = selected_retries(&engine)?;
+            let response_timeout = selected_timeout(&engine)?;
             let resume_after_limit = selected_resume(&engine)?;
             let previous = previous.filter(|_| role.is_none());
             let details = details(&mut engine, &active)?;
@@ -1795,6 +1817,7 @@ pub fn start_refresh(settings: &mut Settings) {
                 prepared,
                 presets,
                 request_retries,
+                response_timeout,
                 resume_after_limit,
                 role,
                 thinking,
@@ -1834,6 +1857,7 @@ pub async fn refresh(settings: &mut Settings) -> bool {
             settings.observed = selection.prepared.sources;
             settings.edit_strategy = selection.edit_strategy;
             settings.request_retries = selection.request_retries;
+            settings.response_timeout = selection.response_timeout;
             settings.resume_after_limit = selection.resume_after_limit;
             settings.details = selection.details;
             settings.error = selection.issue;

@@ -110,7 +110,7 @@ async fn request(
             None => client.get(target).headers(headers),
         }
     };
-    let response = transport::send(client, local_port, &fetch.transport, request).await?;
+    let response = transport::send(client, local_port, &fetch.transport, None, request).await?;
     let status = response.status();
     let headers = response.headers();
     let delay = transport::retry_after(headers).map(u64::from);

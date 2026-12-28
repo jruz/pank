@@ -66,6 +66,7 @@ mod servers;
 pub mod session;
 pub mod sessions;
 pub mod shell;
+mod silence;
 pub mod skills;
 mod status;
 pub mod steering;

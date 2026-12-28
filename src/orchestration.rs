@@ -46,6 +46,7 @@ pub fn configured(
     let mut parent = parent(roles, context, client, port, handlers, instructions)?;
     parent.launch.edit_strategy = extensions::edit_strategy(settings);
     parent.launch.request_retries = extensions::request_retries(settings);
+    parent.launch.response_timeout = extensions::response_timeout(settings);
     parent.launch.resume_after_limit = extensions::resume_after_limit(settings);
     parent.tools = role.map(|named| named.tools.clone());
     Ok(parent)
@@ -66,6 +67,7 @@ pub fn parent(
         client: client.clone(),
         port,
         request_retries: 0,
+        response_timeout: None,
         resume_after_limit: false,
         handlers: handlers.to_owned(),
         instructions: instructions.to_owned(),

@@ -13,13 +13,13 @@ use crate::{
     requests::{self, Record},
     retry,
     runtime::{self, Activity, Event, Runtime, UsageLimit},
-    shell,
+    shell, silence,
     steering::{self, Steering},
     tools::{self, Capability},
     transport,
 };
 use eventsource_stream::Eventsource as _;
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Deserialize as _;
 use std::time;
 use tokio::sync::mpsc;
@@ -83,6 +83,8 @@ pub enum Error {
     #[error(transparent)]
     Shutdown(#[from] jobs::ShutdownError),
     #[error(transparent)]
+    Silent(#[from] silence::Exceeded),
+    #[error(transparent)]
     Storage(#[from] crate::sessions::Error),
     #[error(transparent)]
     Stream(#[from] eventsource_stream::EventStreamError<reqwest::Error>),
@@ -136,6 +138,7 @@ pub struct Reply {
 
 #[derive(Clone, Copy)]
 pub struct Policy {
+    pub response_timeout: Option<time::Duration>,
     pub resume: bool,
     pub retries: u32,
     pub strategy: crate::edit::Strategy,
@@ -188,6 +191,7 @@ struct Link<'turn> {
     local_port: Option<u16>,
     output: &'turn mpsc::Sender<Update>,
     provider: &'turn Provider,
+    response_timeout: Option<time::Duration>,
     resume: bool,
     retries: u32,
 }
@@ -346,12 +350,7 @@ async fn request(
     guard: &mut Option<Guard>,
     notes: Notes<'_>,
 ) -> Result<(Source, Record), Error> {
-    let Link {
-        client,
-        local_port,
-        provider,
-        ..
-    } = *link;
+    let provider = link.provider;
     let cwd = jobs::workspace(turn.registry);
     let directory = turn.handlers.and_then(std::path::Path::parent);
     let Notes {
@@ -411,7 +410,7 @@ async fn request(
         agent::submit(runtime, provider, input, guard, submission).await?;
         return Ok((Source::Process, record));
     }
-    let response = dispatch(runtime, client, local_port, provider, key, &body).await?;
+    let response = dispatch(runtime, link, key, &body).await?;
     input.attachment = None;
     let source = Source::Http(response);
     Ok((source, record))
@@ -421,10 +420,12 @@ async fn explain(
     runtime: &mut Runtime,
     provider: &Provider,
     reply: reqwest::Response,
+    limit: Option<time::Duration>,
 ) -> Result<Rejection, Error> {
     let name = provider.name.clone();
     let status = reply.status().to_string();
-    let body = reply.text().await?;
+    let bytes = silence::chunks::<Error>(reply, limit).try_concat().await?;
+    let body = String::from_utf8_lossy(&bytes).into_owned();
     let now = time::SystemTime::now()
         .duration_since(time::UNIX_EPOCH)?
         .as_secs()
@@ -434,11 +435,16 @@ async fn explain(
     Ok(rejection)
 }
 
-async fn rejected(runtime: &mut Runtime, provider: &Provider, reply: reqwest::Response) -> Error {
+async fn rejected(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    reply: reqwest::Response,
+    limit: Option<time::Duration>,
+) -> Error {
     let status = reply.status();
     let headers = reply.headers();
     let retry_after = transport::retry_after(headers);
-    match explain(runtime, provider, reply).await {
+    match explain(runtime, provider, reply, limit).await {
         Ok(Rejection { limit, message }) => Error::Rejected {
             limit,
             message,
@@ -454,12 +460,17 @@ async fn rejected(runtime: &mut Runtime, provider: &Provider, reply: reqwest::Re
 
 async fn dispatch(
     runtime: &mut Runtime,
-    client: &reqwest::Client,
-    local_port: Option<u16>,
-    provider: &Provider,
+    link: &Link<'_>,
     key: Option<&str>,
     body: &serde_json::Value,
 ) -> Result<reqwest::Response, Error> {
+    let Link {
+        client,
+        local_port,
+        provider,
+        response_timeout,
+        ..
+    } = *link;
     let policy = runtime::policy(runtime);
     let settings = runtime::transport(policy, provider)?;
     let url = transport::address(&settings.endpoint, local_port)?;
@@ -478,9 +489,9 @@ async fn dispatch(
             .iter()
             .fold(builder, |pending, name| pending.header(name, session))
     };
-    let reply = transport::send(client, local_port, &settings, request).await?;
+    let reply = transport::send(client, local_port, &settings, response_timeout, request).await?;
     if !reply.status().is_success() {
-        let explanation = rejected(runtime, provider, reply);
+        let explanation = rejected(runtime, provider, reply, response_timeout);
         let failure = Box::pin(explanation).await;
         return Err(failure);
     }
@@ -513,6 +524,7 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         {
             Failure::Timeout
         }
+        Error::Silent(_) => Failure::Timeout,
         Error::Agent(agent::Error::Process(process::Error::Missing(_))) => Failure::Configuration,
         Error::Stream(_) | Error::Interrupted | Error::Agent(agent::Error::Process(_)) => {
             Failure::Streaming
@@ -558,7 +570,7 @@ fn permanent(error: &Error) -> bool {
         return permanent(source);
     }
     if let Error::Unexplained { source, .. } = error {
-        return !matches!(**source, Error::Http(_));
+        return !matches!(**source, Error::Http(_) | Error::Silent(_));
     }
     matches!(
         error,
@@ -796,18 +808,36 @@ pub fn stream_failure(error: &Error) -> Option<(Failure, &str)> {
     Some((diagnosis.failure, reader))
 }
 
+fn broken(error: eventsource_stream::EventStreamError<Error>) -> Error {
+    let failure = match error {
+        eventsource_stream::EventStreamError::Transport(Error::Http(cause)) => {
+            eventsource_stream::EventStreamError::Transport(cause)
+        }
+        eventsource_stream::EventStreamError::Transport(cause) => return cause,
+        eventsource_stream::EventStreamError::Utf8(cause) => {
+            eventsource_stream::EventStreamError::Utf8(cause)
+        }
+        eventsource_stream::EventStreamError::Parser(cause) => {
+            eventsource_stream::EventStreamError::Parser(cause)
+        }
+    };
+    Error::Stream(failure)
+}
+
 async fn receive(
     runtime: &mut Runtime,
-    provider: &Provider,
+    link: &Link<'_>,
     (source, guard): (Source, Option<&Guard>),
     metrics: &mut Metrics,
-    output: &mpsc::Sender<Update>,
     input: &mut Conversation,
 ) -> Result<Round, Error> {
+    let Link {
+        output, provider, ..
+    } = *link;
     match source {
         Source::Http(reply) => {
             let history = &mut input.history;
-            let items = stream(runtime, provider, reply, metrics, output, history)
+            let items = stream(runtime, link, reply, metrics, history)
                 .await
                 .map_err(|error| stream_error(runtime, error))?;
             let session = None;
@@ -825,12 +855,17 @@ async fn receive(
 
 async fn stream(
     runtime: &mut Runtime,
-    provider: &Provider,
+    link: &Link<'_>,
     reply: reqwest::Response,
     metrics: &mut Metrics,
-    output: &mpsc::Sender<Update>,
     history: &mut Vec<serde_json::Value>,
 ) -> Result<Vec<serde_json::Value>, Error> {
+    let Link {
+        output,
+        provider,
+        response_timeout,
+        ..
+    } = *link;
     let mut start = history.len();
     let headers = reply.headers();
     let definition = runtime::policy(runtime);
@@ -847,10 +882,15 @@ async fn stream(
         )
     });
     let mut windows = None;
-    let mut events = reply.bytes_stream().eventsource();
+    let chunks = silence::chunks(reply, response_timeout).eventsource();
+    let mut events = std::pin::pin!(chunks);
     let mut thinking = false;
     loop {
-        let event = events.next().await.ok_or(Error::Interrupted)??;
+        let event = events
+            .next()
+            .await
+            .ok_or(Error::Interrupted)?
+            .map_err(broken)?;
         let policy = runtime::policy(runtime);
         let event = runtime::event(policy, provider, &event.data)?;
         if !matches!(event, Event::Limits { .. } | Event::Metadata) {
@@ -1533,6 +1573,7 @@ pub async fn send_with_handlers(
     turn: Turn<'_>,
 ) -> Result<Metrics, Error> {
     let policy = Policy {
+        response_timeout: None,
         resume: false,
         retries: 0,
         strategy: crate::edit::Strategy::Exact,
@@ -1747,9 +1788,7 @@ async fn attempt(
     notes: Notes<'_>,
     trace: &mut diagnostics::Request,
 ) -> Result<(Round, Record), Error> {
-    let Link {
-        output, provider, ..
-    } = *link;
+    let output = link.output;
     let pending = request(link, turn, runtime, input, guard, notes);
     let (source, record) = observe(trace, Stage::Send, pending).await?;
     let progress = turn.progress.as_ref();
@@ -1757,7 +1796,7 @@ async fn attempt(
     let emitter = jobs::emitter(turn.registry);
     events::emit(emitter, &events::Event::RequestAccepted);
     let origin = (source, guard.as_ref());
-    let receiving = receive(runtime, provider, origin, metrics, output, input);
+    let receiving = receive(runtime, link, origin, metrics, input);
     let round = observe(trace, Stage::Stream, receiving).await?;
     Ok((round, record))
 }
@@ -1929,6 +1968,7 @@ async fn converse(
             local_port,
             output,
             provider: &selected,
+            response_timeout: policy.response_timeout,
             resume: policy.resume,
             retries,
         };

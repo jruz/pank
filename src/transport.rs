@@ -1,7 +1,7 @@
 use crate::{
     auth,
     diagnostics::{self, Diagnosis, Failure, Stage},
-    secrets,
+    secrets, silence,
 };
 use reqwest::header;
 use std::time;
@@ -22,6 +22,8 @@ pub enum Error {
     Key(String),
     #[error(transparent)]
     Secret(#[from] secrets::Error),
+    #[error(transparent)]
+    Silent(#[from] silence::Exceeded),
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Deserialize)]
@@ -165,6 +167,7 @@ pub fn diagnose(error: &Error) -> Diagnosis {
             (Failure::Configuration, Stage::Prepare, None)
         }
         Error::Http(failure) => return rejected(failure, Stage::Send),
+        Error::Silent(_) => (Failure::Timeout, Stage::Send, None),
     };
     Diagnosis {
         failure,
@@ -176,9 +179,11 @@ pub fn diagnose(error: &Error) -> Diagnosis {
 async fn attempt(
     number: u64,
     request: reqwest::RequestBuilder,
-) -> Result<reqwest::Response, reqwest::Error> {
+    limit: Option<time::Duration>,
+) -> Result<reqwest::Response, Error> {
     let started = time::Instant::now();
-    let result = request.send().await;
+    let answering = async { request.send().await.map_err(Error::Http) };
+    let result = silence::watch(limit, answering).await;
     let elapsed_seconds = started.elapsed().as_secs_f64();
     match &result {
         Ok(response) => {
@@ -191,7 +196,7 @@ async fn attempt(
             );
         }
         Err(error) => {
-            let diagnosis = rejected(error, Stage::Send);
+            let diagnosis = diagnose(error);
             let failure = diagnostics::failure_name(diagnosis.failure);
             let stage = diagnostics::stage_name(diagnosis.stage);
             tracing::warn!(
@@ -210,6 +215,7 @@ pub async fn send<Request>(
     client: &reqwest::Client,
     local_port: Option<u16>,
     transport: &Transport,
+    limit: Option<time::Duration>,
     request: Request,
 ) -> Result<reqwest::Response, Error>
 where
@@ -218,13 +224,13 @@ where
     let local = local_port.is_some();
     let initial = headers(client, transport, local, false).await?;
     let original = request(initial);
-    let first = attempt(1, original).await?;
+    let first = attempt(1, original, limit).await?;
     let refreshable = !local && matches!(transport.authentication, Authentication::Chatgpt);
     if !refreshable || first.status() != reqwest::StatusCode::UNAUTHORIZED {
         return Ok(first);
     }
     let refreshed = headers(client, transport, local, true).await?;
     let authorized = request(refreshed);
-    let retry = attempt(2, authorized).await?;
+    let retry = attempt(2, authorized, limit).await?;
     Ok(retry)
 }

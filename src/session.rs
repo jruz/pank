@@ -464,6 +464,7 @@ pub fn start<'turn>(
             steering: messages,
         };
         let policy = chat::Policy {
+            response_timeout: launch.response_timeout,
             resume: launch.resume_after_limit,
             retries: launch.request_retries,
             strategy: launch.edit_strategy,

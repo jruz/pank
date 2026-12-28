@@ -72,7 +72,7 @@ async fn load(
         let target = url.clone();
         client.get(target).headers(headers)
     };
-    let response = transport::send(client, port, &settings, request).await?;
+    let response = transport::send(client, port, &settings, None, request).await?;
     let raw = response.error_for_status()?.text().await?;
     let windows: Vec<chat::Window> = runtime::translate(adapter, provider, "status-windows", raw)?;
     let mut metrics = chat::Metrics::default();

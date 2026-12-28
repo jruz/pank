@@ -1,6 +1,7 @@
 (define models '("codex/gpt-6.3-astra:medium"))
 (define edit-strategy "exact")
 (define request-retries 6)
+(define response-timeout 300)
 (define resume-after-limit #t)
 (define spinner #f)
 (define system-prompt "You are Pank, a coding assistant. Work in the current project.")
