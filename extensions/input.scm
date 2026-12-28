@@ -7,6 +7,7 @@
     ("/config" "Configuration" "" "Show the active provider, model, thinking level and context window.")
     ("/context" "Manage context" "" "Choose which turns to include in working context.")
     ("/continue" "Continue session" "" "Resume the latest session in this project.")
+    ("/deepseek" "DeepSeek account" "" "Use status, balance, models or endpoint [trusted base URL | reset].")
     ("/fast" "Toggle Fast" "" "Toggle Fast for the current main preset." "select-model:fast")
     ("/handoff" "Hand off session" "" "Summarize the conversation for a fresh session.")
     ("/help" "Command help" "" "List slash commands and keyboard shortcuts.")

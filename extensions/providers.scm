@@ -61,7 +61,8 @@
   (and seconds (number->string seconds)))
 
 (define (provider-transport name)
-  (transport-policy (provider-field name 'endpoint) (provider-field name 'authentication)
+  (define endpoint (provider-field name 'endpoint))
+  (transport-policy (if (string? endpoint) endpoint (endpoint)) (provider-field name 'authentication)
     (provider-field name 'headers) (provider-field name 'session-headers)))
 
 (define (provider-quota name)

@@ -60,6 +60,7 @@ pub enum Extension {
     Context,
     Conversation,
     Deepseek,
+    DeepseekAccount,
     Exa,
     Facts,
     Handoff,
@@ -104,6 +105,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Config => "config.scm",
         Extension::Context => "context.scm",
         Extension::Conversation => "conversation.scm",
+        Extension::DeepseekAccount => "deepseek-account.scm",
         Extension::Deepseek => "providers/deepseek.scm",
         Extension::Exa => "exa.scm",
         Extension::Facts => "facts.scm",
@@ -150,6 +152,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Config => include_str!("../extensions/config.scm"),
         Extension::Context => include_str!("../extensions/context.scm"),
         Extension::Conversation => include_str!("../extensions/conversation.scm"),
+        Extension::DeepseekAccount => include_str!("../extensions/deepseek-account.scm"),
         Extension::Deepseek => include_str!("../extensions/providers/deepseek.scm"),
         Extension::Exa => include_str!("../extensions/exa.scm"),
         Extension::Facts => include_str!("../extensions/facts.scm"),
@@ -180,6 +183,14 @@ pub fn source(extension: Extension) -> &'static str {
 }
 
 fn chain(extension: Extension) -> Vec<Extension> {
+    if matches!(extension, Extension::DeepseekAccount) {
+        return vec![
+            Extension::Providers,
+            Extension::Adapter,
+            Extension::Deepseek,
+            extension,
+        ];
+    }
     if matches!(extension, Extension::Providers) {
         return PROVIDERS.to_vec();
     }

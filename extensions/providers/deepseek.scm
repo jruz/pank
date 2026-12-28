@@ -1,6 +1,12 @@
-(define deepseek-models (provider-models "deepseek"
-  '(("deepseek-flash" 1048576 "none" "low" "high" "max")
-    ("deepseek-v4-pro" 1048576 "none" "low" "high" "max"))))
+(define deepseek-authentication '("bearer" "DEEPSEEK_API_KEY"))
+(define deepseek-default-base "https://api.deepseek.com")
+(define (deepseek-base)
+  (trim-end-matches (or (saved-provider-base "deepseek") deepseek-default-base) "/"))
+(define (deepseek-endpoint) (string-append (deepseek-base) "/responses"))
+
+(define (deepseek-model id) (list id 1048576 "none" "low" "high" "max"))
+(define deepseek-bundled (map deepseek-model '("deepseek-flash" "deepseek-v4-pro")))
+(define deepseek-models (provider-models "deepseek" deepseek-bundled))
 
 (define (deepseek-typed? item type) (equal? (json-at item "/type") (json-string type)))
 (define (deepseek-message? item) (not (equal? (json-at item "/role") "null")))
@@ -50,19 +56,24 @@
                      ",\"arguments\":" (json-at item "/arguments") "}"))
     (else item)))
 
+(define (deepseek-rejection status body now)
+  (if (or (ui-prefix status "401") (ui-prefix status "403"))
+      (rejected (string-append "HTTP " status ": Check DEEPSEEK_API_KEY"))
+      (rejection status body now)))
+
 (define (deepseek-fields)
   (list
     (cons 'label "DeepSeek")
     (cons 'models deepseek-models)
     (cons 'cache-seconds #f)
-    (cons 'authentication '("bearer" "DEEPSEEK_API_KEY"))
-    (cons 'endpoint "https://api.deepseek.com/responses")
+    (cons 'authentication deepseek-authentication)
+    (cons 'endpoint deepseek-endpoint)
     (cons 'headers '())
     (cons 'session-headers '())
     (cons 'request-body deepseek-body)
     (cons 'event-kind event-kind)
     (cons 'response-event response-event)
-    (cons 'rejection rejection)
+    (cons 'rejection deepseek-rejection)
     (cons 'normalize-complete normalize-complete)
     (cons 'normalize-item deepseek-item)
     (cons 'quota-headers '())

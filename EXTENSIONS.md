@@ -368,6 +368,15 @@ The agent follows CI pipelines through `woodpecker_watch`, `woodpecker_status` a
 - Delete `~/.config/pank/models/codex.json` to return to the bundled models.
 - Call `saved-provider-models` and `save-provider-models` from any extension.
 
+### DeepSeek account
+
+`/deepseek` shows the account status, remaining balance and endpoint.
+
+- Run `/deepseek models` to download the available models.
+- Run `/deepseek endpoint URL` to send requests and the API key to a trusted base URL.
+- Run `/deepseek endpoint reset` to return to the default endpoint.
+- Call `saved-provider-base`, `save-provider-base` and `reset-provider-base` from any extension.
+
 ### Provider and cache
 
 ```scheme
@@ -427,7 +436,7 @@ Use `#f` when the context window is unknown.
 | `label`              | Display name                                                                         |
 | `models`             | List of model declarations                                                           |
 | `cache-seconds`      | Prompt cache lifetime after its last use, or `#f` to hide the warning                |
-| `endpoint`           | Request URL                                                                          |
+| `endpoint`           | Request URL or a procedure returning it                                              |
 | `authentication`     | `("chatgpt")`, `("bearer" "ENV_NAME")`, `("header" "NAME" "ENV_NAME")` or `("none")` |
 | `headers`            | List of `(name value)`                                                               |
 | `session-headers`    | Header names that carry the session cache key                                        |

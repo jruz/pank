@@ -96,6 +96,7 @@
        "CI watches: /woodpecker\n"
        "Codex accounts: /account [name]\n"
        "Codex models: /codex-models\n"
+       "DeepSeek: /deepseek status | balance | models | endpoint [URL | reset]\n"
        "Delegation: /subagents\n"
        "Jobs: /jobs  /job N  /log N/M  /stop-job N\n"
        "Scroll: mouse wheel or PgUp/PgDn  Ctrl+Home oldest  Ctrl+End latest  Alt+PgUp/PgDn messages\n"

@@ -2,7 +2,7 @@ use super::{json, render};
 use crate::{
     accounts, catalogs, config,
     connection::{Connection, Declaration},
-    events, peers,
+    events, peers, provider_endpoints,
     transport::Authentication,
 };
 use serde_json::Value;
@@ -237,6 +237,21 @@ fn saved_models(provider: &str) -> Result<SteelVal, catalogs::Error> {
     Ok(data)
 }
 
+fn register_endpoints(engine: &mut Engine) {
+    engine.register_fn("saved-provider-base", |provider: String| {
+        let saved = provider_endpoints::read(&provider).map_err(|error| error.to_string())?;
+        let value = serde_json::json!(saved);
+        let data = render::data(&value);
+        Ok::<SteelVal, String>(data)
+    });
+    engine.register_fn("save-provider-base", |provider: String, text: String| {
+        provider_endpoints::save(&provider, &text).map_err(|error| error.to_string())
+    });
+    engine.register_fn("reset-provider-base", |provider: String| {
+        provider_endpoints::reset(&provider).map_err(|error| error.to_string())
+    });
+}
+
 fn register_catalogs(engine: &mut Engine) {
     engine.register_fn("saved-provider-models", |provider: String| {
         saved_models(&provider).map_err(|error| error.to_string())
@@ -254,6 +269,7 @@ pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>
     render::register(engine);
     register_accounts(engine);
     register_catalogs(engine);
+    register_endpoints(engine);
     register_peers(engine);
     engine.register_fn("ui-measurements", || FACTS.borrow().clone());
     let empty = Registrations::default();

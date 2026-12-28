@@ -55,6 +55,7 @@ mod pending;
 mod picker;
 pub mod process;
 pub mod provider;
+mod provider_endpoints;
 pub mod reference;
 pub mod requests;
 pub mod retry;
