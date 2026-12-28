@@ -119,7 +119,7 @@ async fn discover(directory: &path::Path) -> io::Result<Sources> {
         if matches!(
             extension,
             Extension::Adapter
-                | Extension::ClaudeAgent
+                | Extension::Claude
                 | Extension::Block
                 | Extension::Codex
                 | Extension::Deepseek

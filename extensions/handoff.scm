@@ -42,10 +42,10 @@
 
 (define provider-context-actions
   '(("openai" "edit" "fresh") ("codex" "edit" "fresh") ("deepseek" "edit" "fresh")
-    ("agy" "edit" "fresh") ("claude-agent" "fresh")))
+    ("agy" "edit" "fresh") ("claude" "fresh")))
 
 (define model-context-actions
-  '(("claude-agent/claude-opus-5-6" "fresh")))
+  '(("claude/claude-opus-5-6" "fresh")))
 
 (define (context-support provider model action)
   (define rules (or (assoc (string-append provider "/" model) model-context-actions)

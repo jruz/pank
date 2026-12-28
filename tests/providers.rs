@@ -6,7 +6,7 @@ use tokio::{
 
 const ACME: &str = include_str!("fixtures/provider/acme.scm");
 const DEEPSEEK_ANSWER: &str = include_str!("fixtures/deepseek/answer.json");
-const CLAUDE: &str = "claude-agent/claude-opus-5-6:medium";
+const CLAUDE: &str = "claude/claude-opus-5-6:medium";
 const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
 
 struct Fixture {
@@ -62,7 +62,7 @@ async fn claude_tool_rounds_report_each_messages_usage_once() {
         .env("CLAUDE_FIXTURE", &fixture.home)
         .args([
             "--model",
-            "claude-agent/claude-opus-5-6:high",
+            "claude/claude-opus-5-6:high",
             "--json",
             "--print",
             "tools",

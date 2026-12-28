@@ -599,7 +599,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::Adapter
         | Extension::Agent
         | Extension::Agy
-        | Extension::ClaudeAgent
+        | Extension::Claude
         | Extension::Codex
         | Extension::CodexModels
         | Extension::Commands
@@ -691,7 +691,7 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::Adapter
         | Extension::Agent
         | Extension::Agy
-        | Extension::ClaudeAgent
+        | Extension::Claude
         | Extension::Builtins
         | Extension::Codex
         | Extension::CodexModels

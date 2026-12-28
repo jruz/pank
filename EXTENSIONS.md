@@ -386,7 +386,7 @@ The agent follows CI pipelines through `woodpecker_watch`, `woodpecker_status` a
 - Use `codex` for the existing ChatGPT login.
 - Use `openai` for the public Responses API and `OPENAI_API_KEY`, billed separately.
 - Use `deepseek` for DeepSeek and `DEEPSEEK_API_KEY`, billed separately.
-- Use `claude-agent` for Claude through the installed and signed-in Claude Code.
+- Use `claude` for Claude through the installed and signed-in Claude Code.
 - Choose a model and level declared by that provider.
 
 Unknown models, unsupported levels and other invalid edits pause sends until corrected.
@@ -477,7 +477,7 @@ Or define `acp-config` instead of the request or process fields to run an ACP st
 - Return Responses items from `normalize-item`.
 - Wrap content only your provider understands as a `provider_block` item with `provider` and `block` strings.
 - Skip `provider_block` items from other providers in `request-body`.
-- See [claude-agent.scm](extensions/providers/claude-agent.scm) for a provider that runs a local process.
+- See [claude.scm](extensions/providers/claude.scm) for a provider that runs a local process.
 - See [codex.scm](extensions/providers/codex.scm) for every field in use.
 
 ### Rendering

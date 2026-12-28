@@ -686,11 +686,11 @@ try {
     proc starts {count} {
         until {[set seen [llength [recorded starts]]] == $count} {Expected $count Claude processes, got $seen}
     }
-    preferences {"claude-agent/claude-opus-5-6:high" "claude-agent/claude-sonnet-5-6:low"}
+    preferences {"claude/claude-opus-5-6:high" "claude/claude-sonnet-5-6:low"}
     set launch "stty -g > '$home/before'; cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u CODEX_HOME CLAUDE_FIXTURE='$home/state' PATH='$home/bin':\"\$PATH\" HOME='$home' '$home/pank'"
     set finish "result=\$?; stty -g > '$home/after'"
     exec tmux send-keys -t $pane "($launch; $finish; echo claude-exited:\$result)" Enter
-    screen "claude-agent/claude-opus-5-6:high"
+    screen "claude/claude-opus-5-6:high"
     exec tmux send-keys -t $pane hello Enter
     settled "Reply 1"
     puts [screen "5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
@@ -712,7 +712,7 @@ try {
     exec tmux send-keys -t $pane Escape
     screen "cancelled"
     exec tmux send-keys -t $pane C-p
-    screen "claude-agent/claude-sonnet-5-6:low"
+    screen "claude/claude-sonnet-5-6:low"
     exec tmux send-keys -t $pane after Enter
     puts [settled "Reply 3"]
     starts 1
@@ -751,7 +751,7 @@ try {
     exec tmux send-keys -t $pane signed-out Enter
     puts [screen "Claude Code is signed out. Run claude auth login"]
     preferences {"anthropic/claude-opus-5-6:high"}
-    puts [screen "unknown provider anthropic, expected one of: codex, openai, deepseek, claude-agent"]
+    puts [screen "unknown provider anthropic, expected one of: codex, openai, deepseek, claude, agy"]
     quit
     restored resumed
     } else {

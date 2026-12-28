@@ -690,7 +690,7 @@ async fn only_selected_preset_receives_cli_preferences() {
     let fixture = fixture("mixed", &[]).await;
     let config = fixture.root.join("config.scm");
     let astra = "codex/gpt-6.3-astra:medium";
-    let claude = "claude-agent/claude-opus-5-6:medium";
+    let claude = "claude/claude-opus-5-6:medium";
     for (first, second, selection) in [
         (astra, claude, ""),
         (
