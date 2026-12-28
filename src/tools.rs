@@ -119,6 +119,12 @@ pub enum Query {
     Search,
 }
 
+#[derive(Clone, Copy)]
+pub enum DynamicReads<'policy> {
+    Disabled,
+    Enabled(Option<&'policy Path>),
+}
+
 pub struct Registry {
     pub actions: std::collections::BTreeMap<String, Capability>,
     pub definitions: serde_json::Value,
@@ -221,6 +227,7 @@ fn code_paths(arguments: &str) -> Result<Vec<PathBuf>, Error> {
 
 async fn check<'call>(
     registry: Option<&jobs::Registry>,
+    handlers: Option<&Path>,
     tool: Tool<'call>,
     paths: &[PathBuf],
 ) -> Result<lifecycle::Checked<'call>, Error> {
@@ -228,7 +235,7 @@ async fn check<'call>(
         Some(shared) => Arc::clone(shared),
         None => Arc::default(),
     };
-    let result = lifecycle::check(&reserve, None, tool, paths).await;
+    let result = lifecycle::check(&reserve, handlers, tool, paths).await;
     result.map_err(Error::Denied)
 }
 
@@ -259,7 +266,7 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
         "codemode" => code_paths(arguments)?,
         _ => Vec::new(),
     };
-    let checked = check(None, call, &paths).await?;
+    let checked = check(None, None, call, &paths).await?;
     execute_checked(checked).await
 }
 
@@ -280,7 +287,8 @@ pub async fn execute_checked(checked: lifecycle::Checked<'_>) -> Result<String, 
         }
         "codemode" => {
             let (progress, steps) = mpsc::unbounded_channel();
-            let result = code_checked(checked, &progress, None, "", None).await;
+            let access = DynamicReads::Enabled(None);
+            let result = code_checked(checked, &progress, None, "", None, access).await;
             drop(steps);
             result
         }
@@ -333,7 +341,7 @@ pub async fn read_observed(
         cwd,
         name: "read",
     };
-    let checked = check(registry, tool, &[]).await?;
+    let checked = check(registry, None, tool, &[]).await?;
     read_checked(checked, observer, call, registry).await
 }
 
@@ -392,8 +400,31 @@ pub async fn code_observed(
         name: "codemode",
     };
     let paths = code_paths(arguments)?;
-    let checked = check(registry, tool, &paths).await?;
-    code_checked(checked, progress, observer, call, registry).await
+    let checked = check(registry, None, tool, &paths).await?;
+    let access = DynamicReads::Enabled(None);
+    code_checked(checked, progress, observer, call, registry, access).await
+}
+
+async fn dynamic_read(
+    arguments: String,
+    access: DynamicReads<'_>,
+    cwd: Option<&Path>,
+    observer: Option<&crate::experiment::Recorder>,
+    call: &str,
+    registry: Option<&jobs::Registry>,
+) -> Result<String, Error> {
+    let DynamicReads::Enabled(handlers) = access else {
+        let error = Error::Code("read tool unavailable");
+        return Err(error);
+    };
+    let request: Read = serde_json::from_str(&arguments)?;
+    let tool = Tool {
+        arguments: &arguments,
+        cwd,
+        name: "read",
+    };
+    check(registry, handlers, tool, &[]).await?;
+    source(request, cwd, observer, call, registry).await
 }
 
 pub async fn code_checked(
@@ -402,6 +433,7 @@ pub async fn code_checked(
     observer: Option<&crate::experiment::Recorder>,
     call: &str,
     registry: Option<&jobs::Registry>,
+    access: DynamicReads<'_>,
 ) -> Result<String, Error> {
     let raw = lifecycle::arguments(&checked);
     let cwd = lifecycle::directory(&checked);
@@ -463,9 +495,16 @@ pub async fn code_checked(
     let evaluation = async move {
         match code.language {
             Language::Scheme => hooks::code(code.source, files).await.map_err(Error::Code),
-            Language::JavaScript => crate::javascript::run(code.source, files, paths)
-                .await
-                .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}"))),
+            Language::JavaScript => {
+                let read = |arguments| async move {
+                    dynamic_read(arguments, access, cwd, observer, call, registry)
+                        .await
+                        .map_err(|error| error.to_string())
+                };
+                crate::javascript::run(code.source, files, paths, read)
+                    .await
+                    .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}")))
+            }
         }
     };
     let text = track(progress, script, evaluation)

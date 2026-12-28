@@ -1021,9 +1021,20 @@ async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
     outcome(format!("Tool failed: {failure}"), false)
 }
 
+fn dynamic_reads<'policy>(
+    runtime: &Runtime,
+    handlers: Option<&'policy std::path::Path>,
+) -> tools::DynamicReads<'policy> {
+    match runtime::capability(runtime, "read") {
+        Some(Capability::Read) => tools::DynamicReads::Enabled(handlers),
+        _ => tools::DynamicReads::Disabled,
+    }
+}
+
 async fn codemode(
     checked: crate::lifecycle::Checked<'_>,
     registry: &jobs::Registry,
+    access: tools::DynamicReads<'_>,
     call: &Invocation,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
@@ -1033,7 +1044,7 @@ async fn codemode(
     let observer = input.experiment.as_ref();
     let work = async move {
         let jobs = Some(registry);
-        tools::code_checked(checked, &progress, observer, &call.call_id, jobs).await
+        tools::code_checked(checked, &progress, observer, &call.call_id, jobs, access).await
     };
     let report = async {
         let mut operations = Operations::new();
@@ -1072,13 +1083,15 @@ async fn transcript_tool(
 
 async fn native_tool(
     checked: crate::lifecycle::Checked<'_>,
-    registry: &jobs::Registry,
+    turn: &Turn<'_>,
     action: Option<&Capability>,
     call: &Invocation,
-    handlers: Option<&std::path::Path>,
+    access: tools::DynamicReads<'_>,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<Outcome, Error> {
+    let registry = turn.registry;
+    let handlers = turn.handlers;
     let result = match action {
         Some(Capability::Compact) => {
             let arguments = crate::lifecycle::arguments(&checked);
@@ -1120,7 +1133,9 @@ async fn native_tool(
                 }
             }
         }
-        Some(Capability::Codemode) => codemode(checked, registry, call, input, output).await?,
+        Some(Capability::Codemode) => {
+            codemode(checked, registry, access, call, input, output).await?
+        }
         Some(Capability::Extension) => {
             let emitter = jobs::emitter(registry);
             let finished = extension_tool(emitter, call).await;
@@ -1316,7 +1331,8 @@ async fn run(
         let name = call.name.clone();
         let label = labelled(name);
         output.send(label).await?;
-        let execution = native_tool(checked, registry, action, &call, handlers, input, output);
+        let access = dynamic_reads(runtime, handlers);
+        let execution = native_tool(checked, turn, action, &call, access, input, output);
         Box::pin(execution).await?
     };
     finish_tool(runtime, call.call_id, result, output).await
