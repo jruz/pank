@@ -43,7 +43,8 @@ async fn investigate() {
         "{combined}"
     );
     let path = r#"{"path":"job://1"}"#;
-    tools::read_observed(path, None, None, "", Some(&main))
+    let reader = Some(&main);
+    tools::read_observed(path, None, None, "", reader)
         .await
         .expect_err("another owner must not read the worker's output");
     let (text, success) = jobs::run(&main, None, r#"{"command":"echo own; seq 25000"}"#)
@@ -51,7 +52,8 @@ async fn investigate() {
         .expect("shell");
     assert!(success && text.contains("job://2/1"), "{text}");
     jobs::release(&worker).await.expect("close");
-    tools::read_observed(path, None, None, "", Some(&worker))
+    let closed = Some(&worker);
+    tools::read_observed(path, None, None, "", closed)
         .await
         .expect_err("closed worker output must be unavailable");
     assert!(
@@ -86,7 +88,8 @@ async fn long_unicode_line_resumes_across_handoff() {
         assert_ne!(after.as_deref(), Some(cursor));
         jobs::set_delivery(&owner, jobs::DeliveryMode::Handoff).await;
         jobs::set_delivery(&owner, jobs::DeliveryMode::Open).await;
-        after = Some(cursor.to_owned());
+        let next = cursor.to_owned();
+        after = Some(next);
     }
     let expected = format!(
         "before{}needle{}after",

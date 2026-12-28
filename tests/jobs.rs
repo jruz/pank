@@ -8,7 +8,8 @@ async fn call(registry: &jobs::Registry, route: &str, args: serde_json::Value) -
 
 async fn notice(registry: &jobs::Registry) -> String {
     let deadline = Duration::from_secs(30);
-    tokio::time::timeout(deadline, jobs::next_notice(registry))
+    let next = jobs::next_notice(registry);
+    tokio::time::timeout(deadline, next)
         .await
         .expect("completion")
         .text
@@ -150,7 +151,8 @@ async fn nine_commands_run_together_and_stop_silently() {
     let deadline = Duration::from_secs(30);
     tokio::time::timeout(deadline, async {
         loop {
-            let status = call(&registry, "background_status", id.clone()).await;
+            let query = id.clone();
+            let status = call(&registry, "background_status", query).await;
             if status.matches("\nready").count() == 9 {
                 break;
             }
@@ -158,7 +160,8 @@ async fn nine_commands_run_together_and_stop_silently() {
     })
     .await
     .expect("concurrency");
-    let stop = call(&registry, "background_stop", id.clone()).await;
+    let target = id.clone();
+    let stop = call(&registry, "background_stop", target).await;
     assert_eq!(stop, "Stopped background job 1");
     assert_eq!(jobs::running(&registry).await, 0);
     let stopped = call(&registry, "background_status", id).await;
@@ -173,7 +176,8 @@ async fn nine_commands_run_together_and_stop_silently() {
     assert!(!jobs::wake(&registry).await);
     assert!(jobs::pending(&registry).await.is_none());
     let short = Duration::from_millis(100);
-    tokio::time::timeout(short, jobs::next_notice(&registry))
+    let next = jobs::next_notice(&registry);
+    tokio::time::timeout(short, next)
         .await
         .expect_err("stopped job");
 }
@@ -197,7 +201,8 @@ async fn forgetting_a_completed_job_preserves_other_notices() {
     .await
     .expect("both reports prepared");
     let id = serde_json::json!({"id":1_u64});
-    let other = jobs::worker(&registry, "other", events::Emitter::default());
+    let emitter = events::Emitter::default();
+    let other = jobs::worker(&registry, "other", emitter);
     assert_eq!(
         call(&other, "background_stop", id.clone()).await,
         "unknown background job: 1"
@@ -218,7 +223,8 @@ async fn forgetting_a_completed_job_preserves_other_notices() {
     jobs::acknowledge(&registry, sequence).await;
     assert!(!jobs::wake(&registry).await);
     let short = Duration::from_millis(100);
-    tokio::time::timeout(short, jobs::next_notice(&registry))
+    let next = jobs::next_notice(&registry);
+    tokio::time::timeout(short, next)
         .await
         .expect_err("forgotten notice");
 }
@@ -226,11 +232,14 @@ async fn forgetting_a_completed_job_preserves_other_notices() {
 #[tokio::test]
 async fn release_only_terminates_private_jobs() {
     let main = jobs::Registry::default();
-    let worker = jobs::worker(&main, "worker", events::Emitter::default());
-    let other = jobs::worker(&main, "other", events::Emitter::default());
+    let worker_events = events::Emitter::default();
+    let worker = jobs::worker(&main, "worker", worker_events);
+    let other_events = events::Emitter::default();
+    let other = jobs::worker(&main, "other", other_events);
     let request = serde_json::json!({"commands":[{"command":"sleep 60"}],"timeout":0_u64});
     for owner in [&worker, &main, &other] {
-        let started = call(owner, "background_start", request.clone()).await;
+        let command = request.clone();
+        let started = call(owner, "background_start", command).await;
         assert!(started.contains("1. Started"));
     }
     for outsider in [&main, &other] {

@@ -452,15 +452,19 @@ fn background(
                 } else {
                     Outcome::Error
                 };
-                (exited(status, start.elapsed()), outcome)
+                let elapsed = start.elapsed();
+                (exited(status, elapsed), outcome)
             }
-            Err(shell::Error::Cancelled) => (State::Stopped, Outcome::Error),
-            Err(error) => (
-                State::Failed {
-                    reason: error.to_string(),
-                },
-                Outcome::Error,
-            ),
+            Err(error) => {
+                let state = if matches!(error, shell::Error::Cancelled) {
+                    State::Stopped
+                } else {
+                    State::Failed {
+                        reason: error.to_string(),
+                    }
+                };
+                (state, Outcome::Error)
+            }
         };
         finish(&registry, key, label, outcome).await;
     });
@@ -580,7 +584,8 @@ async fn complete(registry: &Registry, id: u64) {
     if !job.stopped
         && let Some(delivery) = result
     {
-        let inbox = jobs.inboxes.entry(job.owner.clone()).or_default();
+        let owner = job.owner.clone();
+        let inbox = jobs.inboxes.entry(owner).or_default();
         match delivery {
             Ok(delivery) => {
                 if let Some(message) = delivery.model {
@@ -662,7 +667,7 @@ pub async fn wait_for_delivery(registry: &Registry) {
                 inbox
                     .notifications
                     .iter()
-                    .any(|(_, notice)| notice.is_err())
+                    .any(|entry| matches!(entry, (_, Err(_))))
                     || !inbox.delivery.is_empty()
             });
             if pending
@@ -853,7 +858,7 @@ pub async fn release(registry: &Registry) -> Result<(), ShutdownError> {
     Ok(())
 }
 
-fn forget(registry: &Registry, jobs: &mut Jobs, id: u64) -> Value {
+fn remove_completed(registry: &Registry, jobs: &mut Jobs, id: u64) -> Value {
     let Some(index) = jobs
         .completed
         .iter()
@@ -976,14 +981,16 @@ async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Resu
                 .iter_mut()
                 .find(|job| job.id == id && visible(registry, job))
             else {
-                return Ok(forget(registry, &mut jobs, id));
+                let event = remove_completed(registry, &mut jobs, id);
+                return Ok(event);
             };
             if job.stopped {
                 return Ok(json!({"stopping":id}));
             }
             cancel(job);
             drop(jobs);
-            wait_for_idle(registry, Some(id)).await;
+            let target = Some(id);
+            wait_for_idle(registry, target).await;
             json!({"stopped":id})
         }
         Action::Launch(spec) => {
@@ -1050,9 +1057,10 @@ fn launch(
     jobs.running.push(job);
     if failed {
         let registry = Arc::clone(registry);
-        drop(tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             complete(&registry, id).await;
-        }));
+        });
+        drop(task);
     }
     json!({"launch":entry})
 }

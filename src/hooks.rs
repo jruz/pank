@@ -123,7 +123,8 @@ async fn sources(
 }
 
 async fn start(scripts: Vec<Script>) -> Result<Session, &'static str> {
-    let program = Program::Extension(scripts.clone());
+    let sources = scripts.clone();
+    let program = Program::Extension(sources);
     let mut engine = engine(&program);
     let control = engine.get_thread_state_controller();
     let span = tracing::Span::current();
@@ -188,7 +189,8 @@ pub async fn ask(
             for call in calls {
                 let args = call
                     .into_iter()
-                    .map(|text| SteelVal::StringV(text.into()))
+                    .map(Into::into)
+                    .map(SteelVal::StringV)
                     .collect();
                 let answer = apply(&mut engine, function, args);
                 if let Err(reason) = answer {

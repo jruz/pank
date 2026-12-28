@@ -80,7 +80,8 @@ async fn executable(command: &Command) -> Result<Option<PathBuf>, Error> {
             None => config::directory()?.join(directory),
         };
         if tokio::fs::try_exists(&root).await? {
-            let file = std::path::absolute(root.join(&command.program))?;
+            let program = root.join(&command.program);
+            let file = std::path::absolute(program)?;
             let selected = Some(file);
             return Ok(selected);
         }
@@ -90,12 +91,15 @@ async fn executable(command: &Command) -> Result<Option<PathBuf>, Error> {
 
 async fn invoke(command: &Command, file: &Path, input: &[u8], cwd: &Path) -> Result<String, Error> {
     let mut process = tokio::process::Command::new(file);
+    let input_pipe = Stdio::piped();
+    let output_pipe = Stdio::piped();
+    let error_pipe = Stdio::piped();
     process
         .args(&command.arguments)
         .current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdin(input_pipe)
+        .stdout(output_pipe)
+        .stderr(error_pipe)
         .kill_on_drop(true);
     let mut child = shell::spawn(&mut process)?;
     let mut stdin = child.stdin.take().ok_or(shell::Error::Process)?;
@@ -111,7 +115,8 @@ async fn invoke(command: &Command, file: &Path, input: &[u8], cwd: &Path) -> Res
     let status = child.wait().await?;
     if !status.success() {
         let reason = format!("{status}: {}", diagnostic.trim());
-        return Err(Error::Feedback(reason));
+        let error = Error::Feedback(reason);
+        return Err(error);
     }
     Ok(output)
 }
@@ -128,7 +133,10 @@ async fn respond(
         return Ok(None);
     };
     let cwd = std::env::current_dir()?;
-    let workspace = call.cwd.map_or_else(|| cwd.clone(), |path| cwd.join(path));
+    let workspace = match call.cwd {
+        Some(path) => cwd.join(path),
+        None => cwd,
+    };
     let input = match call.arguments {
         Some(text) => {
             let value: serde_json::Value = serde_json::from_str(text)?;
@@ -141,8 +149,9 @@ async fn respond(
     let task = invoke(&command, &program, &input, &workspace);
     let timeout = Duration::from_secs(command.timeout);
     let response = tokio::time::timeout(timeout, task).await??;
-    let output = response.trim().to_owned();
-    Ok(Some(output))
+    let text = response.trim().to_owned();
+    let output = Some(text);
+    Ok(output)
 }
 
 async fn consult(
@@ -165,7 +174,8 @@ async fn consult(
     let (mut session, plans) = planned.map_err(first)?;
     let mut programs = Vec::new();
     for (plan, call) in plans.into_iter().zip(calls) {
-        programs.push(respond(plan, *call));
+        let program = respond(plan, *call);
+        programs.push(program);
     }
     let mut responses = stream::iter(programs).buffered(CONCURRENT).enumerate();
     let mut ran = false;
@@ -177,13 +187,15 @@ async fn consult(
         ran = true;
         let decision = vec![vec![event.to_owned(), output]];
         let judged = hooks::ask(session, "lifecycle-result", decision).await;
-        let (returned, reasons) = judged.map_err(|reason| rejected(Error::Policy(reason)))?;
+        let policy = |reason| (index, Error::Policy(reason));
+        let (returned, reasons) = judged.map_err(policy)?;
         session = returned;
         for reason in reasons {
-            let feedback = reason.map_err(|failure| rejected(Error::Policy(failure)))?;
+            let feedback = reason.map_err(policy)?;
             if let Some(text) = feedback {
                 hooks::keep(reserve, session).await;
-                return Err(rejected(Error::Feedback(text)));
+                let rejection = (index, Error::Feedback(text));
+                return Err(rejection);
             }
         }
     }
@@ -217,15 +229,17 @@ pub async fn check<'call>(
         cwd: call.cwd,
         tool: call.name,
     }];
-    calls.extend(inputs.iter().map(|input| Call {
+    let read_calls = inputs.iter().map(|input| Call {
         arguments: Some(input),
         cwd: call.cwd,
         tool: "read",
-    }));
+    });
+    calls.extend(read_calls);
     approve(reserve, file, &calls)
         .await
         .map_err(|(_, reason)| reason)?;
-    Ok(Checked(call))
+    let checked = Checked(call);
+    Ok(checked)
 }
 
 pub async fn notify(reserve: &Reserve, file: &Path, event: &str) -> Result<bool, Error> {
@@ -234,7 +248,8 @@ pub async fn notify(reserve: &Reserve, file: &Path, event: &str) -> Result<bool,
         cwd: None,
         tool: "",
     };
-    consult(reserve, Some(file), event, &[call])
+    let source = Some(file);
+    consult(reserve, source, event, &[call])
         .await
         .map_err(|(_, error)| error)
 }

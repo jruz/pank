@@ -132,11 +132,12 @@ pub async fn registry(path: Option<&std::path::Path>) -> Result<Registry, Error>
         if actions.contains_key(name) || unavailable.contains(name) {
             return Err(Error::Registry);
         }
+        let name = name.to_owned();
         if matches!(action, Capability::Unavailable) {
-            unavailable.insert(name.to_owned());
+            unavailable.insert(name);
             continue;
         }
-        actions.insert(name.to_owned(), action);
+        actions.insert(name, action);
         definitions.push(schema);
     }
     let definitions = serde_json::Value::Array(definitions);
@@ -192,7 +193,8 @@ fn write_file(arguments: &Write) -> Result<String, Error> {
 fn code_paths(arguments: &str) -> Result<Vec<PathBuf>, Error> {
     let code: Code = serde_json::from_str(arguments)?;
     if code.paths.len() > 8 {
-        return Err(Error::Code("expected up to eight paths"));
+        let error = Error::Code("expected up to eight paths");
+        return Err(error);
     }
     let paths = code
         .paths
@@ -205,15 +207,25 @@ fn code_paths(arguments: &str) -> Result<Vec<PathBuf>, Error> {
     Ok(paths)
 }
 
-fn reserve(registry: Option<&jobs::Registry>) -> Arc<hooks::Reserve> {
-    registry.map_or_else(Arc::default, |owner| Arc::clone(jobs::reserve(owner)))
+async fn check<'call>(
+    registry: Option<&jobs::Registry>,
+    tool: Tool<'call>,
+    paths: &[PathBuf],
+) -> Result<lifecycle::Checked<'call>, Error> {
+    let reserve = match registry.map(jobs::reserve) {
+        Some(shared) => Arc::clone(shared),
+        None => Arc::default(),
+    };
+    let result = lifecycle::check(&reserve, None, tool, paths).await;
+    result.map_err(Error::Denied)
 }
 
 pub fn reads(action: Option<&Capability>, arguments: &str) -> Result<Vec<PathBuf>, Error> {
     if matches!(action, Some(Capability::Codemode)) {
         return code_paths(arguments);
     }
-    Ok(Vec::new())
+    let paths = Vec::new();
+    Ok(paths)
 }
 
 pub fn execute<'call>(
@@ -235,9 +247,7 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
         "codemode" => code_paths(arguments)?,
         _ => Vec::new(),
     };
-    let checked = lifecycle::check(&reserve(None), None, call, &paths)
-        .await
-        .map_err(Error::Denied)?;
+    let checked = check(None, call, &paths).await?;
     execute_checked(checked).await
 }
 
@@ -311,9 +321,7 @@ pub async fn read_observed(
         cwd,
         name: "read",
     };
-    let checked = lifecycle::check(&reserve(registry), None, tool, &[])
-        .await
-        .map_err(Error::Denied)?;
+    let checked = check(registry, tool, &[]).await?;
     read_checked(checked, observer, call, registry).await
 }
 
@@ -372,9 +380,7 @@ pub async fn code_observed(
         name: "codemode",
     };
     let paths = code_paths(arguments)?;
-    let checked = lifecycle::check(&reserve(registry), None, tool, &paths)
-        .await
-        .map_err(Error::Denied)?;
+    let checked = check(registry, tool, &paths).await?;
     code_checked(checked, progress, observer, call, registry).await
 }
 

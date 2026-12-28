@@ -199,9 +199,9 @@ where
         Err(error) if error.kind() == io::ErrorKind::InvalidInput => tracing::trace!(%error),
         Err(error) => return Err(error),
     }
-    let parent = socket.parent().expect("socket directory");
+    let parent = socket.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let target = path::absolute(parent)?;
-    let name = socket.file_name().expect("session socket filename");
+    let name = socket.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let nonce = getrandom::u64().map_err(io::Error::other)?;
     let directory = format!("/tmp/pank-{nonce:016x}");
     fs::DirBuilder::new().mode(0o700).create(&directory)?;
