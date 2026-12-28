@@ -14,8 +14,6 @@ use std::path::{Path, PathBuf};
 use std::{fs, io, sync::Arc};
 use tokio::sync::mpsc;
 
-const WRITE_LIMIT: usize = 0x0010_0000;
-
 pub type Step = (usize, Operation);
 pub type Progress = mpsc::UnboundedSender<Step>;
 
@@ -53,8 +51,6 @@ pub enum Error {
     Task(#[from] tokio::task::JoinError),
     #[error("Unknown tool: {0}")]
     Unknown(String),
-    #[error("Write exceeds 1048576 bytes")]
-    WriteLimit,
 }
 
 #[derive(serde::Deserialize)]
@@ -110,7 +106,7 @@ struct Write {
 pub enum Capability {
     Codemode,
     Compact,
-    Edit,
+    Edit(#[serde(deserialize_with = "crate::edit::batch_limit")] crate::edit::BatchLimit),
     #[serde(skip)]
     Extension,
     Jobs,
@@ -192,9 +188,6 @@ fn open_file(value: &Path, write: bool) -> Result<fs::File, Error> {
 }
 
 fn write_file(arguments: &Write) -> Result<String, Error> {
-    if arguments.content.len() > WRITE_LIMIT {
-        return Err(Error::WriteLimit);
-    }
     let mut file = open_file(&arguments.path, true)?;
     file.set_len(0)?;
     let bytes = arguments.content.as_bytes();
@@ -261,23 +254,13 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
         _ => Vec::new(),
     };
     let checked = check(None, None, call, &paths).await?;
-    execute_checked(checked).await
-}
-
-pub async fn execute_checked(checked: lifecycle::Checked<'_>) -> Result<String, Error> {
-    let arguments = lifecycle::arguments(&checked);
-    let cwd = lifecycle::directory(&checked);
-    let name = lifecycle::tool(&checked);
-    match name {
+    match lifecycle::tool(&checked) {
         "edit" => {
-            let edit = serde_json::from_str(arguments)?;
-            let workspace = cwd.map(Path::to_owned);
-            let result = tokio::task::spawn_blocking(move || {
-                let directory = workspace.as_deref();
-                crate::edit::apply_in(&edit, directory)
-            })
-            .await??;
-            Ok(result)
+            let bundled = registry(None).await?;
+            let Some(Capability::Edit(limit)) = bundled.actions.get(name) else {
+                return Err(Error::Registry);
+            };
+            edit_checked(checked, *limit).await
         }
         "codemode" => {
             let (progress, steps) = mpsc::unbounded_channel();
@@ -292,17 +275,36 @@ pub async fn execute_checked(checked: lifecycle::Checked<'_>) -> Result<String, 
             let (output, _) = shell::run(None, arguments, cwd).await?;
             Ok(output)
         }
-        "write" => {
-            let mut arguments: Write = serde_json::from_str(arguments)?;
-            arguments.path = resolve(cwd, arguments.path);
-            tokio::task::spawn_blocking(move || write_file(&arguments)).await?
-        }
+        "write" => write_checked(checked).await,
         _ => {
             let value = name.to_owned();
             let failure = Error::Unknown(value);
             Err(failure)
         }
     }
+}
+
+pub async fn edit_checked(
+    checked: lifecycle::Checked<'_>,
+    limit: crate::edit::BatchLimit,
+) -> Result<String, Error> {
+    let arguments = lifecycle::arguments(&checked);
+    let edit = serde_json::from_str(arguments)?;
+    let workspace = lifecycle::directory(&checked).map(Path::to_owned);
+    let result = tokio::task::spawn_blocking(move || {
+        let directory = workspace.as_deref();
+        crate::edit::apply_in(&edit, directory, limit)
+    })
+    .await??;
+    Ok(result)
+}
+
+pub async fn write_checked(checked: lifecycle::Checked<'_>) -> Result<String, Error> {
+    let input = lifecycle::arguments(&checked);
+    let mut arguments: Write = serde_json::from_str(input)?;
+    let cwd = lifecycle::directory(&checked);
+    arguments.path = resolve(cwd, arguments.path);
+    tokio::task::spawn_blocking(move || write_file(&arguments)).await?
 }
 
 async fn track<T, E>(

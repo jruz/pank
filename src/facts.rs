@@ -88,23 +88,6 @@ pub fn snapshot(
     })
 }
 
-async fn read(file: &path::Path) -> io::Result<String> {
-    use tokio::io::AsyncReadExt as _;
-    let meta = tokio::fs::metadata(file).await?;
-    if !meta.is_file() || meta.len() > 0x0001_0000 {
-        let error = io::Error::other("Expected a regular file of at most 64 KiB");
-        return Err(error);
-    }
-    let mut text = String::new();
-    let source = tokio::fs::File::open(file).await?;
-    source.take(0x0001_0001).read_to_string(&mut text).await?;
-    if text.len() > 0x0001_0000 {
-        let error = io::Error::other("File exceeded 64 KiB");
-        return Err(error);
-    }
-    Ok(text)
-}
-
 async fn sources(
     scripts: Vec<Script>,
 ) -> Result<collections::BTreeMap<String, path::PathBuf>, Error> {
@@ -127,7 +110,7 @@ async fn collect(
 ) -> Result<ui::CustomFacts, Error> {
     let mut data = serde_json::Map::new();
     for (name, file) in inputs {
-        let (state, text) = match read(file).await {
+        let (state, text) = match crate::local_text::read(file).await {
             Ok(text) => ("ready", text),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 tracing::trace!(%error);

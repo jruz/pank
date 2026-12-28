@@ -1,9 +1,6 @@
 use crate::{
-    digest, hooks,
-    instruction_files::{LIMIT, ancestors, read},
-    modules::Extension,
-    requests::Files,
-    skills,
+    digest, hooks, instruction_files::ancestors, local_text::read, modules::Extension,
+    requests::Files, skills,
 };
 use std::{
     io,
@@ -42,8 +39,6 @@ pub enum Error {
     File(PathBuf, io::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("Instructions exceed 65536 bytes: {0}")]
-    Limit(PathBuf),
     #[error("instructions.scm: {0}")]
     Policy(&'static str),
     #[error(transparent)]
@@ -79,7 +74,7 @@ pub async fn load_in(profile: &Profile, policy: &Path, cwd: &Path) -> Result<Sna
                 Error::File(source, error)
             })?;
             let mut selected = Snapshot::default();
-            append(&mut selected, path, &text)?;
+            append(&mut selected, path, &text);
             selected
         }
         Some(scope) => {
@@ -117,7 +112,7 @@ pub fn report(snapshot: &Snapshot) -> String {
 }
 
 pub async fn cli_prompt(value: &str, hashes: &mut Files) -> Result<String, Error> {
-    if value.is_empty() || value.contains('\n') || value.len() > LIMIT {
+    if value.is_empty() || value.contains('\n') {
         let literal = value.to_owned();
         return Ok(literal);
     }
@@ -133,10 +128,6 @@ pub async fn cli_prompt(value: &str, hashes: &mut Files) -> Result<String, Error
         let file = path.clone();
         Error::File(file, error)
     })?;
-    if text.len() > LIMIT {
-        let error = Error::Limit(path);
-        return Err(error);
-    }
     let key = std::env::current_dir()?.join(path).display().to_string();
     let hash = digest::text(&text);
     hashes.insert(key, hash);
@@ -157,21 +148,17 @@ async fn first(snapshot: &mut Snapshot, directories: &[PathBuf]) -> Result<(), E
                     return Err(failure);
                 }
             };
-            if text.len() > LIMIT {
-                let failure = Error::Limit(path);
-                return Err(failure);
-            }
             if text.trim().is_empty() {
                 continue;
             }
-            append(snapshot, path, &text)?;
+            append(snapshot, path, &text);
             break 'search;
         }
     }
     Ok(())
 }
 
-fn append(snapshot: &mut Snapshot, path: PathBuf, text: &str) -> Result<(), Error> {
+fn append(snapshot: &mut Snapshot, path: PathBuf, text: &str) {
     let header = if snapshot.files.is_empty() {
         "\n\nWorkspace instructions, in order. More specific instructions below take precedence:\n"
     } else {
@@ -180,10 +167,6 @@ fn append(snapshot: &mut Snapshot, path: PathBuf, text: &str) -> Result<(), Erro
     snapshot.prompt.push_str(header);
     let body = text.trim();
     snapshot.prompt.push_str(body);
-    if snapshot.prompt.len() > LIMIT {
-        let failure = Error::Limit(path);
-        return Err(failure);
-    }
     let source = path.display().to_string();
     let hash = digest::text(text);
     let key = source.clone();
@@ -191,7 +174,6 @@ fn append(snapshot: &mut Snapshot, path: PathBuf, text: &str) -> Result<(), Erro
     let fingerprint = digest::text(body);
     snapshot.digests.insert(source, fingerprint);
     snapshot.files.push(path);
-    Ok(())
 }
 
 pub async fn discover(

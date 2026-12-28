@@ -6,8 +6,11 @@ use std::{
     sync::atomic,
 };
 
+const MAX_BATCH: usize = 64;
 static SERIAL: atomic::AtomicU64 = atomic::AtomicU64::new(0);
-const LIMIT: usize = 0x0010_0000;
+
+#[derive(Clone, Copy)]
+pub struct BatchLimit(usize);
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,22 +38,31 @@ pub enum Error {
     Ambiguous(usize),
     #[error("File changed during editing; read it again")]
     Changed,
-    #[error("Expected 1 to 64 edits")]
-    Count,
+    #[error("Expected 1 to {0} edits")]
+    Count(usize),
     #[error("Edit {0} needs nonempty old text")]
     Empty(usize),
     #[error(transparent)]
-    Integer(#[from] std::num::TryFromIntError),
-    #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("Input and result must each fit in 1048576 bytes")]
-    Limit,
     #[error("Edit {0} did not match the original file")]
     Missing(usize),
     #[error("Expected a regular file with one hard link")]
     NotFile,
     #[error("Edits overlap in the original file")]
     Overlap,
+}
+
+pub fn batch_limit<'de, D>(input: D) -> Result<BatchLimit, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let count = <usize as serde::Deserialize>::deserialize(input)?;
+    if !(1..=MAX_BATCH).contains(&count) {
+        let error = serde::de::Error::custom("Expected edit batch limit from 1 to 64");
+        return Err(error);
+    }
+    let limit = BatchLimit(count);
+    Ok(limit)
 }
 
 fn replace(original: &str, edits: &[Replacement]) -> Result<String, Error> {
@@ -77,17 +89,11 @@ fn replace(original: &str, edits: &[Replacement]) -> Result<String, Error> {
     let mut cursor = 0;
     for (start, end, new) in spans {
         let unchanged = original.get(cursor..start).ok_or(Error::Overlap)?;
-        if result.len() + unchanged.len() + new.len() > LIMIT {
-            return Err(Error::Limit);
-        }
         result.push_str(unchanged);
         result.push_str(new);
         cursor = end;
     }
     let tail = original.get(cursor..).ok_or(Error::Overlap)?;
-    if result.len() + tail.len() > LIMIT {
-        return Err(Error::Limit);
-    }
     result.push_str(tail);
     Ok(result)
 }
@@ -103,22 +109,19 @@ fn read(path: &path::Path) -> Result<(fs::File, String), Error> {
         return Err(Error::NotFile);
     }
     let mut text = String::new();
-    let bound = u64::try_from(LIMIT + 1)?;
-    (&file).take(bound).read_to_string(&mut text)?;
-    if text.len() > LIMIT {
-        return Err(Error::Limit);
-    }
+    (&file).read_to_string(&mut text)?;
     Ok((file, text))
 }
 
-pub fn apply(edit: &Edit) -> Result<String, Error> {
-    apply_in(edit, None)
-}
-
-pub fn apply_in(edit: &Edit, cwd: Option<&path::Path>) -> Result<String, Error> {
+pub fn apply_in(
+    edit: &Edit,
+    cwd: Option<&path::Path>,
+    BatchLimit(maximum): BatchLimit,
+) -> Result<String, Error> {
     let count = edit.edits.len();
-    if !(1..=64).contains(&count) {
-        return Err(Error::Count);
+    if !(1..=maximum).contains(&count) {
+        let error = Error::Count(maximum);
+        return Err(error);
     }
     let path = match cwd {
         Some(base) => {

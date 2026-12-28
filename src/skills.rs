@@ -1,5 +1,5 @@
-use crate::instruction_files::{LIMIT, ancestors, read};
 use crate::{config, hooks, modules::Extension};
+use crate::{instruction_files::ancestors, local_text::read};
 use std::{
     collections::BTreeMap,
     io,
@@ -46,8 +46,6 @@ pub enum Error {
     File(PathBuf, io::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("Skill exceeds 65536 bytes: {0}")]
-    Limit(PathBuf),
     #[error("instructions.scm: {0}")]
     Policy(&'static str),
     #[error("Invalid SKILL.md (expected name and description in frontmatter): {0}")]
@@ -150,10 +148,6 @@ fn failure(path: &Path, error: io::Error) -> Error {
 
 async fn candidate(path: PathBuf, scope: &'static str, inject: bool) -> Result<Candidate, Error> {
     let text = read(&path).await.map_err(|error| failure(&path, error))?;
-    if text.len() > LIMIT {
-        let error = Error::Limit(path);
-        return Err(error);
-    }
     let Some((name, description)) = metadata(&text) else {
         let error = Error::Skill(path);
         return Err(error);

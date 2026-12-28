@@ -390,7 +390,7 @@ pub async fn flags(
     }
     let mut declarations = Vec::new();
     for file in paths {
-        let source = tokio::fs::read_to_string(&file)
+        let source = crate::local_text::read(&file)
             .await
             .map_err(|error| io::Error::other(format!("{}: {error}", file.display())))?;
         let flags = crate::flags::parse(&source)

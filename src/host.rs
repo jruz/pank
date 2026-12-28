@@ -22,8 +22,6 @@ use std::{collections::BTreeMap, io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 use tokio::sync::{mpsc, oneshot, watch};
 
-const RESULT_LIMIT: usize = 0x0001_0000;
-
 pub type Notices = mpsc::UnboundedReceiver<Notice>;
 type Reply = oneshot::Sender<Result<String, String>>;
 type Sources = BTreeMap<String, Result<Vec<Script>, String>>;
@@ -38,10 +36,12 @@ enum Error {
     Definitions,
     #[error(transparent)]
     Endpoint(#[from] endpoint::Error),
-    #[error("Expected text of at most 65536 bytes")]
+    #[error("Expected text")]
     Output,
     #[error(transparent)]
     Pending(#[from] pending::Error),
+    #[error("Remote tool output exceeds 65536 bytes")]
+    RemoteOutput,
     #[error("Expected a tool-request")]
     Request,
     #[error("{0}")]
@@ -97,7 +97,7 @@ const fn failure(error: &Error) -> &'static str {
         Error::Arguments(_) | Error::Request => "invalid request",
         Error::Definitions => "invalid tool definitions",
         Error::Endpoint(_) => "peer endpoint failed",
-        Error::Output => "invalid output",
+        Error::Output | Error::RemoteOutput => "invalid output",
         Error::Pending(_) => "request failed",
         Error::Script(_) => "script failed",
         Error::Server { .. } => "MCP server failed",
@@ -700,7 +700,10 @@ async fn call(host: &mut Host, name: &str, arguments: &str) -> Result<Call, Erro
     match behavior {
         Behavior::Local(function) => {
             let value = invoke(unit, function, data).await?;
-            let text = output(value)?;
+            let SteelVal::StringV(content) = value else {
+                return Err(Error::Output);
+            };
+            let text = content.to_string();
             let finished = Call::Finished(text);
             Ok(finished)
         }
@@ -744,7 +747,7 @@ async fn receive(host: &mut Host, name: &str, response: &Value) -> Result<String
         let raw = response.to_string();
         let argument = json_text(&raw);
         let value = invoke(unit, function, argument).await?;
-        return output(value);
+        return remote_output(value);
     }
     let data = render::data(response);
     let (unit, behavior) = provider(&mut host.units, name)?;
@@ -752,15 +755,15 @@ async fn receive(host: &mut Host, name: &str, response: &Value) -> Result<String
         return Err(Error::Request);
     };
     let value = invoke(unit, receive, data).await?;
-    output(value)
+    remote_output(value)
 }
 
-fn output(value: SteelVal) -> Result<String, Error> {
+fn remote_output(value: SteelVal) -> Result<String, Error> {
     let SteelVal::StringV(content) = value else {
         return Err(Error::Output);
     };
-    if content.len() > RESULT_LIMIT {
-        return Err(Error::Output);
+    if !crate::bounded::fits(&content) {
+        return Err(Error::RemoteOutput);
     }
     let text = content.to_string();
     Ok(text)

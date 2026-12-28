@@ -8,14 +8,19 @@ pub enum Error {
     Limit,
 }
 
+#[must_use]
+pub fn fits(text: &str) -> bool {
+    let bytes = text.len();
+    u64::try_from(bytes).is_ok_and(|size| size <= LIMIT)
+}
+
 pub fn text(bytes: &[u8]) -> Result<String, Error> {
     let bytes_len = bytes.len();
     if u64::try_from(bytes_len)? > LIMIT {
         return Err(Error::Limit);
     }
     let text = String::from_utf8_lossy(bytes).into_owned();
-    let text_len = text.len();
-    if u64::try_from(text_len)? > LIMIT {
+    if !fits(&text) {
         return Err(Error::Limit);
     }
     Ok(text)

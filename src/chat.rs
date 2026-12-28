@@ -1296,7 +1296,8 @@ async fn native_tool(
                 Err(error) => tool_failure(&error),
             };
         }
-        Some(Capability::Write | Capability::Edit) => tools::execute_checked(checked).await,
+        Some(Capability::Edit(limit)) => tools::edit_checked(checked, limit).await,
+        Some(Capability::Write) => tools::write_checked(checked).await,
         Some(Capability::Search(kind)) => {
             let file = handlers.map(|path| path.with_file_name("agent.scm"));
             let path = file.as_deref();
@@ -1519,7 +1520,7 @@ async fn job_outcome(
 
 fn hook_name(name: &str, action: Option<Capability>) -> &str {
     match action {
-        Some(Capability::Edit) => "edit",
+        Some(Capability::Edit(_)) => "edit",
         Some(Capability::Write) => "write",
         Some(Capability::Search(kind)) => crate::search::name(kind),
         Some(Capability::Shell) => "bash",

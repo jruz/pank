@@ -361,7 +361,7 @@ pub fn nested_tools(runtime: &Runtime) -> impl Iterator<Item = (&str, tools::Cap
             | Capability::Search(_)
             | Capability::Shell
             | Capability::Scheme
-            | Capability::Edit
+            | Capability::Edit(_)
             | Capability::Write
             | Capability::Preview
             | Capability::Usage

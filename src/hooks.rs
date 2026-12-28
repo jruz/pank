@@ -9,7 +9,11 @@ use std::path;
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 use tracing::Instrument as _;
 
-const RESULT_LIMIT: usize = 0x0001_0000;
+#[derive(Clone, Copy)]
+enum Origin {
+    Codemode,
+    Extension,
+}
 
 pub struct Session {
     engine: Engine,
@@ -33,19 +37,20 @@ pub const fn activity(reserve: &Reserve) -> &crate::hook_activity::Activity {
     &reserve.activity
 }
 
-fn load(program: Program, engine: &mut Engine) -> std::io::Result<()> {
+fn load(program: Program, engine: &mut Engine) -> std::io::Result<Origin> {
     match program {
         Program::Codemode(source) => {
             json::register(engine);
             let script = config::embedded(&source);
-            config::evaluate(engine, script)
+            config::evaluate(engine, script)?;
+            Ok(Origin::Codemode)
         }
         Program::Extension(scripts) => {
             api::prepare(engine)?;
             for script in scripts {
                 config::evaluate(engine, script)?;
             }
-            Ok(())
+            Ok(Origin::Extension)
         }
     }
 }
@@ -63,29 +68,18 @@ fn call(
     function: &'static str,
     args: Vec<SteelVal>,
 ) -> Answer {
-    let Ok(()) = load(program, engine) else {
+    let Ok(origin) = load(program, engine) else {
         return Err("cannot evaluate extension");
     };
-    apply(engine, function, args)
+    apply(engine, function, args, origin)
 }
 
-fn apply(engine: &mut Engine, function: &'static str, args: Vec<SteelVal>) -> Answer {
-    let limit = match function {
-        "job-command" | "job-feedback" | "job-complete" | "session-index-page" => {
-            let input = args
-                .iter()
-                .map(|arg| {
-                    if let SteelVal::StringV(value) = arg {
-                        value.len()
-                    } else {
-                        0
-                    }
-                })
-                .sum::<usize>();
-            RESULT_LIMIT + 2 * input
-        }
-        _ => RESULT_LIMIT,
-    };
+fn apply(
+    engine: &mut Engine,
+    function: &'static str,
+    args: Vec<SteelVal>,
+    origin: Origin,
+) -> Answer {
     let value = engine
         .call_function_by_name_with_args(function, args)
         .map_err(|error| {
@@ -93,18 +87,17 @@ fn apply(engine: &mut Engine, function: &'static str, args: Vec<SteelVal>) -> An
             "extension call failed"
         })?;
     if matches!(value, SteelVal::BoolV(false)) {
-        Ok(None)
-    } else if let SteelVal::StringV(text) = value
-        && text.len() <= limit
-    {
-        let notice = text.to_string();
-        let message = Some(notice);
-        Ok(message)
-    } else if limit == RESULT_LIMIT {
-        Err("expected #f or a string of at most 65536 bytes")
-    } else {
-        Err("expected #f or a string within the extension result limit")
+        return Ok(None);
     }
+    let SteelVal::StringV(text) = value else {
+        return Err("expected #f or a string");
+    };
+    if matches!(origin, Origin::Codemode) && !crate::bounded::fits(&text) {
+        return Err("expected #f or a string of at most 65536 bytes");
+    }
+    let notice = text.to_string();
+    let message = Some(notice);
+    Ok(message)
 }
 
 fn stopped(error: &watchdog::Error) -> &'static str {
@@ -202,7 +195,7 @@ pub async fn ask(
                     .map(Into::into)
                     .map(SteelVal::StringV)
                     .collect();
-                let answer = apply(&mut engine, function, args);
+                let answer = apply(&mut engine, function, args, Origin::Extension);
                 if let Err(reason) = answer {
                     diagnostics::handler(function, reason);
                 }

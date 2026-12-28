@@ -34,15 +34,12 @@ async fn files() {
             .expect("short read"),
         "x"
     );
-    assert!(matches!(
-        call(
-            "write",
-            serde_json::json!({"path":"oversized","content":"x".repeat(0x0010_0001)})
-        )
-        .await,
-        Err(tools::Error::WriteLimit)
-    ));
-    assert!(!path::Path::new("oversized").exists());
+    let content = "x".repeat(0x0010_0001);
+    call("write", serde_json::json!({"path":"big","content":content}))
+        .await
+        .expect("large write");
+    let saved = fs::read_to_string("big").expect("read large write");
+    assert_eq!(saved, content);
     call("read", serde_json::json!({"path":"missing"}))
         .await
         .expect_err("missing file");

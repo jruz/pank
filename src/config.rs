@@ -368,7 +368,7 @@ pub fn variable(name: &str) -> Option<path::PathBuf> {
 
 async fn required(path: &path::Path) -> io::Result<Script> {
     let file = path.to_owned();
-    let text = tokio::fs::read_to_string(path).await.map_err(|error| {
+    let text = crate::local_text::read(path).await.map_err(|error| {
         let reason = format!("{}: {error}", path.display());
         io::Error::other(reason)
     })?;
@@ -453,7 +453,7 @@ pub async fn models(provider: &str) -> io::Result<Option<Script>> {
 }
 
 async fn optional(path: &path::Path) -> io::Result<Option<String>> {
-    match tokio::fs::read_to_string(path).await {
+    match crate::local_text::read(path).await {
         Ok(text) => {
             let found = Some(text);
             Ok(found)

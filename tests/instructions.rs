@@ -33,8 +33,11 @@ async fn picks_one_nonblank_file_per_level_in_order() {
     .expect("policy");
     let custom = load().await.expect("custom search order");
     assert_eq!(custom.files.last(), Some(&ignored));
-    let large = "x".repeat(0x0001_0000);
-    fs::write(ignored, large).await.expect("too large");
-    assert!(matches!(load().await, Err(instructions::Error::Limit(_))));
+    let large = "x".repeat(0x0001_0001);
+    fs::write(ignored, &large)
+        .await
+        .expect("large instructions");
+    let loaded = load().await.expect("load large instructions");
+    assert!(loaded.prompt.ends_with(&large));
     fs::remove_dir_all(base).await.expect("cleanup");
 }
