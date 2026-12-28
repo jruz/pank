@@ -26,6 +26,8 @@ pub enum Error {
     Denied(String),
     #[error(transparent)]
     Edit(#[from] crate::edit::Error),
+    #[error("{0}")]
+    Evaluation(String),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -398,17 +400,31 @@ pub async fn code_checked(
         let error = Error::Code("expected up to eight paths and 65536 source bytes");
         return Err(error);
     }
-    let reads = code.paths.into_iter().enumerate().map(|(index, path)| {
-        let request = match path {
-            Source::Path(path) => Read {
-                path,
-                query: crate::log_read::Query::default(),
-            },
-            Source::Query(query) => query,
-        };
-        let task = source(request, cwd, observer, call, registry);
-        track(progress, index, task)
-    });
+    let decisions = lifecycle::inputs(checked);
+    if decisions.len() != code.paths.len() {
+        let error = Error::Code("missing input checks");
+        return Err(error);
+    }
+    let denied = !decisions.is_empty() && decisions.iter().all(Result::is_err);
+    let reads =
+        code.paths
+            .into_iter()
+            .zip(decisions)
+            .enumerate()
+            .map(|(index, (path, decision))| {
+                let request = match path {
+                    Source::Path(path) => Read {
+                        path,
+                        query: crate::log_read::Query::default(),
+                    },
+                    Source::Query(query) => query,
+                };
+                let task = async move {
+                    decision.map_err(Error::Denied)?;
+                    source(request, cwd, observer, call, registry).await
+                };
+                track(progress, index, task)
+            });
     let results = futures_util::future::join_all(reads).await;
     let mut files = Vec::new();
     let mut report = String::new();
@@ -426,11 +442,21 @@ pub async fn code_checked(
             }
         }
     }
+    if denied {
+        let error = Error::Denied(report);
+        return Err(error);
+    }
     let script = files.len();
     let evaluation = hooks::code(code.source, files);
     let text = track(progress, script, evaluation)
         .await?
-        .map_err(Error::Code)?;
+        .map_err(|error| {
+            if report.is_empty() {
+                return Error::Code(error);
+            }
+            let message = format!("{report}Code Mode: {error}");
+            Error::Evaluation(message)
+        })?;
     report.push_str(&text);
     let bytes = report.as_bytes();
     let output = bounded::text(bytes)?;

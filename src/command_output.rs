@@ -30,7 +30,7 @@ pub struct Log {
     lines: usize,
 }
 
-pub type Archive = BTreeMap<u64, Vec<Log>>;
+pub type Archive = BTreeMap<u64, BTreeMap<usize, Log>>;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {

@@ -214,9 +214,9 @@
             (string-append (substring head 0 300) "\n…\n" (field "/counts") (field "/errors") "…\n" (field "/tail"))
             (string-append passed " passing tests\n" (field "/counts") (field "/errors"))))))
 
-(define (shell-result row) (job-command-line (car (json-items (json-at row "/commands"))) 1 'shell))
+(define (shell-result row) (job-command-line (car (json-items (json-at row "/commands"))) 'shell))
 
-(define (job-command-line item index view)
+(define (job-command-line item view)
   (define state (json-at item "/state"))
   (define kind (json-text (json-at state "/kind")))
   (define output (cond ((equal? view 'list) "")
@@ -224,7 +224,7 @@
                        ((not (equal? (json-at item "/summary") "null")) (json-text (json-at item "/summary")))
                        (else (json-text (json-at item "/output")))))
   (define size (string-length output))
-  (string-append (number->string index) ". " (job-state state kind view) " — " (json-text (json-at item "/command"))
+  (string-append (json-at item "/number") ". " (job-state state kind view) " — " (json-text (json-at item "/command"))
                  "  [" (json-text (json-at item "/ref")) "]"
                  (if (or (equal? kind "exited") (equal? view 'launch)) ""
                      (string-append " (" (job-duration (string->number (json-at item "/elapsed"))) ")"))
@@ -232,14 +232,12 @@
 
 (define (job-row row view)
   (define commands (json-items (json-at row "/commands")))
-  (define (lines items index)
-    (if (null? items) '()
-        (cons (job-command-line (car items) index view) (lines (cdr items) (+ index 1)))))
+  (define lines (map (lambda (item) (job-command-line item view)) commands))
   (define heading (cond ((equal? view 'list) "\n")
                         ((equal? view 'launch) "\n\n")
                         ((equal? (json-at row "/active") "true") " running\n\n")
                         (else " finished\n\n")))
-  (string-append "Background job " (json-at row "/id") heading (string-join (lines commands 1) "\n")))
+  (string-append "Background job " (json-at row "/id") heading (string-join lines "\n")))
 
 (define (job-feedback event)
   (define (field path) (json-at event path))
@@ -251,6 +249,9 @@
     ((has "/empty") "Expected at least one command")
     ((has "/bytes") (string-append "Command must be 1-" (field "/bytes") " bytes"))
     ((has "/launch") (string-append (job-row (field "/launch") 'launch)
+                                   (if (has "/rejected/0")
+                                       (string-append "\n" (string-join (map json-text (json-items (field "/rejected"))) "\n"))
+                                       "")
                                    "\n\nYou will receive a message when all commands finish."))
     ((has "/status") (job-row (field "/status") 'status))
     ((has "/rows/0") (string-join (map (lambda (row) (job-row row 'list)) (json-items (field "/rows"))) "\n\n"))

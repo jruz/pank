@@ -15,7 +15,8 @@ use tokio::io::AsyncWriteExt as _;
 
 const CONCURRENT: usize = 8;
 
-type Rejection = (usize, Error);
+pub type Decision = Result<bool, String>;
+type Verdict = Result<bool, Error>;
 
 #[derive(Clone, Copy)]
 pub struct Tool<'call> {
@@ -24,7 +25,7 @@ pub struct Tool<'call> {
     pub name: &'call str,
 }
 
-pub struct Checked<'call>(Tool<'call>);
+pub struct Checked<'call>(Tool<'call>, Vec<Decision>);
 
 #[derive(Clone, Copy)]
 pub struct Call<'call> {
@@ -154,66 +155,88 @@ async fn respond(
     Ok(output)
 }
 
+fn judgment(answer: Result<Option<String>, &'static str>) -> Verdict {
+    match answer.map_err(Error::Policy)? {
+        Some(text) => {
+            let error = Error::Feedback(text);
+            Err(error)
+        }
+        None => Ok(true),
+    }
+}
+
 async fn consult(
     reserve: &Reserve,
     source: Option<&Path>,
     event: &str,
     calls: &[Call<'_>],
-) -> Result<bool, Rejection> {
-    let first = |reason| (0, Error::Policy(reason));
+) -> Result<Vec<Verdict>, Error> {
     let module = source.map(|path| path.with_file_name("lifecycle.scm"));
     let file = module.as_deref();
     let opened = hooks::open(reserve, file, Extension::Lifecycle)
         .await
-        .map_err(first)?;
+        .map_err(Error::Policy)?;
     let requests = calls
         .iter()
         .map(|call| vec![event.to_owned(), call.tool.to_owned()])
         .collect();
     let planned = hooks::ask(opened, "lifecycle-command", requests).await;
-    let (mut session, plans) = planned.map_err(first)?;
-    let mut programs = Vec::new();
-    for (plan, call) in plans.into_iter().zip(calls) {
-        let program = respond(plan, *call);
-        programs.push(program);
+    let (mut session, plans) = planned.map_err(Error::Policy)?;
+    if plans.len() != calls.len() {
+        let error = Error::Policy("incomplete hook plan queue");
+        return Err(error);
     }
-    let mut responses = stream::iter(programs).buffered(CONCURRENT).enumerate();
-    let mut ran = false;
-    while let Some((index, response)) = responses.next().await {
-        let rejected = |error| (index, error);
-        let Some(output) = response.map_err(rejected)? else {
-            continue;
-        };
-        ran = true;
-        let decision = vec![vec![event.to_owned(), output]];
-        let judged = hooks::ask(session, "lifecycle-result", decision).await;
-        let policy = |reason| (index, Error::Policy(reason));
-        let (returned, reasons) = judged.map_err(policy)?;
-        session = returned;
-        for reason in reasons {
-            let feedback = reason.map_err(policy)?;
-            if let Some(text) = feedback {
-                hooks::keep(reserve, session).await;
-                let rejection = (index, Error::Feedback(text));
-                return Err(rejection);
+    let programs = plans
+        .into_iter()
+        .zip(calls)
+        .map(|(plan, call)| respond(plan, *call))
+        .collect::<Vec<_>>();
+    let mut responses = stream::iter(programs).buffered(CONCURRENT);
+    let count = calls.len();
+    let mut verdicts = Vec::with_capacity(count);
+    while let Some(response) = responses.next().await {
+        let verdict = match response {
+            Err(error) => Err(error),
+            Ok(None) => Ok(false),
+            Ok(Some(output)) => {
+                let decision = vec![vec![event.to_owned(), output]];
+                let judged = hooks::ask(session, "lifecycle-result", decision).await;
+                let (returned, mut reasons) = judged.map_err(Error::Policy)?;
+                session = returned;
+                let missing = Error::Policy("missing hook decision");
+                let answer = reasons.pop().ok_or(missing)?;
+                judgment(answer)
             }
-        }
+        };
+        verdicts.push(verdict);
     }
     hooks::keep(reserve, session).await;
-    Ok(ran)
+    Ok(verdicts)
+}
+
+fn denial(error: &Error) -> String {
+    format!("on_tool: {error}")
 }
 
 pub async fn approve(
     reserve: &Reserve,
     file: Option<&Path>,
     calls: &[Call<'_>],
-) -> Result<(), (usize, String)> {
+) -> Result<Vec<Decision>, String> {
     let task = consult(reserve, file, "on_tool", calls);
     let activity = hooks::activity(reserve);
-    crate::hook_activity::track(activity, "on_tool", task)
+    let results = crate::hook_activity::track(activity, "on_tool", task)
         .await
-        .map_err(|(index, error)| (index, format!("on_tool: {error}")))?;
-    Ok(())
+        .map_err(|error| denial(&error))?;
+    let decisions = results
+        .into_iter()
+        .map(|result| result.map_err(|error| denial(&error)))
+        .collect();
+    Ok(decisions)
+}
+
+pub fn inputs(checked: Checked<'_>) -> Vec<Decision> {
+    checked.1
 }
 
 pub async fn check<'call>(
@@ -237,14 +260,14 @@ pub async fn check<'call>(
         tool: "read",
     });
     calls.extend(read_calls);
-    approve(reserve, file, &calls)
-        .await
-        .map_err(|(_, reason)| reason)?;
-    let checked = Checked(call);
+    let mut decisions = approve(reserve, file, &calls).await?.into_iter();
+    decisions.next().ok_or("missing tool decision")??;
+    let permissions = decisions.collect();
+    let checked = Checked(call, permissions);
     Ok(checked)
 }
 
-pub async fn notify(reserve: &Reserve, file: &Path, event: &'static str) -> Result<bool, Error> {
+pub async fn notify(reserve: &Reserve, file: &Path, event: &'static str) -> Verdict {
     let call = Call {
         arguments: None,
         cwd: None,
@@ -254,7 +277,7 @@ pub async fn notify(reserve: &Reserve, file: &Path, event: &'static str) -> Resu
     let calls = [call];
     let task = consult(reserve, source, event, &calls);
     let activity = hooks::activity(reserve);
-    crate::hook_activity::track(activity, event, task)
-        .await
-        .map_err(|(_, error)| error)
+    let mut results = crate::hook_activity::track(activity, event, task).await?;
+    let missing = Error::Policy("missing hook decision");
+    results.pop().ok_or(missing)?
 }

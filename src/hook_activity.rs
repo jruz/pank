@@ -20,6 +20,7 @@ pub struct Status {
 }
 
 pub type Activity = watch::Sender<Option<Arc<Status>>>;
+type Batch<E> = Result<Vec<Result<bool, E>>, E>;
 
 #[must_use]
 pub const fn legacy(status: Status) -> &'static str {
@@ -75,9 +76,9 @@ fn settle(activity: &Activity, pending: &Arc<Status>, state: Option<State>) {
     });
 }
 
-pub async fn track<E, F>(activity: &Activity, event: &'static str, task: F) -> Result<bool, E>
+pub async fn track<E, F>(activity: &Activity, event: &'static str, task: F) -> Batch<E>
 where
-    F: Future<Output = Result<bool, E>>,
+    F: Future<Output = Batch<E>>,
 {
     let name = event.trim_start_matches("on_");
     let pending = Arc::new(Status {
@@ -93,8 +94,13 @@ where
     let result = task.await;
     let entry = scopeguard::ScopeGuard::into_inner(guard);
     let failure = Some(State::Failure);
-    let ran = result.inspect_err(|_| settle(activity, &entry, failure))?;
-    let state = ran.then_some(State::Success);
+    let verdicts = result.inspect_err(|_| settle(activity, &entry, failure))?;
+    let state = if verdicts.iter().any(Result::is_err) {
+        failure
+    } else {
+        let ran = verdicts.iter().any(|verdict| matches!(verdict, Ok(true)));
+        ran.then_some(State::Success)
+    };
     settle(activity, &entry, state);
-    Ok(ran)
+    Ok(verdicts)
 }

@@ -102,8 +102,21 @@ struct Jobs {
     running: Vec<Job>,
 }
 
+struct Batch {
+    commands: BTreeMap<usize, Spec>,
+    rejected: Vec<String>,
+}
+
+struct Approved {
+    batch: Batch,
+    interval_ms: u64,
+    mode: String,
+    requires_delivery: bool,
+    timeout: u64,
+}
+
 struct Job {
-    commands: Vec<Process>,
+    commands: BTreeMap<usize, Process>,
     file: Option<PathBuf>,
     foreground: Option<oneshot::Sender<(Value, bool)>>,
     id: u64,
@@ -297,7 +310,6 @@ fn row(job: &Job, output: bool) -> Value {
     let rows = job
         .commands
         .iter()
-        .enumerate()
         .map(|(index,process)| {
             let reference=format!("job://{}/{}",job.id,index+1);
             let elapsed=match process.elapsed {Some(millis)=>millis,None=>process.started.elapsed().as_millis()};
@@ -306,10 +318,10 @@ fn row(job: &Job, output: bool) -> Value {
                 let text = String::from_utf8_lossy(&bytes);
                 crate::capabilities::json::last_chars(&text, TAIL)
             });
-            json!({"ref":reference,"elapsed":elapsed,"state":process.outcome,"command":process.spec.command,"output":tail})
+            json!({"number":index+1,"ref":reference,"elapsed":elapsed,"state":process.outcome,"command":process.spec.command,"output":tail})
         })
         .collect::<Vec<_>>();
-    let active = job.commands.iter().any(active);
+    let active = job.commands.values().any(active);
     json!({"id": job.id, "commands":rows, "active":active})
 }
 
@@ -319,12 +331,12 @@ async fn append(registry: &Registry, key: (u64, usize), file: &Arc<std::fs::File
         .archives
         .get_mut(&registry.owner)
         .and_then(|archive| archive.get_mut(&key.0))
-        .and_then(|logs| logs.get_mut(key.1))
+        .and_then(|logs| logs.get_mut(&key.1))
     {
         output::publish(log, file, bytes);
     }
     if let Some(job) = jobs.running.iter_mut().find(|job| job.id == key.0)
-        && let Some(process) = job.commands.get_mut(key.1)
+        && let Some(process) = job.commands.get_mut(&key.1)
     {
         process.tail.extend(bytes);
         let excess = process.tail.len().saturating_sub(TAIL * 4);
@@ -395,8 +407,8 @@ fn command_directory(registry: &Registry, spec: &Spec) -> Option<PathBuf> {
 async fn preflight(
     registry: &Registry,
     file: Option<&Path>,
-    commands: &[Spec],
-) -> Result<(), Error> {
+    commands: Vec<Spec>,
+) -> Result<Batch, Error> {
     let inputs = commands
         .iter()
         .map(|spec| {
@@ -413,13 +425,32 @@ async fn preflight(
             tool: "shell",
         })
         .collect::<Vec<_>>();
-    lifecycle::approve(&registry.reserve, file, &calls)
+    let decisions = lifecycle::approve(&registry.reserve, file, &calls)
         .await
-        .map_err(|(index, reason)| {
-            let number = index + 1;
-            let message = format!("Command {number}: {reason}");
-            Error::Denied(message)
-        })
+        .map_err(Error::Denied)?;
+    let mut approved = BTreeMap::new();
+    let mut rejected = Vec::new();
+    for (index, (spec, decision)) in commands.into_iter().zip(decisions).enumerate() {
+        match decision {
+            Ok(_) => {
+                approved.insert(index, spec);
+            }
+            Err(reason) => {
+                let number = index + 1;
+                let message = format!("Command {number}: {reason}");
+                rejected.push(message);
+            }
+        }
+    }
+    if approved.is_empty() && !rejected.is_empty() {
+        let message = rejected.join("\n");
+        let error = Error::Denied(message);
+        return Err(error);
+    }
+    Ok(Batch {
+        commands: approved,
+        rejected,
+    })
 }
 
 fn background(
@@ -519,7 +550,7 @@ async fn finish(registry: &Registry, key: (u64, usize), label: State, outcome: O
         .archives
         .get_mut(&registry.owner)
         .and_then(|archive| archive.get_mut(&key.0))
-        .and_then(|logs| logs.get_mut(key.1))
+        .and_then(|logs| logs.get_mut(&key.1))
     {
         let interrupted = matches!(label, State::Stopped | State::Failed { .. });
         output::end(log, interrupted);
@@ -527,7 +558,7 @@ async fn finish(registry: &Registry, key: (u64, usize), label: State, outcome: O
     let Some(job) = jobs.running.iter_mut().find(|job| job.id == key.0) else {
         return;
     };
-    let Some(process) = job.commands.get_mut(key.1) else {
+    let Some(process) = job.commands.get_mut(&key.1) else {
         return;
     };
     process.cancel = None;
@@ -535,7 +566,7 @@ async fn finish(registry: &Registry, key: (u64, usize), label: State, outcome: O
     process.elapsed = Some(elapsed);
     process.outcome = label;
     let tracking = process.tracking.clone();
-    let done = !job.commands.iter().any(active);
+    let done = !job.commands.values().any(active);
     if let Some(tracked) = &tracking {
         settle(registry, &mut jobs, tracked, outcome);
     }
@@ -572,7 +603,7 @@ async fn complete(registry: &Registry, id: u64) {
     if let Some(reply) = job.foreground.take() {
         let success = job
             .commands
-            .iter()
+            .values()
             .all(|process| matches!(process.outcome, State::Exited { code: 0_i32, .. }));
         let event = row(&job, true);
         let delivery = reply.send((event, success));
@@ -612,7 +643,7 @@ async fn complete(registry: &Registry, id: u64) {
     }
     let outcome = job
         .commands
-        .iter()
+        .values()
         .map(|command| match &command.outcome {
             State::Exited { code, .. } => format!("exit status: {code}"),
             State::Failed { reason } | State::LaunchFailed { reason } => reason.clone(),
@@ -876,7 +907,7 @@ fn remove_completed(registry: &Registry, jobs: &mut Jobs, id: u64) -> Value {
 
 fn cancel(job: &mut Job) {
     job.stopped = true;
-    for process in &mut job.commands {
+    for process in job.commands.values_mut() {
         process.cancel = None;
     }
 }
@@ -950,7 +981,8 @@ async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Resu
                 .iter()
                 .chain(&jobs.completed)
                 .filter(|job| {
-                    visible(registry, job) && (include_completed || job.commands.iter().any(active))
+                    visible(registry, job)
+                        && (include_completed || job.commands.values().any(active))
                 })
                 .map(|job| row(job, false))
                 .collect::<Vec<_>>();
@@ -994,37 +1026,44 @@ async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Resu
             json!({"stopped":id})
         }
         Action::Launch(spec) => {
-            let check = preflight(registry, file, &spec.request.commands);
-            Box::pin(check).await?;
+            let check = preflight(registry, file, spec.request.commands);
+            let batch = Box::pin(check).await?;
             let declared = policy(file, "job-requires-delivery", &[&spec.mode]).await?;
             let delivery = serde_json::from_str(&declared)?;
             let timeout = shell::command_timeout(file, spec.request.timeout).await?;
             let mut jobs = registry.shared.lock().await;
-            launch(registry, &mut jobs, file, spec, delivery, timeout)
+            let launch = Approved {
+                batch,
+                mode: spec.mode,
+                interval_ms: spec.interval_ms,
+                requires_delivery: delivery,
+                timeout,
+            };
+            start_batch(registry, &mut jobs, file, launch)
         }
         Action::Notice { text } => json!({"notice":text}),
     };
     Ok(event)
 }
 
-fn launch(
+fn start_batch(
     registry: &Registry,
     jobs: &mut Jobs,
     file: Option<&Path>,
-    Launch {
+    Approved {
+        batch,
         mode,
-        request,
         interval_ms,
-    }: Launch,
-    requires_delivery: bool,
-    timeout: u64,
+        requires_delivery,
+        timeout,
+    }: Approved,
 ) -> Value {
-    if request.commands.is_empty() {
+    if batch.commands.is_empty() {
         return json!({"empty":true});
     }
-    if request
+    if batch
         .commands
-        .iter()
+        .values()
         .any(|spec| spec.command.trim().is_empty() || spec.command.len() > TAIL)
     {
         return json!({"bytes":TAIL});
@@ -1032,16 +1071,20 @@ fn launch(
     jobs.next += 1;
     let id = jobs.next;
     let owner = registry.owner.clone();
-    jobs.archives
-        .entry(owner)
-        .or_default()
-        .insert(id, vec![output::Log::default(); request.commands.len()]);
-    let commands = request
+    let logs = batch
+        .commands
+        .keys()
+        .map(|index| (*index, output::Log::default()))
+        .collect();
+    jobs.archives.entry(owner).or_default().insert(id, logs);
+    let commands = batch
         .commands
         .into_iter()
-        .enumerate()
-        .map(|(index, spec)| start(registry, jobs, (id, index), spec, timeout, interval_ms))
-        .collect::<Vec<_>>();
+        .map(|(index, spec)| {
+            let process = start(registry, jobs, (id, index), spec, timeout, interval_ms);
+            (index, process)
+        })
+        .collect();
     let job = Job {
         file: file.map(Path::to_owned),
         id,
@@ -1053,7 +1096,7 @@ fn launch(
         commands,
     };
     let entry = row(&job, true);
-    let failed = !job.commands.iter().any(active);
+    let failed = !job.commands.values().any(active);
     jobs.running.push(job);
     if failed {
         let registry = Arc::clone(registry);
@@ -1062,7 +1105,7 @@ fn launch(
         });
         drop(task);
     }
-    json!({"launch":entry})
+    json!({"launch":entry,"rejected":batch.rejected})
 }
 
 fn start(
@@ -1160,14 +1203,13 @@ async fn launch_foreground(
     let failed = !active(&process);
     let (reply, receiver) = oneshot::channel();
     let owner = registry.owner.clone();
-    jobs.archives
-        .entry(owner)
-        .or_default()
-        .insert(id, vec![output::Log::default()]);
+    let log = output::Log::default();
+    let logs = BTreeMap::from([(0, log)]);
+    jobs.archives.entry(owner).or_default().insert(id, logs);
     jobs.running.push(Job {
         id,
         owner: registry.owner.clone(),
-        commands: vec![process],
+        commands: BTreeMap::from([(0, process)]),
         file: None,
         mode: String::new(),
         foreground: Some(reply),
@@ -1237,8 +1279,7 @@ pub async fn logs(
         .ok_or(output::Error::Missing)?;
     let selected = logs
         .iter()
-        .enumerate()
-        .filter(|(index, _)| command.is_none_or(|value| value == *index))
+        .filter(|(index, _)| command.is_none_or(|value| value == **index))
         .map(|(index, log)| (format!("job://{id}/{}", index + 1), log.clone()))
         .collect::<Vec<_>>();
     drop(jobs);
