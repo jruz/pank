@@ -202,7 +202,8 @@ pub fn drain(worker: &mut Worker) {
 
 fn discard(output: &mut String, message: &str) {
     if let Some(kept) = output.strip_suffix(message) {
-        output.truncate(kept.len());
+        let length = kept.len();
+        output.truncate(length);
     }
 }
 

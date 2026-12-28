@@ -497,14 +497,16 @@ pub fn is_acp(runtime: &mut Runtime, provider: &Provider) -> Result<bool, Error>
 }
 
 pub fn acp_config(runtime: &mut Runtime, provider: &Provider) -> Result<acp::Config, Error> {
-    provide(runtime, provider, "acp-config", Vec::new())
+    let args = Vec::new();
+    provide(runtime, provider, "acp-config", args)
 }
 
 pub async fn acp_mcp_servers(
     directory: Option<&std::path::Path>,
 ) -> Result<Vec<acp::McpServer>, Error> {
     let mut engine = load(directory, Extension::Config).await?;
-    let json = call(&mut engine, "declared-acp-mcp-servers", Vec::new())?;
+    let args = Vec::new();
+    let json = call(&mut engine, "declared-acp-mcp-servers", args)?;
     let servers = serde_json::from_str(&json)?;
     Ok(servers)
 }
@@ -594,7 +596,8 @@ pub fn body(
 #[must_use]
 pub fn transcript_reader(runtime: &Runtime) -> Option<&str> {
     runtime.tools.actions.iter().find_map(|(name, action)| {
-        matches!(action, tools::Capability::Sessions(tools::Query::Read)).then_some(name.as_str())
+        let name = name.as_str();
+        matches!(action, tools::Capability::Sessions(tools::Query::Read)).then_some(name)
     })
 }
 
@@ -628,7 +631,8 @@ fn event_string(kind: &'static str, field: &str, value: Value) -> Result<String,
         Value::Bool(_) => "boolean",
         Value::Null => "null",
     };
-    Err(invalid_field(kind, field, "string", actual))
+    let error = invalid_field(kind, field, "string", actual);
+    Err(error)
 }
 
 pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<Event, Error> {

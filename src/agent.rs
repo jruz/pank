@@ -196,11 +196,12 @@ async fn launch(
     let selected = select(runtime, provider)?;
     let extra = [selected.arguments.as_slice(), resume].concat();
     let process = process::start(launch, &extra)?;
+    let session = launch.clone();
     let started = Attachment {
         mark,
         process,
         provider: provider.clone(),
-        session: AttachmentSession::Process(launch.clone()),
+        session: AttachmentSession::Process(session),
         settled: true,
     };
     let mut attachment = Box::new(started);
@@ -362,11 +363,12 @@ async fn submit_acp(
             Some(entry) if resumed => entry.mark,
             _ => context::mark(input, 0),
         };
+        let state = Box::new(state);
         let started = Attachment {
             mark,
             process,
             provider: provider.clone(),
-            session: AttachmentSession::Acp(Box::new(state)),
+            session: AttachmentSession::Acp(state),
             settled: true,
         };
         let attachment = Box::new(started);

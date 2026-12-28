@@ -664,11 +664,13 @@ pub async fn answer(
 async fn check_jobs(registry: &jobs::Registry) -> Result<(), Error> {
     let errors = jobs::take_worker_failures(registry).await;
     if errors.is_empty() {
-        return Ok(());
+        Ok(())
+    } else {
+        let message = errors.join("; ");
+        let failure = jobs::ShutdownError::Delivery(message);
+        let error = Error::Cleanup(failure);
+        Err(error)
     }
-    Err(Error::Cleanup(jobs::ShutdownError::Delivery(
-        errors.join("; "),
-    )))
 }
 
 async fn drive(

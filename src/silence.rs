@@ -3,7 +3,7 @@ use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
 #[error("Request timed out: the provider sent nothing for {} seconds", .0.as_secs())]
-pub struct Exceeded(Duration);
+pub struct Exceeded(Duration, #[source] tokio::time::error::Elapsed);
 
 pub async fn watch<Task, T, Error>(limit: Option<Duration>, task: Task) -> Result<T, Error>
 where
@@ -15,7 +15,7 @@ where
     };
     tokio::time::timeout(duration, task)
         .await
-        .map_err(|_elapsed| Exceeded(duration))?
+        .map_err(|elapsed| Exceeded(duration, elapsed))?
 }
 
 pub fn chunks<Error>(

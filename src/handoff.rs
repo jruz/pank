@@ -80,7 +80,8 @@ pub async fn projection(directory: Option<&Path>, facts: &Facts<'_>) -> Result<P
         .ok_or(missing)?;
     let projection: Projection = serde_json::from_str(&result)?;
     if projection.message.trim().is_empty() || projection.roles.is_empty() {
-        return Err(Error::Policy("empty context projection"));
+        let error = Error::Policy("empty context projection");
+        return Err(error);
     }
     Ok(projection)
 }

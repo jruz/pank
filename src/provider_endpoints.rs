@@ -55,18 +55,28 @@ pub fn read(provider: &str) -> Result<Option<String>, Error> {
     match fs::read_to_string(location) {
         Ok(text) => {
             let url = base(&text)?;
-            let saved = Some(url.to_string());
+            let endpoint = url.to_string();
+            let saved = Some(endpoint);
             Ok(saved)
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(Error::Io(error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            tracing::debug!(%error, "No saved provider endpoint");
+            Ok(None)
+        }
+        Err(error) => {
+            let failure = Error::Io(error);
+            Err(failure)
+        }
     }
 }
 
 pub fn save(provider: &str, text: &str) -> Result<bool, Error> {
     let url = match base(text) {
         Ok(url) => url,
-        Err(Error::Invalid) => return Ok(false),
+        Err(error) if matches!(error, Error::Invalid) => {
+            tracing::debug!(%error, "Rejected provider endpoint");
+            return Ok(false);
+        }
         Err(error) => return Err(error),
     };
     let location = file(provider)?;
@@ -80,7 +90,10 @@ pub fn save(provider: &str, text: &str) -> Result<bool, Error> {
 pub fn reset(provider: &str) -> Result<(), Error> {
     let location = file(provider)?;
     match fs::remove_file(location) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::Io(error)),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            let failure = Error::Io(error);
+            Err(failure)
+        }
         _ => Ok(()),
     }
 }

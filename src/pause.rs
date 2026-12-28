@@ -60,7 +60,8 @@ fn moment(local: &ZonedDateTime) -> serde_json::Value {
 #[must_use]
 pub fn fact(agent: Option<&str>, pause: &Pause) -> serde_json::Value {
     let zone = TimeZone::system();
-    let until = pause.until.to_zoned_datetime(zone.clone());
+    let resume_zone = zone.clone();
+    let until = pause.until.to_zoned_datetime(resume_zone);
     let now = Timestamp::now().to_zoned_datetime(zone);
     let current = moment(&now);
     let resume = moment(&until);

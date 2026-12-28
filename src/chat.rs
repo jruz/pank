@@ -43,12 +43,8 @@ pub enum Error {
     Events(#[from] events::Error),
     #[error("{0}; {1}")]
     ExecutionShutdown(Box<Self>, jobs::ShutdownError),
-    #[error("{provider} stopped: {reason}")]
-    Failed {
-        limit: Option<UsageLimit>,
-        provider: String,
-        reason: String,
-    },
+    #[error("{} stopped: {}", .0, .1.message)]
+    Failed(String, Rejection),
     #[error(transparent)]
     Handoff(#[from] handoff::Error),
     #[error(transparent)]
@@ -65,21 +61,16 @@ pub enum Error {
     Random(#[from] getrandom::Error),
     #[error(transparent)]
     Receiver(#[from] mpsc::error::SendError<Update>),
-    #[error("{message}")]
-    Rejected {
-        limit: Option<UsageLimit>,
-        message: String,
-        retry_after: Option<u32>,
-        status: reqwest::StatusCode,
-    },
+    #[error("{}", .0.message)]
+    Rejected(Rejection, reqwest::StatusCode, Option<u32>),
     #[error("stop.scm: {0}")]
     Reminder(&'static str),
 
     #[error(transparent)]
     Reserve(#[from] mpsc::error::SendError<()>),
 
-    #[error("{source}")]
-    ResponseStream { source: Box<Self>, reader: String },
+    #[error("{0}")]
+    ResponseStream(#[source] Box<Self>, String),
     #[error(transparent)]
     Runtime(#[from] runtime::Error),
     #[error(transparent)]
@@ -182,8 +173,8 @@ pub struct Window {
     pub used_percent: f64,
 }
 
-#[derive(serde::Deserialize)]
-struct Rejection {
+#[derive(Debug, serde::Deserialize)]
+pub struct Rejection {
     limit: Option<UsageLimit>,
     message: String,
 }
@@ -452,12 +443,7 @@ async fn rejected(
     let headers = reply.headers();
     let retry_after = transport::retry_after(headers);
     match explain(runtime, provider, reply, limit).await {
-        Ok(Rejection { limit, message }) => Error::Rejected {
-            limit,
-            message,
-            retry_after,
-            status,
-        },
+        Ok(rejection) => Error::Rejected(rejection, status, retry_after),
         Err(error) => {
             let source = Box::new(error);
             Error::Unexplained { source, status }
@@ -506,19 +492,20 @@ async fn dispatch(
 }
 
 fn failed(provider: &Provider, reason: String, limit: Option<UsageLimit>) -> Error {
-    Error::Failed {
+    let name = provider.name.clone();
+    let rejection = Rejection {
         limit,
-        provider: provider.name.clone(),
-        reason,
-    }
+        message: reason,
+    };
+    Error::Failed(name, rejection)
 }
 
 fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
     let failure = match error {
-        Error::ResponseStream { source, .. } => return diagnose(source, stage),
+        Error::ResponseStream(source, _) => return diagnose(source, stage),
         Error::Transport(failure) => return transport::diagnose(failure),
         Error::Http(failure) => return transport::rejected(failure, Stage::Response),
-        Error::Rejected { status, .. } | Error::Unexplained { status, .. } => {
+        Error::Rejected(_, status, _) | Error::Unexplained { status, .. } => {
             let number = status.as_u16();
             return Diagnosis {
                 failure: Failure::Http,
@@ -538,7 +525,7 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         Error::Stream(_) | Error::Interrupted | Error::Agent(agent::Error::Process(_)) => {
             Failure::Streaming
         }
-        Error::Agent(agent::Error::Rejected(_)) | Error::Failed { .. } => Failure::Provider,
+        Error::Agent(agent::Error::Rejected(_)) | Error::Failed(..) => Failure::Provider,
         Error::Runtime(_) | Error::Json(_) if stage == Stage::Send => {
             return Diagnosis {
                 failure: Failure::Extension,
@@ -575,7 +562,7 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
 }
 
 fn permanent(error: &Error) -> bool {
-    if let Error::ResponseStream { source, .. } = error {
+    if let Error::ResponseStream(source, _) = error {
         return permanent(source);
     }
     if let Error::Unexplained { source, .. } = error {
@@ -583,7 +570,7 @@ fn permanent(error: &Error) -> bool {
     }
     matches!(
         error,
-        Error::Rejected { limit: Some(_), .. }
+        Error::Rejected(Rejection { limit: Some(_), .. }, ..)
             | Error::Stream(
                 eventsource_stream::EventStreamError::Utf8(_)
                     | eventsource_stream::EventStreamError::Parser(_)
@@ -612,17 +599,17 @@ fn transient(error: &Error) -> Option<Diagnosis> {
 }
 
 fn reset_time(error: &Error) -> Option<u64> {
-    if let Error::ResponseStream { source, .. } = error {
+    if let Error::ResponseStream(source, _) = error {
         return reset_time(source);
     }
-    if let Error::Rejected { limit, .. } | Error::Failed { limit, .. } = error {
-        return limit.as_ref()?.resets_at;
+    if let Error::Rejected(rejection, ..) | Error::Failed(_, rejection) = error {
+        return rejection.limit.as_ref()?.resets_at;
     }
     None
 }
 
 const fn requested_delay(error: &Error) -> Option<u32> {
-    if let Error::Rejected { retry_after, .. } = error {
+    if let Error::Rejected(_, _, retry_after) = error {
         return *retry_after;
     }
     None
@@ -802,15 +789,14 @@ fn stream_error(runtime: &Runtime, error: Error) -> Error {
     let Some(reader) = runtime::transcript_reader(runtime) else {
         return error;
     };
-    Error::ResponseStream {
-        source: Box::new(error),
-        reader: reader.to_owned(),
-    }
+    let source = Box::new(error);
+    let reader = reader.to_owned();
+    Error::ResponseStream(source, reader)
 }
 
 #[must_use]
 pub fn stream_failure(error: &Error) -> Option<(Failure, &str)> {
-    let Error::ResponseStream { source, reader } = error else {
+    let Error::ResponseStream(source, reader) = error else {
         return None;
     };
     let diagnosis = diagnose(source, Stage::Stream);
@@ -973,7 +959,9 @@ pub async fn usage_report(
     let requests = cache_report(&metrics.cache, 0, handlers).await;
     let size = window.map(|tokens| tokens.to_string());
     let mut args = vec![summary.as_str(), &count, &requests];
-    args.extend(size.as_deref());
+    if let Some(size) = &size {
+        args.push(size);
+    }
     let file = handlers.map(|path| path.with_file_name("usage.scm"));
     let path = file.as_deref();
     match hooks::policy(path, Extension::Usage, "usage-report", &args).await {
@@ -1044,7 +1032,8 @@ async fn codemode(
     let emitter = jobs::emitter(registry);
     let observer = input.experiment.as_ref();
     let work = async move {
-        tools::code_checked(checked, &progress, observer, &call.call_id, Some(registry)).await
+        let jobs = Some(registry);
+        tools::code_checked(checked, &progress, observer, &call.call_id, jobs).await
     };
     let report = async {
         let mut operations = Operations::new();
@@ -1097,18 +1086,24 @@ async fn native_tool(
                 Ok(request) => request,
                 Err(error) => {
                     let failure = format!("Invalid compaction request: {error}");
-                    return Ok(outcome(failure, false));
+                    let result = outcome(failure, false);
+                    return Ok(result);
                 }
             };
             if input.compact.is_some() {
-                return Ok(outcome("Compaction already requested".to_owned(), false));
+                let message = "Compaction already requested".to_owned();
+                let result = outcome(message, false);
+                return Ok(result);
             }
             input.compact = Some(request);
-            return Ok(outcome("Compaction scheduled".to_owned(), true));
+            let message = "Compaction scheduled".to_owned();
+            let result = outcome(message, true);
+            return Ok(result);
         }
         Some(Capability::Read) => {
             let observer = input.experiment.as_ref();
-            tools::read_checked(checked, observer, &call.call_id, Some(registry)).await
+            let jobs = Some(registry);
+            tools::read_checked(checked, observer, &call.call_id, jobs).await
         }
         Some(Capability::Write | Capability::Edit) => tools::execute_checked(checked).await,
         Some(Capability::Shell) => {
@@ -1271,7 +1266,8 @@ async fn run(
         cwd: workspace,
         name: tool,
     };
-    let reads = tools::reads(runtime::capability(runtime, &call.name), &call.arguments);
+    let capability = runtime::capability(runtime, &call.name);
+    let reads = tools::reads(capability, &call.arguments);
     let approval = approve(registry, handlers, requested, reads);
     let checked = match Box::pin(approval).await {
         Ok(approved) => approved,
@@ -1445,7 +1441,8 @@ async fn hand_off(
         }
     }
     if let Some(reason) = active.restriction.clone() {
-        return Err(Error::Context(reason));
+        let error = Error::Context(reason);
+        return Err(error);
     }
     let session = input
         .journal
@@ -1465,11 +1462,13 @@ async fn hand_off(
     let restored = handoff::size(visible);
     if handoff::due(directory, 0, restored, turn.context).await? {
         let reason = handoff::oversized(directory).await?;
-        return Err(Error::Context(reason));
+        let error = Error::Context(reason);
+        return Err(error);
     }
     context::hand_off(input, cut, message);
     crate::sessions::flush(input, false).await?;
-    if let Some(notice) = handoff::notice(directory, request.is_some()).await? {
+    let requested = request.is_some();
+    if let Some(notice) = handoff::notice(directory, requested).await? {
         let update = Update::Notice(notice);
         output.send(update).await?;
     }
@@ -1585,7 +1584,9 @@ async fn job_messages(
     output: &mpsc::Sender<Update>,
 ) -> Result<usize, Error> {
     if !worker {
-        return Ok(usize::from(jobs::pending(registry).await.is_some()));
+        let pending = jobs::pending(registry).await.is_some();
+        let count = usize::from(pending);
+        return Ok(count);
     }
     tokio::select! {
         () = steering::ready(steering) => {
@@ -1893,7 +1894,8 @@ async fn discard(
 async fn wait(retry: retry::Retry, output: &mpsc::Sender<Update>) -> Result<(), Error> {
     let until = retry.until;
     let delay = Delay::Retrying(retry);
-    output.send(Update::Waiting(delay)).await?;
+    let update = Update::Waiting(delay);
+    output.send(update).await?;
     tokio::time::sleep_until(until).await;
     Ok(())
 }
@@ -1914,7 +1916,8 @@ async fn hold(
     let pause = pause::schedule(label, resets_at, rejections)?;
     let until = pause.until;
     let delay = Delay::Paused(pause);
-    link.output.send(Update::Waiting(delay)).await?;
+    let update = Update::Waiting(delay);
+    link.output.send(update).await?;
     let wake = tokio::select! {
         () = pause::elapsed(until) => Wake::Reset,
         renewed = events::renewed(emitter, name, observed) => renewed.map(|()| Wake::Renewed)?,
@@ -1950,7 +1953,8 @@ async fn complete_round(
         let error = match Box::pin(attempting).await {
             Ok((round, record)) => {
                 diagnostics::complete(trace);
-                return Ok(Completion::Finished(round, record));
+                let completion = Completion::Finished(round, record);
+                return Ok(completion);
             }
             Err(error) => error,
         };
@@ -1969,7 +1973,10 @@ async fn complete_round(
             match holding.await? {
                 Wake::Renewed => rejections = 0,
                 Wake::Reset => {}
-                Wake::Switched(choice) => return Ok(Completion::Switched(choice)),
+                Wake::Switched(choice) => {
+                    let completion = Completion::Switched(choice);
+                    return Ok(completion);
+                }
             }
             continue;
         }
@@ -2054,8 +2061,10 @@ async fn converse(
                 turn.context = choice.context;
                 selected = choice.provider;
                 active = assemble(directory, emitter, input, &turn, &selected, strategy).await?;
-                let switched = Box::new(selected.clone());
-                output.send(Update::Switched(switched)).await?;
+                let selection = selected.clone();
+                let switched = Box::new(selection);
+                let update = Update::Switched(switched);
+                output.send(update).await?;
                 continue;
             }
         };

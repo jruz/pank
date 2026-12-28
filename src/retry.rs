@@ -22,7 +22,8 @@ fn backoff(attempt: u32) -> Result<Duration, getrandom::Error> {
     let spread = ceiling.div_euclid(4);
     let jitter = getrandom::u32()?.rem_euclid(spread);
     let wait = u64::from(ceiling - jitter);
-    Ok(Duration::from_millis(wait))
+    let delay = Duration::from_millis(wait);
+    Ok(delay)
 }
 
 pub fn schedule(
@@ -31,8 +32,8 @@ pub fn schedule(
     cause: Diagnosis,
     requested: Option<u32>,
 ) -> Result<Retry, getrandom::Error> {
-    let delay = match requested {
-        Some(seconds) => Duration::from_secs(u64::from(seconds)),
+    let delay = match requested.map(u64::from) {
+        Some(seconds) => Duration::from_secs(seconds),
         None => backoff(attempt)?,
     };
     let delay_seconds = delay.as_secs_f64();
@@ -65,7 +66,8 @@ fn seconds(retry: &Retry) -> u64 {
 #[must_use]
 pub fn next_change(retry: &Retry) -> Option<time::Instant> {
     let later = seconds(retry).checked_sub(1)?;
-    retry.until.checked_sub(Duration::from_secs(later))
+    let offset = Duration::from_secs(later);
+    retry.until.checked_sub(offset)
 }
 
 #[must_use]

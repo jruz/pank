@@ -209,20 +209,20 @@ fn format_mcp(servers: &[McpServer], http_mcp: bool) -> Vec<Value> {
     formatted
 }
 
-fn select_permission_option(options: &[Value]) -> Option<String> {
+fn select_permission_option(options: &[Value]) -> Option<&str> {
     let preferred = ["allow_always", "allow_once"];
     for kind in preferred {
         for option in options {
             if option.get("kind").and_then(Value::as_str) == Some(kind)
                 && let Some(id) = option.get("optionId").and_then(Value::as_str)
             {
-                return Some(id.to_owned());
+                return Some(id);
             }
         }
     }
     for option in options {
         if let Some(id) = option.get("optionId").and_then(Value::as_str) {
-            return Some(id.to_owned());
+            return Some(id);
         }
     }
     None
@@ -233,15 +233,24 @@ fn handle_agent_request(
     message: &Value,
     cancelling: bool,
 ) -> Result<(), Error> {
-    let Some(id) = message.get("id") else {
-        return Ok(());
-    };
-    let Some(method) = message.get("method").and_then(Value::as_str) else {
-        return Ok(());
-    };
-    if method != "session/request_permission" {
-        return send_error_reply(process, id, METHOD_NOT_FOUND, "Method not supported");
+    let method = message.get("method").and_then(Value::as_str);
+    match (message.get("id"), method) {
+        (Some(id), Some("session/request_permission")) => {
+            reply_permission(process, id, message, cancelling)
+        }
+        (Some(id), Some(_)) => {
+            send_error_reply(process, id, METHOD_NOT_FOUND, "Method not supported")
+        }
+        _ => Ok(()),
     }
+}
+
+fn reply_permission(
+    process: &process::Process,
+    id: &Value,
+    message: &Value,
+    cancelling: bool,
+) -> Result<(), Error> {
     if cancelling {
         let outcome = json!({"outcome": {"outcome": "cancelled"}});
         return send_reply(process, id, &outcome);
@@ -266,7 +275,8 @@ fn handle_agent_request(
 fn parse_error(config: &Config, error: &Value) -> Error {
     let code = error.get("code").and_then(Value::as_i64);
     if code == Some(AUTH_ERROR_CODE) {
-        return Error::Auth(config.signed_out.clone());
+        let message = config.signed_out.clone();
+        return Error::Auth(message);
     }
     let message = match error.get("message").and_then(Value::as_str) {
         Some(text) if !text.is_empty() => text.to_owned(),
@@ -297,7 +307,8 @@ async fn await_response(
             continue;
         }
         if let Some(error) = message.get("error") {
-            return Err(parse_error(config, error));
+            let failure = parse_error(config, error);
+            return Err(failure);
         }
         let result = match message.get("result") {
             Some(value) => value.clone(),
@@ -331,10 +342,10 @@ fn nested_capability_bool(
 }
 
 fn pick_auth_method(config: &Config, methods: &[Value]) -> Option<String> {
-    if let Some(preferred) = &config.auth_method {
+    if let Some(id) = config.auth_method.as_deref() {
         for method in methods {
-            if method.get("id").and_then(Value::as_str) == Some(preferred.as_str()) {
-                return Some(preferred.clone());
+            if method.get("id").and_then(Value::as_str) == Some(id) {
+                return config.auth_method.clone();
             }
         }
     }
@@ -433,7 +444,7 @@ async fn open_session(
                 }
                 return Ok(true);
             }
-            Err(Error::Auth(message)) => return Err(Error::Auth(message)),
+            Err(error) if matches!(error, Error::Auth(_)) => return Err(error),
             Err(error) => {
                 tracing::warn!(event = "acp_session_load_failed", %error);
             }
@@ -449,7 +460,10 @@ async fn open_session(
     let session_id = result
         .get("sessionId")
         .and_then(Value::as_str)
-        .ok_or_else(|| Error::Protocol("ACP session/new returned no sessionId".to_owned()))?;
+        .ok_or_else(|| {
+            let message = "ACP session/new returned no sessionId".to_owned();
+            Error::Protocol(message)
+        })?;
     session_id.clone_into(&mut state.session_id);
     if let Some(options) = result.get("configOptions").and_then(Value::as_array) {
         apply_config_options(state, options);
@@ -503,7 +517,10 @@ pub async fn start(
         if let Err(error) = await_response(&mut process, &state.config, auth_id).await {
             return Err(match error {
                 Error::Auth(message) => Error::Auth(message),
-                Error::Rejected(_) => Error::Auth(state.config.signed_out.clone()),
+                Error::Rejected(_) => {
+                    let message = state.config.signed_out.clone();
+                    Error::Auth(message)
+                }
                 other @ (Error::Json(_) | Error::Process(_) | Error::Protocol(_)) => other,
             });
         }
@@ -541,16 +558,18 @@ pub async fn apply_selection(
     selection: &Selection,
 ) -> Result<(), Error> {
     if let Some(option_id) = state.model_option.clone()
-        && state.current_model.as_deref() != Some(selection.model.as_str())
+        && state.current_model.as_ref() != Some(&selection.model)
     {
         set_option(process, state, &option_id, &selection.model).await?;
-        state.current_model = Some(selection.model.clone());
+        let model = selection.model.clone();
+        state.current_model = Some(model);
     }
     if let Some(option_id) = state.effort_option.clone()
-        && state.current_effort.as_deref() != Some(selection.effort.as_str())
+        && state.current_effort.as_ref() != Some(&selection.effort)
     {
         set_option(process, state, &option_id, &selection.effort).await?;
-        state.current_effort = Some(selection.effort.clone());
+        let effort = selection.effort.clone();
+        state.current_effort = Some(effort);
     }
     Ok(())
 }
@@ -562,8 +581,8 @@ pub fn selection(active: &provider::Provider) -> Selection {
     Selection { effort, model }
 }
 
-fn item_text(content: Option<&Value>) -> String {
-    let Some(value) = content else {
+fn item_text(item: &Value) -> String {
+    let Some(value) = item.get("content") else {
         return String::new();
     };
     if let Some(text) = value.as_str() {
@@ -585,18 +604,18 @@ fn transcribe(item: &Value) -> Option<String> {
     let role = item.get("role").and_then(Value::as_str);
     if role.is_none() {
         if let Some(name) = item.get("name").and_then(Value::as_str) {
-            let args = item
-                .get("arguments")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            return Some(format!("Tool call {name}: {args}"));
+            let mut line = format!("Tool call {name}: ");
+            if let Some(args) = item.get("arguments").and_then(Value::as_str) {
+                line.push_str(args);
+            }
+            return Some(line);
         }
         if let Some(output) = item.get("output").and_then(Value::as_str) {
             return Some(format!("Tool result: {output}"));
         }
         return None;
     }
-    let text = item_text(item.get("content"));
+    let text = item_text(item);
     if text.is_empty() {
         return None;
     }
@@ -614,7 +633,7 @@ fn spoken_prompts(items: &[Value], restore: bool) -> Vec<String> {
         for item in items {
             let role = item.get("role").and_then(Value::as_str);
             if matches!(role, Some("user" | "developer")) {
-                let text = item_text(item.get("content"));
+                let text = item_text(item);
                 if text.is_empty() {
                     continue;
                 }
@@ -646,7 +665,7 @@ fn spoken_prompts(items: &[Value], restore: bool) -> Vec<String> {
         ));
     }
     for item in latest {
-        let text = item_text(item.get("content"));
+        let text = item_text(item);
         if text.is_empty() {
             continue;
         }
@@ -676,20 +695,22 @@ pub fn submit(
         ));
     }
     if let Some(item) = note {
-        let text = item_text(item.get("content"));
+        let text = item_text(item);
         if !text.is_empty() {
             blocks.push(format!("<developer-message>\n{text}\n</developer-message>"));
         }
     }
-    blocks.extend(spoken_prompts(items, restore));
+    let spoken = spoken_prompts(items, restore);
+    blocks.extend(spoken);
     if let Some(item) = completion {
-        let text = item_text(item.get("content"));
+        let text = item_text(item);
         if !text.is_empty() {
             blocks.push(format!("<developer-message>\n{text}\n</developer-message>"));
         }
     }
     if blocks.is_empty() {
-        blocks.push("Continue.".to_owned());
+        let continuation = "Continue.".to_owned();
+        blocks.push(continuation);
     }
     let prompt = blocks
         .into_iter()
@@ -708,9 +729,10 @@ pub fn submit(
 }
 
 fn normalize_usage(value: &Value) -> Option<Value> {
-    let source = value
-        .pointer("/_meta/antigravity/turnUsage")
-        .or(Some(value))?;
+    let source = match value.pointer("/_meta/antigravity/turnUsage") {
+        Some(usage) => usage,
+        None => value,
+    };
     let input = source
         .get("inputTokens")
         .or_else(|| source.get("input_tokens"))
@@ -727,22 +749,25 @@ fn normalize_usage(value: &Value) -> Option<Value> {
         .get("cachedWriteTokens")
         .or_else(|| source.get("cache_write_tokens"))
         .and_then(Value::as_u64);
-    if let Some(input_tokens) = input {
-        let output_tokens: u64 = output.unwrap_or_default();
-        let normalized = json!({
-            "input_tokens": input_tokens,
-            "input_tokens_details": {
-                "cached_tokens": cached,
-                "cache_write_tokens": cache_write,
-            },
-            "output_tokens": output_tokens,
-        });
-        return Some(normalized);
-    }
-    let used = value.get("used").and_then(Value::as_u64)?;
+    let (input_tokens, output_tokens) = match (input, output) {
+        (Some(input), Some(output)) => (input, output),
+        (Some(input), None) => (input, 0),
+        (None, _) => {
+            let used = value.get("used").and_then(Value::as_u64)?;
+            let normalized = json!({
+                "input_tokens": used,
+                "output_tokens": 0_u64,
+            });
+            return Some(normalized);
+        }
+    };
     let normalized = json!({
-        "input_tokens": used,
-        "output_tokens": 0_u64,
+        "input_tokens": input_tokens,
+        "input_tokens_details": {
+            "cached_tokens": cached,
+            "cache_write_tokens": cache_write,
+        },
+        "output_tokens": output_tokens,
     });
     Some(normalized)
 }
@@ -764,7 +789,8 @@ fn tool_output_text(update: &Value) -> String {
             .or_else(|| entry.get("text"))
             .and_then(Value::as_str);
         if let Some(value) = text {
-            lines.push(value.to_owned());
+            let line = value.to_owned();
+            lines.push(line);
         }
     }
     lines.join("\n")
@@ -808,7 +834,8 @@ fn handle_update(state: &mut State, update: &Value) -> Event {
                 Some(other) if !other.is_null() => other.to_string(),
                 _ => "{}".to_owned(),
             };
-            state.open_tools.insert(call.to_owned());
+            let id = call.to_owned();
+            state.open_tools.insert(id);
             Event::ToolStarted {
                 arguments,
                 call: call.to_owned(),

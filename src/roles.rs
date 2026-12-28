@@ -199,7 +199,8 @@ fn decode(entry: &rvals::SteelVal) -> Result<(String, Definition), Error> {
     };
     let name = take("name")?;
     let prompt = take("system-prompt")?;
-    let model = values.remove("model").ok_or(Error::Field("model"))?.clone();
+    let missing_model = Error::Field("model");
+    let model = values.remove("model").ok_or(missing_model)?.clone();
     if let Some((key, _)) = values.pop_first() {
         let error = Error::UnknownField { role: name, key };
         return Err(error);
