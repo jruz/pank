@@ -273,10 +273,17 @@ async fn execute(
     function: &'static str,
     values: Vec<SteelVal>,
 ) -> Result<Option<String>, &'static str> {
-    let mut engine = engine(&program);
+    let preparation = tokio::task::spawn_blocking(move || {
+        let engine = engine(&program);
+        (program, engine)
+    });
+    let (prepared, mut engine) = preparation.await.map_err(|error| {
+        tracing::error!(%error);
+        "cannot prepare extension engine"
+    })?;
     let control = engine.get_thread_state_controller();
     let span = tracing::Span::current();
-    let work = move || span.in_scope(|| call(program, &mut engine, function, values));
+    let work = move || span.in_scope(|| call(prepared, &mut engine, function, values));
     let result = watchdog::run(control, work).await;
     let outcome = result.map_err(|error| stopped(&error)).flatten();
     if let Err(reason) = outcome {
