@@ -19,8 +19,25 @@ use tokio::{
     sync::{Mutex, Notify, oneshot, watch},
 };
 
+const ATOMIC_BYTES: usize = 512;
+const INPUT_TOOL: &str = "bash_input";
 const RETAIN: usize = 32;
 const TAIL: usize = 4096;
+
+struct Pipe {
+    cwd: Option<PathBuf>,
+    prompt: Option<Arc<()>>,
+    stream: std::sync::Weak<tokio::process::ChildStdin>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InputRequest {
+    blocked: String,
+    id: u64,
+    line: String,
+    number: std::num::NonZeroUsize,
+}
 
 pub type Registry = Arc<Scope>;
 
@@ -148,6 +165,7 @@ enum State {
 struct Process {
     cancel: Option<oneshot::Sender<()>>,
     elapsed: Option<std::time::Duration>,
+    input: Option<Pipe>,
     outcome: State,
     spec: ShellSpec,
     started: std::time::Instant,
@@ -174,6 +192,8 @@ struct ShellSpec {
     alert: Option<regex::Regex>,
     command: String,
     cwd: Option<PathBuf>,
+    #[serde(default)]
+    interactive: bool,
     #[serde(default, deserialize_with = "alerts::pattern")]
     ready: Option<regex::Regex>,
     #[serde(skip)]
@@ -184,6 +204,7 @@ struct ShellSpec {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Cancel { id: u64 },
+    Input(InputRequest),
     Inspect { id: u64 },
     Launch(Launch),
     Notice { text: String },
@@ -221,10 +242,14 @@ pub enum Error {
     Disconnected(#[from] oneshot::error::RecvError),
     #[error("{path}: {reason}")]
     Foreground { path: String, reason: String },
+    #[error("Cannot send Bash input: {0}")]
+    Input(#[from] nix::errno::Errno),
     #[error("agent.scm: {0}")]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Output(#[from] output::Error),
+    #[error("Invalid prompt pattern: {0}")]
+    Pattern(#[from] regex::Error),
     #[error("agent.scm: {0}")]
     Policy(&'static str),
     #[error(transparent)]
@@ -371,6 +396,9 @@ async fn append(registry: &Registry, key: (u64, usize), file: &Arc<std::fs::File
     if let Some(job) = jobs.running.iter_mut().find(|job| job.id == key.0)
         && let Some(process) = job.commands.get_mut(&key.1)
     {
+        if let Some(pipe) = &mut process.input {
+            observe_prompt(pipe);
+        }
         process.tail.extend(bytes);
         let excess = process.tail.len().saturating_sub(TAIL * 4);
         process.tail.drain(..excess);
@@ -447,11 +475,131 @@ where
     Ok(arguments)
 }
 
+fn input_enabled(registry: &Registry) -> bool {
+    registry.enabled.contains_key(INPUT_TOOL) && registry.enabled.contains_key("bash")
+}
+
+fn pipe(stream: &Arc<tokio::process::ChildStdin>, cwd: Option<PathBuf>) -> Pipe {
+    Pipe {
+        cwd,
+        stream: Arc::downgrade(stream),
+        prompt: None,
+    }
+}
+
+fn observe_prompt(pipe: &mut Pipe) {
+    let current = Arc::new(());
+    pipe.prompt = Some(current);
+}
+
+fn unavailable() -> Error {
+    let reason = "No live interactive Bash prompt for this command".to_owned();
+    Error::Denied(reason)
+}
+
+fn target<'jobs>(
+    jobs: &'jobs mut Jobs,
+    registry: &Registry,
+    request: &InputRequest,
+) -> Result<&'jobs mut Process, Error> {
+    let index = request.number.get() - 1;
+    jobs.running
+        .iter_mut()
+        .find(|job| job.id == request.id && visible(registry, job) && !job.stopped)
+        .and_then(|job| job.commands.get_mut(&index))
+        .filter(|process| active(process))
+        .ok_or_else(unavailable)
+}
+
+async fn prompt(
+    registry: &Registry,
+    request: &InputRequest,
+) -> Result<(Option<PathBuf>, Arc<()>), Error> {
+    let blocked = regex::Regex::new(&request.blocked)?;
+    let mut jobs = registry.shared.lock().await;
+    let process = target(&mut jobs, registry, request)?;
+    let pipe = process.input.as_ref().ok_or_else(unavailable)?;
+    let current = pipe.prompt.clone().ok_or_else(unavailable)?;
+    pipe.stream.upgrade().ok_or_else(unavailable)?;
+    let bytes = process.tail.make_contiguous();
+    let output = String::from_utf8_lossy(bytes);
+    if blocked.is_match(&output) {
+        let reason = "Cannot answer credential prompts".to_owned();
+        let error = Error::Denied(reason);
+        return Err(error);
+    }
+    let cwd = pipe.cwd.clone();
+    drop(jobs);
+    Ok((cwd, current))
+}
+
+fn write(pipe: &mut Pipe, prompt: &Arc<()>, line: &str) -> Result<(), Error> {
+    let current = pipe.prompt.as_ref().ok_or_else(unavailable)?;
+    if !Arc::ptr_eq(current, prompt) {
+        let error = unavailable();
+        return Err(error);
+    }
+    let stream = pipe.stream.upgrade().ok_or_else(unavailable)?;
+    let message = format!("{line}\n");
+    let bytes = message.as_bytes();
+    let written = nix::unistd::write(&*stream, bytes)?;
+    pipe.prompt = None;
+    if written != message.len() {
+        let error = unavailable();
+        return Err(error);
+    }
+    Ok(())
+}
+
+async fn send_input(
+    registry: &Registry,
+    file: Option<&Path>,
+    request: InputRequest,
+) -> Result<Value, Error> {
+    if let Some(source) = &registry.invocation
+        && (source.tool != INPUT_TOOL || !input_enabled(registry))
+    {
+        let error = unavailable();
+        return Err(error);
+    }
+    if request.line.len() >= ATOMIC_BYTES || request.line.chars().any(char::is_control) {
+        let reason = "Expected one printable line of at most 511 bytes".to_owned();
+        let error = Error::Denied(reason);
+        return Err(error);
+    }
+    let (cwd, current) = prompt(registry, &request).await?;
+    let arguments =
+        json!({"command":request.line,"cwd":cwd,"id":request.id,"number":request.number})
+            .to_string();
+    let call = lifecycle::Tool {
+        arguments: &arguments,
+        cwd: cwd.as_deref(),
+        name: "bash",
+    };
+    lifecycle::check(&registry.reserve, file, call, &[])
+        .await
+        .map_err(Error::Denied)?;
+    let mut jobs = registry.shared.lock().await;
+    let process = target(&mut jobs, registry, &request)?;
+    let pipe = process.input.as_mut().ok_or_else(unavailable)?;
+    write(pipe, &current, &request.line)?;
+    drop(jobs);
+    Ok(json!({"sent":request.id,"number":request.number}))
+}
+
 fn permitted(registry: &Registry, spec: &Spec) -> bool {
     match spec {
-        Spec::Shell(_) => registry.invocation.is_none() || registry.enabled.contains_key("bash"),
+        Spec::Shell(command) => {
+            registry.invocation.is_none()
+                || if command.interactive {
+                    input_enabled(registry)
+                } else {
+                    registry.enabled.contains_key("bash")
+                }
+        }
         Spec::Tool { tool, .. } => {
-            registry.enabled.contains_key(tool)
+            tool != INPUT_TOOL
+                && registry.enabled.contains_key(tool)
                 && registry
                     .invocation
                     .as_ref()
@@ -467,7 +615,12 @@ fn hook_input<'spec>(
     match spec {
         Spec::Shell(command) => {
             let cwd = command_directory(registry, command);
-            let arguments = json!({"command":command.command,"cwd":cwd}).to_string();
+            let request = if command.interactive {
+                json!({"command":command.command,"cwd":cwd,"interactive":true})
+            } else {
+                json!({"command":command.command,"cwd":cwd})
+            };
+            let arguments = request.to_string();
             ("bash", arguments, cwd)
         }
         Spec::Tool { tool, arguments } => (tool, arguments.clone(), registry.cwd.clone()),
@@ -615,20 +768,22 @@ fn background(
     spec: &ShellSpec,
     timeout: u64,
     stopped: oneshot::Receiver<()>,
-) -> Result<(), shell::Error> {
+) -> Result<Option<Pipe>, shell::Error> {
     let start = std::time::Instant::now();
     let cwd = command_directory(registry, spec);
     let directory = cwd.as_deref();
-    let child = match &spec.search {
+    let mut child = match &spec.search {
         Some(search) => {
             let process = crate::search::process(search);
-            shell::launch_process(process, directory)?
+            shell::launch_process(process, directory, false)?
         }
-        None => shell::launch_in(&spec.command, directory)?,
+        None => shell::launch_bash(&spec.command, directory, spec.interactive)?,
     };
+    let stdin = child.stdin.take().map(Arc::new);
+    let pipe = stdin.as_ref().map(|stream| pipe(stream, cwd));
     let registry = Arc::clone(registry);
     let worker = tokio::spawn(async move {
-        let result = shell::supervise(child, stopped, timeout, async |stdout, stderr| {
+        let result = shell::supervise(child, stdin, stopped, timeout, async |stdout, stderr| {
             let (file, writer) = output::spool().await?;
             let writer = Mutex::new(writer);
             tokio::try_join!(
@@ -662,7 +817,7 @@ fn background(
         finish(&registry, key, label, outcome).await;
     });
     drop(worker);
-    Ok(())
+    Ok(pipe)
 }
 
 async fn completion(file: Option<&Path>, event: &Value, mode: &str) -> Result<Delivery, Error> {
@@ -1160,6 +1315,10 @@ where
             drop(jobs);
             json!({"rows":rows,"include_completed":include_completed})
         }
+        Action::Input(request) => {
+            let response = send_input(registry, file, request);
+            Box::pin(response).await?
+        }
         Action::Inspect { id } => {
             let jobs = registry.shared.lock().await;
             let Some(job) = jobs
@@ -1320,24 +1479,26 @@ fn start(
             let label = ShellSpec {
                 search: None,
                 command: tool,
+                interactive: false,
                 cwd: None,
                 ready: None,
                 alert: None,
             };
             background_tool(registry, key, task, timeout, stopped);
-            (label, Ok(()))
+            (label, Ok(None))
         }
     };
-    let (cancel, outcome, operation) = match launch {
-        Ok(()) => {
+    let (cancel, input, outcome, operation) = match launch {
+        Ok(input) => {
             let started = Event::JobStart {
                 command: spec.command.clone(),
                 id: key.0,
             };
             events::emit(&registry.events, &started);
-            (Some(cancel), State::Running, running)
+            (Some(cancel), input, State::Running, running)
         }
         Err(error) => (
+            None,
             None,
             State::LaunchFailed {
                 reason: error.to_string(),
@@ -1354,6 +1515,7 @@ fn start(
         started: started_at,
         elapsed,
         cancel,
+        input,
         spec,
         outcome,
         tail: VecDeque::new(),
@@ -1399,6 +1561,7 @@ async fn launch_foreground(
     let id = jobs.next;
     let spec = Prepared::Shell(ShellSpec {
         command,
+        interactive: false,
         search,
         cwd: None,
         ready: None,

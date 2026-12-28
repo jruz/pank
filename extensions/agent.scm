@@ -115,7 +115,7 @@
 (define (role-tools names)
   (define (expand name)
     (cond ((equal? (json-text name) "background")
-           "\"background_start\",\"background_list\",\"background_status\",\"background_stop\"")
+           "\"background_start\",\"background_list\",\"background_status\",\"background_stop\",\"bash_input\"")
           (else name)))
   (string-append "[" (string-join (map expand (json-items names)) ",") "]"))
 
@@ -143,8 +143,14 @@
 
 (define (job-requires-delivery mode) (if (equal? mode "report") "false" "true"))
 
+(define credential-prompt "(?i)pass[ _-]?(?:word|phrase|code|wd)|credential|secret|token|(?:api|access|private|security|recovery)[ _-]?key|one[ -]?time|(?:verification|security|recovery|auth(?:entication)?|backup)[ _-]?code|user[ _-]?name|\\b(?:login|pin|otp|2fa|mfa|totp)\\b")
+
 (define (job-command route args)
   (cond
+    ((and (equal? route "bash_input") (json-fields? args "id number line"))
+     (string-append "{\"op\":\"input\",\"id\":" (json-at args "/id")
+                    ",\"number\":" (json-at args "/number") ",\"line\":" (json-at args "/line")
+                    ",\"blocked\":" (json-string credential-prompt) "}"))
     ((or (equal? route "jobs") (and (equal? route "background_list") (json-fields? args "")))
      "{\"op\":\"snapshot\",\"include_completed\":false}")
     ((and (equal? route "background_list") (json-fields? args "include_completed"))
@@ -242,6 +248,7 @@
   (define (field path) (json-at event path))
   (define (has path) (not (equal? (field path) "null")))
   (cond
+    ((has "/sent") (string-append "Sent one line to job://" (field "/sent") "/" (field "/number")))
     ((has "/missing") (string-append "unknown background job: " (field "/missing")))
     ((has "/stopping") (string-append "background job already stopping: " (field "/stopping")))
     ((has "/stopped") (string-append "Stopped background job " (field "/stopped")))

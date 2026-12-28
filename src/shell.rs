@@ -70,19 +70,32 @@ pub fn launch(script: &str) -> io::Result<tokio::process::Child> {
 }
 
 pub fn launch_in(script: &str, cwd: Option<&path::Path>) -> io::Result<tokio::process::Child> {
+    launch_bash(script, cwd, false)
+}
+
+pub fn launch_bash(
+    script: &str,
+    cwd: Option<&path::Path>,
+    interactive: bool,
+) -> io::Result<tokio::process::Child> {
     let mut command = tokio::process::Command::new("bash");
     command.args(["--noprofile", "--norc", "-c", script]);
-    launch_process(command, cwd)
+    launch_process(command, cwd, interactive)
 }
 
 pub fn launch_process(
     mut command: tokio::process::Command,
     cwd: Option<&path::Path>,
+    interactive: bool,
 ) -> io::Result<tokio::process::Child> {
     if let Some(directory) = cwd {
         command.current_dir(directory);
     }
-    let stdin = process::Stdio::null();
+    let stdin = if interactive {
+        process::Stdio::piped()
+    } else {
+        process::Stdio::null()
+    };
     let stdout = process::Stdio::piped();
     let stderr = process::Stdio::piped();
     command
@@ -96,6 +109,7 @@ pub fn launch_process(
 
 pub async fn supervise<T, Read>(
     mut child: tokio::process::Child,
+    input: Option<std::sync::Arc<tokio::process::ChildStdin>>,
     cancelled: oneshot::Receiver<()>,
     timeout: u64,
     read: Read,
@@ -111,14 +125,17 @@ where
     let result = {
         let completion = async {
             tokio::try_join!(read(stdout, stderr), async {
-                Ok::<_, Error>(child.wait().await?)
+                let status = child.wait().await?;
+                drop(input);
+                Ok::<_, Error>(status)
             })
         };
         let duration = std::time::Duration::from_secs(timeout);
         tokio::select! {
-            result = completion => result,
+            biased;
             _result = cancelled => Err(Error::Cancelled),
             () = tokio::time::sleep(duration), if timeout != 0 => Err(Error::Timeout(timeout)),
+            result = completion => result,
         }
     };
     match nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL) {
@@ -170,7 +187,7 @@ pub async fn run(
     let timeout = command_timeout(file, arguments.timeout).await?;
     let child = launch_in(&arguments.command, cwd)?;
     let (cancel, cancelled) = oneshot::channel();
-    let worker = supervise(child, cancelled, timeout, async |stdout, stderr| {
+    let worker = supervise(child, None, cancelled, timeout, async |stdout, stderr| {
         tokio::try_join!(capture(stdout), capture(stderr))
     });
     let task = tokio::spawn(worker);

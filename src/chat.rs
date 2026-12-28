@@ -1230,6 +1230,9 @@ fn compact_tool(checked: &crate::lifecycle::Checked<'_>, input: &mut Conversatio
 fn job_scope(runtime: &Runtime, registry: &jobs::Registry, call: &Invocation) -> jobs::Registry {
     let enabled = runtime::nested_tools(runtime)
         .filter(|(name, action, _)| {
+            if *name == "bash_input" {
+                return matches!(action, Capability::Jobs);
+            }
             !matches!(action, Capability::Jobs)
                 && (*name != "bash" || matches!(action, Capability::Shell))
         })
