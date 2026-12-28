@@ -116,10 +116,10 @@
   (define session (activity-session))
   (define busy (and session (equal? (ui-field session "state") "streaming")))
   (define frame (and busy (ui-field session "frame")))
-  (define spinner (if frame (ui-row (ui-target "activity.spinner" (list-ref frames (modulo (string->number frame) (length frames)))) "  ") ""))
+  (define spinner (if frame (ui-row (ui-target "activity.spinner" (list-ref frames (modulo (string->number frame) (length frames)))) " ") ""))
   (define agent (and event (ui-field event "agent")))
   (define args (or (and event (ui-field event "arguments")) '()))
-  (define columns (if event (- (string->number (ui-field event "width")) (if frame 3 0)) 0))
+  (define columns (if event (- (string->number (ui-field event "width")) (if frame 2 0)) 0))
   (ui-row spinner
     (cond ((and (reasoning? session) (not event)) (ui-target "activity.reasoning" "Reasoning"))
         ((not event) "")
