@@ -1017,9 +1017,9 @@ async fn preview_without_services() {
 }
 
 #[tokio::test]
-async fn legacy_session_allowlist_grants_only_read() {
-    let fixture = fixture("session-alias", &[]).await;
-    let flags = ["--no-mcp", "--show-config", "--tools", "read_session"];
+async fn session_allowlist_grants_only_read() {
+    let fixture = fixture("session-read", &[]).await;
+    let flags = ["--no-mcp", "--show-config", "--tools", "sessions_read"];
     let output = cli(&fixture, &flags).await;
     success(&output);
     let settings: serde_json::Value = serde_json::from_slice(&output.stdout).expect("preview");

@@ -126,7 +126,7 @@ pub async fn causes() {
         (
             "theme",
             "(define (theme) \"red\")",
-            "theme must return eleven colors, received 1",
+            "invalid theme declaration: red",
         ),
         (
             "input",

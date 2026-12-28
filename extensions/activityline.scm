@@ -54,12 +54,6 @@
             (ui-style "muted" more))
     time))
 
-(define (last-call event args columns)
-  (define label (ui-field event "label"))
-  (if (legacy-delegation? label)
-      (delegation-row event args)
-      (call-row event args columns)))
-
 (define frames '("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"))
 
 (define (activity-session)
@@ -124,5 +118,5 @@
     (cond ((and (reasoning? session) (not event)) (ui-target "activity.reasoning" "Reasoning"))
         ((not event) "")
         (agent (ui-row (ui-target "activity.agent" agent) "  "
-                 (last-call event args (- columns (ui-width agent) 2))))
-        (else (last-call event args columns)))))
+                 (call-row event args (- columns (ui-width agent) 2))))
+        (else (call-row event args columns)))))

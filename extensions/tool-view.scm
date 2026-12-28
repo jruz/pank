@@ -128,12 +128,8 @@
   (define args (ui-field event "arguments"))
   (define label (ui-field event "label"))
   (cond ((delegation-tool? label) (delegation-card event args))
-        ((legacy-delegation? label) (legacy-delegation-card event args))
         ((ui-field args "commands") (launch-card event (ui-field args "commands")))
         (else (command-card event))))
-
-(define (legacy-delegation? label)
-  (or (equal? label "subagents") (ui-prefix label "subagents ")))
 
 (define (delegation-tool? label)
   (and (ui-prefix label "subagents_")
@@ -171,15 +167,6 @@
           ((ui-field event "failed") (ui-style "error" result))
           (full result)
           (else (ui-style "muted" (first-line result))))))
-
-(define (delegation-row event args)
-  (define result (ui-field event "result"))
-  (ui-row (ui-style "accent" "Subagent ") (or (ui-field args "role") (ui-field args "id") (ui-field args "action") "") "  "
-    (car (ui-split (if result (car (ui-split result ": /")) (or (ui-field args "action") "")) "\n"))))
-
-(define (legacy-delegation-card event args)
-  (ui-column (delegation-row event args)
-    (if (equal? (ui-field event "mode") "full") (or (ui-field args "message") "") (ui-column))))
 
 (define (command-card event)
   (define args (ui-field event "arguments"))

@@ -105,8 +105,6 @@ pub enum Capability {
     Scheme,
     Sessions(Query),
     Shell,
-    #[serde(alias = "selection")]
-    Unavailable,
     Usage,
     Write,
 }
@@ -139,21 +137,16 @@ pub async fn registry(path: Option<&std::path::Path>) -> Result<Registry, Error>
     let entries: Vec<(Capability, serde_json::Value)> = serde_json::from_str(&json)?;
     let mut actions = std::collections::BTreeMap::new();
     let mut definitions = Vec::new();
-    let mut unavailable = std::collections::BTreeSet::new();
     for (action, schema) in entries {
         let name = schema
             .get("name")
             .and_then(serde_json::Value::as_str)
             .filter(|field| !field.is_empty())
             .ok_or(Error::Registry)?;
-        if actions.contains_key(name) || unavailable.contains(name) {
+        if actions.contains_key(name) {
             return Err(Error::Registry);
         }
         let name = name.to_owned();
-        if matches!(action, Capability::Unavailable) {
-            unavailable.insert(name);
-            continue;
-        }
         actions.insert(name, action);
         definitions.push(schema);
     }
@@ -162,7 +155,7 @@ pub async fn registry(path: Option<&std::path::Path>) -> Result<Registry, Error>
         actions,
         definitions,
         missing: Vec::new(),
-        unavailable,
+        unavailable: std::collections::BTreeSet::new(),
     })
 }
 

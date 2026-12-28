@@ -96,7 +96,6 @@ pub fn snapshot(
         "time":clock,
         "main":{"jobs":model.processes,"tools":model.transcript.tools.log.running},
         "workers":{"active":model.agents,"jobs":model.worker_jobs,"tools":model.worker_tools},
-        "hook":model.hook.map(crate::hook_activity::legacy),
         "hook-status":model.hook,
         "extensions":extension_facts(model)
     })

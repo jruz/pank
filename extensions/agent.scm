@@ -116,7 +116,6 @@
   (define (expand name)
     (cond ((equal? (json-text name) "background")
            "\"background_start\",\"background_list\",\"background_status\",\"background_stop\"")
-          ((equal? (json-text name) "read_session") "\"sessions_read\"")
           (else name)))
   (string-append "[" (string-join (map expand (json-items names)) ",") "]"))
 

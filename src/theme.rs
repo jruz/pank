@@ -53,8 +53,6 @@ pub struct Spacing {
 pub enum Error {
     #[error("invalid theme color: {0}")]
     Color(#[from] ratatui::style::ParseColorError),
-    #[error("theme must return eleven colors, received {0}")]
-    Count(usize),
     #[error("invalid theme declaration: {0}")]
     Declaration(String),
     #[error("Invalid response layout")]
@@ -80,24 +78,6 @@ pub fn spacing(value: &str) -> Result<Spacing, Error> {
         input: u16::from(input),
         margin: u16::from(margin),
     })
-}
-
-fn legacy(colors: &mut Colors<'_>, line: &str) -> Result<(), Error> {
-    let keys = [
-        "border", "panel", "text", "code", "accent", "keyword", "string", "number", "muted",
-        "message", "warning",
-    ];
-    let values = line.split_whitespace().collect::<Vec<_>>();
-    let count = values.len();
-    if count != keys.len() {
-        let error = Error::Count(count);
-        return Err(error);
-    }
-    for (key, value) in keys.into_iter().zip(values) {
-        let color = value.parse()?;
-        colors.insert(key, color);
-    }
-    Ok(())
 }
 
 fn color(colors: &Colors<'_>, name: &str) -> Result<Color, Error> {
@@ -156,7 +136,7 @@ pub fn named(colors: &Palette, name: &str) -> Option<Style> {
 pub fn parse(value: &str) -> Result<Palette, Error> {
     let mut colors = Colors::new();
     let mut targets = BTreeMap::new();
-    for (index, line) in value.lines().enumerate() {
+    for line in value.lines() {
         let mut fields = line.splitn(3, ' ');
         match (fields.next(), fields.next(), fields.next()) {
             (Some("color"), Some(name), Some(code)) => {
@@ -167,7 +147,6 @@ pub fn parse(value: &str) -> Result<Palette, Error> {
                 let name = name.to_owned();
                 targets.insert(name, spec);
             }
-            _ if index == 0 => legacy(&mut colors, line)?,
             _ => {
                 let line = line.to_owned();
                 let error = Error::Declaration(line);

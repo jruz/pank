@@ -477,7 +477,17 @@ try {
     set themePath $home/.config/pank/theme.scm
     file mkdir [file dirname $themePath]
     set theme [open $themePath w]
-    puts $theme {(define (theme) "blue black white black cyan red green yellow gray black yellow")}
+    puts $theme {(define (theme) "color border blue
+color panel black
+color text white
+color code black
+color accent cyan
+color keyword red
+color string green
+color number yellow
+color muted gray
+color message black
+color warning yellow")}
     close $theme
     until {[regexp {(31|38;5;1)[^m]*mfn} [set colors [capture -e]]]} {Missing live keyword color: $colors}
     exec tmux send-keys -t $pane /context Enter
@@ -1094,7 +1104,7 @@ try {
         (define models (quote (("codex/gpt-6-sol" (effort "low")))))
         (define subagents (quote (
             ((name "unsupported") (load-agents-md #f) (model "codex/gpt-reserve:high") (fast #t) (system-prompt "Blocked") (tools ()))
-            ((name "builder") (load-agents-md #f) (model "codex/gpt-6-luna") (effort "medium") (fast #t) (system-prompt "Build fixture") (tools ("read" "read_session")))
+            ((name "builder") (load-agents-md #f) (model "codex/gpt-6-luna") (effort "medium") (fast #t) (system-prompt "Build fixture") (tools ("read" "sessions_read")))
             ((name "reviewer") (load-agents-md "project") (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
     screen "codex/gpt-6-sol:low"
     exec tmux send-keys -t $pane /fast Enter

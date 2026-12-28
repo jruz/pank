@@ -11,8 +11,6 @@ enum State {
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Status {
-    #[serde(skip)]
-    event: &'static str,
     name: &'static str,
     state: State,
     #[serde(skip)]
@@ -21,14 +19,6 @@ pub struct Status {
 
 pub type Activity = watch::Sender<Option<Arc<Status>>>;
 type Batch<E> = Result<Vec<Result<bool, E>>, E>;
-
-#[must_use]
-pub const fn legacy(status: Status) -> &'static str {
-    match status.state {
-        State::Failure => "warning",
-        State::Pending | State::Success => status.event,
-    }
-}
 
 fn visible(status: &Status) -> Option<Status> {
     if status.until.is_some_and(|until| until <= Instant::now()) {
@@ -83,7 +73,6 @@ where
     let name = event.trim_start_matches("on_");
     let pending = Arc::new(Status {
         name,
-        event,
         state: State::Pending,
         until: None,
     });
