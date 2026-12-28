@@ -57,12 +57,24 @@
   (cond ((not result) (ui-column))
         ((ui-prefix result "Background job ")
          (apply ui-column (map (lambda (line) (ui-style "error" line))
-           (filter (lambda (line) (> (length (ui-split line ". Launch failed — ")) 1)) (ui-split result "\n")))))
+           (filter (lambda (line) (or (ui-prefix line "Command ")
+                                      (> (length (ui-split line ". Launch failed — ")) 1)))
+                   (ui-split result "\n")))))
         (else (ui-style "error" result))))
 
+(define (launch-row event index item)
+  (define tool (ui-field item "tool"))
+  (define arguments (ui-field item "arguments"))
+  (define query (and (list? arguments) (ui-field arguments "query")))
+  (if tool
+      (operation-row event index tool "text" (if (string? query) query ""))
+      (operation-row event index "shell" "shell" (ui-field item "command"))))
+
 (define (launch-card event commands)
+  (define rows (map (lambda (index) (launch-row event index (list-ref commands index)))
+                    (range 0 (length commands))))
   (ui-column (tool-name (ui-field event "label"))
-    (apply ui-column (operation-rows event 0 "shell" "shell" commands))
+    (apply ui-column rows)
     (launch-failures (ui-field event "result"))))
 
 (define (worker-state state)
@@ -117,7 +129,7 @@
   (define label (ui-field event "label"))
   (cond ((delegation-tool? label) (delegation-card event args))
         ((legacy-delegation? label) (legacy-delegation-card event args))
-        ((ui-field args "commands") (launch-card event (map (lambda (item) (ui-field item "command")) (ui-field args "commands"))))
+        ((ui-field args "commands") (launch-card event (ui-field args "commands")))
         (else (command-card event))))
 
 (define (legacy-delegation? label)

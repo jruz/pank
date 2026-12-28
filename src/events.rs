@@ -414,6 +414,12 @@ pub async fn tools(emitter: &Emitter) -> Result<Vec<Offer>, Error> {
     Ok(definitions)
 }
 
+pub async fn invoke(emitter: &Emitter, name: String, arguments: String) -> Result<String, String> {
+    call(emitter, name, arguments)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 pub async fn call(
     emitter: &Emitter,
     name: String,

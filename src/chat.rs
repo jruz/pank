@@ -1013,12 +1013,10 @@ fn tool_update(call: String, result: &Outcome) -> Update {
 async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
     let name = call.name.clone();
     let arguments = call.arguments.clone();
-    let failure = match events::call(emitter, name, arguments).await {
-        Ok(Ok(text)) => return outcome(text, true),
-        Ok(Err(reason)) => reason,
-        Err(error) => error.to_string(),
-    };
-    outcome(format!("Tool failed: {failure}"), false)
+    match events::invoke(emitter, name, arguments).await {
+        Ok(text) => outcome(text, true),
+        Err(reason) => outcome(format!("Tool failed: {reason}"), false),
+    }
 }
 
 fn dynamic_tools<'policy>(
@@ -1035,6 +1033,10 @@ fn dynamic_tools<'policy>(
     ) {
         enabled.push(crate::javascript::Tool::Shell);
     }
+    let extensions = runtime::extension_tools(runtime)
+        .into_iter()
+        .map(crate::javascript::Tool::Extension);
+    enabled.extend(extensions);
     tools::Access { enabled, handlers }
 }
 
@@ -1327,7 +1329,8 @@ async fn run(
         let label = call.name.clone();
         let event = labelled(label);
         output.send(event).await?;
-        let scoped = jobs::invocation(registry, &call.call_id, &call.name);
+        let enabled = runtime::extension_tools(runtime);
+        let scoped = jobs::invocation(registry, &call.call_id, &call.name, enabled);
         job_outcome(&scoped, path, &call.name, &request).await
     } else if matches!(action, Some(Capability::Usage)) {
         let label = labelled(call.name);

@@ -28,8 +28,9 @@ pub enum Error {
     Worker(#[from] tokio::task::JoinError),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Tool {
+    Extension(String),
     Read,
     Shell,
 }
@@ -207,7 +208,7 @@ fn method<'js>(
         let request = Request {
             arguments,
             index,
-            tool,
+            tool: tool.clone(),
         };
         requests.send(request).map_err(|error| {
             let reason = error.to_string();
@@ -229,12 +230,16 @@ fn tools<'js>(
     queue: &Queue<'js>,
     bridge: &Bridge,
 ) -> rquickjs::Result<Object<'js>> {
-    let context = ctx.clone();
-    let api = Object::new(context)?;
-    for &tool in &bridge.enabled {
+    let api: Object<'_> = ctx.eval("Object.create(null)")?;
+    for tool in &bridge.enabled {
         let requests = bridge.requests.clone();
-        let call = method(ctx, queue, requests, bridge.remaining, tool)?;
+        let method_tool = tool.clone();
+        let call = method(ctx, queue, requests, bridge.remaining, method_tool)?;
         match tool {
+            Tool::Extension(name) => {
+                let key = name.as_str();
+                api.set(key, call)?;
+            }
             Tool::Read => api.set("read", call)?,
             Tool::Shell => {
                 let alias = call.clone();

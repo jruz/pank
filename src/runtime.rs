@@ -343,6 +343,17 @@ pub fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Err
 }
 
 #[must_use]
+pub fn extension_tools(runtime: &Runtime) -> BTreeSet<String> {
+    runtime
+        .tools
+        .actions
+        .iter()
+        .filter(|(_, action)| matches!(action, tools::Capability::Extension))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+#[must_use]
 pub fn capability<'runtime>(
     runtime: &'runtime Runtime,
     name: &str,

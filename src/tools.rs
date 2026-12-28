@@ -420,7 +420,8 @@ async fn nested(
     call: &str,
     registry: Option<&jobs::Registry>,
 ) -> Result<javascript::Output, Error> {
-    let name = match method {
+    let name = match &method {
+        javascript::Tool::Extension(name) => name.as_str(),
         javascript::Tool::Read => "read",
         javascript::Tool::Shell => "shell",
     };
@@ -431,6 +432,15 @@ async fn nested(
     };
     let checked = check(registry, handlers, tool, &[]).await?;
     match method {
+        javascript::Tool::Extension(extension) => {
+            let jobs = registry.ok_or(Error::Registry)?;
+            let emitter = jobs::emitter(jobs);
+            let text = crate::events::invoke(emitter, extension, arguments)
+                .await
+                .map_err(Error::Evaluation)?;
+            let response = javascript::Output::Text(text);
+            Ok(response)
+        }
         javascript::Tool::Read => {
             let text = read_checked(checked, observer, call, registry).await?;
             let response = javascript::Output::Text(text);

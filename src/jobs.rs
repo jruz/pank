@@ -11,7 +11,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
 };
 use tokio::{
@@ -57,6 +57,7 @@ pub struct Notice {
 pub struct Scope {
     changes: watch::Sender<usize>,
     cwd: Option<PathBuf>,
+    enabled: BTreeSet<String>,
     events: Emitter,
     invocation: Option<Invocation>,
     owner: Owner,
@@ -104,7 +105,7 @@ struct Jobs {
 
 struct Batch {
     commands: BTreeMap<usize, Spec>,
-    rejected: Vec<String>,
+    rejected: BTreeMap<usize, String>,
 }
 
 struct Approved {
@@ -141,7 +142,7 @@ struct Process {
     cancel: Option<oneshot::Sender<()>>,
     elapsed: Option<std::time::Duration>,
     outcome: State,
-    spec: Spec,
+    spec: ShellSpec,
     started: std::time::Instant,
     tail: VecDeque<u8>,
     tracking: Option<Tracking>,
@@ -149,8 +150,19 @@ struct Process {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Spec {
+    Shell(ShellSpec),
+    Tool {
+        tool: String,
+        #[serde(deserialize_with = "tool_arguments")]
+        arguments: String,
+    },
+}
+
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Spec {
+struct ShellSpec {
     #[serde(default, deserialize_with = "alerts::pattern")]
     alert: Option<regex::Regex>,
     command: String,
@@ -231,6 +243,7 @@ pub fn worker_in(parent: &Registry, key: &str, events: Emitter, cwd: Option<Path
     let scope = Scope {
         changes: parent.changes.clone(),
         cwd,
+        enabled: BTreeSet::new(),
         events,
         invocation: None,
         owner: Owner::Worker(id),
@@ -245,6 +258,7 @@ pub fn main(jobs: &Registry, events: Emitter) -> Registry {
     let scope = Scope {
         changes: jobs.changes.clone(),
         cwd: None,
+        enabled: BTreeSet::new(),
         events,
         invocation: None,
         owner: Owner::Main,
@@ -255,7 +269,12 @@ pub fn main(jobs: &Registry, events: Emitter) -> Registry {
 }
 
 #[must_use]
-pub fn invocation(registry: &Registry, call: &str, tool: &str) -> Registry {
+pub fn invocation(
+    registry: &Registry,
+    call: &str,
+    tool: &str,
+    enabled: BTreeSet<String>,
+) -> Registry {
     let source = Invocation {
         call: call.to_owned(),
         tool: tool.to_owned(),
@@ -263,6 +282,7 @@ pub fn invocation(registry: &Registry, call: &str, tool: &str) -> Registry {
     let scope = Scope {
         changes: registry.changes.clone(),
         cwd: registry.cwd.clone(),
+        enabled,
         events: registry.events.clone(),
         invocation: Some(source),
         owner: registry.owner.clone(),
@@ -396,7 +416,7 @@ fn exited(status: std::process::ExitStatus, elapsed: std::time::Duration) -> Sta
     State::Interrupted { signal }
 }
 
-fn command_directory(registry: &Registry, spec: &Spec) -> Option<PathBuf> {
+fn command_directory(registry: &Registry, spec: &ShellSpec) -> Option<PathBuf> {
     match (workspace(registry), spec.cwd.as_deref()) {
         (Some(base), Some(directory)) => {
             let resolved = base.join(directory);
@@ -406,33 +426,79 @@ fn command_directory(registry: &Registry, spec: &Spec) -> Option<PathBuf> {
     }
 }
 
+fn tool_arguments<'de, D>(input: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let fields: serde_json::Map<String, Value> = serde::Deserialize::deserialize(input)?;
+    let object = Value::Object(fields);
+    let arguments = object.to_string();
+    Ok(arguments)
+}
+
+fn permitted(registry: &Registry, spec: &Spec) -> bool {
+    match spec {
+        Spec::Shell(_) => true,
+        Spec::Tool { tool, .. } => {
+            registry.enabled.contains(tool)
+                && registry
+                    .invocation
+                    .as_ref()
+                    .is_some_and(|source| source.tool != *tool)
+        }
+    }
+}
+
+fn hook_input<'spec>(
+    registry: &Registry,
+    spec: &'spec Spec,
+) -> (&'spec str, String, Option<PathBuf>) {
+    match spec {
+        Spec::Shell(command) => {
+            let cwd = command_directory(registry, command);
+            let arguments = json!({"command":command.command,"cwd":cwd}).to_string();
+            ("shell", arguments, cwd)
+        }
+        Spec::Tool { tool, arguments } => (tool, arguments.clone(), registry.cwd.clone()),
+    }
+}
+
 async fn preflight(
     registry: &Registry,
     file: Option<&Path>,
     commands: Vec<Spec>,
 ) -> Result<Batch, Error> {
-    let inputs = commands
-        .iter()
-        .map(|spec| {
-            let cwd = command_directory(registry, spec);
-            let arguments = json!({"command":spec.command,"cwd":cwd}).to_string();
-            (arguments, cwd)
+    let mut rejected = BTreeMap::new();
+    let eligible = commands
+        .into_iter()
+        .enumerate()
+        .filter(|(index, spec)| {
+            if permitted(registry, spec) {
+                return true;
+            }
+            let number = index + 1;
+            let message = format!("Command {number}: unknown, disabled or recursive tool");
+            rejected.insert(*index, message);
+            false
         })
+        .collect::<Vec<_>>();
+    let inputs = eligible
+        .iter()
+        .map(|(_, spec)| hook_input(registry, spec))
         .collect::<Vec<_>>();
     let calls = inputs
         .iter()
-        .map(|(arguments, cwd)| lifecycle::Call {
+        .map(|(tool, arguments, cwd)| lifecycle::Call {
             arguments: Some(arguments),
             cwd: cwd.as_deref(),
-            tool: "shell",
+            tool,
         })
         .collect::<Vec<_>>();
     let decisions = lifecycle::approve(&registry.reserve, file, &calls)
         .await
         .map_err(Error::Denied)?;
     let mut approved = BTreeMap::new();
-    let mut rejected = Vec::new();
-    for (index, (spec, decision)) in commands.into_iter().zip(decisions).enumerate() {
+    for ((index, spec), decision) in eligible.into_iter().zip(decisions) {
         match decision {
             Ok(_) => {
                 approved.insert(index, spec);
@@ -440,12 +506,13 @@ async fn preflight(
             Err(reason) => {
                 let number = index + 1;
                 let message = format!("Command {number}: {reason}");
-                rejected.push(message);
+                rejected.insert(index, message);
             }
         }
     }
     if approved.is_empty() && !rejected.is_empty() {
-        let message = rejected.join("\n");
+        let reasons = rejected.into_values().collect::<Vec<_>>();
+        let message = reasons.join("\n");
         let error = Error::Denied(message);
         return Err(error);
     }
@@ -455,10 +522,61 @@ async fn preflight(
     })
 }
 
+async fn run_tool(
+    registry: &Registry,
+    key: (u64, usize),
+    name: String,
+    arguments: String,
+) -> std::io::Result<i32> {
+    let (file, writer) = output::spool().await?;
+    let (code, text) = match events::invoke(&registry.events, name, arguments).await {
+        Ok(result) => (0_i32, result),
+        Err(reason) => (1_i32, reason),
+    };
+    let writer = Mutex::new(writer);
+    let bytes = text.as_bytes();
+    drain(&file, &writer, bytes, registry, key).await?;
+    Ok(code)
+}
+
+fn background_tool(
+    registry: &Registry,
+    key: (u64, usize),
+    name: String,
+    arguments: String,
+    timeout: u64,
+    stopped: oneshot::Receiver<()>,
+) {
+    let registry = Arc::clone(registry);
+    let start = std::time::Instant::now();
+    let worker = tokio::spawn(async move {
+        let duration = std::time::Duration::from_secs(timeout);
+        let state = tokio::select! {
+            biased;
+            _result = stopped => State::Stopped,
+            () = tokio::time::sleep(duration), if timeout != 0 => {
+                let error = shell::Error::Timeout(timeout);
+                State::Failed { reason: error.to_string() }
+            },
+            result = run_tool(&registry, key, name, arguments) => match result {
+                Ok(code) => State::Exited { code, millis: start.elapsed().as_millis() },
+                Err(error) => State::Failed { reason: error.to_string() },
+            },
+        };
+        let outcome = if matches!(state, State::Exited { code: 0_i32, .. }) {
+            Outcome::Success
+        } else {
+            Outcome::Error
+        };
+        finish(&registry, key, state, outcome).await;
+    });
+    drop(worker);
+}
+
 fn background(
     registry: &Registry,
     key: (u64, usize),
-    spec: &Spec,
+    spec: &ShellSpec,
     timeout: u64,
     stopped: oneshot::Receiver<()>,
 ) -> Result<(), shell::Error> {
@@ -1061,7 +1179,7 @@ fn start_batch(
     if batch
         .commands
         .values()
-        .any(|spec| spec.command.trim().is_empty() || spec.command.len() > TAIL)
+        .any(|spec| matches!(spec, Spec::Shell(command) if command.command.trim().is_empty() || command.command.len() > TAIL))
     {
         return json!({"bytes":TAIL});
     }
@@ -1102,7 +1220,27 @@ fn start_batch(
         });
         drop(task);
     }
-    json!({"launch":entry,"rejected":batch.rejected})
+    let rejected = batch
+        .rejected
+        .into_iter()
+        .map(|(index, reason)| {
+            if let Some(target) = tracking(registry, index) {
+                let start = operation::start();
+                let denied = operation::settle(start, Outcome::Error);
+                track(registry, jobs, &target, denied);
+            }
+            reason
+        })
+        .collect::<Vec<_>>();
+    json!({"launch":entry,"rejected":rejected})
+}
+
+fn tracking(registry: &Registry, index: usize) -> Option<Tracking> {
+    registry.invocation.clone().map(|invocation| Tracking {
+        index,
+        invocation,
+        owner: registry.owner.clone(),
+    })
 }
 
 fn start(
@@ -1113,15 +1251,27 @@ fn start(
     timeout: u64,
     interval_ms: u64,
 ) -> Process {
-    let tracking = registry.invocation.clone().map(|invocation| Tracking {
-        index: key.1,
-        invocation,
-        owner: registry.owner.clone(),
-    });
+    let tracking = tracking(registry, key.1);
     let started_at = std::time::Instant::now();
     let running = operation::start();
     let (cancel, stopped) = oneshot::channel();
-    let (cancel, outcome, operation) = match background(registry, key, &spec, timeout, stopped) {
+    let (spec, launch) = match spec {
+        Spec::Shell(command) => {
+            let result = background(registry, key, &command, timeout, stopped);
+            (command, result)
+        }
+        Spec::Tool { tool, arguments } => {
+            let label = ShellSpec {
+                command: tool.clone(),
+                cwd: None,
+                ready: None,
+                alert: None,
+            };
+            background_tool(registry, key, tool, arguments, timeout, stopped);
+            (label, Ok(()))
+        }
+    };
+    let (cancel, outcome, operation) = match launch {
         Ok(()) => {
             let started = Event::JobStart {
                 command: spec.command.clone(),
@@ -1189,12 +1339,12 @@ async fn launch_foreground(
     let mut jobs = registry.shared.lock().await;
     jobs.next += 1;
     let id = jobs.next;
-    let spec = Spec {
+    let spec = Spec::Shell(ShellSpec {
         command,
         cwd: None,
         ready: None,
         alert: None,
-    };
+    });
     let process = start(registry, &mut jobs, (id, 0), spec, timeout, 0);
     let failed = !active(&process);
     let (reply, receiver) = oneshot::channel();
