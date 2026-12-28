@@ -1,10 +1,10 @@
 use crate::command_output::{self, Error, Fragment, Log, Position};
 use regex::Regex;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fs::File, io::Read as _, sync::Arc};
 
 const PAGE: usize = 60 * 1024;
 
-#[derive(serde::Deserialize, Default)]
+#[derive(serde::Deserialize, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Query {
     after: Option<String>,
@@ -177,6 +177,42 @@ fn render(logs: Vec<(String, Log)>, query: &Query) -> Result<String, Error> {
     }
     let after = page.cursors.join(",");
     Ok(format!("{}after: {after}", page.body))
+}
+
+pub fn file(file: File, name: String, query: &Query) -> Result<String, Error> {
+    let file = Arc::new(file);
+    let mut log = Log::default();
+    if *query == Query::default() {
+        let mut buffer = Vec::new();
+        file.as_ref()
+            .take(crate::bounded::LIMIT + 1)
+            .read_to_end(&mut buffer)?;
+        let text = String::from_utf8_lossy(&buffer);
+        let size = text.len();
+        if u64::try_from(size)? <= crate::bounded::LIMIT {
+            let raw = text.into_owned();
+            return Ok(raw);
+        }
+        command_output::publish(&mut log, &file, &buffer);
+    } else {
+        index(&file, &mut log, query.end)?;
+    }
+    command_output::end(&mut log, false);
+    render(vec![(name, log)], query)
+}
+
+fn index(file: &Arc<File>, log: &mut Log, end: Option<usize>) -> Result<(), Error> {
+    let mut reader = file.as_ref();
+    let mut buffer = vec![0; PAGE];
+    while end.is_none_or(|line| command_output::lines(log, false) < line) {
+        let size = reader.read(&mut buffer)?;
+        if size == 0 {
+            break;
+        }
+        let bytes = buffer.get(..size).ok_or(Error::Range)?;
+        command_output::publish(log, file, bytes);
+    }
+    Ok(())
 }
 
 pub async fn read(logs: Vec<(String, Log)>, query: Query) -> Result<String, Error> {

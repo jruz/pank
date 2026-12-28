@@ -5,7 +5,7 @@ use crate::{
     operation::{self, Operation, Outcome},
     shell,
 };
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::{fs, io, sync::Arc};
@@ -181,14 +181,6 @@ fn open_file(value: &Path, write: bool) -> Result<fs::File, Error> {
     Ok(file)
 }
 
-fn read_file(value: &Path) -> Result<String, Error> {
-    let file = open_file(value, false)?;
-    let mut bytes = Vec::new();
-    file.take(bounded::LIMIT + 1).read_to_end(&mut bytes)?;
-    let text = bounded::text(&bytes)?;
-    Ok(text)
-}
-
 fn write_file(arguments: &Write) -> Result<String, Error> {
     if arguments.content.len() > WRITE_LIMIT {
         return Err(Error::WriteLimit);
@@ -316,9 +308,15 @@ async fn track<T, E>(
     Ok(result)
 }
 
-async fn load(path: &Path) -> Result<String, Error> {
+async fn load(path: &Path, query: crate::log_read::Query) -> Result<String, Error> {
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || read_file(&path)).await?
+    tokio::task::spawn_blocking(move || {
+        let file = open_file(&path, false)?;
+        let name = path.display().to_string();
+        let text = crate::log_read::file(file, name, &query)?;
+        Ok(text)
+    })
+    .await?
 }
 
 pub async fn read_observed(
@@ -365,7 +363,7 @@ async fn source(
         return Ok(output);
     }
     let path = resolve(cwd, arguments.path);
-    let text = load(&path).await?;
+    let text = load(&path, arguments.query).await?;
     crate::experiment::read(observer, call, &path, &text).await;
     Ok(text)
 }
