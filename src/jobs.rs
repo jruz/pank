@@ -1521,6 +1521,24 @@ async fn foreground_output(
     Ok((code, text, truncated, path, elapsed))
 }
 
+pub async fn retain_output(registry: &Registry, bytes: &[u8]) -> Result<String, output::Error> {
+    let (file, mut writer) = output::spool().await?;
+    writer.write_all(bytes).await?;
+    writer.flush().await?;
+    let mut log = output::Log::default();
+    output::publish(&mut log, &file, bytes);
+    output::end(&mut log, false);
+    let logs = BTreeMap::from([(0, log)]);
+    let owner = registry.owner.clone();
+    let mut jobs = registry.shared.lock().await;
+    jobs.next += 1;
+    let id = jobs.next;
+    jobs.archives.entry(owner).or_default().insert(id, logs);
+    drop(jobs);
+    let path = format!("job://{id}/1");
+    Ok(path)
+}
+
 pub async fn logs(
     registry: &Registry,
     path: &str,

@@ -8,6 +8,7 @@ pub mod bounded;
 mod capabilities;
 mod catalogs;
 pub mod chat;
+mod code_budget;
 mod command_alerts;
 mod command_output;
 mod command_sample;

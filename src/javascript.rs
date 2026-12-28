@@ -14,13 +14,14 @@ use tokio::{
     time::{self, Instant},
 };
 
-const LIMIT: Duration = Duration::from_secs(2);
+const CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+const ARGUMENT_BYTES: usize = 2 * 1024 * 1024;
 const PARALLELISM: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("execution exceeded 2 seconds")]
-    Deadline,
+    #[error("execution exceeded {0:?} of JavaScript time")]
+    Deadline(Duration),
     #[error(transparent)]
     Engine(#[from] rquickjs::Error),
     #[error("{0}")]
@@ -63,6 +64,7 @@ type Queue<'js> = Rc<RefCell<[Option<Pending<'js>>; PARALLELISM]>>;
 
 pub async fn run<R, F>(
     source: String,
+    limit: Duration,
     files: Vec<Option<String>>,
     paths: Vec<String>,
     enabled: Vec<Tool>,
@@ -75,7 +77,7 @@ where
 {
     let caller = Arc::new(());
     let active = Arc::downgrade(&caller);
-    let deadline = Some(Instant::now() + LIMIT);
+    let deadline = Some(Instant::now() + limit);
     let (clock, timer) = watch::channel(deadline);
     let (requests, incoming) = mpsc::channel(PARALLELISM);
     let (outgoing, replies) = mpsc::channel(PARALLELISM);
@@ -107,7 +109,8 @@ where
         });
         let end = *clock.borrow();
         if expired(end) {
-            return Err(Error::Deadline);
+            let failure = Error::Deadline(limit);
+            return Err(failure);
         }
         result
     });
@@ -115,7 +118,7 @@ where
     tokio::select! {
         result = &mut worker => result?,
         () = service => worker.await?,
-        () = timeout(timer) => Err(Error::Deadline),
+        () = timeout(timer) => Err(Error::Deadline(limit)),
     }
 }
 
@@ -193,8 +196,8 @@ fn helper<'js>(engine: &Ctx<'js>, output: Rc<RefCell<String>>) -> rquickjs::Resu
     let emit = move |ctx: Ctx<'js>, line: String| {
         let mut text = output.borrow_mut();
         let separator = if text.is_empty() { "" } else { "\n" };
-        if text.len() + separator.len() + line.len() > 0x0001_0000 {
-            let error = Exception::throw_message(&ctx, "Tool output exceeds 65536 bytes");
+        if text.len() + separator.len() + line.len() > CAPTURE_BYTES {
+            let error = Exception::throw_message(&ctx, "JavaScript output exceeds 16 MiB");
             return Err(error);
         }
         text.push_str(separator);
@@ -217,8 +220,8 @@ fn method<'js>(
     let submit = move |ctx: Ctx<'js>, arguments: String| {
         let closed = || Exception::throw_message(&ctx, "tool channel closed");
         let queue = pending.upgrade().ok_or_else(closed)?;
-        if arguments.len() > 0x0001_0000 {
-            let error = Exception::throw_message(&ctx, "Tool arguments exceed 65536 bytes");
+        if arguments.len() > ARGUMENT_BYTES {
+            let error = Exception::throw_message(&ctx, "Tool arguments exceed 2 MiB");
             return Err(error);
         }
         let (promise, resolve, reject) = ctx.promise()?;
@@ -303,11 +306,16 @@ fn finish<'js>(
         {
             return state;
         }
+        let now = Instant::now();
         let deadline = clock
             .send_replace(None)
             .ok_or(rquickjs::Error::WouldBlock)?;
-        let now = Instant::now();
         let remaining = deadline.saturating_duration_since(now);
+        if remaining.is_zero() {
+            let expired = Some(deadline);
+            clock.send_replace(expired);
+            return Err(rquickjs::Error::WouldBlock);
+        }
         let reply = replies.blocking_recv().ok_or(rquickjs::Error::WouldBlock)?;
         let resumed = Some(Instant::now() + remaining);
         clock.send_replace(resumed);

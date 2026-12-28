@@ -1,5 +1,5 @@
 use crate::{
-    bounded, command_output, hooks, javascript, jobs,
+    bounded, code_budget, command_output, hooks, javascript, jobs,
     lifecycle::{self, Tool},
     modules::Extension,
     operation::{self, Operation, Outcome},
@@ -58,8 +58,10 @@ pub enum Error {
 struct Code {
     #[serde(default)]
     language: Language,
+    max_output_bytes: Option<usize>,
     paths: Vec<Source>,
     source: String,
+    timeout_ms: Option<u64>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -430,6 +432,12 @@ where
     let raw = lifecycle::arguments(&checked);
     let cwd = lifecycle::directory(&checked);
     let code: Code = serde_json::from_str(raw)?;
+    let preview = code_budget::preview(code.max_output_bytes).map_err(Error::Code)?;
+    if matches!(code.language, Language::Scheme) && code.timeout_ms.is_some() {
+        let error = Error::Code("timeout_ms requires language javascript");
+        return Err(error);
+    }
+    let limit = code_budget::execution(code.timeout_ms).map_err(Error::Code)?;
     if code.source.len() > 0x0001_0000 {
         let error = Error::Code("expected up to 65536 source bytes");
         return Err(error);
@@ -487,7 +495,8 @@ where
         }
     }
     if denied {
-        let error = Error::Denied(report);
+        let message = code_budget::render(preview, report, registry).await?;
+        let error = Error::Denied(message);
         return Err(error);
     }
     let script = files.len();
@@ -496,6 +505,7 @@ where
             Language::Scheme => hooks::code(code.source, files).await.map_err(Error::Code),
             Language::JavaScript => javascript::run(
                 code.source,
+                limit,
                 files,
                 paths,
                 access.enabled,
@@ -506,17 +516,31 @@ where
             .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}"))),
         }
     };
-    let text = track(progress, script, evaluation)
-        .await?
-        .map_err(|error| {
-            if report.is_empty() {
-                return error;
+    let result = track(progress, script, evaluation).await?;
+    code_report(result, report, preview, registry).await
+}
+
+async fn code_report(
+    result: Result<String, Error>,
+    mut report: String,
+    preview: code_budget::Preview,
+    registry: Option<&jobs::Registry>,
+) -> Result<String, Error> {
+    match result {
+        Ok(text) => {
+            report.push_str(&text);
+            let output = code_budget::render(preview, report, registry).await?;
+            Ok(output)
+        }
+        Err(error) => {
+            let mut message = error.to_string();
+            if !report.is_empty() {
+                message.push('\n');
+                message.push_str(&report);
             }
-            let message = format!("{report}{error}");
-            Error::Evaluation(message)
-        })?;
-    report.push_str(&text);
-    let bytes = report.as_bytes();
-    let output = bounded::text(bytes)?;
-    Ok(output)
+            let output = code_budget::render(preview, message, registry).await?;
+            let failure = Error::Evaluation(output);
+            Err(failure)
+        }
+    }
 }
