@@ -1,3 +1,6 @@
+pub mod domain;
+pub mod host;
+
 use serde::{Deserialize, Serialize};
 use std::{
     os::unix::fs::MetadataExt,
@@ -18,6 +21,13 @@ pub struct Module {
 }
 
 #[derive(Serialize, Deserialize)]
+pub enum Call {
+    Evaluate(Entry),
+    Render(domain::Facts),
+    Update(domain::Event),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub module: String,
     pub function: String,
@@ -34,6 +44,12 @@ pub enum Output {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Extension call cancelled")]
+    Cancelled,
+    #[error("Permission denied: {0}")]
+    Denied(String),
+    #[error("Effect failed: {0}")]
+    Effect(String),
     #[error("Gleam worker task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
     #[error("Gleam worker message exceeds 16 MiB")]
@@ -190,7 +206,18 @@ async fn build_image(
 }
 
 pub async fn evaluate(program: &mut Program, entry: &Entry) -> Result<(Output, Duration), Error> {
-    let request = encode(entry, entry.module.len() + entry.function.len())?;
+    let entry = entry.clone();
+    let size = entry.module.len() + entry.function.len();
+    let call = Call::Evaluate(entry);
+    invoke(program, &call, size).await
+}
+
+async fn invoke<T: serde::de::DeserializeOwned>(
+    program: &mut Program,
+    call: &Call,
+    size: usize,
+) -> Result<T, Error> {
+    let request = encode(call, size)?;
     let mut worker = program.0.take().ok_or(Error::Stopped)?;
     let call = exchange(&mut worker, &request);
     let limit = Duration::from_secs(1);

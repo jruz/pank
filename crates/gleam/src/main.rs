@@ -1,3 +1,4 @@
+mod boundary;
 mod check;
 mod compiler;
 mod lower;
@@ -6,7 +7,7 @@ mod run;
 use codespan_reporting::files::{Files, SimpleFile};
 use gleam_core::version::COMPILER_VERSION;
 use nix::sys::resource::{Resource, setrlimit};
-use pank_gleam::{Entry, Module, Output, Profile};
+use pank_gleam::{Call, Entry, Module, Output, Profile};
 use run::{Program, Value};
 use serde::Deserialize;
 use std::io::{self, BufRead, Write};
@@ -61,7 +62,9 @@ fn evaluate(program: &Program, modules: &[Module], entry: Entry) -> Result<Outpu
                 name.0, name.1
             )
         })?;
-    let value = run::evaluate(program, function).map_err(|error| diagnostic(error, modules))?;
+    let frame = Vec::new();
+    let value =
+        run::evaluate(program, function, frame).map_err(|error| diagnostic(error, modules))?;
     output(value).map_err(|message| {
         let error = run::fault(message, function.start);
         let error = run::in_module(error, &function.module);
@@ -123,9 +126,21 @@ fn main() -> ResultWorker {
     for line in lines {
         let entry = serde_json::from_str(&line?)?;
         let start = Instant::now();
-        let result = evaluate(&program, &modules, entry);
-        let response = result.map(|output| (output, start.elapsed()));
-        reply(response)?;
+        match entry {
+            Call::Evaluate(entry) => {
+                let result = evaluate(&program, &modules, entry);
+                let response = result.map(|output| (output, start.elapsed()));
+                reply(response)?;
+            }
+            Call::Render(data) => {
+                let view = boundary::render(&program, &modules, data);
+                reply(view)?;
+            }
+            Call::Update(event) => {
+                let effect = boundary::update(&program, &modules, event);
+                reply(effect)?;
+            }
+        }
     }
     Ok(())
 }

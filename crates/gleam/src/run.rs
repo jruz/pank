@@ -123,14 +123,13 @@ struct Budget<'a> {
     start: u32,
 }
 
-pub fn evaluate(program: &Program, entry: &Function) -> Outcome {
+pub fn evaluate(program: &Program, entry: &Function, frame: Vec<Value>) -> Outcome {
     let mut budget = Budget {
         program,
         steps: 100_000,
         depth: 0,
         start: entry.start,
     };
-    let frame = Vec::new();
     enter(&mut budget, entry, frame)
 }
 

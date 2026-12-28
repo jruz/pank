@@ -12,14 +12,16 @@
 
 ## Architecture
 
-**Rust provides capabilities. Scheme defines behavior.**
+**Rust provides capabilities. Extensions define behavior.**
 
-- Define application policy in `extensions/`.
-- Keep Scheme behavior replaceable while Pank is running.
+- Define application policy and UI composition in `extensions/`.
+- Use Gleam for migrated features and Steel only for unported features.
+- Remove the Steel implementation at cutover.
+- Never run or fall back to a second implementation.
+- Keep extensions replaceable while Pank is running.
+- Give views only read-only facts.
+- Render their output in Rust.
+- Pass typed events to handlers.
+- Authorize their requested effects in Rust with the caller's permissions and cancellation scope.
 - Add a typed Rust capability only when existing capabilities are insufficient.
-- Pass runtime events from Rust to Scheme.
-- Let Scheme decide which actions to request.
-- Execute those actions in Rust.
-- Compose the UI in Scheme.
-- Render it in Rust.
-- Never duplicate Scheme policy in Rust.
+- Never duplicate extension policy in Rust.

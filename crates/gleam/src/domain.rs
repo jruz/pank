@@ -1,0 +1,109 @@
+use serde::{Deserialize, Deserializer, Serialize, de};
+use std::num::NonZeroU16;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Expected a nonblank identifier without control characters")]
+    Identifier,
+    #[error("Expected a positive terminal width")]
+    Width,
+    #[error("Expected a nonblank command without NUL bytes")]
+    Command,
+}
+
+fn identifier(value: String) -> Result<String, Error> {
+    if value.trim().is_empty() || value.contains(char::is_control) {
+        return Err(Error::Identifier);
+    }
+    Ok(value)
+}
+
+fn read_id<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let value = String::deserialize(input)?;
+    identifier(value).map_err(de::Error::custom)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProviderId(#[serde(deserialize_with = "read_id")] String);
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ModelId(#[serde(deserialize_with = "read_id")] String);
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Columns(NonZeroU16);
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ExtensionId(String);
+
+pub fn extension(name: String) -> Result<ExtensionId, Error> {
+    identifier(name).map(ExtensionId)
+}
+
+pub fn provider(name: String) -> Result<ProviderId, Error> {
+    identifier(name).map(ProviderId)
+}
+
+pub fn model(name: String) -> Result<ModelId, Error> {
+    identifier(name).map(ModelId)
+}
+
+pub fn columns(width: u16) -> Result<Columns, Error> {
+    NonZeroU16::new(width).map(Columns).ok_or(Error::Width)
+}
+
+pub fn provider_name(id: &ProviderId) -> &str {
+    &id.0
+}
+
+pub fn model_name(id: &ModelId) -> &str {
+    &id.0
+}
+
+pub fn width(columns: &Columns) -> u16 {
+    columns.0.get()
+}
+
+pub fn extension_name(id: &ExtensionId) -> &str {
+    &id.0
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Facts {
+    pub provider: ProviderId,
+    pub model: ModelId,
+    pub width: Columns,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Event {
+    Selected(ProviderId, ModelId),
+    Resized(Columns),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Effect {
+    Select(ProviderId, ModelId),
+    Shell(Command),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Command(#[serde(deserialize_with = "read_command")] String);
+
+fn read_command<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let value = String::deserialize(input)?;
+    command(value)
+        .map(|command| command.0)
+        .map_err(de::Error::custom)
+}
+
+pub fn command(value: String) -> Result<Command, Error> {
+    if value.trim().is_empty() || value.contains('\0') {
+        return Err(Error::Command);
+    }
+    let command = Command(value);
+    Ok(command)
+}
+
+pub fn command_text(command: &Command) -> &str {
+    &command.0
+}
