@@ -1,12 +1,16 @@
 mod check;
+mod compiler;
 mod lower;
 mod run;
 
 use codespan_reporting::files::{Files, SimpleFile};
+use gleam_core::version::COMPILER_VERSION;
 use nix::sys::resource::{Resource, setrlimit};
-use pank_gleam::{Entry, Module, Output};
+use pank_gleam::{Entry, Module, Output, Profile};
 use run::{Program, Value};
+use serde::Deserialize;
 use std::io::{self, BufRead, Write};
+use std::{rc::Rc, time::Instant};
 
 fn diagnostic(error: run::Error, modules: &[Module]) -> String {
     let Some(module) = modules
@@ -72,28 +76,69 @@ fn reply(message: impl serde::Serialize) -> io::Result<()> {
     stdout.flush()
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+type ResultWorker = Result<(), Box<dyn std::error::Error>>;
+
+fn compile() -> ResultWorker {
+    let start = Instant::now();
+    let mut compiler = compiler::new();
+    let mut prelude = start.elapsed();
+    for line in io::stdin().lock().lines() {
+        let modules: Vec<Module> = serde_json::from_str(&line?)?;
+        let mut profile = Profile {
+            prelude: std::mem::take(&mut prelude),
+            ..Profile::default()
+        };
+        match compiler::compile(&mut compiler, &modules, &mut profile) {
+            Ok(program) => {
+                let report: Result<_, String> = Ok(profile);
+                reply(report)?;
+                let functions: Vec<_> = program.into_iter().collect();
+                reply((COMPILER_VERSION, modules, functions))?;
+            }
+            Err(error) => {
+                let report: Result<Profile, _> = Err(error);
+                reply(report)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ResultWorker {
     setrlimit(Resource::RLIMIT_CORE, 0, 0)?;
     let limit = 256 * 1024 * 1024;
     setrlimit(Resource::RLIMIT_AS, limit, limit)?;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "compile")
+    {
+        return compile();
+    }
     let mut lines = io::stdin().lock().lines();
-    let request = lines.next().ok_or("Missing Gleam modules")??;
-    let modules: Vec<Module> = serde_json::from_str(&request)?;
-    let compiled = check::check(&modules)
-        .and_then(|typed| lower::lower(&typed).map_err(|error| diagnostic(error, &modules)));
-    let program = match compiled {
-        Ok(program) => program,
-        Err(error) => {
-            let response: Result<(), String> = Err(error);
-            return reply(response).map_err(Into::into);
-        }
-    };
+    let request = lines.next().ok_or("Missing Gleam program")??;
+    let (program, modules) = load(&request)?;
+    drop(request);
     let ready: Result<(), String> = Ok(());
     reply(ready)?;
     for line in lines {
         let entry = serde_json::from_str(&line?)?;
+        let start = Instant::now();
         let result = evaluate(&program, &modules, entry);
-        reply(result)?;
+        let response = result.map(|output| (output, start.elapsed()));
+        reply(response)?;
     }
     Ok(())
+}
+
+fn load(request: &str) -> Result<(Program, Vec<Module>), Box<dyn std::error::Error>> {
+    type Image = (String, Vec<Module>, Vec<(run::Name, Rc<run::Function>)>);
+    let mut decoder = serde_json::Deserializer::from_str(request);
+    decoder.disable_recursion_limit();
+    let (version, modules, functions) = Image::deserialize(&mut decoder)?;
+    decoder.end()?;
+    if version != COMPILER_VERSION {
+        let error = "Gleam compiler version changed".into();
+        return Err(error);
+    }
+    Ok((functions.into_iter().collect(), modules))
 }

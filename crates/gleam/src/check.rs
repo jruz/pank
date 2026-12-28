@@ -2,7 +2,7 @@ use ecow::EcoString;
 use gleam_core::{
     Error,
     analyse::{ModuleAnalyzerConstructor, TargetSupport},
-    ast::TypedModule,
+    ast::{TypedModule, UntypedModule},
     build::{Origin, Outcome, Target},
     config::PackageConfig,
     error::FailedModule,
@@ -11,17 +11,18 @@ use gleam_core::{
     uid::UniqueIdGenerator,
     warning::{TypeWarningEmitter, WarningEmitter},
 };
-use pank_gleam::Module;
+
 use src_span::LineNumbers;
 use std::collections::{HashMap, HashSet};
 
-struct Checker {
+#[derive(Clone)]
+pub struct Checker {
     config: PackageConfig,
     ids: UniqueIdGenerator,
-    interfaces: imbl::HashMap<EcoString, ModuleInterface>,
+    pub interfaces: imbl::HashMap<EcoString, ModuleInterface>,
 }
 
-pub fn check(modules: &[Module]) -> Result<Vec<TypedModule>, String> {
+pub fn new() -> Checker {
     let ids = UniqueIdGenerator::new();
     let prelude = build_prelude(&ids);
     let config = PackageConfig {
@@ -29,25 +30,11 @@ pub fn check(modules: &[Module]) -> Result<Vec<TypedModule>, String> {
         ..PackageConfig::default()
     };
     let prelude_name = PRELUDE_MODULE_NAME.into();
-    let mut checker = Checker {
+    Checker {
         config,
         ids,
         interfaces: imbl::HashMap::unit(prelude_name, prelude),
-    };
-    modules
-        .iter()
-        .map(|Module { name, source }| {
-            let name = name.as_str();
-            let key = EcoString::from(name);
-            if checker.interfaces.contains_key(&key) {
-                return Err(format!("Duplicate module: {name}"));
-            }
-            let typed = module(&checker, name, source)?;
-            let interface = typed.type_info.clone();
-            checker.interfaces.insert(key, interface);
-            Ok(typed)
-        })
-        .collect()
+    }
 }
 
 fn rejected(
@@ -72,7 +59,7 @@ fn rejected(
     error.pretty_string()
 }
 
-fn module(checker: &Checker, name: &str, source: &str) -> Result<TypedModule, String> {
+pub fn parse(name: &str, source: &str) -> Result<UntypedModule, String> {
     let warnings = WarningEmitter::null();
     let path = format!("{name}.gleam");
     let file = path.as_str().into();
@@ -90,6 +77,16 @@ fn module(checker: &Checker, name: &str, source: &str) -> Result<TypedModule, St
         }
     };
     untyped.name = name.into();
+    Ok(untyped)
+}
+
+pub fn infer(
+    checker: &Checker,
+    untyped: UntypedModule,
+    source: &str,
+) -> Result<TypedModule, String> {
+    let name = untyped.name.clone();
+    let path = format!("{name}.gleam");
     let lines = LineNumbers::new(source);
     let file = path.into();
     let outcome = ModuleAnalyzerConstructor::<()> {
@@ -110,6 +107,6 @@ fn module(checker: &Checker, name: &str, source: &str) -> Result<TypedModule, St
         Outcome::TotalFailure(errors) => (Names::new(), errors),
     };
     let errors = errors.into();
-    let diagnostic = rejected(name, source, names, errors);
+    let diagnostic = rejected(&name, source, names, errors);
     Err(diagnostic)
 }

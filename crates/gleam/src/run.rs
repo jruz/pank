@@ -3,7 +3,7 @@ use gleam_core::ast::BinOp as Operator;
 use std::{collections::HashMap, rc::Rc};
 pub type Name = (EcoString, EcoString);
 pub type Program = HashMap<Name, Rc<Function>>;
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Value {
     Boolean(bool),
     Constructor(Rc<Shape>),
@@ -19,21 +19,25 @@ pub enum Value {
 
 pub type List = Option<Rc<Cell>>;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Cell {
     head: Value,
     tail: List,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Shape {
     pub index: usize,
     pub arity: usize,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Record {
     pub fields: Box<[Value]>,
     pub shape: Rc<Shape>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Function {
     pub body: Code,
     pub slots: usize,
@@ -42,11 +46,13 @@ pub struct Function {
     pub start: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Closure {
     captured: Vec<Value>,
     function: Rc<Function>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Pattern {
     Any,
     As(usize, Box<Pattern>),
@@ -61,12 +67,14 @@ pub enum Pattern {
     Tuple(Vec<Pattern>),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Arm {
     pub alternatives: Vec<Vec<Pattern>>,
     pub guard: Option<Code>,
     pub then: Code,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Code {
     Binary(Operator, Box<[Code; 2]>),
     Block(Vec<Code>),

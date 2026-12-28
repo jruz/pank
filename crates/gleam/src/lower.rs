@@ -13,7 +13,7 @@ use gleam_core::{
 };
 use std::{collections::HashMap, rc::Rc};
 
-type Shapes = HashMap<Name, Rc<Shape>>;
+pub type Shapes = HashMap<Name, Rc<Shape>>;
 #[derive(Default)]
 struct Scope {
     names: Vec<(EcoString, usize)>,
@@ -26,27 +26,38 @@ struct Lowering<'a> {
     scope: Scope,
 }
 
-pub fn lower(modules: &[TypedModule]) -> Result<Program, Error> {
+pub fn prelude() -> Shapes {
     let mut shapes = Shapes::new();
     for (index, name) in ["Ok", "Error"].into_iter().enumerate() {
         let key = (PRELUDE_MODULE_NAME.into(), name.into());
         let shape = Rc::new(Shape { index, arity: 1 });
         shapes.insert(key, shape);
     }
+    shapes
+}
+
+pub fn link(linker: &mut Shapes, shapes: &Shapes) {
+    let entries = shapes
+        .iter()
+        .map(|(name, shape)| (name.clone(), shape.clone()));
+    linker.extend(entries);
+}
+
+pub fn lower(linker: &mut Shapes, module: &TypedModule) -> Result<(Shapes, Program), Error> {
+    let mut shapes = Shapes::new();
     let mut program = Program::new();
-    for module in modules {
-        for custom in &module.definitions.custom_types {
-            for (index, constructor) in custom.constructors.iter().enumerate() {
-                let key = (module.name.clone(), constructor.name.clone());
-                let arity = constructor.arguments.len();
-                let shape = Rc::new(Shape { index, arity });
-                shapes.insert(key, shape);
-            }
+    for custom in &module.definitions.custom_types {
+        for (index, constructor) in custom.constructors.iter().enumerate() {
+            let key = (module.name.clone(), constructor.name.clone());
+            let arity = constructor.arguments.len();
+            let shape = Rc::new(Shape { index, arity });
+            shapes.insert(key, shape);
         }
-        validate(&shapes, module, &mut program)
-            .map_err(|error| super::run::in_module(error, &module.name))?;
     }
-    Ok(program)
+    link(linker, &shapes);
+    validate(linker, module, &mut program)
+        .map_err(|error| super::run::in_module(error, &module.name))?;
+    Ok((shapes, program))
 }
 
 fn validate(shapes: &Shapes, module: &TypedModule, program: &mut Program) -> Result<(), Error> {
