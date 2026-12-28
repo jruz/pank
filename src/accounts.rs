@@ -80,9 +80,10 @@ fn parse(data: &[u8]) -> Result<Option<Store>, Error> {
 fn switch(store: Store, name: &str) -> Result<Tokens, Error> {
     let Store {
         active,
-        current,
+        mut current,
         mut saved,
     } = store;
+    let keys = current.remove(auth::API_KEYS);
     saved.insert(active, current);
     let unknown = || {
         let requested = name.to_owned();
@@ -97,6 +98,11 @@ fn switch(store: Store, name: &str) -> Result<Tokens, Error> {
     let field = FIELD.to_owned();
     let accounts = Value::Object(entries);
     selected.insert(field, accounts);
+    selected.remove(auth::API_KEYS);
+    if let Some(keys) = keys {
+        let shared = auth::API_KEYS.to_owned();
+        selected.insert(shared, keys);
+    }
     Ok(selected)
 }
 

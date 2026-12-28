@@ -6,6 +6,8 @@ use std::{
 };
 use tracing::Instrument as _;
 
+pub const API_KEYS: &str = "api_keys";
+
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const TOKEN_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
 
@@ -251,7 +253,8 @@ async fn refresh(
         .bytes()
         .await
         .map_err(|error| unreachable(&error, started))?;
-    let fresh: serde_json::Map<String, serde_json::Value> = decode_json(&bytes)?;
+    let mut fresh: serde_json::Map<String, serde_json::Value> = decode_json(&bytes)?;
+    fresh.remove(API_KEYS);
     required(&fresh, "access_token")?;
     let tokens = stored.into_iter().chain(fresh).collect();
     headers(&tokens)?;

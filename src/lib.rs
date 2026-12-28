@@ -1,6 +1,7 @@
 mod accounts;
 pub mod acp;
 pub mod agent;
+mod api_keys;
 mod archive;
 pub mod auth;
 pub mod bounded;

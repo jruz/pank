@@ -241,13 +241,8 @@ Call `register-request-tool` when the tool needs an HTTP response:
 
 ### Keys
 
-- Set a key as an environment variable before starting Pank.
-- Or save it by variable name in `~/.config/pank/keys.json`.
-- The environment variable takes precedence.
-
-```json
-{ "EXA_API_KEY": "..." }
-```
+- Use `/api-keys` to manage saved keys in `~/.config/pank/auth.json`.
+- To override a saved key, set its environment variable before starting Pank.
 
 ### MCP servers
 

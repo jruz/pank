@@ -1,3 +1,4 @@
+use crate::api_keys;
 use crate::capabilities::{api, blocks, layout, render};
 use crate::completion;
 use crate::events::{Bus, Notice};
@@ -41,6 +42,7 @@ enum Destination {
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Command {
+    ApiKeys,
     Cache,
     Context,
     Extension,
@@ -157,6 +159,7 @@ enum Flow {
 }
 
 pub struct Screen {
+    api_keys: Option<api_keys::Dialog>,
     flow: Flow,
     log: Option<log_view::Viewer>,
     model: ui::Model,
@@ -431,6 +434,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         visible,
     };
     Ok(Screen {
+        api_keys: None,
         log: None,
         submissions: std::collections::VecDeque::new(),
         model,
@@ -652,7 +656,8 @@ async fn instruction_command(
             )
             .await?;
         }
-        Command::Cache
+        Command::ApiKeys
+        | Command::Cache
         | Command::Workflow
         | Command::Context
         | Command::Extension
@@ -717,7 +722,8 @@ async fn context_command(
         }
         Command::Omit => false,
         Command::Restore => true,
-        Command::Workflow
+        Command::ApiKeys
+        | Command::Workflow
         | Command::Context
         | Command::Extension
         | Command::Instructions
@@ -1286,6 +1292,12 @@ pub async fn input(
         message = background(screen, execution, turn) => return message,
     };
     let event = next.ok_or(Error::Disconnected)??;
+    if let Some(dialog) = &mut screen.api_keys {
+        if api_keys::handle(dialog, &mut screen.views.bindings, event) {
+            screen.api_keys = None;
+        }
+        return Ok(ui::Message::Refresh);
+    }
     if let Some(view) = &mut screen.log {
         if log_view::handle(view, event).await {
             screen.log = None;
@@ -1352,8 +1364,9 @@ async fn appearance_changed(layout: &mut Renderer, theme: &mut Renderer) {
     }
 }
 
-async fn overlays_changed(overlays: &mut Overlays) {
+async fn overlays_changed(overlays: &mut Overlays, keys: &mut Option<api_keys::Dialog>) {
     tokio::select! {
+        () = api_keys::settle(keys) => {},
         () = extensions::changed(&mut overlays.context, &["0", "0", ""]) => {},
         () = extensions::changed(&mut overlays.help, &[]) => {},
         () = extensions::changed(&mut overlays.sessions, &["", "ready", "", "0", "0", ""]) => {},
@@ -1433,7 +1446,7 @@ async fn background(
         () = extensions::changed(&mut screen.views.interface,&["loading"]) => Ok(refresh),
         () = appearance_changed(&mut screen.views.layout, &mut screen.views.theme) => Ok(refresh),
         () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => Ok(refresh),
-        () = overlays_changed(&mut screen.views.overlays) => Ok(refresh),
+        () = overlays_changed(&mut screen.views.overlays, &mut screen.api_keys) => Ok(refresh),
         () = extensions::changed(&mut screen.views.status,&[]), if is_visible(&screen.views, Extension::Statusline) => Ok(refresh),
         () = prompt_changed(&mut screen.views.completion, &mut screen.views.prompt, &prompt_args), if is_visible(&screen.views, Extension::Input) => Ok(refresh),
     }
@@ -1570,6 +1583,13 @@ async fn local_action(
 ) -> Result<bool, Error> {
     let (command, route, name, arguments) = request;
     match command {
+        Command::ApiKeys => match api_keys::open(&mut screen.views.prompt) {
+            Ok(dialog) => screen.api_keys = Some(dialog),
+            Err(error) => {
+                let message = error.to_string();
+                show_text(screen, &message);
+            }
+        },
         Command::Context => {
             let turns = context::outline(&state.conversation);
             let opened = ui::Message::ContextOpened(turns);
@@ -2520,7 +2540,13 @@ where
     B: ratatui::backend::Backend,
     B::Error: Send + Sync + 'static,
 {
-    if let Some(view) = &screen.log {
+    if let Some(dialog) = &screen.api_keys {
+        let palette = extensions::text(&mut screen.views.theme, &[]);
+        let colors = theme::parse(&palette)?;
+        terminal
+            .draw(|frame| api_keys::render(frame, dialog, &mut screen.views.prompt, &colors))
+            .map_err(io::Error::other)?;
+    } else if let Some(view) = &screen.log {
         let palette = extensions::text(&mut screen.views.theme, &[]);
         let colors = theme::parse(&palette)?;
         terminal

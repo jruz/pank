@@ -1603,12 +1603,12 @@ try {
     exec tmux send-keys -t $pane "delegate offered" Enter
     settled "(researcher): exa offered: false"
     file mkdir $home/.config/pank
-    set keys [open $home/.config/pank/keys.json w]
-    puts $keys {{"EXA_API_KEY":"fixture-saved-key"}}
+    set keys [open $home/.config/pank/auth.json w]
+    puts $keys {{"api_keys":{"EXA_API_KEY":"fixture-saved-key"}}}
     close $keys
     exec tmux send-keys -t $pane "search saved" Enter
     puts [settled "found: About saved"]
-    file delete $home/.config/pank/keys.json
+    file delete $home/.config/pank/auth.json
     foreach secret {fixture-exa-key fixture-saved-key} {
         if {![catch {exec grep --recursive --text --files-with-matches $secret $home} leaked]} {error "Key found in $leaked"}
     }
@@ -1616,8 +1616,8 @@ try {
     set states [concat [states] clear]
     } elseif {$argv eq "mcp"} {
     file mkdir $home/.config/pank
-    set keys [open $home/.config/pank/keys.json w]
-    puts $keys {{"MCP_FIXTURE_KEY":"fixture-mcp-key"}}
+    set keys [open $home/.config/pank/auth.json w]
+    puts $keys {{"api_keys":{"MCP_FIXTURE_KEY":"fixture-mcp-key"}}}
     close $keys
     set declared {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f)
         (define subagents (quote (((name "researcher") (load-agents-md #f) (model "codex/gpt-6.3-astra:medium") (system-prompt "Tool task") (tools ("read" "fixture_echo_text" "broken_search"))))))
@@ -1652,8 +1652,8 @@ try {
     puts [settled "noted: Tool failed: fixture: Transport closed"]
     extension config "$declared (define mcp-servers (list '((name \"wrong\"))))"
     screen "mcp-servers: expected either command or url for wrong"
+    file delete $home/.config/pank/auth.json
     foreach secret {fixture-mcp-key fixture-remote-key} {
-        file delete $home/.config/pank/keys.json
         if {![catch {exec grep --recursive --text --files-with-matches $secret $home} leaked]} {error "Key found in $leaked"}
     }
     until {[lindex [states] end] eq "done"} {Expected a finished turn: [states]}

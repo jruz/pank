@@ -497,11 +497,6 @@ pub fn credentials() -> Result<path::PathBuf, env::VarError> {
     Ok(file)
 }
 
-pub fn keys() -> Result<path::PathBuf, env::VarError> {
-    let file = directory()?.join("keys.json");
-    Ok(file)
-}
-
 pub fn catalogs() -> Result<path::PathBuf, env::VarError> {
     let folder = directory()?.join("models");
     Ok(folder)

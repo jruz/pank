@@ -1195,6 +1195,34 @@ fn blocks_value(engine: &mut Engine) -> io::Result<Vec<crate::capabilities::bloc
     crate::capabilities::blocks::parse(&value).map_err(io::Error::other)
 }
 
+pub fn api_key_names(renderer: &mut Renderer) -> io::Result<Vec<String>> {
+    recover(renderer, &|engine| {
+        let args = Vec::new();
+        let names = string_value_with(engine, "api-key-names", args)?;
+        let keys = names.lines().map(str::to_owned).collect();
+        Ok(keys)
+    })
+}
+
+pub fn api_key_panel(renderer: &mut Renderer, mode: &str) -> io::Result<String> {
+    let args = strings(&[mode]);
+    recover(renderer, &move |engine| {
+        let values = args.clone();
+        string_value_with(engine, "api-key-panel", values)
+    })
+}
+
+pub fn api_key_card(
+    renderer: &mut Renderer,
+    row: &serde_json::Value,
+    colors: &crate::theme::Palette,
+    width: usize,
+) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+    let value = crate::capabilities::render::data(row);
+    let card = drawing("api-key-card", vec![value], colors, width);
+    recover(renderer, &card)
+}
+
 pub fn completion_source(renderer: &mut Renderer, args: &[&str]) -> io::Result<String> {
     let values = strings(args);
     recover(renderer, &move |engine| {

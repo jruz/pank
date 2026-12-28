@@ -1,6 +1,7 @@
 (define (base-command name args)
   (cond
     ((equal? name "/deepseek") "extension")
+    ((equal? name "/api-keys") "api-keys")
     ((equal? name "/account") "extension")
     ((equal? name "/preview") "preview")
     ((equal? name "/log") "log")

@@ -4,6 +4,7 @@
     ("/clear" "Clear session" "" "Start a new session.")
     ("/clw" "Clear session" "" "Start a new session.")
     ("/codex-models" "Refresh Codex models" "" "Refresh the model catalog from GitHub and OpenAI.")
+    ("/api-keys" "API keys" "" "Add, replace or delete a saved API key.")
     ("/compact" "Compact context" "" "Continue in this session with message text and current runtime state, without tool history.")
     ("/config" "Configuration" "" "Show the active provider, model, thinking level and context window.")
     ("/context" "Manage context" "" "Choose which turns to include in working context.")
@@ -103,6 +104,59 @@
   (cond ((pair? choices) (apply ui-column (map row choices)))
         ((equal? selected "") (ui-style "muted" "   Finding project files…"))
         (else (ui-style "error" selected))))
+
+(define api-key-providers
+  '(("EXA_API_KEY" "Exa" "dashboard.exa.ai")
+    ("DEEPSEEK_API_KEY" "DeepSeek" "platform.deepseek.com/api_keys")
+    ("OPENAI_API_KEY" "OpenAI" "platform.openai.com/api-keys")
+    ("WOODPECKER_TOKEN" "Woodpecker" "Account settings → Personal access token")))
+
+(define (api-key-names) (string-join (map car api-key-providers) "\n"))
+
+(define (api-key-panel mode)
+  (define help
+    (cond ((equal? mode "edit") " Enter save · Ctrl+U clear · Esc cancel ")
+          ((equal? mode "delete") " Enter delete · Esc cancel ")
+          ((equal? mode "list") " ↑↓ select · Enter add/replace · Del delete · Esc close ")
+          ((equal? mode "failed") " Esc close ")
+          (else "")))
+  (string-append " API keys \n" help "\n2 1"))
+
+(define (api-key-source source saved)
+  (cond ((equal? source "environment") (if saved "environment overrides saved key" "environment"))
+        ((equal? source "saved") "saved in auth.json")
+        (else "not set")))
+
+(define (api-key-details mode key provider)
+  (define saved (ui-field key "saved"))
+  (cond
+    ((equal? mode "delete")
+     (ui-style "warning" (string-append "  Delete the saved " (cadr provider) " key from auth.json?")))
+    ((equal? mode "edit")
+     (ui-column (ui-row "  " (if saved "Replace " "Add ") (cadr provider) " key")
+       (ui-style "muted" (string-append "  " (car provider) " · " (list-ref provider 2)))
+       (ui-row "  " (ui-field key "mask") (ui-style "accent" "▏"))))
+    (else
+     (define selected (ui-field key "selected"))
+     (ui-row (ui-style "accent" (if selected "› " "  "))
+       (ui-style (if selected "bold" "muted") (cadr provider))
+       (ui-style "muted" (string-append "  " (car provider) "  ·  "))
+       (api-key-source (ui-field key "source") saved)))))
+
+(define (api-key-card key)
+  (define mode (ui-field key "mode"))
+  (define notice (ui-field key "notice"))
+  (define provider (assoc (ui-field key "name") api-key-providers))
+  (cond ((equal? mode "loading") "  Loading keys…")
+        ((equal? mode "saving") "  Saving changes…")
+        ((equal? mode "failed") (ui-style "error" notice))
+        (else
+          (define details (api-key-details mode key provider))
+          (cond ((not (ui-field key "selected")) details)
+                (notice (ui-column details (ui-style "warning" (string-append "  " notice))))
+                ((ui-field key "changed")
+                 (ui-column details (ui-style "accent" (if (ui-field key "saved") "  Key saved" "  Saved key deleted"))))
+                (else details)))))
 
 (define (render-prompt draft)
   (string-append draft "▏"))
