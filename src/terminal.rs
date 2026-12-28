@@ -3051,8 +3051,7 @@ fn submit_request(
 ) -> Option<session::Checkpoint> {
     let checkpoint = session::submit(state, draft);
     if matches!(request, Request::Compact) {
-        let compact = context::Compact::default();
-        state.conversation.compact = Some(compact);
+        state.conversation.compact = Some(context::Compact::Manual);
         return None;
     }
     checkpoint

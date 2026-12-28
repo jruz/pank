@@ -86,26 +86,38 @@ pub async fn projection(directory: Option<&Path>, facts: &Facts<'_>) -> Result<P
     Ok(projection)
 }
 
-pub async fn notice(directory: Option<&Path>, requested: bool) -> Result<Option<String>, Error> {
-    let event = if requested {
-        "context-compact"
-    } else {
-        "context-handoff"
+pub async fn notice(
+    directory: Option<&Path>,
+    request: Option<crate::context::Compact>,
+    tokens: Option<u32>,
+) -> Result<Option<String>, Error> {
+    let event = match request {
+        Some(crate::context::Compact::Manual) => "context-compact-manual",
+        Some(crate::context::Compact::Agent(_)) => "context-compact-agent",
+        None => "context-compact-budget",
     };
-    feedback(directory, event).await
+    let detail = match tokens {
+        Some(count) => count.to_string(),
+        None => String::new(),
+    };
+    feedback(directory, event, &detail).await
 }
 
 pub async fn oversized(directory: Option<&Path>) -> Result<String, Error> {
     let missing = Error::Feedback("missing context-oversized feedback");
-    feedback(directory, "context-oversized")
+    feedback(directory, "context-oversized", "")
         .await?
         .ok_or(missing)
 }
 
-async fn feedback(directory: Option<&Path>, event: &str) -> Result<Option<String>, Error> {
+async fn feedback(
+    directory: Option<&Path>,
+    event: &str,
+    detail: &str,
+) -> Result<Option<String>, Error> {
     let file = directory.map(|root| root.join("interface.scm"));
     let path = file.as_deref();
-    let args = [event, ""];
+    let args = [event, detail];
     hooks::policy(path, Extension::Interface, "feedback", &args)
         .await
         .map_err(Error::Feedback)

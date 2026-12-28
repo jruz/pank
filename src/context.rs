@@ -32,9 +32,15 @@ pub struct Compaction {
     through: usize,
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug)]
+pub enum Compact {
+    Agent(CompactArgs),
+    Manual,
+}
+
+#[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Compact {
+pub struct CompactArgs {
     pub note: Option<String>,
 }
 

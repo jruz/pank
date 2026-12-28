@@ -37,6 +37,15 @@
     ((equal? event "cancelled") " [cancelled]")
     (else #f)))
 
+(define (compaction-notice reason tokens)
+  (define (format-count count)
+    (if (< count 1000) tokens
+        (string-append (number->string (quotient (+ count 500) 1000)) "k")))
+  (define suffix
+    (if (equal? tokens "") ""
+        (string-append " · " (format-count (string->number tokens)) " tokens")))
+  (string-append "transparent 1 1 highlight\n*Context compacted " reason suffix "*"))
+
 (define (feedback event detail)
   (cond
     ((equal? event "reloaded") (string-append "Instructions reloaded. " detail ""))
@@ -51,9 +60,10 @@
     ((equal? event "save") (string-append "\nCannot save conversation: " detail ""))
     ((equal? event "recovered") (string-append "Summary interrupted. Continuing from saved session: " detail "\n"))
     ((equal? event "transferred") (string-append "Handoff complete. Previous session: " detail "\n"))
-    ((equal? event "context-handoff") "Context budget reached. Continuing here with a fresh context; the full conversation is kept.\n")
+    ((equal? event "context-compact-manual") (compaction-notice "via /compact" detail))
+    ((equal? event "context-compact-agent") (compaction-notice "by agent" detail))
+    ((equal? event "context-compact-budget") (compaction-notice "at budget limit" detail))
     ((equal? event "context-oversized") "Message text and current state exceed the context budget. Nothing was removed. Use /reference-this to continue in a new session that can read this one.")
-    ((equal? event "context-compact") "transparent 0 1 highlight\n*Context compacted*")
     ((equal? event "steered") "Handoff cancelled by steering. Session unchanged.\n")
     ((equal? event "summary") "Handoff failed. Session unchanged.\n")
     ((equal? event "handoff") (string-append "Session unchanged: " detail "\n"))

@@ -1216,7 +1216,7 @@ async fn transcript_tool(
 
 fn compact_tool(checked: &crate::lifecycle::Checked<'_>, input: &mut Conversation) -> Outcome {
     let arguments = crate::lifecycle::arguments(checked);
-    let request = match serde_json::from_str::<context::Compact>(arguments) {
+    let request = match serde_json::from_str::<context::CompactArgs>(arguments) {
         Ok(request) => request,
         Err(error) => {
             let failure = format!("Invalid compaction request: {error}");
@@ -1229,7 +1229,8 @@ fn compact_tool(checked: &crate::lifecycle::Checked<'_>, input: &mut Conversatio
         let result = outcome(message, false);
         return result;
     }
-    input.compact = Some(request);
+    let compact = context::Compact::Agent(request);
+    input.compact = Some(compact);
     let message = "Compaction scheduled".to_owned();
     outcome(message, true)
 }
@@ -1756,7 +1757,10 @@ async fn hand_off(
         .as_ref()
         .map(|target| target.id.clone());
     let facts = handoff::Facts {
-        note: request.as_ref().and_then(|compact| compact.note.as_deref()),
+        note: match &request {
+            Some(context::Compact::Agent(args)) => args.note.as_deref(),
+            _ => None,
+        },
         jobs: jobs::running_ids(turn.registry).await,
         session: session.as_deref(),
         subagents: subagents(&active.runtime).await?,
@@ -1771,10 +1775,10 @@ async fn hand_off(
         let error = Error::Context(reason);
         return Err(error);
     }
+    let tokens = input.last_input_tokens;
     context::hand_off(input, cut, message);
     crate::sessions::flush(input, false).await?;
-    let requested = request.is_some();
-    if let Some(notice) = handoff::notice(directory, requested).await? {
+    if let Some(notice) = handoff::notice(directory, request, tokens).await? {
         let update = Update::Notice(notice);
         output.send(update).await?;
     }
