@@ -7,7 +7,7 @@ async fn call(name: &str, arguments: serde_json::Value) -> Result<String, tools:
 }
 
 async fn shell(command: &str) -> serde_json::Value {
-    let output = call("shell", serde_json::json!({"command":command}))
+    let output = call("bash", serde_json::json!({"command":command}))
         .await
         .expect("shell");
     serde_json::from_str(&output).expect("shell result")
@@ -117,12 +117,12 @@ async fn commands() {
     assert_eq!(cwd.get("stdout"), Some(&serde_json::json!(expected)));
     let outside = shell(r#"cat "$HOME/prompt.scm""#).await;
     assert_eq!(outside.get("stdout"), Some(&serde_json::json!("changed")));
-    assert!(matches!(call("shell", serde_json::json!({"command":"while :; do printf xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done"})).await, Err(tools::Error::Shell(pank::shell::Error::Output(_)))));
+    assert!(matches!(call("bash", serde_json::json!({"command":"while :; do printf xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done"})).await, Err(tools::Error::Shell(pank::shell::Error::Output(_)))));
 }
 
 async fn cancellation() {
     let task = tokio::spawn(async {
-        call("shell", serde_json::json!({"command":"(sleep 2; printf escaped > escaped) & printf ready > ready; wait"})).await
+        call("bash", serde_json::json!({"command":"(sleep 2; printf escaped > escaped) & printf ready > ready; wait"})).await
     });
     let deadline = std::time::Duration::from_secs(60);
     tokio::time::timeout(deadline, async {

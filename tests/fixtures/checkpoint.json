@@ -20,7 +20,7 @@
   },
   {
     "type": "function_call",
-    "name": "shell",
+    "name": "bash",
     "arguments": "{\"command\":\"pwd\"}",
     "call_id": "fixture"
   },

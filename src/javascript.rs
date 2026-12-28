@@ -241,11 +241,7 @@ fn tools<'js>(
                 api.set(key, call)?;
             }
             Tool::Read => api.set("read", call)?,
-            Tool::Shell => {
-                let alias = call.clone();
-                api.set("shell", alias)?;
-                api.set("bash", call)?;
-            }
+            Tool::Shell => api.set("bash", call)?,
         }
     }
     Ok(api)

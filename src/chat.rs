@@ -1028,7 +1028,7 @@ fn dynamic_tools<'policy>(
         enabled.push(crate::javascript::Tool::Read);
     }
     if matches!(
-        runtime::capability(runtime, "shell"),
+        runtime::capability(runtime, "bash"),
         Some(Capability::Shell)
     ) {
         enabled.push(crate::javascript::Tool::Shell);
@@ -1244,7 +1244,7 @@ fn tool_kind<'call>(runtime: &Runtime, call: &'call Invocation) -> &'call str {
     match runtime::capability(runtime, &call.name) {
         Some(Capability::Edit) => "edit",
         Some(Capability::Write) => "write",
-        Some(Capability::Shell) => "shell",
+        Some(Capability::Shell) => "bash",
         Some(Capability::Read) => "read",
         Some(Capability::Codemode) => "codemode",
         _ => call.name.as_str(),

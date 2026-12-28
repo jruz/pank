@@ -8,8 +8,7 @@ pub fn seed(saved: &mut Conversation) {
     for index in 0..CALLS {
         let id = format!("old-{index}");
         let arguments = json!({"command":format!("printf old-{index}")}).to_string();
-        let call =
-            json!({"type":"function_call","name":"shell","call_id":id,"arguments":arguments});
+        let call = json!({"type":"function_call","name":"bash","call_id":id,"arguments":arguments});
         let output = json!({"status":0_u8,"stdout":format!("old-{index}"),"stderr":""}).to_string();
         let result = json!({"type":"function_call_output","call_id":id,"output":output});
         saved.history.extend([call, result]);
@@ -39,7 +38,7 @@ fn shared(prefix: &str) -> [serde_json::Value; 3] {
     [
         call("background_start", &format!("{prefix}-batch"), &batch),
         call("codemode", &format!("{prefix}-script"), &script),
-        call("shell", &format!("{prefix}-shell"), &shell),
+        call("bash", &format!("{prefix}-shell"), &shell),
     ]
 }
 
@@ -81,7 +80,7 @@ pub async fn fixture(server: &net::TcpListener) {
     let start = json!({"commands":[{"command":command}]});
     let late = call("background_start", "late-job", &start);
     let quick = json!({"command":"printf newer"});
-    let newer = call("shell", "newer-shell", &quick);
+    let newer = call("bash", "newer-shell", &quick);
     request(&mut waiting, &[late, newer]).await;
     let (started, _, _) = super::capture(server).await;
     super::respond(started, "job started").await;

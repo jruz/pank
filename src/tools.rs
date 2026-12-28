@@ -292,7 +292,7 @@ pub async fn execute_checked(checked: lifecycle::Checked<'_>) -> Result<String, 
             result
         }
         "read" => read_checked(checked, None, "", None).await,
-        "shell" => {
+        "bash" => {
             let (output, _) = shell::run(None, arguments, cwd).await?;
             Ok(output)
         }
@@ -423,7 +423,7 @@ async fn nested(
     let name = match &method {
         javascript::Tool::Extension(name) => name.as_str(),
         javascript::Tool::Read => "read",
-        javascript::Tool::Shell => "shell",
+        javascript::Tool::Shell => "bash",
     };
     let tool = Tool {
         arguments: &arguments,

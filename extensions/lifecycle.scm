@@ -1,9 +1,8 @@
 (define (lifecycle-command event tool)
-  (define name (if (equal? tool "shell") "bash" tool))
   (string-append "{\"directories\":[\"hooks\",\"~/.pi/agent/agent-config-hooks\"],"
     "\"program\":" (json-string event) ",\"arguments\":"
     (if (equal? event "on_input") "[]" "[\"pi\"]")
-    ",\"timeout\":300,\"tool\":" (json-string name) "}"))
+    ",\"timeout\":300,\"tool\":" (json-string tool) "}"))
 
 (define (lifecycle-result event output)
   (cond ((equal? output "") #f)

@@ -8,7 +8,7 @@ async fn shell_bounds_inherited_pipes_and_kills_the_group() {
     let command = format!("(sleep 3; touch '{}') & exit 0", marker.display());
     let timeout: u64 = 1;
     let arguments = serde_json::json!({"command":command,"timeout":timeout}).to_string();
-    let shell = tools::execute("shell", &arguments);
+    let shell = tools::execute("bash", &arguments);
     let limit = Duration::from_secs(60);
     let result = time::timeout(limit, shell).await.expect("deadline");
     assert!(matches!(

@@ -18,7 +18,7 @@ async fn traffic(
         let call = id.to_string();
         let started = chat::Update::Started {
             call: call.clone(),
-            name: "shell".to_owned(),
+            name: "bash".to_owned(),
             arguments: format!(r#"{{"command":"command-{id}"}}"#),
         };
         channels.updates.send(started).await.expect("start");
@@ -62,7 +62,7 @@ fn arrived(index: usize, text: &str) -> bool {
             text.contains("\u{2502} draft ")
                 && !text.contains("Working")
                 && !text.contains("Tools \u{b7}")
-                && text.contains("shell  command-")
+                && text.contains("bash  command-")
         }
     }
 }

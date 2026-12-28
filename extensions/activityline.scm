@@ -32,8 +32,8 @@
              (if message (string-append "  " message) "")))))
         ((pair? commands)
          (let ((tool (ui-field (car commands) "tool")))
-           (if tool (list "text" tool) (list "shell" (ui-field (car commands) "command")))))
-        ((ui-field args "command") (list "shell" (ui-field args "command")))
+           (if tool (list "text" tool) (list "bash" (ui-field (car commands) "command")))))
+        ((ui-field args "command") (list "bash" (ui-field args "command")))
         ((ui-field args "source") (list "scheme" (ui-field args "source")))
         (else (list "text" (or (ui-field args "action") (ui-field args "path") (ui-field args "query") (ui-field event "raw"))))))
 

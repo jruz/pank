@@ -364,9 +364,9 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
             "Tools \u{b7} Main",
             "Background job 1 finished",
             "Background job 3 finished",
-            "\u{2717} shell  sleep 0.3; exit 1  0ms",
-            "\u{25cf} shell  sleep 60  ",
-            "\u{2713} shell  printf job-output  0ms",
+            "\u{2717} bash  sleep 0.3; exit 1  0ms",
+            "\u{25cf} bash  sleep 60  ",
+            "\u{2713} bash  printf job-output  0ms",
         ] {
             assert!(tools.contains(text), "{tools}");
         }
@@ -384,7 +384,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
             && custom.contains("(define live 1)")
     );
     fs::remove_file(layout).await.expect("remove layout");
-    reload(view, "\u{25cf} shell  sleep 60").await;
+    reload(view, "\u{25cf} bash  sleep 60").await;
     let chat = super::escape(view).1;
     assert!(
         !chat.contains("job_complete")
@@ -415,7 +415,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     super::shortcut(view, '1');
     let unrecorded = super::shortcut(view, 'o');
     assert!(
-        unrecorded.contains("\u{25cb} shell  printf job-output"),
+        unrecorded.contains("\u{25cb} bash  printf job-output"),
         "{unrecorded}"
     );
     assert!(!unrecorded.contains("Background job 1"), "{unrecorded}");
@@ -425,7 +425,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     let calls = operation::Calls::from([("job".to_owned(), operations)]);
     let recorded = ui::Message::ToolOperations(&calls);
     terminal::update(&mut view.screen, recorded);
-    assert!(super::draw(view).contains("\u{2713} shell  printf job-output"));
+    assert!(super::draw(view).contains("\u{2713} bash  printf job-output"));
     super::escape(view);
 }
 

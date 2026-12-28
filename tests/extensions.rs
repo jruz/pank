@@ -375,7 +375,7 @@ async fn handlers_cancel_the_running_turn() {
     let provider = async {
         let (first, _) = capture(&fixture.server).await;
         let arguments = serde_json::json!({"command":"sleep 20"});
-        respond(first, &[call("shell", "sleep", &arguments)], 100).await;
+        respond(first, &[call("bash", "sleep", &arguments)], 100).await;
         std::future::pending::<()>().await;
     };
     let process = headless(&fixture, "hello");

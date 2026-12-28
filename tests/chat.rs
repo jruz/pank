@@ -721,7 +721,7 @@ async fn interrupted_history(server: &net::TcpListener) {
     let (mut socket, parent, _) = capture(server).await;
     let hang = serde_json::json!({"role":"user","content":"hang"});
     let follow = serde_json::json!({"role":"user","content":"follow"});
-    let cancelled_call = serde_json::json!({"type":"function_call","name":"shell","arguments":"{\"command\":\"printf ready > tool-started; sleep 30\"}","call_id":"hang"});
+    let cancelled_call = serde_json::json!({"type":"function_call","name":"bash","arguments":"{\"command\":\"printf ready > tool-started; sleep 30\"}","call_id":"hang"});
     let cancelled_result = serde_json::json!({"type":"function_call_output","call_id":"hang","output":"Tool cancelled"});
     assert_eq!(
         parent.get("input"),
@@ -776,7 +776,8 @@ async fn interrupted_history(server: &net::TcpListener) {
 
 async fn stalled_tool(socket: &mut net::TcpStream) {
     let args = serde_json::json!({"command":"printf ready > tool-started; sleep 30"}).to_string();
-    let call = serde_json::json!({"type":"function_call","name":"shell","call_id":"hang","arguments":args});
+    let call =
+        serde_json::json!({"type":"function_call","name":"bash","call_id":"hang","arguments":args});
     let completed = serde_json::json!({"type":"response.completed","response":{"output":[call],"usage":{"input_tokens":123_456_u32}}});
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"

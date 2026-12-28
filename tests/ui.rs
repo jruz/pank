@@ -265,7 +265,7 @@ async fn replay() {
     for letter in ['1', 'o'] {
         let tools = shortcut(&mut view, letter);
         for expected in [
-            "shell  pwd",
+            "bash  pwd",
             "src/chat.rs",
             "src/jobs.rs",
             "(define (run chat jobs)",

@@ -68,7 +68,7 @@
   (define query (and (list? arguments) (ui-field arguments "query")))
   (if tool
       (operation-row event index tool "text" (if (string? query) query ""))
-      (operation-row event index "shell" "shell" (ui-field item "command"))))
+      (operation-row event index "bash" "bash" (ui-field item "command"))))
 
 (define (launch-card event commands)
   (define rows (map (lambda (index) (launch-row event index (list-ref commands index)))
@@ -187,14 +187,14 @@
   (define result (ui-field event "result"))
   (define full (equal? (ui-field event "mode") "full"))
   (define command (ui-field args "command"))
-  (define shell (and result (equal? label "shell") (ui-json result)))
+  (define shell (and result (equal? label "bash") (ui-json result)))
   (define source (ui-field args "source"))
   (define time (ui-field event "elapsed"))
   (define state (tool-state event))
   (define paths (or (and source (ui-field args "paths")) '()))
   (ui-column
     (cond
-      (command (source-row state label "shell" command time))
+      (command (source-row state label "bash" command time))
       (source
         (ui-column (tool-row state label "" time)
           (apply ui-column (operation-rows event 0 "read" "text" paths))

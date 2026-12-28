@@ -457,7 +457,7 @@ fn hook_input<'spec>(
         Spec::Shell(command) => {
             let cwd = command_directory(registry, command);
             let arguments = json!({"command":command.command,"cwd":cwd}).to_string();
-            ("shell", arguments, cwd)
+            ("bash", arguments, cwd)
         }
         Spec::Tool { tool, arguments } => (tool, arguments.clone(), registry.cwd.clone()),
     }
@@ -1377,7 +1377,7 @@ pub async fn run(
     let call = lifecycle::Tool {
         arguments: raw,
         cwd: workspace(registry),
-        name: "shell",
+        name: "bash",
     };
     let checked = lifecycle::check(&registry.reserve, file, call, &[])
         .await

@@ -126,7 +126,7 @@ Invalid overrides return an error to the model instead of running the native too
   (if (equal? name "write") "Write disabled in this demo" #f))
 ```
 
-This is not a write protection mechanism: other tools, including shell and background, can still change files.
+This is not a write protection mechanism: other tools, including `bash` and background, can still change files.
 
 ### Events
 
