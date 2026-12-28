@@ -118,7 +118,7 @@ struct Approved {
 struct Job {
     commands: BTreeMap<usize, Process>,
     file: Option<PathBuf>,
-    foreground: Option<oneshot::Sender<(Value, bool)>>,
+    foreground: Option<oneshot::Sender<Self>>,
     id: u64,
     mode: String,
     owner: Owner,
@@ -139,7 +139,7 @@ enum State {
 
 struct Process {
     cancel: Option<oneshot::Sender<()>>,
-    elapsed: Option<u128>,
+    elapsed: Option<std::time::Duration>,
     outcome: State,
     spec: Spec,
     started: std::time::Instant,
@@ -198,6 +198,8 @@ pub enum Error {
     Denied(String),
     #[error("Shell result unavailable")]
     Disconnected(#[from] oneshot::error::RecvError),
+    #[error("{path}: {reason}")]
+    Foreground { path: String, reason: String },
     #[error("agent.scm: {0}")]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
@@ -312,7 +314,7 @@ fn row(job: &Job, output: bool) -> Value {
         .iter()
         .map(|(index,process)| {
             let reference=format!("job://{}/{}",job.id,index+1);
-            let elapsed=match process.elapsed {Some(millis)=>millis,None=>process.started.elapsed().as_millis()};
+            let elapsed=match process.elapsed {Some(duration)=>duration.as_millis(),None=>process.started.elapsed().as_millis()};
             let tail = output.then(|| {
                 let bytes = process.tail.iter().copied().collect::<Vec<_>>();
                 let text = String::from_utf8_lossy(&bytes);
@@ -562,7 +564,7 @@ async fn finish(registry: &Registry, key: (u64, usize), label: State, outcome: O
         return;
     };
     process.cancel = None;
-    let elapsed = process.started.elapsed().as_millis();
+    let elapsed = process.started.elapsed();
     process.elapsed = Some(elapsed);
     process.outcome = label;
     let tracking = process.tracking.clone();
@@ -601,12 +603,7 @@ async fn complete(registry: &Registry, id: u64) {
     };
     let mut job = jobs.running.remove(index);
     if let Some(reply) = job.foreground.take() {
-        let success = job
-            .commands
-            .values()
-            .all(|process| matches!(process.outcome, State::Exited { code: 0_i32, .. }));
-        let event = row(&job, true);
-        let delivery = reply.send((event, success));
+        let delivery = reply.send(job);
         drop(delivery);
         jobs.ready.notify_waiters();
         return;
@@ -1144,8 +1141,7 @@ fn start(
     if let Some(tracked) = &tracking {
         track(registry, jobs, tracked, operation);
     }
-    let elapsed =
-        matches!(outcome, State::LaunchFailed { .. }).then(|| started_at.elapsed().as_millis());
+    let elapsed = matches!(outcome, State::LaunchFailed { .. }).then(|| started_at.elapsed());
     Process {
         watch: alerts::watch(interval_ms),
         started: started_at,
@@ -1189,7 +1185,7 @@ async fn launch_foreground(
     registry: &Registry,
     command: String,
     timeout: u64,
-) -> (u64, oneshot::Receiver<(serde_json::Value, bool)>) {
+) -> (u64, oneshot::Receiver<Job>) {
     let mut jobs = registry.shared.lock().await;
     jobs.next += 1;
     let id = jobs.next;
@@ -1244,6 +1240,23 @@ pub async fn run_checked(
     file: Option<&Path>,
     checked: lifecycle::Checked<'_>,
 ) -> Result<(String, bool), Error> {
+    let job = foreground(registry, file, checked).await?;
+    let success = job
+        .commands
+        .values()
+        .all(|process| matches!(process.outcome, State::Exited { code: 0_i32, .. }));
+    let mut event = row(&job, true);
+    summarize(registry, file, &mut event).await;
+    let data = event.to_string();
+    let text = policy(file, "shell-result", &[&data]).await?;
+    Ok((text, success))
+}
+
+async fn foreground(
+    registry: &Registry,
+    file: Option<&Path>,
+    checked: lifecycle::Checked<'_>,
+) -> Result<Job, Error> {
     let raw = lifecycle::arguments(&checked);
     let args: shell::Shell = serde_json::from_str(raw)?;
     let timeout = shell::command_timeout(file, args.timeout).await?;
@@ -1258,12 +1271,50 @@ pub async fn run_checked(
         });
         drop(task);
     });
-    let (mut row, success) = receiver.await?;
+    let job = receiver.await?;
     scopeguard::ScopeGuard::into_inner(guard);
-    summarize(registry, file, &mut row).await;
-    let data = row.to_string();
-    let text = policy(file, "shell-result", &[&data]).await?;
-    Ok((text, success))
+    Ok(job)
+}
+
+pub async fn shell_result(
+    registry: &Registry,
+    file: Option<&Path>,
+    checked: lifecycle::Checked<'_>,
+) -> Result<Value, Error> {
+    let job = foreground(registry, file, checked).await?;
+    let path = format!("job://{}/1", job.id);
+    let process = job.commands.get(&0).ok_or(output::Error::Missing)?;
+    let code = match &process.outcome {
+        State::Exited { code, .. } => *code,
+        State::Failed { reason } | State::LaunchFailed { reason } => {
+            return Err(Error::Foreground {
+                path,
+                reason: reason.clone(),
+            });
+        }
+        State::Interrupted { signal } => {
+            let reason = format!("Command interrupted by {signal}");
+            return Err(Error::Foreground { path, reason });
+        }
+        State::Stopped => {
+            let error = Error::Shell(shell::Error::Cancelled);
+            return Err(error);
+        }
+        State::Running => {
+            let error = Error::Shell(shell::Error::Process);
+            return Err(error);
+        }
+    };
+    let elapsed = process.elapsed.ok_or(shell::Error::Process)?;
+    let source = log(registry, &path).await?;
+    let (text, truncated) = output::prefix(source).await?;
+    Ok(json!({
+        "output": text,
+        "truncated": truncated,
+        "exit_code": code,
+        "wall_time_seconds": elapsed.as_secs_f64(),
+        "full_output_path": path,
+    }))
 }
 
 pub async fn logs(

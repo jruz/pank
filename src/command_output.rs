@@ -89,19 +89,39 @@ pub fn lines(log: &Log, live: bool) -> usize {
     log.lines + usize::from((live || log.ended) && log.complete < log.bytes)
 }
 
-pub async fn live(log: Log, offset: usize) -> Result<(String, usize), Error> {
+pub async fn prefix(log: Log) -> Result<(String, bool), Error> {
+    const LIMIT: usize = 1024 * 1024;
     tokio::task::spawn_blocking(move || {
-        let mut bytes = vec![0; log.bytes.checked_sub(offset).ok_or(Error::Range)?];
-        if let Some(file) = log.file {
-            let address = u64::try_from(offset)?;
-            file.read_exact_at(&mut bytes, address)?;
-        }
-        let end = fragment_end(&bytes, !log.ended);
-        let raw = bytes.get(..end).ok_or(Error::Range)?;
-        let text = String::from_utf8_lossy(raw).into_owned();
-        Ok((text, offset + end))
+        let size = log.bytes.min(LIMIT);
+        let more = size < log.bytes;
+        let (mut text, _) = read_fragment(&log, 0, size, more)?;
+        let truncated = more || text.len() > LIMIT;
+        let boundary = text.floor_char_boundary(LIMIT);
+        text.truncate(boundary);
+        Ok((text, truncated))
     })
     .await?
+}
+
+pub async fn live(log: Log, offset: usize) -> Result<(String, usize), Error> {
+    tokio::task::spawn_blocking(move || read_fragment(&log, offset, log.bytes, !log.ended)).await?
+}
+
+fn read_fragment(
+    log: &Log,
+    offset: usize,
+    limit: usize,
+    more: bool,
+) -> Result<(String, usize), Error> {
+    let mut bytes = vec![0; limit.checked_sub(offset).ok_or(Error::Range)?];
+    if let Some(file) = &log.file {
+        let address = u64::try_from(offset)?;
+        file.read_exact_at(&mut bytes, address)?;
+    }
+    let end = fragment_end(&bytes, more);
+    let raw = bytes.get(..end).ok_or(Error::Range)?;
+    let text = String::from_utf8_lossy(raw).into_owned();
+    Ok((text, offset + end))
 }
 
 fn fragment_end(bytes: &[u8], more: bool) -> usize {

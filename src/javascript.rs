@@ -9,12 +9,12 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::{self, Instant},
 };
 
 const LIMIT: Duration = Duration::from_secs(2);
-const READS: usize = 8;
+const CALLS: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -28,17 +28,30 @@ pub enum Error {
     Worker(#[from] tokio::task::JoinError),
 }
 
+#[derive(Clone, Copy)]
+pub enum Tool {
+    Read,
+    Shell,
+}
+
+pub enum Output {
+    Shell(serde_json::Value),
+    Text(String),
+}
+
 struct Request {
     arguments: String,
     index: usize,
+    tool: Tool,
 }
 
 struct Reply {
     index: usize,
-    result: Result<String, String>,
+    result: Result<Output, String>,
 }
 
 struct Bridge {
+    enabled: Vec<Tool>,
     remaining: usize,
     replies: mpsc::UnboundedReceiver<Reply>,
     requests: mpsc::UnboundedSender<Request>,
@@ -55,56 +68,83 @@ pub async fn run<R, F>(
     source: String,
     files: Vec<Option<String>>,
     paths: Vec<String>,
-    read: R,
+    enabled: Vec<Tool>,
+    invoke: R,
 ) -> Result<String, Error>
 where
-    R: Fn(String) -> F + Send + Sync,
-    F: Future<Output = Result<String, String>> + Send,
+    R: Fn(Tool, String) -> F + Send + Sync,
+    F: Future<Output = Result<Output, String>> + Send,
 {
     let caller = Arc::new(());
     let active = Arc::downgrade(&caller);
-    let deadline = Instant::now() + LIMIT;
+    let deadline = Some(Instant::now() + LIMIT);
+    let (clock, timer) = watch::channel(deadline);
     let (requests, incoming) = mpsc::unbounded_channel();
     let (outgoing, replies) = mpsc::unbounded_channel();
     let supplied = paths.len();
     let bridge = Bridge {
-        requests,
+        enabled,
+        remaining: CALLS.saturating_sub(supplied),
         replies,
-        remaining: READS.saturating_sub(supplied),
+        requests,
     };
     let mut worker = tokio::task::spawn_blocking(move || {
-        let runtime = runtime(active, deadline)?;
+        let interrupt = clock.subscribe();
+        let runtime = runtime(active, interrupt)?;
         let context = Context::full(&runtime)?;
         let result = context.with(|ctx| {
-            execute(&ctx, source, files, paths, bridge)
+            execute(&ctx, source, files, paths, bridge, &clock)
                 .catch(&ctx)
                 .map_err(|error| diagnostic(&error))
         });
-        if Instant::now() >= deadline {
+        let end = *clock.borrow();
+        if expired(end) {
             return Err(Error::Deadline);
         }
         result
     });
-    let service = serve(incoming, outgoing, read);
-    let evaluation = async {
-        tokio::select! {
-            result = &mut worker => result?,
-            () = service => worker.await?,
+    let service = serve(incoming, outgoing, invoke);
+    tokio::select! {
+        result = &mut worker => result?,
+        () = service => worker.await?,
+        () = timeout(timer) => Err(Error::Deadline),
+    }
+}
+
+fn expired(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|end| Instant::now() >= end)
+}
+
+async fn timeout(mut timer: watch::Receiver<Option<Instant>>) {
+    loop {
+        let deadline = *timer.borrow_and_update();
+        let changed = match deadline {
+            Some(end) => {
+                let changed = timer.changed();
+                match time::timeout_at(end, changed).await {
+                    Ok(event) => event,
+                    Err(elapsed) => {
+                        tracing::debug!(%elapsed, "JavaScript deadline");
+                        return;
+                    }
+                }
+            }
+            None => timer.changed().await,
+        };
+        if let Err(closed) = changed {
+            tracing::trace!(%closed, "JavaScript clock stopped");
+            return std::future::pending().await;
         }
-    };
-    let Ok(result) = time::timeout_at(deadline, evaluation).await else {
-        return Err(Error::Deadline);
-    };
-    result
+    }
 }
 
 async fn serve<R, F>(
     incoming: mpsc::UnboundedReceiver<Request>,
     outgoing: mpsc::UnboundedSender<Reply>,
-    read: R,
+    invoke: R,
 ) where
-    R: Fn(String) -> F + Send + Sync,
-    F: Future<Output = Result<String, String>> + Send,
+    R: Fn(Tool, String) -> F + Send + Sync,
+    F: Future<Output = Result<Output, String>> + Send,
 {
     let requests = stream::unfold(incoming, |mut input| async move {
         let request = input.recv().await?;
@@ -112,7 +152,7 @@ async fn serve<R, F>(
     });
     let replies = requests
         .map(|request| {
-            let task = read(request.arguments);
+            let task = invoke(request.tool, request.arguments);
             async move {
                 Reply {
                     index: request.index,
@@ -120,47 +160,55 @@ async fn serve<R, F>(
                 }
             }
         })
-        .buffer_unordered(READS);
+        .buffer_unordered(CALLS);
     tokio::pin!(replies);
     while let Some(reply) = replies.next().await {
         if let Err(closed) = outgoing.send(reply) {
-            tracing::debug!(%closed, "JavaScript finished before read delivery");
+            tracing::debug!(%closed, "JavaScript finished before tool delivery");
             break;
         }
     }
 }
 
-fn runtime(active: Weak<()>, deadline: Instant) -> Result<Runtime, Error> {
+fn runtime(active: Weak<()>, timer: watch::Receiver<Option<Instant>>) -> Result<Runtime, Error> {
     let runtime = Runtime::new()?;
     runtime.set_memory_limit(32 * 1024 * 1024);
     runtime.set_max_stack_size(512 * 1024);
-    let interrupt = move || active.strong_count() == 0 || Instant::now() >= deadline;
+    let interrupt = move || {
+        let end = *timer.borrow();
+        active.strong_count() == 0 || expired(end)
+    };
     let handler: rquickjs::runtime::InterruptHandler = Box::new(interrupt);
     let handler = Some(handler);
     runtime.set_interrupt_handler(handler);
     Ok(runtime)
 }
 
-fn tools<'js>(
+fn method<'js>(
     engine: &Ctx<'js>,
     calls: &Queue<'js>,
     requests: mpsc::UnboundedSender<Request>,
     remaining: usize,
-) -> rquickjs::Result<Object<'js>> {
+    tool: Tool,
+) -> rquickjs::Result<Function<'js>> {
     let pending = Rc::downgrade(calls);
     let submit = move |ctx: Ctx<'js>, arguments: String| {
-        let closed = || Exception::throw_message(&ctx, "read channel closed");
+        let closed = || Exception::throw_message(&ctx, "tool channel closed");
         let queue = pending.upgrade().ok_or_else(closed)?;
         let index = queue.borrow().len();
         if index >= remaining || arguments.len() > 0x0001_0000 {
             let error = Exception::throw_message(
                 &ctx,
-                "expected up to eight reads and 65536 argument bytes",
+                "expected up to eight tool calls including paths and 65536 argument bytes",
             );
             return Err(error);
         }
         let (promise, resolve, reject) = ctx.promise()?;
-        let request = Request { arguments, index };
+        let request = Request {
+            arguments,
+            index,
+            tool,
+        };
         requests.send(request).map_err(|error| {
             let reason = error.to_string();
             Exception::throw_message(&ctx, &reason)
@@ -172,8 +220,30 @@ fn tools<'js>(
     let context = engine.clone();
     let send = Function::new(context, submit)?;
     let factory: Function<'_> =
-        engine.eval("send => ({read: async query => send(JSON.stringify(query))})")?;
+        engine.eval("send => async query => send(JSON.stringify(query))")?;
     factory.call((send,))
+}
+
+fn tools<'js>(
+    ctx: &Ctx<'js>,
+    queue: &Queue<'js>,
+    bridge: &Bridge,
+) -> rquickjs::Result<Object<'js>> {
+    let context = ctx.clone();
+    let api = Object::new(context)?;
+    for &tool in &bridge.enabled {
+        let requests = bridge.requests.clone();
+        let call = method(ctx, queue, requests, bridge.remaining, tool)?;
+        match tool {
+            Tool::Read => api.set("read", call)?,
+            Tool::Shell => {
+                let alias = call.clone();
+                api.set("shell", alias)?;
+                api.set("bash", call)?;
+            }
+        }
+    }
+    Ok(api)
 }
 
 fn execute(
@@ -182,9 +252,10 @@ fn execute(
     files: Vec<Option<String>>,
     paths: Vec<String>,
     bridge: Bridge,
+    clock: &watch::Sender<Option<Instant>>,
 ) -> rquickjs::Result<String> {
     let queue = Queue::default();
-    let api = tools(ctx, &queue, bridge.requests, bridge.remaining)?;
+    let api = tools(ctx, &queue, &bridge)?;
     let constructor: Function<'_> = ctx.eval("(async function(){}).constructor")?;
     let run: Function<'_> = constructor.call(("files", "paths", "tools", source))?;
     let inputs = files
@@ -195,7 +266,7 @@ fn execute(
         })
         .collect::<rquickjs::Result<Vec<_>>>()?;
     let result: Promise<'_> = run.call((inputs, paths, api))?;
-    finish(ctx, &result, &queue, bridge.replies)
+    finish(ctx, &result, &queue, bridge.replies, clock)
 }
 
 fn finish<'js>(
@@ -203,6 +274,7 @@ fn finish<'js>(
     result: &Promise<'js>,
     queue: &Queue<'js>,
     mut replies: mpsc::UnboundedReceiver<Reply>,
+    clock: &watch::Sender<Option<Instant>>,
 ) -> rquickjs::Result<String> {
     loop {
         let state = result.finish();
@@ -211,14 +283,26 @@ fn finish<'js>(
         {
             return state;
         }
+        let deadline = clock
+            .send_replace(None)
+            .ok_or(rquickjs::Error::WouldBlock)?;
+        let now = Instant::now();
+        let remaining = deadline.saturating_duration_since(now);
         let reply = replies.blocking_recv().ok_or(rquickjs::Error::WouldBlock)?;
+        let resumed = Some(Instant::now() + remaining);
+        clock.send_replace(resumed);
         let pending = queue
             .borrow_mut()
             .get_mut(reply.index)
             .and_then(Option::take)
             .ok_or(rquickjs::Error::WouldBlock)?;
         match reply.result {
-            Ok(text) => pending.resolve.call::<_, ()>((text,))?,
+            Ok(Output::Text(text)) => pending.resolve.call::<_, ()>((text,))?,
+            Ok(Output::Shell(value)) => {
+                let raw = value.to_string();
+                let object = ctx.json_parse(raw)?;
+                pending.resolve.call::<_, ()>((object,))?;
+            }
             Err(message) => {
                 let context = ctx.clone();
                 let error = Exception::from_message(context, &message)?;

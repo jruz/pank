@@ -1021,20 +1021,27 @@ async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
     outcome(format!("Tool failed: {failure}"), false)
 }
 
-fn dynamic_reads<'policy>(
+fn dynamic_tools<'policy>(
     runtime: &Runtime,
     handlers: Option<&'policy std::path::Path>,
-) -> tools::DynamicReads<'policy> {
-    match runtime::capability(runtime, "read") {
-        Some(Capability::Read) => tools::DynamicReads::Enabled(handlers),
-        _ => tools::DynamicReads::Disabled,
+) -> tools::Access<'policy> {
+    let mut enabled = Vec::new();
+    if matches!(runtime::capability(runtime, "read"), Some(Capability::Read)) {
+        enabled.push(crate::javascript::Tool::Read);
     }
+    if matches!(
+        runtime::capability(runtime, "shell"),
+        Some(Capability::Shell)
+    ) {
+        enabled.push(crate::javascript::Tool::Shell);
+    }
+    tools::Access { enabled, handlers }
 }
 
 async fn codemode(
     checked: crate::lifecycle::Checked<'_>,
     registry: &jobs::Registry,
-    access: tools::DynamicReads<'_>,
+    access: tools::Access<'_>,
     call: &Invocation,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
@@ -1086,7 +1093,7 @@ async fn native_tool(
     turn: &Turn<'_>,
     action: Option<&Capability>,
     call: &Invocation,
-    access: tools::DynamicReads<'_>,
+    access: tools::Access<'_>,
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<Outcome, Error> {
@@ -1331,7 +1338,7 @@ async fn run(
         let name = call.name.clone();
         let label = labelled(name);
         output.send(label).await?;
-        let access = dynamic_reads(runtime, handlers);
+        let access = dynamic_tools(runtime, handlers);
         let execution = native_tool(checked, turn, action, &call, access, input, output);
         Box::pin(execution).await?
     };

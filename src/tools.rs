@@ -1,5 +1,5 @@
 use crate::{
-    bounded, command_output, hooks, jobs,
+    bounded, command_output, hooks, javascript, jobs,
     lifecycle::{self, Tool},
     modules::Extension,
     operation::{self, Operation, Outcome},
@@ -119,10 +119,9 @@ pub enum Query {
     Search,
 }
 
-#[derive(Clone, Copy)]
-pub enum DynamicReads<'policy> {
-    Disabled,
-    Enabled(Option<&'policy Path>),
+pub struct Access<'policy> {
+    pub enabled: Vec<javascript::Tool>,
+    pub handlers: Option<&'policy Path>,
 }
 
 pub struct Registry {
@@ -287,7 +286,7 @@ pub async fn execute_checked(checked: lifecycle::Checked<'_>) -> Result<String, 
         }
         "codemode" => {
             let (progress, steps) = mpsc::unbounded_channel();
-            let access = DynamicReads::Enabled(None);
+            let access = read_only();
             let result = code_checked(checked, &progress, None, "", None, access).await;
             drop(steps);
             result
@@ -401,30 +400,51 @@ pub async fn code_observed(
     };
     let paths = code_paths(arguments)?;
     let checked = check(registry, None, tool, &paths).await?;
-    let access = DynamicReads::Enabled(None);
+    let access = read_only();
     code_checked(checked, progress, observer, call, registry, access).await
 }
 
-async fn dynamic_read(
+fn read_only() -> Access<'static> {
+    Access {
+        enabled: vec![javascript::Tool::Read],
+        handlers: None,
+    }
+}
+
+async fn nested(
+    method: javascript::Tool,
     arguments: String,
-    access: DynamicReads<'_>,
+    handlers: Option<&Path>,
     cwd: Option<&Path>,
     observer: Option<&crate::experiment::Recorder>,
     call: &str,
     registry: Option<&jobs::Registry>,
-) -> Result<String, Error> {
-    let DynamicReads::Enabled(handlers) = access else {
-        let error = Error::Code("read tool unavailable");
-        return Err(error);
+) -> Result<javascript::Output, Error> {
+    let name = match method {
+        javascript::Tool::Read => "read",
+        javascript::Tool::Shell => "shell",
     };
-    let request: Read = serde_json::from_str(&arguments)?;
     let tool = Tool {
         arguments: &arguments,
         cwd,
-        name: "read",
+        name,
     };
-    check(registry, handlers, tool, &[]).await?;
-    source(request, cwd, observer, call, registry).await
+    let checked = check(registry, handlers, tool, &[]).await?;
+    match method {
+        javascript::Tool::Read => {
+            let text = read_checked(checked, observer, call, registry).await?;
+            let response = javascript::Output::Text(text);
+            Ok(response)
+        }
+        javascript::Tool::Shell => {
+            let jobs = registry.ok_or(Error::Registry)?;
+            let file = handlers.map(|path| path.with_file_name("agent.scm"));
+            let policy = file.as_deref();
+            let result = jobs::shell_result(jobs, policy, checked).await?;
+            let response = javascript::Output::Shell(result);
+            Ok(response)
+        }
+    }
 }
 
 pub async fn code_checked(
@@ -433,7 +453,7 @@ pub async fn code_checked(
     observer: Option<&crate::experiment::Recorder>,
     call: &str,
     registry: Option<&jobs::Registry>,
-    access: DynamicReads<'_>,
+    access: Access<'_>,
 ) -> Result<String, Error> {
     let raw = lifecycle::arguments(&checked);
     let cwd = lifecycle::directory(&checked);
@@ -496,12 +516,20 @@ pub async fn code_checked(
         match code.language {
             Language::Scheme => hooks::code(code.source, files).await.map_err(Error::Code),
             Language::JavaScript => {
-                let read = |arguments| async move {
-                    dynamic_read(arguments, access, cwd, observer, call, registry)
-                        .await
-                        .map_err(|error| error.to_string())
+                let invoke = |method, arguments| async move {
+                    nested(
+                        method,
+                        arguments,
+                        access.handlers,
+                        cwd,
+                        observer,
+                        call,
+                        registry,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())
                 };
-                crate::javascript::run(code.source, files, paths, read)
+                javascript::run(code.source, files, paths, access.enabled, invoke)
                     .await
                     .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}")))
             }
