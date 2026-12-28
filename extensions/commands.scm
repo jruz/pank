@@ -91,7 +91,7 @@
        "Shortcuts: ? on an empty draft or in tool views\n"
        "Sessions: /new  /clear  /clw  /sessions  /resume [id[@entry]]  /reference [id]  /reference-this  /continue  /handoff\n"
        "Instructions: /instructions  /reload\n"
-       "Context: /context  /omit N  /restore N  /usage  /cache\n"
+       "Context: /compact  /context  /omit N  /restore N  /usage  /cache\n"
        "Messages between sessions: /messenger\n"
        "CI watches: /woodpecker\n"
        "Codex accounts: /account [name]\n"

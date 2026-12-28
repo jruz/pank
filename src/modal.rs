@@ -324,6 +324,7 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         | Binding::MessagesUp
         | Binding::Newline
         | Binding::Right
+        | Binding::Queue
         | Binding::Steer
         | Binding::ToggleMouse
         | Binding::Submit

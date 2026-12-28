@@ -42,7 +42,9 @@ Bundled functions use your constants, lists and helpers.
 | [handoff](extensions/handoff.scm)           | `session-workflow`                   | Session commands                       |
 | [handoff](extensions/handoff.scm)           | `handoff`                            | Instruction loading and summary text   |
 | [handoff](extensions/handoff.scm)           | `summary-prompt`                     | After worker shutdown for handoff      |
-| [handoff](extensions/handoff.scm)           | `context-handoff`                    | Context budget reached                 |
+| [handoff](extensions/handoff.scm)           | `context-support`                    | Each turn and manual context edits     |
+| [handoff](extensions/handoff.scm)           | `context-projection`                 | Context compaction                     |
+| [handoff](extensions/handoff.scm)           | `context-handoff`                    | Context compaction                     |
 | [handoff](extensions/handoff.scm)           | `agent-action`                       | Non-summary main replies               |
 | [handoff](extensions/handoff.scm)           | `reference-prompt`                   | `/reference` and `--reference`         |
 | [help](extensions/help.scm)                 | `help-view`, `help-card`             | Help redraw                            |
@@ -575,6 +577,7 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 | `/codex-models`                  | Refresh the models available to the active Codex login                                  |
 | `/messenger`                     | Inspect messages between sessions and who is online                                     |
 | `/woodpecker`                    | Inspect CI watches, their last poll and recent updates                                  |
+| `/compact`                       | Continue in this session without tool history                                           |
 | `/handoff`                       | Summarize and continue in a fresh session                                               |
 | `/continue`                      | Resume the latest session for this project                                              |
 | `/jobs`, `/job N`, `/stop-job N` | List, inspect or cancel process-owned jobs                                              |
@@ -585,15 +588,22 @@ See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in d
 Cached reads are a subset of input, not additional usage; `--` means unavailable.
 Remaining space uses a 400,000-token display budget, not a provider guarantee.
 
-Pank hands off before a request once the context reaches 400,000 tokens or 75% of the model's window.
+Pank compacts before a request once the context reaches 400,000 tokens or 75% of the model's window.
+`/compact` and the `compact_context` tool do the same on demand.
 
 - The main agent and each subagent continue in the same session with a fresh context.
-- The fresh context points to the saved conversation, which the agent reads through `sessions_read`.
-- A subagent gets `sessions_read` after its handoff, even if its role does not list it.
+- The fresh context keeps every user and assistant message, including omitted turns.
+- Tool calls and results stay in the saved session, which the agent reads through `sessions_read`.
+- A subagent gets `sessions_read` after compaction, even if its role does not list it.
 - Subagents, background jobs and queued steering are kept.
-- `/context` shows the earlier turns as omitted and can restore them.
+- The turn stops with an error when the messages alone exceed the budget.
+- `/compact` waits for the active turn to finish.
 - Set `context-budget` or `window-percent` in [usage.scm](extensions/usage.scm) to change the budget.
 - Define `context-handoff` in [handoff.scm](extensions/handoff.scm) to change the message.
+- Return the restored `roles` and the `message` as JSON from `context-projection`.
+- Add each custom provider to `provider-context-actions` in [handoff.scm](extensions/handoff.scm).
+- List `"fresh"` there to allow compaction.
+- List `"edit"` there to allow `/context`, `/omit` and `/restore`.
 
 The main agent can also request a handoff by replying with exactly `/handoff`.
 Pank saves the full transcript before sending the summary alone in a fresh session.

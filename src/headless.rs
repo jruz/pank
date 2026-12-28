@@ -19,6 +19,8 @@ pub enum Error {
     #[error("Provide a prompt with -p or pipe text on stdin")]
     Empty,
     #[error(transparent)]
+    Handoff(#[from] pank::handoff::Error),
+    #[error(transparent)]
     Http(#[from] reqwest::Error),
     #[error("Provide a session ID with --resume or --reference when printing a reply")]
     Identity,

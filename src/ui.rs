@@ -250,6 +250,18 @@ fn palette_chosen(model: &mut Model, pressed: Key) -> Effect {
     key(model, pressed)
 }
 
+fn delivery(draft: &mut editor::Editor, action: editor::Binding) -> Option<Effect> {
+    if matches!(action, editor::Binding::Queue) {
+        let message = editor::take(draft);
+        return Some(Effect::Queue(message));
+    }
+    if matches!(action, editor::Binding::Steer) {
+        let message = editor::take(draft);
+        return Some(Effect::Dispatch(editor::Action::Steer(message)));
+    }
+    None
+}
+
 fn key(model: &mut Model, pressed: Key) -> Effect {
     model.exit_until = None;
     model.stop_until = None;
@@ -323,9 +335,8 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
         feedback::reveal(&mut model.feedback);
         return Effect::Mouse(model.native_mouse);
     }
-    if matches!(action, editor::Binding::Steer) {
-        let message = editor::take(&mut model.editor);
-        return Effect::Dispatch(editor::Action::Steer(message));
+    if let Some(effect) = delivery(&mut model.editor, action) {
+        return effect;
     }
     match modal::pick(&mut model.transcript.tools, action, &pressed.name) {
         picker::Reaction::Chosen(message) => {

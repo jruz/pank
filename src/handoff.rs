@@ -16,53 +16,95 @@ pub enum Error {
 
 #[derive(serde::Serialize)]
 pub struct Facts<'facts> {
-    pub assignment: Option<&'facts str>,
     pub jobs: Vec<u64>,
-    pub session: &'facts str,
+    pub note: Option<&'facts str>,
+    pub session: Option<&'facts str>,
     pub subagents: Value,
+}
+
+#[derive(serde::Deserialize)]
+pub struct Projection {
+    pub message: String,
+    pub roles: std::collections::BTreeSet<String>,
+}
+
+pub async fn restriction(
+    directory: Option<&Path>,
+    provider: &crate::provider::Provider,
+    action: &str,
+) -> Result<Option<String>, Error> {
+    let file = directory.map(|root| root.join("handoff.scm"));
+    let path = file.as_deref();
+    let args = [provider.name.as_str(), provider.model.as_str(), action];
+    hooks::policy(path, Extension::Handoff, "context-support", &args)
+        .await
+        .map_err(Error::Policy)
+}
+
+pub fn size<'item, Items>(items: Items) -> usize
+where
+    Items: IntoIterator<Item = &'item Value>,
+{
+    items.into_iter().map(|item| item.to_string().len()).sum()
 }
 
 pub async fn due(
     directory: Option<&Path>,
     tokens: u32,
-    added: &[Value],
+    added: usize,
     window: Option<u32>,
 ) -> Result<bool, Error> {
     let file = directory.map(|root| root.join("usage.scm"));
     let path = file.as_deref();
     let count = tokens.to_string();
-    let bytes = added
-        .iter()
-        .map(|item| item.to_string().len())
-        .sum::<usize>()
-        .to_string();
-    let size = window
-        .map(|limit| limit.to_string())
+    let bytes = added.to_string();
+    let limit = window
+        .map(|budget| budget.to_string())
         .into_iter()
         .collect::<String>();
-    let args = [count.as_str(), &bytes, &size];
+    let args = [count.as_str(), &bytes, &limit];
     let action = hooks::policy(path, Extension::Usage, "context-limit", &args)
         .await
         .map_err(Error::Limit)?;
     Ok(action.as_deref() == Some("handoff"))
 }
 
-pub async fn pointer(directory: Option<&Path>, facts: &Facts<'_>) -> Result<String, Error> {
+pub async fn projection(directory: Option<&Path>, facts: &Facts<'_>) -> Result<Projection, Error> {
     let file = directory.map(|root| root.join("handoff.scm"));
     let path = file.as_deref();
     let raw = serde_json::to_string(facts)?;
     let missing = Error::Policy("missing context handoff");
-    hooks::policy(path, Extension::Handoff, "context-handoff", &[&raw])
+    let result = hooks::policy(path, Extension::Handoff, "context-projection", &[&raw])
         .await
         .map_err(Error::Policy)?
-        .filter(|text| !text.trim().is_empty())
+        .ok_or(missing)?;
+    let projection: Projection = serde_json::from_str(&result)?;
+    if projection.message.trim().is_empty() || projection.roles.is_empty() {
+        return Err(Error::Policy("empty context projection"));
+    }
+    Ok(projection)
+}
+
+pub async fn notice(directory: Option<&Path>, requested: bool) -> Result<Option<String>, Error> {
+    let event = if requested {
+        "context-compact"
+    } else {
+        "context-handoff"
+    };
+    feedback(directory, event).await
+}
+
+pub async fn oversized(directory: Option<&Path>) -> Result<String, Error> {
+    let missing = Error::Feedback("missing context-oversized feedback");
+    feedback(directory, "context-oversized")
+        .await?
         .ok_or(missing)
 }
 
-pub async fn notice(directory: Option<&Path>, session: &str) -> Result<Option<String>, Error> {
+async fn feedback(directory: Option<&Path>, event: &str) -> Result<Option<String>, Error> {
     let file = directory.map(|root| root.join("interface.scm"));
     let path = file.as_deref();
-    let args = ["context-handoff", session];
+    let args = [event, ""];
     hooks::policy(path, Extension::Interface, "feedback", &args)
         .await
         .map_err(Error::Feedback)

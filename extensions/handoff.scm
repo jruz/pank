@@ -1,5 +1,6 @@
 (define (base-workflow command)
   (cond
+    ((equal? command "/compact") "compact")
     ((equal? command "/handoff") "handoff")
     ((equal? command "new") "reset")
     ((equal? command "sessions") "list")
@@ -7,7 +8,10 @@
     ((equal? command "reference") "reference")
     ((equal? command "resume") "resume")
     (else "notice Unknown session workflow. Session unchanged.")))
-(define (session-workflow command pending facts empty) (base-workflow command))
+(define (session-workflow command pending facts empty)
+  (if (and (equal? command "/compact") (equal? empty "true"))
+      "notice Nothing to compact yet."
+      (base-workflow command)))
 
 (define (handoff action)
   (cond
@@ -36,39 +40,47 @@
     (if (equal? message "") " Then summarize where it stands in a few lines and wait for my next message."
         (string-append "\n\n" message))))
 
-(define preview-length 200)
+(define provider-context-actions
+  '(("openai" "edit" "fresh") ("codex" "edit" "fresh") ("deepseek" "edit" "fresh")
+    ("agy" "edit" "fresh") ("claude-agent" "fresh")))
 
-(define (assignment-preview text)
-  (define line (string-join (ui-split text "\n") " "))
-  (if (> (string-length line) preview-length)
-      (string-append (substring line 0 preview-length) "…")
-      line))
+(define model-context-actions
+  '(("claude-agent/claude-opus-5-6" "fresh")))
+
+(define (context-support provider model action)
+  (define rules (or (assoc (string-append provider "/" model) model-context-actions)
+                    (assoc provider provider-context-actions)))
+  (cond
+    ((not rules)
+     (string-append provider "/" model " does not declare its context support. Add " provider
+       " to provider-context-actions in handoff.scm."))
+    ((member action (cdr rules)) #f)
+    (else (string-append provider "/" model " does not support "
+            (if (equal? action "edit") "manual history edits." "fresh contexts.")))))
 
 (define (subagent-row worker)
   (string-append "- " (ui-field worker "session") " " (ui-field worker "role")
     " (" (ui-field worker "state") ") in " (ui-field worker "cwd") ": "
-    (assignment-preview (ui-field worker "message"))))
+    (ui-field worker "message")))
 
 (define (context-handoff raw)
   (define facts (ui-json raw))
-  (define assignment (ui-field facts "assignment"))
+  (define note (ui-field facts "note"))
+  (define session (ui-field facts "session"))
   (define subagents (ui-field facts "subagents"))
   (define jobs (ui-field facts "jobs"))
   (string-append
-    "Your working context reached its budget and was replaced by this message. "
-    "The conversation continues and is saved in full as session " (ui-field facts "session") ". "
-    "Read that session with sessions_read before anything else. "
-    "Read its pages until you know the goal, decisions and state. "
-    "Set turn and tools:true for the tool details of a turn. "
-    "Then continue the work where it stopped without asking. "
-    "Any other message you can see now is new and still needs your attention."
-    (if assignment (string-append "\n\nYour original assignment:\n" assignment) "")
-    (if (null? subagents) ""
-        (string-append "\n\nThese subagents keep their IDs. Do not spawn them again:\n"
-          (string-join (map subagent-row subagents) "\n")))
-    (if (null? jobs) ""
-        (string-append "\n\nRunning background job IDs: " (string-join jobs ", ")
-          ". Inspect them with background_list or background_status before restarting anything."))))
+    "Continue the current task automatically from the restored conversation. "
+    (if session (string-append "Use sessions_read with turn and tools:true only for missing tool details from session " session ".") "")
+    (if note (string-append "\nAdditional facts: " note) "")
+    "\nCurrent runtime state supersedes earlier reports. Do not relaunch existing work."
+    "\nSubagents:" (if (null? subagents) " none"
+                       (string-append "\n" (string-join (map subagent-row subagents) "\n")))
+    "\nRunning job IDs: " (if (null? jobs) "none" (string-join jobs ", "))))
+
+(define (context-projection raw)
+  (string-append "{\"roles\":[\"user\",\"assistant\"],\"message\":"
+    (json-string (context-handoff raw)) "}"))
 
 (define (agent-action kind text)
   (if (and (not (equal? kind "continuation")) (equal? text "/handoff")) "handoff" #f))

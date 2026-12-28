@@ -5,7 +5,9 @@
   (if (and (equal? calls "0") (equal? messages "0")) "finish" "continue"))
 
 (define (agent-instructions omitted prompt)
-  (string-append "Never display credentials.\n\n" prompt))
+  (string-append "Never display credentials.\n"
+    "Compacting context or changing turn selection invalidates the cached prefix from the first change. "
+    "Prefer appending normally; use compact_context when available and tool history consumes the budget.\n\n" prompt))
 
 (define (job-notice report) report)
 

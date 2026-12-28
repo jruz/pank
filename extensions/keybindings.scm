@@ -15,6 +15,7 @@
     ((or (equal? draft "/tools") (equal? draft "/tools 1")) "consume:compact")
     ((equal? draft "/tools 2") "consume:full")
     ((equal? draft "/toggle-tools") (string-append "consume:" (toggle mode)))
+    ((and (equal? state "streaming") (equal? draft "/compact")) "latest:queue")
     ((equal? state "streaming") "latest:steer")
     ((ui-prefix draft "/") "submit")
     (else "latest:submit")))

@@ -24,11 +24,28 @@ pub struct Attachment {
     pub settled: bool,
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct Compaction {
+    notices_from: usize,
+    roles: BTreeSet<String>,
+    superseded: BTreeSet<usize>,
+    through: usize,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Compact {
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct Conversation {
     #[serde(skip)]
     pub attachment: Option<Box<Attachment>>,
     pub cache_key: Option<String>,
+    #[serde(skip)]
+    pub compact: Option<Compact>,
+    pub compaction: Option<Compaction>,
     #[serde(skip)]
     pub experiment: Option<crate::experiment::Recorder>,
     pub history: Vec<Value>,
@@ -74,6 +91,13 @@ pub fn mark(conversation: &Conversation, length: usize) -> Mark {
 
 #[must_use]
 pub fn extends(conversation: &Conversation, earlier: &Mark) -> bool {
+    if conversation
+        .compaction
+        .as_ref()
+        .is_some_and(|cut| earlier.length <= cut.through)
+    {
+        return false;
+    }
     earlier.length <= conversation.history.len() && mark(conversation, earlier.length) == *earlier
 }
 
@@ -122,19 +146,62 @@ pub fn unanswered(conversation: &Conversation) -> usize {
         .map_or(0, |index| index + 1)
 }
 
-pub fn hand_off(conversation: &mut Conversation, answered: usize, pointer: &str) {
-    let past = conversation.history.iter().take(answered);
-    let finished = past.filter(|item| user(item)).count();
-    conversation.omitted = (1..=finished).collect();
-    conversation
-        .notice_starts
-        .retain(|index| *index >= answered);
-    let index = conversation.history.len();
-    conversation.notice_starts.insert(index);
-    conversation
-        .history
-        .push(serde_json::json!({"role":"developer","content":pointer}));
+#[must_use]
+pub fn valid_projection(conversation: &Conversation) -> bool {
+    conversation.compaction.as_ref().is_none_or(|cut| {
+        cut.notices_from <= cut.through
+            && conversation
+                .history
+                .get(cut.through)
+                .is_some_and(|item| item.get("role").and_then(Value::as_str) == Some("developer"))
+    })
+}
+
+#[must_use]
+pub fn projection(
+    conversation: &Conversation,
+    answered: usize,
+    roles: BTreeSet<String>,
+) -> Compaction {
+    let superseded = conversation
+        .compaction
+        .iter()
+        .flat_map(|cut| cut.superseded.iter().copied().chain([cut.through]))
+        .collect();
+    Compaction {
+        notices_from: answered,
+        roles,
+        superseded,
+        through: conversation.history.len(),
+    }
+}
+
+fn visible(cut: &Compaction, index: usize, item: &Value) -> bool {
+    if index >= cut.through {
+        return true;
+    }
+    match item.get("role").and_then(Value::as_str) {
+        Some("developer") => index >= cut.notices_from && !cut.superseded.contains(&index),
+        Some(role) => cut.roles.contains(role),
+        None => false,
+    }
+}
+
+pub fn projected<'history>(
+    conversation: &'history Conversation,
+    cut: &'history Compaction,
+) -> impl Iterator<Item = &'history Value> {
+    let history = conversation.history.iter().enumerate();
+    history.filter_map(move |(index, item)| visible(cut, index, item).then_some(item))
+}
+
+pub fn hand_off(conversation: &mut Conversation, cut: Compaction, pointer: Value) {
+    conversation.notice_starts.insert(cut.through);
+    conversation.compaction = Some(cut);
+    conversation.omitted.clear();
+    conversation.history.push(pointer);
     conversation.last_input_tokens = None;
+    conversation.attachment = None;
 }
 
 #[must_use]
@@ -209,6 +276,13 @@ pub fn working(conversation: &Conversation) -> Vec<&Value> {
             if user(item) {
                 turn += 1;
                 included = !conversation.omitted.contains(&turn);
+            }
+            if conversation
+                .compaction
+                .as_ref()
+                .is_some_and(|cut| !visible(cut, index, item))
+            {
+                return None;
             }
             if conversation.notice_starts.contains(&index) {
                 included = true;

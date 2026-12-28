@@ -18,6 +18,7 @@
     ((equal? name "/codex-models") "extension")
     ((equal? name "/instructions") "instructions")
     ((equal? name "/reload") "reload")
+    ((equal? name "/compact") "workflow")
     ((equal? name "/handoff") "workflow")
     ((equal? name "/new") "new")
     ((equal? name "/sessions") "sessions")

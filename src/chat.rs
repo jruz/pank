@@ -33,6 +33,8 @@ pub enum Error {
     Cancelled,
     #[error(transparent)]
     Clock(#[from] time::SystemTimeError),
+    #[error("{0}")]
+    Context(String),
     #[error("Subagent request failed: {0}")]
     Delegation(#[from] mpsc::error::SendError<runtime::Action>),
     #[error("Subagent response failed: {0}")]
@@ -205,6 +207,11 @@ struct Notes<'turn> {
 enum Source {
     Http(reqwest::Response),
     Process,
+}
+
+struct Assembled {
+    restriction: Option<String>,
+    runtime: Runtime,
 }
 
 struct Round {
@@ -525,7 +532,9 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
             Failure::Timeout
         }
         Error::Silent(_) => Failure::Timeout,
-        Error::Agent(agent::Error::Process(process::Error::Missing(_))) => Failure::Configuration,
+        Error::Context(_) | Error::Agent(agent::Error::Process(process::Error::Missing(_))) => {
+            Failure::Configuration
+        }
         Error::Stream(_) | Error::Interrupted | Error::Agent(agent::Error::Process(_)) => {
             Failure::Streaming
         }
@@ -1091,6 +1100,20 @@ async fn native_tool(
     let workspace = jobs::workspace(registry);
     let arguments = call.arguments.as_str();
     let result = match action {
+        Some(Capability::Compact) => {
+            let request = match serde_json::from_str::<context::Compact>(arguments) {
+                Ok(request) => request,
+                Err(error) => {
+                    let failure = format!("Invalid compaction request: {error}");
+                    return Ok(outcome(failure, false));
+                }
+            };
+            if input.compact.is_some() {
+                return Ok(outcome("Compaction already requested".to_owned(), false));
+            }
+            input.compact = Some(request);
+            return Ok(outcome("Compaction scheduled".to_owned(), true));
+        }
         Some(Capability::Read) => {
             let observer = input.experiment.as_ref();
             tools::read_observed(
@@ -1327,12 +1350,14 @@ async fn assemble(
     emitter: &Emitter,
     input: &Conversation,
     turn: &Turn<'_>,
+    provider: &Provider,
     strategy: crate::edit::Strategy,
-) -> Result<Runtime, Error> {
+) -> Result<Assembled, Error> {
+    let restriction = handoff::restriction(directory, provider, "fresh").await?;
     let mut runtime = runtime::runtime(directory, strategy).await?;
     let extensions = events::tools(emitter).await?;
     runtime::extend(&mut runtime, extensions)?;
-    let recall = !input.omitted.is_empty();
+    let recall = input.compaction.is_some() || !input.omitted.is_empty();
     let (names, options) = match &turn.agent {
         Agent::Standalone(names) => (Some(*names), crate::config::options()),
         Agent::Delegated(names) => (Some(*names), &crate::config::Options::default()),
@@ -1344,8 +1369,13 @@ async fn assemble(
             (None, crate::config::options())
         }
     };
-    runtime::select_tools(&mut runtime, names, recall, options)?;
-    Ok(runtime)
+    let fresh = restriction.is_none();
+    runtime::select_tools(&mut runtime, names, recall, fresh, options)?;
+    let assembled = Assembled {
+        restriction,
+        runtime,
+    };
+    Ok(assembled)
 }
 
 async fn subagents(runtime: &Runtime) -> Result<serde_json::Value, Error> {
@@ -1362,41 +1392,51 @@ async fn subagents(runtime: &Runtime) -> Result<serde_json::Value, Error> {
     Ok(rows)
 }
 
-fn assignment<'input>(input: &'input Conversation, turn: &Turn<'_>) -> Option<&'input str> {
-    if matches!(turn.agent, Agent::Main(_)) {
-        return None;
-    }
-    let assigned = input.history.iter().find(|item| context::user(item))?;
-    assigned.get("content")?.as_str()
-}
-
 async fn hand_off(
-    runtime: &Runtime,
+    active: &Assembled,
     directory: Option<&std::path::Path>,
     input: &mut Conversation,
     answered: usize,
     turn: &Turn<'_>,
     output: &mpsc::Sender<Update>,
 ) -> Result<bool, Error> {
-    let (Some(tokens), Some(target)) = (input.last_input_tokens, &input.journal.target) else {
-        return Ok(false);
-    };
-    let added = input.history.get(answered..).ok_or(Error::Interrupted)?;
-    if !handoff::due(directory, tokens, added, turn.context).await? {
-        return Ok(false);
+    let request = input.compact.take();
+    if request.is_none() {
+        let Some(tokens) = input.last_input_tokens else {
+            return Ok(false);
+        };
+        let unanswered = input.history.get(answered..).ok_or(Error::Interrupted)?;
+        let added = handoff::size(unanswered);
+        if !handoff::due(directory, tokens, added, turn.context).await? {
+            return Ok(false);
+        }
     }
-    let session = target.id.clone();
+    if let Some(reason) = active.restriction.clone() {
+        return Err(Error::Context(reason));
+    }
+    let session = input
+        .journal
+        .target
+        .as_ref()
+        .map(|target| target.id.clone());
     let facts = handoff::Facts {
-        assignment: assignment(input, turn),
+        note: request.as_ref().and_then(|compact| compact.note.as_deref()),
         jobs: jobs::running_ids(turn.registry).await,
-        session: &session,
-        subagents: subagents(runtime).await?,
+        session: session.as_deref(),
+        subagents: subagents(&active.runtime).await?,
     };
-    let pointer = handoff::pointer(directory, &facts).await?;
-    context::hand_off(input, answered, &pointer);
-    input.attachment = None;
+    let projection = handoff::projection(directory, &facts).await?;
+    let message = serde_json::json!({"role":"developer","content":projection.message});
+    let cut = context::projection(input, answered, projection.roles);
+    let visible = context::projected(input, &cut).chain([&message]);
+    let restored = handoff::size(visible);
+    if handoff::due(directory, 0, restored, turn.context).await? {
+        let reason = handoff::oversized(directory).await?;
+        return Err(Error::Context(reason));
+    }
+    context::hand_off(input, cut, message);
     crate::sessions::flush(input, false).await?;
-    if let Some(notice) = handoff::notice(directory, &session).await? {
+    if let Some(notice) = handoff::notice(directory, request.is_some()).await? {
         let update = Update::Notice(notice);
         output.send(update).await?;
     }
@@ -1939,8 +1979,8 @@ async fn converse(
     let emitter = jobs::emitter(registry);
     events::settle(emitter).await?;
     let strategy = policy.strategy;
-    let mut active = assemble(directory, emitter, input, &turn, strategy).await?;
     let mut selected = provider.clone();
+    let mut active = assemble(directory, emitter, input, &turn, &selected, strategy).await?;
     let mut answered = context::unanswered(input);
     let mut note = reminder(input, handlers).await?;
     let worker = delegated(&turn.agent);
@@ -1948,11 +1988,11 @@ async fn converse(
     let text = loop {
         check_delivery(worker, registry).await?;
         if hand_off(&active, directory, input, answered, &turn, output).await? {
-            active = assemble(directory, emitter, input, &turn, strategy).await?;
+            active = assemble(directory, emitter, input, &turn, &selected, strategy).await?;
             guard = None;
-            note = reminder(input, handlers).await?;
+            note = None;
         }
-        let runtime = &mut active;
+        let runtime = &mut active.runtime;
         let notices = jobs::for_request(registry).await;
         let notice = notices.as_ref();
         let completion = completion_notice(runtime, notice)?;
@@ -1980,6 +2020,7 @@ async fn converse(
             Completion::Switched(choice) => {
                 turn.context = choice.context;
                 selected = choice.provider;
+                active = assemble(directory, emitter, input, &turn, &selected, strategy).await?;
                 let switched = Box::new(selected.clone());
                 output.send(Update::Switched(switched)).await?;
                 continue;

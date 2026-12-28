@@ -234,6 +234,7 @@ pub fn select_tools(
     runtime: &mut Runtime,
     names: Option<&BTreeSet<String>>,
     recall: bool,
+    fresh: bool,
     options: &crate::config::Options,
 ) -> Result<(), Error> {
     let exact = options.no_tools || !options.tools.is_empty();
@@ -257,6 +258,14 @@ pub fn select_tools(
                 allowed.insert(key);
             }
         }
+    }
+    if !fresh {
+        allowed.retain(|name| {
+            !matches!(
+                runtime.tools.actions.get(name),
+                Some(tools::Capability::Compact)
+            )
+        });
     }
     if !options.exclude_tools.is_empty() {
         let excluded = options.exclude_tools.iter().cloned().collect();

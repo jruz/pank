@@ -97,6 +97,7 @@ pub enum Error {
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum SessionStep {
+    Compact,
     Handoff,
     List,
     Pick,
@@ -107,6 +108,7 @@ enum SessionStep {
 
 #[derive(Debug)]
 enum Request {
+    Compact,
     Continue(String),
     Message(String),
     Summarize(String),
@@ -1854,6 +1856,11 @@ async fn session_action(
                 }
             }
         }
+        SessionStep::Compact => {
+            if sendable(terminal, events, screen, state).await? {
+                return Ok(Some(Request::Compact));
+            }
+        }
         SessionStep::Handoff => {
             return summary_request(terminal, events, screen, state).await;
         }
@@ -2296,6 +2303,18 @@ async fn save_selection(
     Ok(failure)
 }
 
+async fn edits_restricted(screen: &mut Screen) -> bool {
+    let provider = extensions::active(&screen.views.settings);
+    let directory = screen.views.handlers.parent();
+    let notice = match crate::handoff::restriction(directory, &provider, "edit").await {
+        Ok(None) => return false,
+        Ok(Some(reason)) => reason,
+        Err(error) => error.to_string(),
+    };
+    show_text(screen, &notice);
+    true
+}
+
 async fn apply_selections(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
@@ -2303,7 +2322,7 @@ async fn apply_selections(
     state: &mut session::Session,
 ) -> Result<bool, Error> {
     let selections = modal::selections(&screen.model.transcript.tools);
-    if selections.is_empty() {
+    if selections.is_empty() || edits_restricted(screen).await {
         return Ok(false);
     }
     let completed = context::turns(&state.conversation);
@@ -2326,6 +2345,11 @@ async fn handle_context(
     command: Command,
     args: &str,
 ) -> Result<bool, Error> {
+    if matches!(command, Command::Context | Command::Omit | Command::Restore)
+        && edits_restricted(screen).await
+    {
+        return Ok(true);
+    }
     let previous = state.conversation.omitted.clone();
     if let Some(notice) = context_command(
         &screen.views.handlers,
@@ -2890,7 +2914,7 @@ fn display_request(screen: &mut Screen, request: &Request) -> Option<String> {
         Request::Message(message) | Request::Summarize(message) | Request::Continue(message) => {
             message
         }
-        Request::WorkerNotice => return None,
+        Request::Compact | Request::WorkerNotice => return None,
     };
     let sending = ui::Message::Sending(message);
     ui::update(&mut screen.model, sending);
@@ -2899,6 +2923,19 @@ fn display_request(screen: &mut Screen, request: &Request) -> Option<String> {
     }
     let draft = message.clone();
     Some(draft)
+}
+
+fn submit_request(
+    state: &mut session::Session,
+    request: &Request,
+    draft: Option<String>,
+) -> Option<session::Checkpoint> {
+    let checkpoint = session::submit(state, draft);
+    if matches!(request, Request::Compact) {
+        state.conversation.compact = Some(context::Compact::default());
+        return None;
+    }
+    checkpoint
 }
 
 async fn recover_summary(
@@ -2942,6 +2979,7 @@ async fn after_reply(
     outcome: ui::TurnOutcome,
 ) -> Result<Option<String>, Error> {
     let kind = match request {
+        Request::Compact => "compact",
         Request::Continue(_) => "continuation",
         Request::Summarize(_) if matches!(screen.flow, Flow::Steered) => {
             report_feedback(
@@ -3121,9 +3159,10 @@ pub async fn drive(
                 Selection::Send(request) => request,
             };
             let draft = display_request(&mut screen, &request);
-            let checkpoint = session::submit(&mut state, draft);
+            let checkpoint = submit_request(&mut state, &request, draft);
             let work = (&mut state.conversation, &mut state.execution);
             let turn_kind = match &request {
+                Request::Compact => "compact",
                 Request::Summarize(_) => "summary",
                 Request::Continue(_) => "continuation",
                 Request::Message(_) => "message",

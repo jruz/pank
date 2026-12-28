@@ -166,7 +166,8 @@ fn decode(session: Value) -> Result<Conversation, Error> {
     let Ok(saved) = serde_json::from_value::<Conversation>(session) else {
         return Err(Error::InvalidSession);
     };
-    if saved.omitted.contains(&0)
+    if !context::valid_projection(&saved)
+        || saved.omitted.contains(&0)
         || saved
             .omitted
             .last()
@@ -957,7 +958,7 @@ async fn batch(location: Target, saved: &Conversation, create: bool) -> Result<B
         fields.insert(key, provider);
         entries.push(entry);
     }
-    let state = json!({"history":[],"cache_key":saved.cache_key,"pending_notices":saved.pending_notices,"omitted":saved.omitted,"notice_starts":saved.notice_starts,"last_input_tokens":saved.last_input_tokens});
+    let state = json!({"history":[],"cache_key":saved.cache_key,"compaction":saved.compaction,"pending_notices":saved.pending_notices,"omitted":saved.omitted,"notice_starts":saved.notice_starts,"last_input_tokens":saved.last_input_tokens});
     entries.push(json!({"type":"checkpoint","state":state}));
     let source = journal.source.clone();
     Ok(Batch {

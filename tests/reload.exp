@@ -1922,8 +1922,8 @@ try {
     screen "first prompt"
     absent "Agents:"
     exec tmux send-keys -t $pane /context Enter
-    screen "Context: 1 of 2 turns active"
-    puts [screen "› ○ 1  first prompt"]
+    screen "Context: 2 of 2 turns active"
+    puts [screen "› ✓ 1  first prompt"]
     exec tmux send-keys -t $pane Escape
     absent "turns active"
     quit

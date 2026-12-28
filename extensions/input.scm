@@ -4,6 +4,7 @@
     ("/clear" "Clear session" "" "Start a new session.")
     ("/clw" "Clear session" "" "Start a new session.")
     ("/codex-models" "Refresh Codex models" "" "Refresh the model catalog from GitHub and OpenAI.")
+    ("/compact" "Compact context" "" "Continue in this session with message text and current runtime state, without tool history.")
     ("/config" "Configuration" "" "Show the active provider, model, thinking level and context window.")
     ("/context" "Manage context" "" "Choose which turns to include in working context.")
     ("/continue" "Continue session" "" "Resume the latest session in this project.")

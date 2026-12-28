@@ -19,17 +19,17 @@ fn input(body: &Value) -> &Vec<Value> {
 
 fn session(pointer: &str) -> &str {
     let (_, rest) = pointer
-        .split_once("saved in full as session ")
+        .split_once("missing tool details from session ")
         .expect("saved session");
-    rest.split_once(". ").expect("session ID").0
+    rest.split_once('.').expect("session ID").0
 }
 
-async fn handed_off(server: &net::TcpListener, steering: &str) -> (net::TcpStream, String) {
+async fn handed_off(server: &net::TcpListener, messages: [&str; 2]) -> (net::TcpStream, String) {
     let (socket, body, _) = super::capture(server).await;
-    let kept = json!({"role":"user","content":steering});
-    assert_eq!(input(&body).len(), 2, "{body}");
-    assert_eq!(body.pointer("/input/0"), Some(&kept));
-    assert_eq!(body.pointer("/input/1/role"), Some(&json!("developer")));
+    let (pointer, restored) = input(&body).split_last().expect("restored context");
+    let kept = messages.map(|text| json!({"role":"user","content":text}));
+    assert_eq!(restored, kept, "{body}");
+    assert_eq!(pointer.get("role"), Some(&json!("developer")));
     let offered = body.get("tools").expect("tools").to_string();
     assert!(offered.contains("sessions_read"), "{offered}");
     (socket, super::messenger::latest(&body))
@@ -46,7 +46,7 @@ async fn recalled(
     let (next, body, _) = super::capture(server).await;
     let text = super::messenger::latest(&body);
     assert!(text.contains(expected), "{text}");
-    assert_eq!(input(&body).len(), 4, "{body}");
+    assert_eq!(input(&body).len(), 5, "{body}");
     next
 }
 
@@ -68,14 +68,13 @@ async fn main_agent(server: &net::TcpListener, parent: net::TcpStream) -> String
         .expect("main request marker");
     super::wait_for_terminal("main-steered").await;
     call(parent, "read", &example, BUDGET).await;
-    let (fresh, pointer) = handed_off(server, "keep this steering").await;
+    let (fresh, pointer) = handed_off(server, ["first prompt", "keep this steering"]).await;
     let row = pointer
         .lines()
         .find(|line| line.contains(" builder (running) in "))
         .expect("active child");
     assert!(row.ends_with(": Phase 1"), "{row}");
     let id = row.split_whitespace().nth(1).expect("session").to_owned();
-    assert!(!pointer.contains("original assignment"), "{pointer}");
     let informed = recalled(server, fresh, &pointer, "first prompt").await;
     let steer = json!({"id":id,"message":"check the lights"});
     call(informed, "subagents_steer", &steer, 200).await;
@@ -91,11 +90,7 @@ async fn main_agent(server: &net::TcpListener, parent: net::TcpStream) -> String
 async fn subagent(server: &net::TcpListener, worker: net::TcpStream) {
     let example = json!({"path":"example.txt"});
     call(worker, "read", &example, BUDGET).await;
-    let (fresh, pointer) = handed_off(server, "check the lights").await;
-    assert!(
-        pointer.contains("Your original assignment:\nPhase 1"),
-        "{pointer}"
-    );
+    let (fresh, pointer) = handed_off(server, ["Phase 1", "check the lights"]).await;
     let informed = recalled(server, fresh, &pointer, "Phase 1").await;
     super::respond(informed, "stage inspected").await;
 }
@@ -118,7 +113,9 @@ pub async fn fixture(server: &net::TcpListener) {
     let (resumed, continued, _) = super::capture(server).await;
     let kept = json!({"role":"user","content":"keep this steering"});
     let working = input(&continued);
-    assert_eq!(working.first(), Some(&kept));
+    let original = json!({"role":"user","content":"first prompt"});
+    assert_eq!(working.first(), Some(&original));
+    assert_eq!(working.iter().filter(|item| **item == kept).count(), 1);
     let reported = json!({"role":"assistant","content":"both continued"});
     assert!(working.contains(&reported), "{continued}");
     super::respond(resumed, "resumed after handoff").await;

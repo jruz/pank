@@ -28,6 +28,8 @@ const FLAG_AGENT: &str = r#"
   (string-append (if expanded "expanded" "compact") ":"
                  (number->string (+ rows 1)) ":" label))"#;
 
+const GUIDANCE: &str = "Never display credentials.\nCompacting context or changing turn selection invalidates the cached prefix from the first change. Prefer appending normally; use compact_context when available and tool history consumes the budget.";
+
 const NAMED: &str = r#"(define models '(("codex/gpt-6.3-astra" (effort "medium") (fast #f))))
 (define system-prompt "parent only")
 (define subagents
@@ -399,8 +401,10 @@ async fn role_request(
             let response = if message.contains("delegate") {
                 let args = serde_json::json!({"role":name,"phase":5_u8});
                 call("subagents_spawn", "spawn", &args)
-            } else if message.contains("original assignment") {
-                assert!(message.contains("Phase 5"));
+            } else if message.contains("Current runtime state supersedes earlier reports") {
+                let input = body.get("input").expect("input").to_string();
+                assert_eq!(input.matches("Phase 5").count(), 1, "{input}");
+                assert!(!input.contains("function_call"), "{input}");
                 let tools = body.get("tools").expect("recall").to_string();
                 assert!(tools.contains("sessions_read"));
                 assert!(!tools.contains("sessions_list"));
@@ -676,10 +680,7 @@ async fn scheme_prompt_is_literal_even_when_a_file_matches() {
         let output = cli(&fixture, &flags).await;
         success(&output);
         let text = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(
-            text.trim(),
-            format!("Never display credentials.\n\n{expected}")
-        );
+        assert_eq!(text.trim(), format!("{GUIDANCE}\n\n{expected}"));
     }
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
@@ -911,7 +912,7 @@ async fn isolated_previews() {
     .await;
     success(&baseline);
     let base_text = String::from_utf8_lossy(&baseline.stdout);
-    assert_eq!(base_text.trim(), "Never display credentials.");
+    assert_eq!(base_text.trim(), GUIDANCE);
     let worker = cli(
         &fixture,
         &[
@@ -1234,7 +1235,9 @@ async fn worker_hands_off_within_its_context_window() {
                 !request.to_string().contains("xxxx"),
                 "worker exceeded its window"
             );
-            if message.contains("original assignment") {
+            if message.contains("Current runtime state supersedes earlier reports") {
+                let input = request.get("input").expect("input").to_string();
+                assert_eq!(input.matches("Phase 1").count(), 1, "{input}");
                 respond(socket, &[reply("handed off")], 100).await;
             } else if message.contains("delegate") {
                 let arguments = serde_json::json!({"role":"builder","phase":1_u8});

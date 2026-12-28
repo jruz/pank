@@ -57,6 +57,7 @@ pub struct Session {
 
 pub struct Checkpoint {
     committed: usize,
+    compaction: Option<context::Compaction>,
     length: usize,
     notice_starts: collections::BTreeSet<usize>,
     omitted: collections::BTreeSet<usize>,
@@ -358,6 +359,7 @@ pub fn submit(session: &mut Session, draft: Option<String>) -> Option<Checkpoint
     let conversation = &mut session.conversation;
     let checkpoint = draft.is_none().then(|| Checkpoint {
         committed: conversation.journal.length,
+        compaction: conversation.compaction.clone(),
         length: conversation.history.len(),
         parent: conversation.journal.tip.clone(),
         notice_starts: conversation.notice_starts.clone(),
@@ -381,6 +383,7 @@ pub fn settle(session: &mut Session, checkpoint: Option<Checkpoint>, completed: 
         retain(session, &message);
     }
     let conversation = &mut session.conversation;
+    conversation.compact = None;
     if !completed {
         sessions::finish_pending(conversation, "cancelled");
     }
@@ -390,6 +393,7 @@ pub fn settle(session: &mut Session, checkpoint: Option<Checkpoint>, completed: 
             .drain(previous.length..)
             .filter(|item| item.get("role").and_then(serde_json::Value::as_str) == Some("user"))
             .collect::<Vec<_>>();
+        conversation.compaction = previous.compaction;
         conversation.notice_starts = previous.notice_starts;
         let journal = &mut conversation.journal;
         journal.records.retain(|index, _| *index < previous.length);

@@ -80,6 +80,7 @@ struct Write {
 #[serde(rename_all = "lowercase")]
 pub enum Capability {
     Codemode,
+    Compact,
     Edit,
     #[serde(skip)]
     Extension,

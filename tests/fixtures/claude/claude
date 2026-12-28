@@ -23,6 +23,11 @@ finish() {
 fail() { say "{\"type\":\"result\",\"is_error\":true,\"session_id\":\"$session\",$1}"; }
 request() { say "{\"type\":\"control_request\",\"request_id\":\"$1\",\"request\":{\"subtype\":\"mcp_message\",\"server_name\":\"pank\",\"message\":{\"jsonrpc\":\"2.0\",$2}}}"; }
 accept() { say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$1\",\"response\":$2}}"; }
+tools() {
+    delta "Checking files. "
+    say '{"type":"assistant","uuid":"calls","message":{"content":[{"type":"text","text":"Checking files. "},{"type":"tool_use","id":"call-1","name":"mcp__pank__read","input":{"path":"example.txt"}},{"type":"tool_use","id":"call-2","name":"mcp__pank__read","input":{"path":"example.txt"}}]}}'
+    request tool-1 '"id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"example.txt"},"_meta":{"claudecode/toolUseId":"call-1"}}'
+}
 
 while IFS= read -r line; do
     printf '%s\n' "$line" >> "$state/received"
@@ -46,6 +51,8 @@ while IFS= read -r line; do
         *'"type":"user"'*)
             status
             case $line in
+                *"fixture pointer"*)
+                    if [ "$(grep -c 'fixture pointer' "$state/received")" -eq 1 ]; then tools; else finish "Reply $((count + 1))"; fi ;;
                 *signed-out*)
                     say '{"type":"assistant","uuid":"synthetic","error":"authentication_failed","message":{"content":[{"type":"text","text":"Not logged in"}]}}'
                     fail '"api_error":"no_credential","result":"Not logged in"' ;;
@@ -57,10 +64,7 @@ while IFS= read -r line; do
                     delta "Second block"
                     say '{"type":"assistant","uuid":"blocks","message":{"content":[{"type":"text","text":"First block"},{"type":"text","text":"Second block"}]}}'
                     say "{\"type\":\"result\",\"is_error\":false,\"queued_turn_count\":0,\"session_id\":\"$session\",\"result\":\"Second block\"}" ;;
-                *tools*)
-                    delta "Checking files. "
-                    say '{"type":"assistant","uuid":"calls","message":{"content":[{"type":"text","text":"Checking files. "},{"type":"tool_use","id":"call-1","name":"mcp__pank__read","input":{"path":"example.txt"}},{"type":"tool_use","id":"call-2","name":"mcp__pank__read","input":{"path":"example.txt"}}]}}'
-                    request tool-1 '"id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"example.txt"},"_meta":{"claudecode/toolUseId":"call-1"}}' ;;
+                *tools*) tools ;;
                 *) finish "Reply $((count + 1))" ;;
             esac ;;
     esac

@@ -127,7 +127,9 @@ pub async fn run(args: &Arguments) -> Result<String, Error> {
     }
     let names = extensions::role(&settings).map(|named| &named.tools);
     let options = config::options();
-    runtime::select_tools(&mut engine, names, false, options)?;
+    let provider = extensions::active(&settings);
+    let restriction = pank::handoff::restriction(directory, &provider, "fresh").await?;
+    runtime::select_tools(&mut engine, names, false, restriction.is_none(), options)?;
     if args.show_config {
         let tools = runtime::definitions(&engine);
         let text = report(&settings, &profile, &snapshot, tools)?;

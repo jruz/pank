@@ -77,6 +77,7 @@ pub enum Binding {
     Newline,
     PageDown,
     PageUp,
+    Queue,
     Right,
     Steer,
     StopJobs,
@@ -248,6 +249,7 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::MessagesUp
         | Binding::PageDown
         | Binding::PageUp
+        | Binding::Queue
         | Binding::Steer
         | Binding::ToggleMouse
         | Binding::ToggleOutput
