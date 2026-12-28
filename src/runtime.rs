@@ -344,27 +344,30 @@ pub fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Err
 
 #[must_use]
 pub fn script_tools(runtime: &Runtime) -> Vec<crate::javascript::Tool> {
-    use crate::javascript::Tool;
+    use crate::script_catalog;
     use tools::Capability;
-    runtime
-        .tools
-        .actions
-        .iter()
-        .filter_map(|(name, action)| match action {
-            Capability::Compact | Capability::Codemode => None,
-            Capability::Read
-            | Capability::Shell
-            | Capability::Scheme
-            | Capability::Edit
-            | Capability::Write
-            | Capability::Preview
-            | Capability::Usage
-            | Capability::Extension
-            | Capability::Jobs
-            | Capability::Sessions(_) => {
-                let key = name.clone();
-                let method = Tool::Extension(key);
-                Some(method)
+    let definitions = runtime.tools.definitions.as_array();
+    definitions
+        .into_iter()
+        .flatten()
+        .filter_map(|schema| {
+            let name = schema.get("name")?.as_str()?;
+            let action = runtime.tools.actions.get(name)?;
+            match action {
+                Capability::Compact | Capability::Codemode => None,
+                Capability::Read
+                | Capability::Shell
+                | Capability::Scheme
+                | Capability::Edit
+                | Capability::Write
+                | Capability::Preview
+                | Capability::Usage
+                | Capability::Extension
+                | Capability::Jobs
+                | Capability::Sessions(_) => {
+                    let method = script_catalog::describe(name, schema);
+                    Some(method)
+                }
             }
         })
         .collect()

@@ -405,8 +405,9 @@ async fn read_only(
             .map(javascript::Output::Text)
             .map_err(|error| error.to_string())
     };
+    let read = crate::script_catalog::read();
     let access = Access {
-        enabled: vec![javascript::Tool::Read],
+        enabled: vec![read],
         invoke,
         store: crate::javascript_store::Store::default(),
     };

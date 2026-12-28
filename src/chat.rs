@@ -1047,13 +1047,8 @@ async fn nested(
     method: javascript::Tool,
     arguments: String,
 ) -> Result<javascript::Output, String> {
-    let name = match method {
-        javascript::Tool::Extension(name) => name,
-        javascript::Tool::Read => "read".to_owned(),
-        javascript::Tool::Shell => "bash".to_owned(),
-    };
     let call = Invocation {
-        name,
+        name: method.name,
         arguments,
         call_id: parent.to_owned(),
     };

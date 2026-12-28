@@ -66,6 +66,7 @@ pub mod requests;
 pub mod retry;
 pub mod roles;
 pub mod runtime;
+mod script_catalog;
 mod secrets;
 pub mod selection;
 mod servers;

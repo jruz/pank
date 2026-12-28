@@ -1,3 +1,4 @@
+use crate::script_catalog;
 use futures_util::{StreamExt as _, stream};
 use rquickjs::{
     CatchResultExt as _, Context, Ctx, Exception, Function, IntoJs as _, Object, Promise, Runtime,
@@ -28,12 +29,7 @@ pub enum Error {
     Worker(#[from] tokio::task::JoinError),
 }
 
-#[derive(Clone)]
-pub enum Tool {
-    Extension(String),
-    Read,
-    Shell,
-}
+pub type Tool = script_catalog::Tool;
 
 pub enum Output {
     Shell(serde_json::Value),
@@ -259,15 +255,11 @@ fn tools<'js>(
         let requests = bridge.requests.clone();
         let method_tool = tool.clone();
         let call = method(&factory, queue, requests, method_tool)?;
-        match tool {
-            Tool::Extension(name) => {
-                let key = name.as_str();
-                api.set(key, call)?;
-            }
-            Tool::Read => api.set("read", call)?,
-            Tool::Shell => api.set("bash", call)?,
-        }
+        let key = tool.name.as_str();
+        api.set(key, call)?;
     }
+    let ctx = helper.ctx();
+    script_catalog::install(ctx, &bridge.enabled)?;
     Ok(api)
 }
 
