@@ -155,7 +155,9 @@ pub fn binding(name: &str) -> Result<Shortcut, String> {
         return Ok(Shortcut::Palette { consume });
     }
     if let Some(command) = action.strip_prefix("command:/") {
-        return Ok(Shortcut::Command(format!("/{command}")));
+        let command = format!("/{command}");
+        let shortcut = Shortcut::Command(command);
+        return Ok(shortcut);
     }
     if let Some(command) = action.strip_prefix("select-model:") {
         if command.trim().is_empty() {
@@ -170,12 +172,15 @@ pub fn binding(name: &str) -> Result<Shortcut, String> {
         };
         return Ok(shortcut);
     }
-    let latest = action.strip_prefix("latest:");
-    let binding = clap::ValueEnum::from_str(latest.unwrap_or(action), false)?;
+    let (key, latest) = match action.strip_prefix("latest:") {
+        Some(key) => (key, true),
+        None => (action, false),
+    };
+    let binding = clap::ValueEnum::from_str(key, false)?;
     Ok(Shortcut::Key {
         binding,
         consume,
-        latest: latest.is_some(),
+        latest,
     })
 }
 

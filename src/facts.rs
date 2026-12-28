@@ -52,10 +52,10 @@ pub fn snapshot(
         .filter_map(|setting| setting.mode.as_deref())
         .collect();
     let pauses = ui::delays(model)
-        .filter_map(|(agent, waiting)| Some(pause::fact(agent, delay::pause(waiting)?)))
+        .filter_map(|(agent, waiting)| delay::pause(waiting).map(|pause| pause::fact(agent, pause)))
         .collect::<Vec<_>>();
     let retries = ui::delays(model)
-        .filter_map(|(agent, waiting)| Some(retry::fact(agent, delay::retry(waiting)?)))
+        .filter_map(|(agent, waiting)| delay::retry(waiting).map(|retry| retry::fact(agent, retry)))
         .collect::<Vec<_>>();
     let data = &model.measurements;
     let clock = match time::SystemTime::now().duration_since(time::UNIX_EPOCH) {

@@ -192,21 +192,21 @@ fn web(source: &str) -> bool {
 
 fn plain_url(source: &str) -> &str {
     let mut depth = 0_usize;
-    let end = source
-        .find(|ch: char| match ch {
-            '(' => {
-                depth += 1;
-                false
-            }
-            ')' if depth > 0 => {
-                depth -= 1;
-                false
-            }
-            ')' | '<' | '>' | '"' | '\u{60}' => true,
-            _ => ch.is_whitespace() || ch.is_control(),
-        })
-        .unwrap_or(source.len());
-    let (url, _) = source.split_at(end);
+    let url = match source.split_once(|ch: char| match ch {
+        '(' => {
+            depth += 1;
+            false
+        }
+        ')' if depth > 0 => {
+            depth -= 1;
+            false
+        }
+        ')' | '<' | '>' | '"' | '\u{60}' => true,
+        _ => ch.is_whitespace() || ch.is_control(),
+    }) {
+        Some((url, _)) => url,
+        None => source,
+    };
     url.trim_end_matches(['.', ',', ';', ':', '!', '?', ']', '}', '\''])
 }
 
@@ -229,7 +229,8 @@ fn inline(mut rest: &str) -> SteelVal {
         }
         if web(suffix) {
             let url = plain_url(suffix);
-            let (_, tail) = suffix.split_at(url.len());
+            let length = url.len();
+            let (_, tail) = suffix.split_at(length);
             nodes.push(vec!["url", url]);
             rest = tail;
             continue;
@@ -478,7 +479,8 @@ fn take_columns(mut text: String, mut columns: usize) -> String {
 
 pub fn register(engine: &mut Engine) {
     engine.register_fn("ui-width", |text: String| {
-        unicode_width::UnicodeWidthStr::width(text.as_str())
+        let source = text.as_str();
+        unicode_width::UnicodeWidthStr::width(source)
     });
     engine.register_fn("ui-take-columns", take_columns);
     engine.register_fn("ui-trim", |text: String| text.trim().to_owned());
@@ -625,9 +627,12 @@ fn hyperlink(
         && !url.contains(char::is_whitespace)
         && let Ok(parsed) = reqwest::Url::parse(url)
     {
-        let index = u16::try_from(destinations.len())?;
-        let marker = ratatui::style::Color::from_u32(u32::from(index));
-        destinations.insert(marker, parsed.into());
+        let count = destinations.len();
+        let index = u16::try_from(count)?;
+        let code = u32::from(index);
+        let marker = ratatui::style::Color::from_u32(code);
+        let destination = parsed.into();
+        destinations.insert(marker, destination);
         for line in lines {
             line.style.underline_color = Some(marker);
         }

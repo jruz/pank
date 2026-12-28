@@ -77,7 +77,8 @@ fn search(query: String) -> State {
     let (sender, receiver) = oneshot::channel();
     tokio::task::spawn_blocking(move || {
         let result = files(&query, &sender);
-        drop(sender.send(result));
+        let delivery = sender.send(result);
+        drop(delivery);
     });
     State::Searching(receiver)
 }
@@ -92,7 +93,10 @@ pub async fn changed(menu: &mut Menu) {
         .and_then(std::convert::identity);
     menu.state = match result {
         Ok(paths) => matches(paths),
-        Err(error) => State::Failed(error.to_string()),
+        Err(error) => {
+            let message = error.to_string();
+            State::Failed(message)
+        }
     };
 }
 
@@ -102,18 +106,22 @@ pub fn update(
     editor: &editor::Editor,
 ) -> io::Result<()> {
     let (prefix, first) = editor::token(editor);
-    if menu.prefix == prefix && menu.first == first {
-        return Ok(());
+    if menu.prefix != prefix || menu.first != first {
+        prefix.clone_into(&mut menu.prefix);
+        menu.first = first;
+        menu.state = if prefix.is_empty() {
+            State::Closed
+        } else {
+            suggestions(prompt, prefix, first)?
+        };
     }
-    prefix.clone_into(&mut menu.prefix);
-    menu.first = first;
-    if prefix.is_empty() {
-        menu.state = State::Closed;
-        return Ok(());
-    }
+    Ok(())
+}
+
+fn suggestions(prompt: &mut extensions::Renderer, prefix: &str, first: bool) -> io::Result<State> {
     let initial = first.to_string();
     let source = extensions::completion_source(prompt, &[prefix, &initial])?;
-    menu.state = if source == "files" {
+    let state = if source == "files" {
         let query = prefix.chars().skip(1).collect();
         search(query)
     } else {
@@ -124,7 +132,7 @@ pub fn update(
             .collect();
         matches(choices)
     };
-    Ok(())
+    Ok(state)
 }
 
 pub fn key(
@@ -182,7 +190,10 @@ pub fn render(
     width: usize,
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
     match &menu.state {
-        State::Closed => Ok(Vec::new()),
+        State::Closed => {
+            let lines = Vec::new();
+            Ok(lines)
+        }
         State::Searching(_) => extensions::completion_menu(prompt, &[], "", colors, width),
         State::Failed(error) => extensions::completion_menu(prompt, &[], error, colors, width),
         State::Open { choices, selected } => {
@@ -193,7 +204,9 @@ pub fn render(
                 .take(6)
                 .cloned()
                 .collect::<Vec<_>>();
-            let choice = choices.get(*selected).expect("active completion");
+            let choice = choices
+                .get(*selected)
+                .ok_or_else(|| io::Error::other("Missing active completion"))?;
             extensions::completion_menu(prompt, &visible, choice, colors, width)
         }
     }

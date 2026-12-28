@@ -122,7 +122,10 @@ fn declared_roles(
     })?;
     let roles = engine
         .call_function_by_name_with_args("subagent-presets", vec![value])
-        .map_err(|error| crate::roles::Error::Config(error.to_string()))?;
+        .map_err(|error| {
+            let reason = error.to_string();
+            roles::Error::Config(reason)
+        })?;
     crate::roles::parse(&roles, |name, preset| {
         let provider = match selected_role {
             Some((key, options)) if key == name => run_model(engine, preset, options),
@@ -132,8 +135,10 @@ fn declared_roles(
             let reason = error.to_string();
             roles::Error::Config(reason)
         })?;
-        let context = context_window(engine, &provider)
-            .map_err(|error| crate::roles::Error::Config(error.to_string()))?;
+        let context = context_window(engine, &provider).map_err(|error| {
+            let reason = error.to_string();
+            roles::Error::Config(reason)
+        })?;
         Ok((provider, context))
     })
 }
@@ -207,7 +212,8 @@ fn selected_timeout(engine: &Engine) -> io::Result<Option<std::time::Duration>> 
     if let Ok(SteelVal::IntV(value)) = engine.extract_value("response-timeout")
         && let Ok(seconds) = u32::try_from(value)
     {
-        let duration = std::time::Duration::from_secs(u64::from(seconds));
+        let seconds = u64::from(seconds);
+        let duration = std::time::Duration::from_secs(seconds);
         let limit = (seconds != 0).then_some(duration);
         return Ok(limit);
     }
@@ -221,11 +227,11 @@ pub const fn resume_after_limit(settings: &Settings) -> bool {
 }
 
 fn selected_resume(engine: &Engine) -> io::Result<bool> {
-    if let Ok(SteelVal::BoolV(enabled)) = engine.extract_value("resume-after-limit") {
-        return Ok(enabled);
-    }
-    let error = io::Error::other("config.scm: expected boolean resume-after-limit");
-    Err(error)
+    let Ok(SteelVal::BoolV(enabled)) = engine.extract_value("resume-after-limit") else {
+        let error = io::Error::other("config.scm: expected boolean resume-after-limit");
+        return Err(error);
+    };
+    Ok(enabled)
 }
 
 #[must_use]
@@ -1099,9 +1105,8 @@ fn scroll_lines_value(engine: &mut Engine) -> io::Result<std::num::NonZeroU16> {
     {
         return Ok(lines);
     }
-    Err(io::Error::other(
-        "mouse.scm: scroll-lines must be an integer from 1 to 65535",
-    ))
+    let error = io::Error::other("mouse.scm: scroll-lines must be an integer from 1 to 65535");
+    Err(error)
 }
 
 pub fn scroll_lines(renderer: &mut Renderer) -> io::Result<std::num::NonZeroU16> {
@@ -1109,8 +1114,8 @@ pub fn scroll_lines(renderer: &mut Renderer) -> io::Result<std::num::NonZeroU16>
 }
 
 fn linger_value(engine: &mut Engine) -> io::Result<Duration> {
-    let Ok(SteelVal::IntV(value)) =
-        engine.call_function_by_name_with_args("activity-linger", Vec::new())
+    let args = Vec::new();
+    let Ok(SteelVal::IntV(value)) = engine.call_function_by_name_with_args("activity-linger", args)
     else {
         let error = io::Error::other("activityline.scm: expected whole activityline-seconds");
         return Err(error);
@@ -1180,7 +1185,8 @@ fn blocks_value(engine: &mut Engine) -> io::Result<Vec<crate::capabilities::bloc
 pub fn completion_source(renderer: &mut Renderer, args: &[&str]) -> io::Result<String> {
     let values = strings(args);
     recover(renderer, &move |engine| {
-        string_value_with(engine, "completion-source", values.clone())
+        let values = values.clone();
+        string_value_with(engine, "completion-source", values)
     })
 }
 
@@ -1205,12 +1211,14 @@ pub fn completion_action(
 ) -> io::Result<Option<crate::editor::Completion>> {
     let values = strings(args);
     recover(renderer, &move |engine| {
-        let name = string_value_with(engine, "on-completion-key", values.clone())?;
+        let values = values.clone();
+        let name = string_value_with(engine, "on-completion-key", values)?;
         if name.is_empty() {
             return Ok(None);
         }
-        let action = clap::ValueEnum::from_str(&name, false).map_err(io::Error::other)?;
-        Ok(Some(action))
+        clap::ValueEnum::from_str(&name, false)
+            .map(Some)
+            .map_err(io::Error::other)
     })
 }
 
@@ -1225,7 +1233,8 @@ pub fn palette_action(
 ) -> io::Result<crate::editor::Shortcut> {
     let args = palette_args(palette);
     recover(renderer, &move |engine| {
-        let action = string_value_with(engine, "palette-action", args.clone())?;
+        let args = args.clone();
+        let action = string_value_with(engine, "palette-action", args)?;
         crate::editor::binding(&action).map_err(io::Error::other)
     })
 }
@@ -1236,7 +1245,8 @@ pub fn palette_menu(
     colors: &crate::theme::Palette,
     width: usize,
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
-    let menu = drawing("palette-menu", palette_args(palette), colors, width);
+    let args = palette_args(palette);
+    let menu = drawing("palette-menu", args, colors, width);
     recover(renderer, &menu)
 }
 
@@ -1256,7 +1266,8 @@ pub fn completion_menu(
 }
 
 fn string_value(engine: &mut Engine, function: &str) -> io::Result<String> {
-    string_value_with(engine, function, Vec::new())
+    let args = Vec::new();
+    string_value_with(engine, function, args)
 }
 
 fn string_value_with(
@@ -1438,7 +1449,8 @@ fn resolve(policy: &mut Engine, value: &SteelVal) -> io::Result<Provider> {
         .call_function_by_name_with_args("resolve-model", vec![value.clone()])
         .map_err(io::Error::other)?;
     let SteelVal::StringV(raw) = result else {
-        return Err(io::Error::other("models.scm: expected resolved preset"));
+        let error = io::Error::other("models.scm: expected resolved preset");
+        return Err(error);
     };
     let (spec, source, settings, maximum): (String, String, provider::Settings, Option<String>) =
         serde_json::from_str(&raw)?;
@@ -1502,10 +1514,10 @@ fn selected(
     current: Option<&Provider>,
 ) -> io::Result<Provider> {
     let value = match current {
-        Some(current) => presets
-            .iter()
-            .find(|item| item.preset == current.preset)
-            .map_or_else(|| provider_value(current), provider_value),
+        Some(current) => match presets.iter().find(|item| item.preset == current.preset) {
+            Some(preset) => provider_value(preset),
+            None => provider_value(current),
+        },
         None => SteelVal::BoolV(false),
     };
     let args = vec![preset_values(presets), value, SteelVal::BoolV(false)];
@@ -1622,15 +1634,17 @@ pub fn reset_options(settings: &mut Settings) {
 
 fn toggle(options: &mut provider::Settings, data: &SteelVal, action: &str) -> io::Result<String> {
     let SteelVal::StringV(raw) = data else {
-        return Err(io::Error::other("models.scm: expected a setting toggle"));
+        let error = io::Error::other("models.scm: expected a setting toggle");
+        return Err(error);
     };
     let [key, value, enabled, disabled]: [String; 4] = serde_json::from_str(raw)?;
     if options.get(&key).is_some_and(|item| item.value == value) {
         options.remove(&key);
         return Ok(disabled);
     }
+    let mode = action.to_owned();
     let setting = provider::Setting {
-        mode: Some(action.to_owned()),
+        mode: Some(mode),
         source: "override".to_owned(),
         value,
     };
@@ -1673,17 +1687,22 @@ pub fn select(
     let (Some(configured), Some(thinking), change, None) =
         (fields.next(), fields.next(), fields.next(), fields.next())
     else {
-        return Err(io::Error::other(
-            "models.scm: expected preset, thinking and optional toggle",
-        ));
+        let error = io::Error::other("models.scm: expected preset, thinking and optional toggle");
+        return Err(error);
     };
     let mut configured = selection_value(&settings.presets, configured)?;
     if configured.preset == settings.preset.preset {
         configured.settings.clone_from(&settings.preset.settings);
     }
     let notice = match change {
-        Some(_) if !idle => return Err(io::Error::other("Wait for the current turn to finish")),
-        Some(data) => Some(toggle(&mut configured.settings, data, action)?),
+        Some(_) if !idle => {
+            let error = io::Error::other("Wait for the current turn to finish");
+            return Err(error);
+        }
+        Some(data) => {
+            let notice = toggle(&mut configured.settings, data, action)?;
+            Some(notice)
+        }
         None => None,
     };
     let thinking = if thinking == &SteelVal::BoolV(false) {

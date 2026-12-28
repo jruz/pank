@@ -624,8 +624,14 @@ pub fn render(
 
 pub fn wheel(history: &mut History, direction: Wheel) {
     match direction {
-        Wheel::Up(lines) => shift(history, std::num::NonZeroUsize::from(lines).get(), 0),
-        Wheel::Down(lines) => shift(history, 0, std::num::NonZeroUsize::from(lines).get()),
+        Wheel::Up(lines) => {
+            let rows = std::num::NonZeroUsize::from(lines).get();
+            shift(history, rows, 0);
+        }
+        Wheel::Down(lines) => {
+            let rows = std::num::NonZeroUsize::from(lines).get();
+            shift(history, 0, rows);
+        }
     }
 }
 

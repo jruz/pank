@@ -88,11 +88,14 @@ fn legacy(colors: &mut Colors<'_>, line: &str) -> Result<(), Error> {
         "message", "warning",
     ];
     let values = line.split_whitespace().collect::<Vec<_>>();
-    if values.len() != keys.len() {
-        return Err(Error::Count(values.len()));
+    let count = values.len();
+    if count != keys.len() {
+        let error = Error::Count(count);
+        return Err(error);
     }
     for (key, value) in keys.into_iter().zip(values) {
-        colors.insert(key, value.parse()?);
+        let color = value.parse()?;
+        colors.insert(key, color);
     }
     Ok(())
 }
@@ -114,9 +117,19 @@ fn decoration(colors: &Colors<'_>, spec: &str) -> Result<Style, Error> {
             "underline" => style.underlined(),
             "strike" => style.crossed_out(),
             _ => match part.split_once(':') {
-                Some(("fg", name)) => style.fg(color(colors, name)?),
-                Some(("bg", name)) => style.bg(color(colors, name)?),
-                _ => return Err(Error::Declaration(part.to_owned())),
+                Some(("fg", name)) => {
+                    let color = color(colors, name)?;
+                    style.fg(color)
+                }
+                Some(("bg", name)) => {
+                    let color = color(colors, name)?;
+                    style.bg(color)
+                }
+                _ => {
+                    let part = part.to_owned();
+                    let error = Error::Declaration(part);
+                    return Err(error);
+                }
             },
         };
     }
@@ -130,10 +143,10 @@ fn required<V>(
 where
     V: Copy,
 {
-    values
-        .get(key)
-        .copied()
-        .ok_or_else(|| Error::Missing(key.to_owned()))
+    values.get(key).copied().ok_or_else(|| {
+        let key = key.to_owned();
+        Error::Missing(key)
+    })
 }
 
 pub fn named(colors: &Palette, name: &str) -> Option<Style> {
@@ -147,13 +160,19 @@ pub fn parse(value: &str) -> Result<Palette, Error> {
         let mut fields = line.splitn(3, ' ');
         match (fields.next(), fields.next(), fields.next()) {
             (Some("color"), Some(name), Some(code)) => {
-                colors.insert(name, code.parse()?);
+                let color = code.parse()?;
+                colors.insert(name, color);
             }
             (Some("target"), Some(name), Some(spec)) if !name.is_empty() => {
-                targets.insert(name.to_owned(), spec);
+                let name = name.to_owned();
+                targets.insert(name, spec);
             }
             _ if index == 0 => legacy(&mut colors, line)?,
-            _ => return Err(Error::Declaration(line.to_owned())),
+            _ => {
+                let line = line.to_owned();
+                let error = Error::Declaration(line);
+                return Err(error);
+            }
         }
     }
     let styles = targets
@@ -168,8 +187,12 @@ pub fn parse(value: &str) -> Result<Palette, Error> {
 
 fn palette(colors: &Colors<'_>, styles: BTreeMap<String, Style>) -> Result<Palette, Error> {
     let get = |key| required(&styles, key);
-    let user = get("chat.user.background")?.patch(get("chat.user.text")?);
-    let assistant = get("chat.agent.background")?.patch(get("chat.agent.text")?);
+    let user = get("chat.user.background")?;
+    let user_text = get("chat.user.text")?;
+    let user = user.patch(user_text);
+    let assistant = get("chat.agent.background")?;
+    let assistant_text = get("chat.agent.text")?;
+    let assistant = assistant.patch(assistant_text);
     let syntax = Syntax {
         comment: get("syntax.comment")?,
         function: get("syntax.function")?,

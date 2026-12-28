@@ -238,10 +238,9 @@ fn paint_messages(
             .collect();
         render::stack(frame, inner, sections, top);
         if !message.destinations.is_empty() {
-            let y = start.saturating_sub(top).min(usize::from(area.height));
-            let end = (start + height)
-                .saturating_sub(top)
-                .min(usize::from(area.height));
+            let rows = usize::from(area.height);
+            let y = start.saturating_sub(top).min(rows);
+            let end = (start + height).saturating_sub(top).min(rows);
             let range = (area.y..area.bottom()).skip(y).take(end - y);
             for row in range {
                 let line = Rect::new(inner.x, row, inner.width, 1);
@@ -422,10 +421,12 @@ pub fn prompt(
 
 pub fn completion(frame: &mut Frame<'_>, border: Option<Rect>, menu: Vec<Line<'static>>) {
     let Some(region) = border else { return };
-    let height = u16::try_from(menu.len().min(usize::from(region.y))).expect("rows within region");
+    let available = usize::from(region.y);
+    let height = menu.iter().take(available).fold(0_u16, |rows, _| rows + 1);
     let bounds = Rect::new(region.x, region.y - height, region.width, height);
     frame.render_widget(ratatui::widgets::Clear, bounds);
-    frame.render_widget(Text::from(menu), bounds);
+    let text = Text::from(menu);
+    frame.render_widget(text, bounds);
 }
 
 pub fn border_row(border: Rect) -> Rect {

@@ -541,10 +541,12 @@ fn colored_rows(rows: &str, colors: &theme::Palette) -> Vec<ratatui::text::Line<
                     let padded = format!(" {text}");
                     return ratatui::text::Line::styled(padded, style);
                 }
-                if let Ok(color) = name.parse::<ratatui::style::Color>() {
-                    let padded = format!(" {text}");
-                    return ratatui::text::Line::from(padded).fg(color);
-                }
+                let Ok(color) = name.parse::<ratatui::style::Color>() else {
+                    let value = row.to_owned();
+                    return ratatui::text::Line::from(value);
+                };
+                let padded = format!(" {text}");
+                return ratatui::text::Line::from(padded).fg(color);
             }
             let value = row.to_owned();
             ratatui::text::Line::from(value)
@@ -1036,13 +1038,16 @@ fn position_blocks(
 }
 
 fn selection_area(blocks: &[PositionedBlock]) -> ratatui::layout::Rect {
-    blocks
+    let area = blocks
         .iter()
         .filter(|block| matches!(block.content, Content::Conversation | Content::Messages(_)))
         .map(|block| block.region)
         .filter(|area| !area.is_empty())
-        .reduce(ratatui::layout::Rect::union)
-        .unwrap_or(ratatui::layout::Rect::ZERO)
+        .reduce(ratatui::layout::Rect::union);
+    match area {
+        Some(bounds) => bounds,
+        None => ratatui::layout::Rect::ZERO,
+    }
 }
 
 fn sync_blocks(views: &mut Views, specs: &[blocks::Block]) -> io::Result<()> {
@@ -1147,18 +1152,15 @@ fn completion_menu(
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
     if loading || modal::open(&model.transcript.tools) || !is_visible(views, Extension::Input) {
         views.completion = completion::Menu::default();
-        return Ok(Vec::new());
+        let lines = Vec::new();
+        return Ok(lines);
     }
+    let width = usize::from(width);
     if let Some(palette) = &model.palette {
-        return extensions::palette_menu(&mut views.prompt, palette, colors, usize::from(width));
+        return extensions::palette_menu(&mut views.prompt, palette, colors, width);
     }
     completion::update(&mut views.completion, &mut views.prompt, &model.editor)?;
-    completion::render(
-        &views.completion,
-        &mut views.prompt,
-        colors,
-        usize::from(width),
-    )
+    completion::render(&views.completion, &mut views.prompt, colors, width)
 }
 
 fn view(
@@ -1303,7 +1305,8 @@ fn expiry(screen: &Screen) -> impl Future<Output = ui::Message<'static>> + use<>
     let exit = after(model.exit_until);
     let copied = after(model.copied_until);
     let stop = after(model.stop_until);
-    let countdown = after(ui::next_countdown(model));
+    let next = ui::next_countdown(model);
+    let countdown = after(next);
     async move {
         tokio::select! {
             () = activity => ui::Message::Refresh,
@@ -1446,7 +1449,8 @@ fn choose_palette(
     ) {
         return Ok(ui::Message::Refresh);
     }
-    Ok(ui::Message::PaletteChosen(pressed))
+    let message = ui::Message::PaletteChosen(pressed);
+    Ok(message)
 }
 
 fn input_mode(model: &ui::Model) -> &'static str {
@@ -1873,7 +1877,8 @@ async fn session_action(
         }
         SessionStep::Compact => {
             if sendable(terminal, events, screen, state).await? {
-                return Ok(Some(Request::Compact));
+                let request = Some(Request::Compact);
+                return Ok(request);
             }
         }
         SessionStep::Handoff => {
@@ -2539,7 +2544,8 @@ fn mouse_message(
                 editor::Wheel::Down(lines)
             };
             let point = ratatui::layout::Position::new(mouse.column, mouse.row);
-            return Ok(ui::Message::Wheel(wheel, point));
+            let message = ui::Message::Wheel(wheel, point);
+            return Ok(message);
         }
         event::MouseEventKind::Moved
         | event::MouseEventKind::ScrollLeft
@@ -2666,7 +2672,8 @@ async fn effect(
     let outcome = match ui::update(&mut screen.model, message) {
         ui::Effect::SelectModel(action) => {
             let name = editor::selection_name(&action);
-            match extensions::select(&mut screen.views.settings, name, turn.is_none()) {
+            let idle = turn.is_none();
+            match extensions::select(&mut screen.views.settings, name, idle) {
                 Ok((changed, notice)) => {
                     if changed {
                         let provider = extensions::active(&screen.views.settings);
@@ -2940,7 +2947,8 @@ fn start_input_hook(screen: &mut Screen, execution: &session::Execution) {
         let reserve = crate::jobs::reserve(&registry);
         crate::lifecycle::notify(reserve, &file, "on_input").await
     };
-    screen.views.input_hook = Some(Box::pin(task));
+    let hook = Box::pin(task);
+    screen.views.input_hook = Some(hook);
 }
 
 async fn finish_input_hook(
@@ -3014,7 +3022,8 @@ fn submit_request(
 ) -> Option<session::Checkpoint> {
     let checkpoint = session::submit(state, draft);
     if matches!(request, Request::Compact) {
-        state.conversation.compact = Some(context::Compact::default());
+        let compact = context::Compact::default();
+        state.conversation.compact = Some(compact);
         return None;
     }
     checkpoint
@@ -3039,7 +3048,8 @@ async fn recover_summary(
     let jobs = format!("{ids:?}");
     let category = crate::diagnostics::failure_name(failure);
     let args = [category, id, reader, &jobs];
-    let path = Some(file.as_path());
+    let file = file.as_path();
+    let path = Some(file);
     let policy = hooks::policy(path, Extension::Handoff, "recover-summary", &args);
     let execution = &mut state.execution;
     match responsive(terminal, events, screen, execution, policy).await? {

@@ -255,11 +255,14 @@ fn palette_chosen(model: &mut Model, pressed: Key) -> Effect {
 fn delivery(draft: &mut editor::Editor, action: editor::Binding) -> Option<Effect> {
     if matches!(action, editor::Binding::Queue) {
         let message = editor::take(draft);
-        return Some(Effect::Queue(message));
+        let effect = Effect::Queue(message);
+        return Some(effect);
     }
     if matches!(action, editor::Binding::Steer) {
         let message = editor::take(draft);
-        return Some(Effect::Dispatch(editor::Action::Steer(message)));
+        let steer = editor::Action::Steer(message);
+        let effect = Effect::Dispatch(steer);
+        return Some(effect);
     }
     None
 }
@@ -272,7 +275,8 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
             if consume {
                 editor::take(&mut model.editor);
             }
-            model.palette = Some(editor::Palette::default());
+            let palette = editor::Palette::default();
+            model.palette = Some(palette);
             return Effect::None;
         }
         editor::Shortcut::Command(command) => {

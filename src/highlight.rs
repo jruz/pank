@@ -80,7 +80,10 @@ fn token_end(rest: &str, lang: &Language<'_>, first: char) -> usize {
     if !symbol(first) {
         return first.len_utf8();
     }
-    rest.find(|ch| !symbol(ch)).unwrap_or(rest.len())
+    match rest.find(|ch| !symbol(ch)) {
+        Some(end) => end,
+        None => rest.len(),
+    }
 }
 
 fn type_name(token: &str, language: &str) -> bool {
@@ -185,7 +188,8 @@ fn code<'source>(mut rest: &'source str, lang: &Language<'_>, colors: &Palette) 
         } else if first.is_ascii_digit() {
             span.style(colors.syntax.number)
         } else {
-            span.style(symbol_style(lang, &colors.syntax, token, tail, head))
+            let style = symbol_style(lang, &colors.syntax, token, tail, head);
+            span.style(style)
         };
         line.push_span(styled);
         if !first.is_whitespace() {

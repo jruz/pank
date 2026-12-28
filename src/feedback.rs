@@ -64,8 +64,14 @@ pub fn wheel(feedback: &mut Feedback, direction: Wheel, point: layout::Position)
         return false;
     }
     match direction {
-        Wheel::Up(lines) => up(viewport, lines.get()),
-        Wheel::Down(lines) => down(viewport, lines.get()),
+        Wheel::Up(lines) => {
+            let rows = lines.get();
+            up(viewport, rows);
+        }
+        Wheel::Down(lines) => {
+            let rows = lines.get();
+            down(viewport, rows);
+        }
     }
     true
 }

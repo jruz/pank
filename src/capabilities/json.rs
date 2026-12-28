@@ -2,9 +2,8 @@ use serde_json::Value;
 use steel::steel_vm::{engine::Engine, register_fn::RegisterFn as _};
 
 pub fn last_chars(text: &str, limit: usize) -> String {
-    text.chars()
-        .skip(text.chars().count().saturating_sub(limit))
-        .collect()
+    let skip = text.chars().count().saturating_sub(limit);
+    text.chars().skip(skip).collect()
 }
 
 pub fn register(engine: &mut Engine) {
