@@ -57,7 +57,7 @@ pub fn complete(pool: &mut model::Pool, done: model::Completion) -> Result<(), m
     let id = done.session.id;
     let reported = if let Some(mut worker) = pool.entries.remove(&id) {
         model::drain(&mut worker);
-        if worker.tools.running > 0 {
+        if tool_log::running(&worker.tools) > 0 {
             let tools = sync::Arc::make_mut(&mut worker.tools);
             tool_log::cancel(tools, "Cancelled");
         }

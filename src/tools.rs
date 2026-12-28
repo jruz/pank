@@ -311,7 +311,7 @@ async fn track<T, E>(
     task: impl Future<Output = Result<T, E>>,
 ) -> Result<Result<T, E>, Error> {
     let started = operation::start();
-    progress.send((index, started))?;
+    progress.send((index, started.clone()))?;
     let result = task.await;
     let outcome = result.as_ref().map_or(Outcome::Error, |_| Outcome::Success);
     let settled = operation::settle(started, outcome);

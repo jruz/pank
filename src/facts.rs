@@ -2,7 +2,7 @@ use crate::{
     config::Script,
     delay, extensions, hooks,
     modules::{self, Extension},
-    pause, provider, retry, ui,
+    pause, provider, retry, tool_log, ui,
     watch::{self as files, Changes},
 };
 use serde_json::Value;
@@ -94,7 +94,7 @@ pub fn snapshot(
         "pauses":pauses,
         "retries":retries,
         "time":clock,
-        "main":{"jobs":model.processes,"tools":model.transcript.tools.log.running},
+        "main":{"jobs":model.processes,"tools":tool_log::running(&model.transcript.tools.log)},
         "workers":{"active":model.agents,"jobs":model.worker_jobs,"tools":model.worker_tools},
         "hook-status":model.hook,
         "extensions":extension_facts(model)

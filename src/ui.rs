@@ -216,7 +216,10 @@ pub fn newest_calls(model: &Model) -> Vec<tool_log::Call> {
         tool_log::current(&worker.history, agent)
     });
     let mut calls = main.chain(workers).collect::<Vec<_>>();
-    calls.sort_by_key(|call| std::cmp::Reverse(call.entry.started));
+    calls.sort_by_key(|call| {
+        let order = tool_log::order(call);
+        std::cmp::Reverse(order)
+    });
     calls
 }
 
@@ -519,7 +522,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             model.worker_jobs = snapshot.worker_jobs;
             model.worker_tools = snapshot.worker_tools;
             model.transcript.tools.workers = snapshot.workers;
-            model.transcript.tools.log.jobs = snapshot.jobs;
+            tool_log::refresh(&mut model.transcript.tools.log, snapshot.jobs);
         }
         Message::Agent(event) => return agent(model, event),
         Message::Animate => model.spinner = model.spinner.wrapping_add(1),

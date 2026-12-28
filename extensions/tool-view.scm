@@ -53,29 +53,28 @@
       (cons (operation-row event index label language (car sources))
             (operation-rows event (+ index 1) label language (cdr sources)))))
 
-(define (launch-failures result)
-  (cond ((not result) (ui-column))
-        ((ui-prefix result "Background job ")
-         (apply ui-column (map (lambda (line) (ui-style "error" line))
-           (filter (lambda (line) (or (ui-prefix line "Command ")
-                                      (> (length (ui-split line ". Launch failed — ")) 1)))
-                   (ui-split result "\n")))))
-        (else (ui-style "error" result))))
-
 (define (launch-row event index item)
   (define tool (ui-field item "tool"))
   (define arguments (ui-field item "arguments"))
   (define query (and (list? arguments) (ui-field arguments "query")))
-  (if tool
-      (operation-row event index tool "text" (if (string? query) query ""))
-      (operation-row event index "bash" "bash" (ui-field item "command"))))
+  (define rejected (operation-field event index "rejected"))
+  (define failure (operation-field event index "launch_failed"))
+  (ui-column
+    (if tool
+        (operation-row event index tool "text" (if (string? query) query ""))
+        (operation-row event index "bash" "bash" (ui-field item "command")))
+    (cond (rejected (ui-style "error" rejected))
+          (failure (ui-style "error" (string-append "Launch failed — " failure)))
+          (else (ui-column)))))
 
 (define (launch-card event commands)
   (define rows (map (lambda (index) (launch-row event index (list-ref commands index)))
                     (range 0 (length commands))))
   (ui-column (tool-name (ui-field event "label"))
     (apply ui-column rows)
-    (launch-failures (ui-field event "result"))))
+    (if (and (ui-field event "result") (null? (ui-field event "operations"))
+             (equal? (tool-state event) "error"))
+        (ui-style "error" (ui-field event "result")) (ui-column))))
 
 (define (worker-state state)
   (cond ((equal? state "running") "running")
@@ -150,10 +149,7 @@
   (define lines (ui-split text "\n"))
   (if (null? (cdr lines)) text (string-append (car lines) " …")))
 
-(define (tool-state event)
-  (cond ((not (ui-field event "result")) "running")
-        ((ui-field event "failed") "error")
-        (else "success")))
+(define (tool-state event) (ui-field event "state"))
 
 (define (delegation-card event args)
   (define label (ui-field event "label"))
@@ -164,7 +160,7 @@
     (tool-row (tool-state event) label (delegation-detail event args) (ui-field event "elapsed"))
     (if message (if full message (first-line message)) (ui-column))
     (cond ((not result) (ui-column))
-          ((ui-field event "failed") (ui-style "error" result))
+          ((equal? (tool-state event) "error") (ui-style "error" result))
           (full result)
           (else (ui-style "muted" (first-line result))))))
 

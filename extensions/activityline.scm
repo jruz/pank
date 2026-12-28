@@ -12,10 +12,10 @@
 
 (define (call-state event args)
   (define states (operation-values event "state"))
-  (cond ((or (not (ui-field event "result")) (member "running" states)) "running")
-        ((or (ui-field event "failed") (member "error" states)) "error")
+  (cond ((or (equal? (ui-field event "state") "running") (member "running" states)) "running")
+        ((or (equal? (ui-field event "state") "error") (member "error" states)) "error")
         ((and (launch? args) (null? states)) "unknown")
-        (else "success")))
+        (else (ui-field event "state"))))
 
 (define (call-time event args)
   (define times (map string->number (operation-values event "elapsed")))

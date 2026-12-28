@@ -76,16 +76,10 @@ pub struct Renderers<'views> {
 
 #[derive(serde::Serialize)]
 struct ToolEvent<'entry> {
-    agent: Option<&'entry str>,
-    arguments: Value,
-    elapsed: Option<f32>,
-    failed: bool,
-    label: &'entry str,
-    live: bool,
+    #[serde(flatten)]
+    details: tool_log::Details<'entry>,
     mode: &'static str,
     operations: Value,
-    raw: &'entry str,
-    result: Option<&'entry str>,
     width: usize,
 }
 
@@ -336,23 +330,11 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
 }
 
 fn tool_event(call: &tool_log::Call, expanded: bool, width: usize) -> io::Result<Value> {
-    let entry = &*call.entry;
-    let args = serde_json::from_str::<Value>(&entry.arguments)?;
-    let elapsed = entry
-        .elapsed
-        .or_else(|| entry.started.map(|time| time.elapsed()))
-        .map(|duration| duration.as_secs_f32());
+    let operations = tool_log::operations(call);
     let tool = ToolEvent {
-        agent: call.agent.as_deref(),
-        arguments: args,
-        elapsed,
-        failed: entry.failed,
-        label: &entry.label,
-        live: entry.live,
+        details: tool_log::details(call),
         mode: detail(expanded),
-        operations: operation::view(&call.operations)?,
-        raw: &entry.arguments,
-        result: entry.output.as_deref(),
+        operations: operation::view(operations)?,
         width,
     };
     let event = serde_json::to_value(tool)?;
@@ -399,19 +381,15 @@ fn entry_card(
     (renderer, colors): (&mut Renderer, &Palette),
     width: usize,
 ) -> io::Result<Vec<Line<'static>>> {
-    let Some(entry) = history.entries.get(index) else {
-        let none = Vec::new();
-        return Ok(none);
-    };
-    if tool_log::is_notice(entry) {
-        let label = entry.label.clone();
-        let notice = Line::from(label);
-        return Ok(vec![notice, Line::default()]);
-    }
-    let call = tool_log::Call {
-        agent: None,
-        entry: std::sync::Arc::clone(entry),
-        operations: tool_log::operations(history, entry),
+    let call = match tool_log::card(history, index) {
+        None => {
+            let empty = Vec::new();
+            return Ok(empty);
+        }
+        Some(tool_log::Card::Notice(label)) => {
+            return Ok(vec![Line::from(label.to_owned()), Line::default()]);
+        }
+        Some(tool_log::Card::Tool(call)) => call,
     };
     let event = tool_event(&call, expanded, width)?;
     extensions::tool_card(renderer, &event, colors, width)
@@ -468,10 +446,6 @@ fn card(
     entry_card(log, index, expanded, drawing, width)
 }
 
-fn recent(history: &tool_log::History) -> impl Iterator<Item = usize> {
-    (0..history.entries.len()).rev()
-}
-
 fn items(history: &History, interface: &mut Renderer) -> Option<Vec<Item>> {
     if history.help.is_some() {
         return Some(vec![Item::Help]);
@@ -484,7 +458,7 @@ fn items(history: &History, interface: &mut Renderer) -> Option<Vec<Item>> {
         return Some(rows);
     }
     if history.mode != Mode::Full {
-        let calls = recent(&history.log).map(Item::Call).collect();
+        let calls = tool_log::recent(&history.log).map(Item::Call).collect();
         return Some(calls);
     }
     let setting = extensions::text(interface, &["worker-tool-limit"]);
@@ -500,7 +474,7 @@ fn items(history: &History, interface: &mut Renderer) -> Option<Vec<Item>> {
         .iter()
         .enumerate()
         .flat_map(|(position, worker)| {
-            let calls = recent(&worker.tools).take(limit).map(Some);
+            let calls = tool_log::recent(&worker.tools).take(limit).map(Some);
             std::iter::once(None)
                 .chain(calls)
                 .map(move |call| Item::Worker(position, call))

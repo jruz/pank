@@ -305,7 +305,7 @@ fn unrecorded(saved: &Conversation, calls: &Calls) -> Vec<Change> {
             operations.iter().map(move |(index, operation)| Change {
                 call: call.clone(),
                 index: *index,
-                operation: *operation,
+                operation: operation.clone(),
             })
         })
         .filter(|change| matches!(change.operation, Operation::Settled { .. }))

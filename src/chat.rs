@@ -1185,7 +1185,7 @@ async fn codemode(
             let change = Change {
                 call: call.call_id.clone(),
                 index,
-                operation,
+                operation: operation.clone(),
             };
             events::progress(emitter, &call.name, &change);
             let update = Update::Progress(change);

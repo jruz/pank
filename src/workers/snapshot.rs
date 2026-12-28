@@ -6,7 +6,7 @@ pub fn running_tools(pool: &model::Pool) -> usize {
     pool.entries
         .values()
         .filter(|worker| matches!(worker.state, model::State::Running(_)))
-        .map(|worker| worker.tools.running)
+        .map(|worker| tool_log::running(&worker.tools))
         .sum()
 }
 
@@ -15,9 +15,7 @@ pub async fn refresh_jobs(pool: &mut model::Pool) {
         let snapshot = jobs::snapshot(&worker.registry).await;
         let operations = jobs::operations(&snapshot);
         drop(snapshot);
-        if !sync::Arc::ptr_eq(&worker.tools.jobs, &operations) {
-            sync::Arc::make_mut(&mut worker.tools).jobs = operations;
-        }
+        tool_log::refresh_worker(&mut worker.tools, operations);
     }
 }
 

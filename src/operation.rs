@@ -12,14 +12,16 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Error,
+    LaunchFailed(String),
+    Rejected(String),
     Success,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Operation {
     Running(Instant),
     Settled {
@@ -66,8 +68,10 @@ enum Tag {
 }
 
 #[derive(serde::Serialize)]
-struct View {
+struct View<'operation> {
     elapsed: f32,
+    launch_failed: Option<&'operation str>,
+    rejected: Option<&'operation str>,
     state: &'static str,
 }
 
@@ -93,11 +97,11 @@ pub fn settle(operation: Operation, outcome: Outcome) -> Operation {
 }
 
 #[must_use]
-pub fn state(operation: Operation) -> &'static str {
+pub fn state(operation: &Operation) -> &'static str {
     match operation {
         Operation::Running(_) => "running",
         Operation::Settled {
-            outcome: Outcome::Error,
+            outcome: Outcome::Error | Outcome::Rejected(_) | Outcome::LaunchFailed(_),
             ..
         } => "error",
         Operation::Settled {
@@ -108,18 +112,18 @@ pub fn state(operation: Operation) -> &'static str {
 }
 
 #[must_use]
-pub fn elapsed(operation: Operation) -> Duration {
+pub fn elapsed(operation: &Operation) -> Duration {
     match operation {
         Operation::Running(started) => started.elapsed(),
-        Operation::Settled { elapsed, .. } => elapsed,
+        Operation::Settled { elapsed, .. } => *elapsed,
     }
 }
 
 #[must_use]
-pub fn finished(operation: Operation) -> Option<Instant> {
+pub fn finished(operation: &Operation) -> Option<Instant> {
     match operation {
         Operation::Running(_) => None,
-        Operation::Settled { finished, .. } => finished,
+        Operation::Settled { finished, .. } => *finished,
     }
 }
 
@@ -127,9 +131,21 @@ pub fn view(operations: &Operations) -> serde_json::Result<Value> {
     let rows = operations
         .iter()
         .map(|(index, operation)| {
+            let outcome = match operation {
+                Operation::Running(_) => None,
+                Operation::Settled { outcome, .. } => Some(outcome),
+            };
             let row = View {
-                elapsed: elapsed(*operation).as_secs_f32(),
-                state: state(*operation),
+                rejected: match outcome {
+                    Some(Outcome::Rejected(reason)) => Some(reason),
+                    _ => None,
+                },
+                launch_failed: match outcome {
+                    Some(Outcome::LaunchFailed(reason)) => Some(reason),
+                    _ => None,
+                },
+                elapsed: elapsed(operation).as_secs_f32(),
+                state: state(operation),
             };
             (index, row)
         })
@@ -140,7 +156,7 @@ pub fn view(operations: &Operations) -> serde_json::Result<Value> {
 pub fn encode(change: &Change) -> Result<Option<Value>, Error> {
     let Operation::Settled {
         elapsed, outcome, ..
-    } = change.operation
+    } = &change.operation
     else {
         return Ok(None);
     };
@@ -149,7 +165,7 @@ pub fn encode(change: &Change) -> Result<Option<Value>, Error> {
         call_id: change.call.clone(),
         duration_ms: u64::try_from(milliseconds)?,
         index: change.index,
-        status: outcome,
+        status: outcome.clone(),
         tag: Tag::Operation,
     };
     let value = serde_json::to_value(record)?;

@@ -637,6 +637,7 @@ where
     P: Fn(String, lifecycle::Approved) -> F + Send + Sync,
     F: Future<Output = Result<Option<Task>, String>> + Send,
 {
+    let checking = operation::start();
     let mut rejected = BTreeMap::new();
     let eligible = commands
         .into_iter()
@@ -702,6 +703,18 @@ where
                 let number = index + 1;
                 let message = format!("Command {number}: {reason}");
                 rejected.insert(index, message);
+            }
+        }
+    }
+    if !rejected.is_empty() {
+        let mut jobs = registry.shared.lock().await;
+        for (&index, reason) in &rejected {
+            if let Some(target) = tracking(registry, index) {
+                let detail = reason.clone();
+                let rejection = Outcome::Rejected(detail);
+                let started = checking.clone();
+                let denied = operation::settle(started, rejection);
+                track(registry, &mut jobs, &target, denied);
             }
         }
     }
@@ -854,7 +867,7 @@ fn settle(registry: &Registry, jobs: &mut Jobs, tracking: &Tracking, outcome: Ou
         .get(&tracking.owner)
         .and_then(|calls| calls.get(&tracking.invocation.call))
         .and_then(|operations| operations.get(&tracking.index))
-        .copied();
+        .cloned();
     if let Some(operation) = running {
         let settled = operation::settle(operation, outcome);
         track(registry, jobs, tracking, settled);
@@ -1435,18 +1448,7 @@ fn start_batch(
         });
         drop(task);
     }
-    let rejected = batch
-        .rejected
-        .into_iter()
-        .map(|(index, reason)| {
-            if let Some(target) = tracking(registry, index) {
-                let start = operation::start();
-                let denied = operation::settle(start, Outcome::Error);
-                track(registry, jobs, &target, denied);
-            }
-            reason
-        })
-        .collect::<Vec<_>>();
+    let rejected = batch.rejected.into_values().collect::<Vec<_>>();
     json!({"launch":entry,"rejected":rejected})
 }
 
@@ -1497,14 +1499,17 @@ fn start(
             events::emit(&registry.events, &started);
             (Some(cancel), input, State::Running, running)
         }
-        Err(error) => (
-            None,
-            None,
-            State::LaunchFailed {
-                reason: error.to_string(),
-            },
-            operation::settle(running, Outcome::Error),
-        ),
+        Err(error) => {
+            let reason = error.to_string();
+            let detail = reason.clone();
+            let failure = Outcome::LaunchFailed(detail);
+            (
+                None,
+                None,
+                State::LaunchFailed { reason },
+                operation::settle(running, failure),
+            )
+        }
     };
     if let Some(tracked) = &tracking {
         track(registry, jobs, tracked, operation);

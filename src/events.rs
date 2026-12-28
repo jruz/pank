@@ -253,9 +253,9 @@ pub fn emit(emitter: &Emitter, event: &Event) {
 pub fn progress(emitter: &Emitter, tool: &str, change: &Change) {
     let event = Event::ToolProgress {
         call: change.call.clone(),
-        elapsed: operation::elapsed(change.operation).as_secs_f32(),
+        elapsed: operation::elapsed(&change.operation).as_secs_f32(),
         index: change.index,
-        status: operation::state(change.operation),
+        status: operation::state(&change.operation),
         tool: tool.to_owned(),
     };
     emit(emitter, &event);

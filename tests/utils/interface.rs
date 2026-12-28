@@ -198,8 +198,10 @@ fn activity(
     workers: Vec<tool_log::Snapshot>,
 ) {
     let running = operation::start();
-    let succeeded = operation::settle(running, Outcome::Success);
-    let failed = operation::settle(running, Outcome::Error);
+    let start = operation::start();
+    let succeeded = operation::settle(start, Outcome::Success);
+    let failing = operation::start();
+    let failed = operation::settle(failing, Outcome::Error);
     let calls = [("1", succeeded), ("2", running), ("3", failed)]
         .into_iter()
         .map(|(call, state)| {

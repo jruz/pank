@@ -368,10 +368,22 @@ async fn incomplete_tail_restores_pending_calls_without_repeating_results() {
     let mut view = pank::tool_log::History::default();
     let items = pank::tool_log::view(&restored);
     pank::tool_log::replay(&mut view, &items);
-    let [outer, inner]: &[_; 2] = view.entries.as_slice().try_into().expect("two tools");
-    assert_eq!(outer.label, "outer [interrupted]");
-    assert_eq!(inner.output.as_deref(), Some("private"));
-    assert_eq!(inner.elapsed, Some(time::Duration::from_millis(27)));
+    let cards = pank::tool_log::recent(&view)
+        .map(|index| {
+            match pank::tool_log::card(&view, index) {
+                Some(pank::tool_log::Card::Tool(tool)) => Some(tool),
+                Some(pank::tool_log::Card::Notice(_)) | None => None,
+            }
+            .expect("tool call")
+        })
+        .collect::<Vec<_>>();
+    let [inner, outer]: &[_; 2] = cards.as_slice().try_into().expect("two tools");
+    assert_eq!(pank::tool_log::label_text(outer), "outer [interrupted]");
+    assert_eq!(pank::tool_log::output(inner), Some("private"));
+    assert_eq!(
+        pank::tool_log::elapsed(inner),
+        Some(time::Duration::from_millis(27))
+    );
     fs::remove_dir_all(root).await.expect("cleanup");
 }
 
