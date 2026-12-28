@@ -343,6 +343,34 @@ pub fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Err
 }
 
 #[must_use]
+pub fn script_tools(runtime: &Runtime) -> Vec<crate::javascript::Tool> {
+    use crate::javascript::Tool;
+    use tools::Capability;
+    runtime
+        .tools
+        .actions
+        .iter()
+        .filter_map(|(name, action)| match action {
+            Capability::Compact | Capability::Codemode => None,
+            Capability::Read
+            | Capability::Shell
+            | Capability::Scheme
+            | Capability::Edit
+            | Capability::Write
+            | Capability::Preview
+            | Capability::Usage
+            | Capability::Extension
+            | Capability::Jobs
+            | Capability::Sessions(_) => {
+                let key = name.clone();
+                let method = Tool::Extension(key);
+                Some(method)
+            }
+        })
+        .collect()
+}
+
+#[must_use]
 pub fn extension_tools(runtime: &Runtime) -> BTreeSet<String> {
     runtime
         .tools

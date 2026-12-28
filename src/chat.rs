@@ -4,7 +4,7 @@ use crate::{
     delay::Delay,
     diagnostics::{self, Diagnosis, Failure, Stage},
     events::{self, Emitter},
-    handoff, hooks, jobs,
+    handoff, hooks, javascript, jobs,
     modules::Extension,
     operation::{Calls, Change, Operations, Status},
     pause,
@@ -225,6 +225,18 @@ enum Wake {
 enum Completion {
     Finished(Round, Record),
     Switched(events::Choice),
+}
+
+struct Session<'script> {
+    input: &'script mut Conversation,
+    runtime: &'script mut Runtime,
+}
+
+struct Dispatch<'script> {
+    metrics: &'script Metrics,
+    observer: Option<crate::experiment::Recorder>,
+    session: tokio::sync::Mutex<Session<'script>>,
+    turn: &'script Turn<'script>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1019,39 +1031,113 @@ async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
     }
 }
 
-fn dynamic_tools<'policy>(
-    runtime: &Runtime,
-    handlers: Option<&'policy std::path::Path>,
-) -> tools::Access<'policy> {
-    let mut enabled = Vec::new();
-    if matches!(runtime::capability(runtime, "read"), Some(Capability::Read)) {
-        enabled.push(crate::javascript::Tool::Read);
+fn nested_output(result: Outcome) -> Result<javascript::Output, String> {
+    match result.status {
+        Status::Success => {
+            let output = javascript::Output::Text(result.content);
+            Ok(output)
+        }
+        Status::Cancelled | Status::Error => Err(result.content),
     }
-    if matches!(
-        runtime::capability(runtime, "bash"),
-        Some(Capability::Shell)
-    ) {
-        enabled.push(crate::javascript::Tool::Shell);
+}
+
+async fn nested(
+    dispatch: &Dispatch<'_>,
+    parent: &str,
+    method: javascript::Tool,
+    arguments: String,
+) -> Result<javascript::Output, String> {
+    let name = match method {
+        javascript::Tool::Extension(name) => name,
+        javascript::Tool::Read => "read".to_owned(),
+        javascript::Tool::Shell => "bash".to_owned(),
+    };
+    let call = Invocation {
+        name,
+        arguments,
+        call_id: parent.to_owned(),
+    };
+    let turn = dispatch.turn;
+    let registry = turn.registry;
+    let action = {
+        let session = dispatch.session.lock().await;
+        runtime::capability(session.runtime, &call.name).copied()
+    };
+    let checked = authorize(turn, &call, action).await?;
+    let mut session = dispatch.session.lock().await;
+    let Session { runtime, input } = &mut *session;
+    let replacement = override_tool(runtime, turn.handlers, &call, input)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(result) = replacement {
+        return nested_output(result);
     }
-    let extensions = runtime::extension_tools(runtime)
-        .into_iter()
-        .map(crate::javascript::Tool::Extension);
-    enabled.extend(extensions);
-    tools::Access { enabled, handlers }
+    let result = match action {
+        Some(Capability::Jobs) => {
+            let scoped = job_scope(runtime, registry, &call);
+            let request = job_request(runtime, registry, call.arguments)
+                .await
+                .map_err(|error| error.to_string())?;
+            drop(session);
+            job_outcome(&scoped, turn.handlers, &call.name, &request).await
+        }
+        Some(Capability::Sessions(query)) => {
+            transcript_tool(query, input, turn.handlers, &call.arguments).await
+        }
+        Some(Capability::Usage) => {
+            let report = usage_report(input, dispatch.metrics, turn.context, turn.handlers).await;
+            outcome(report, true)
+        }
+        Some(Capability::Preview) => {
+            drop(session);
+            preview_tool(turn.handlers, &call.arguments)
+                .await
+                .map_err(|error| error.to_string())?
+        }
+        Some(Capability::Shell) => {
+            drop(session);
+            let file = turn.handlers.map(|path| path.with_file_name("agent.scm"));
+            let path = file.as_deref();
+            return jobs::shell_result(registry, path, checked)
+                .await
+                .map(javascript::Output::Shell)
+                .map_err(|error| error.to_string());
+        }
+        _ => {
+            drop(session);
+            let observer = dispatch.observer.as_ref();
+            native_tool(checked, turn, action, &call, observer).await
+        }
+    };
+    nested_output(result)
 }
 
 async fn codemode(
     checked: crate::lifecycle::Checked<'_>,
-    registry: &jobs::Registry,
-    access: tools::Access<'_>,
+    turn: &Turn<'_>,
+    runtime: &mut Runtime,
     call: &Invocation,
     input: &mut Conversation,
+    metrics: &Metrics,
     output: &mpsc::Sender<Update>,
 ) -> Result<Result<String, tools::Error>, Error> {
+    let registry = turn.registry;
     let (progress, mut steps) = mpsc::unbounded_channel();
     let emitter = jobs::emitter(registry);
-    let observer = input.experiment.as_ref();
+    let enabled = runtime::script_tools(runtime);
+    let recorder = input.experiment.clone();
+    let state = Session { input, runtime };
     let work = async move {
+        let session = tokio::sync::Mutex::new(state);
+        let dispatch = Dispatch {
+            metrics,
+            observer: recorder,
+            session,
+            turn,
+        };
+        let invoke = |method, arguments| nested(&dispatch, &call.call_id, method, arguments);
+        let access = tools::Access { enabled, invoke };
+        let observer = dispatch.observer.as_ref();
         let jobs = Some(registry);
         tools::code_checked(checked, &progress, observer, &call.call_id, jobs, access).await
     };
@@ -1090,40 +1176,65 @@ async fn transcript_tool(
     }
 }
 
+fn compact_tool(checked: &crate::lifecycle::Checked<'_>, input: &mut Conversation) -> Outcome {
+    let arguments = crate::lifecycle::arguments(checked);
+    let request = match serde_json::from_str::<context::Compact>(arguments) {
+        Ok(request) => request,
+        Err(error) => {
+            let failure = format!("Invalid compaction request: {error}");
+            let result = outcome(failure, false);
+            return result;
+        }
+    };
+    if input.compact.is_some() {
+        let message = "Compaction already requested".to_owned();
+        let result = outcome(message, false);
+        return result;
+    }
+    input.compact = Some(request);
+    let message = "Compaction scheduled".to_owned();
+    outcome(message, true)
+}
+
+fn job_scope(runtime: &Runtime, registry: &jobs::Registry, call: &Invocation) -> jobs::Registry {
+    let enabled = runtime::extension_tools(runtime);
+    jobs::invocation(registry, &call.call_id, &call.name, enabled)
+}
+
+async fn job_request(
+    runtime: &mut Runtime,
+    registry: &jobs::Registry,
+    arguments: String,
+) -> Result<String, Error> {
+    let running = jobs::running(registry).await;
+    let request = runtime::job_request(runtime, arguments, running)?;
+    Ok(request)
+}
+
+async fn preview_tool(handlers: Option<&std::path::Path>, raw: &str) -> Result<Outcome, Error> {
+    let arguments: serde_json::Value = serde_json::from_str(raw)?;
+    let state = arguments.get("state").and_then(serde_json::Value::as_str);
+    let directory = handlers.and_then(std::path::Path::parent);
+    let card = match state {
+        Some(value) => preview(directory, value).await,
+        None => "Expected preview state".to_owned(),
+    };
+    let valid = state.is_some();
+    let result = outcome(card, valid);
+    Ok(result)
+}
+
 async fn native_tool(
     checked: crate::lifecycle::Checked<'_>,
     turn: &Turn<'_>,
-    action: Option<&Capability>,
+    action: Option<Capability>,
     call: &Invocation,
-    access: tools::Access<'_>,
-    input: &mut Conversation,
-    output: &mpsc::Sender<Update>,
-) -> Result<Outcome, Error> {
+    observer: Option<&crate::experiment::Recorder>,
+) -> Outcome {
     let registry = turn.registry;
     let handlers = turn.handlers;
     let result = match action {
-        Some(Capability::Compact) => {
-            let arguments = crate::lifecycle::arguments(&checked);
-            let request = match serde_json::from_str::<context::Compact>(arguments) {
-                Ok(request) => request,
-                Err(error) => {
-                    let failure = format!("Invalid compaction request: {error}");
-                    let result = outcome(failure, false);
-                    return Ok(result);
-                }
-            };
-            if input.compact.is_some() {
-                let message = "Compaction already requested".to_owned();
-                let result = outcome(message, false);
-                return Ok(result);
-            }
-            input.compact = Some(request);
-            let message = "Compaction scheduled".to_owned();
-            let result = outcome(message, true);
-            return Ok(result);
-        }
         Some(Capability::Read) => {
-            let observer = input.experiment.as_ref();
             let jobs = Some(registry);
             tools::read_checked(checked, observer, &call.call_id, jobs).await
         }
@@ -1134,7 +1245,7 @@ async fn native_tool(
             match jobs::run_checked(registry, path, checked).await {
                 Ok((text, success)) => {
                     let finished = outcome(text, success);
-                    return Ok(finished);
+                    return finished;
                 }
                 Err(error) => {
                     let failure = tools::Error::Job(error);
@@ -1142,22 +1253,18 @@ async fn native_tool(
                 }
             }
         }
-        Some(Capability::Codemode) => {
-            codemode(checked, registry, access, call, input, output).await?
-        }
         Some(Capability::Extension) => {
             let emitter = jobs::emitter(registry);
             let finished = extension_tool(emitter, call).await;
-            return Ok(finished);
-        }
-        Some(Capability::Sessions(query)) => {
-            let arguments = crate::lifecycle::arguments(&checked);
-            let finished = transcript_tool(*query, input, handlers, arguments).await;
-            return Ok(finished);
+            return finished;
         }
         _ => Err(tools::Error::Registry),
     };
-    let finished = match result {
+    tool_outcome(result)
+}
+
+fn tool_outcome(result: Result<String, tools::Error>) -> Outcome {
+    match result {
         Ok(text) => outcome(text, true),
         Err(error) => {
             let mut failure = outcome(format!("Tool failed: {error}"), false);
@@ -1166,8 +1273,7 @@ async fn native_tool(
             }
             failure
         }
-    };
-    Ok(finished)
+    }
 }
 
 async fn override_tool(
@@ -1231,7 +1337,9 @@ async fn job_outcome(
     route: &str,
     request: &str,
 ) -> Outcome {
-    match jobs::workflow(registry, path, route, request).await {
+    let file = path.map(|root| root.with_file_name("agent.scm"));
+    let policy = file.as_deref();
+    match jobs::workflow(registry, policy, route, request).await {
         Ok(text) => outcome(text, true),
         Err(error) => {
             let text = error.to_string();
@@ -1240,26 +1348,29 @@ async fn job_outcome(
     }
 }
 
-fn tool_kind<'call>(runtime: &Runtime, call: &'call Invocation) -> &'call str {
-    match runtime::capability(runtime, &call.name) {
+async fn authorize<'call>(
+    turn: &'call Turn<'_>,
+    call: &'call Invocation,
+    action: Option<Capability>,
+) -> Result<crate::lifecycle::Checked<'call>, String> {
+    let name = match action {
         Some(Capability::Edit) => "edit",
         Some(Capability::Write) => "write",
         Some(Capability::Shell) => "bash",
         Some(Capability::Read) => "read",
         Some(Capability::Codemode) => "codemode",
         _ => call.name.as_str(),
-    }
-}
-
-async fn approve<'call>(
-    registry: &jobs::Registry,
-    handlers: Option<&std::path::Path>,
-    call: crate::lifecycle::Tool<'call>,
-    reads: Result<Vec<std::path::PathBuf>, tools::Error>,
-) -> Result<crate::lifecycle::Checked<'call>, String> {
-    let paths = reads.map_err(|error| format!("Tool failed: {error}"))?;
-    let reserve = jobs::reserve(registry);
-    crate::lifecycle::check(reserve, handlers, call, &paths).await
+    };
+    let tool = crate::lifecycle::Tool {
+        arguments: &call.arguments,
+        cwd: jobs::workspace(turn.registry),
+        name,
+    };
+    let capability = action.as_ref();
+    let paths = tools::reads(capability, &call.arguments)
+        .map_err(|error| format!("Tool failed: {error}"))?;
+    let reserve = jobs::reserve(turn.registry);
+    crate::lifecycle::check(reserve, turn.handlers, tool, &paths).await
 }
 
 async fn run(
@@ -1283,16 +1394,8 @@ async fn run(
         name: call.name.clone(),
     };
     output.send(started).await?;
-    let tool = tool_kind(runtime, &call);
-    let workspace = jobs::workspace(registry);
-    let requested = crate::lifecycle::Tool {
-        arguments: &call.arguments,
-        cwd: workspace,
-        name: tool,
-    };
-    let capability = runtime::capability(runtime, &call.name);
-    let reads = tools::reads(capability, &call.arguments);
-    let approval = approve(registry, handlers, requested, reads);
+    let action = runtime::capability(runtime, &call.name).copied();
+    let approval = authorize(turn, &call, action);
     let checked = match Box::pin(approval).await {
         Ok(approved) => approved,
         Err(reason) => {
@@ -1303,47 +1406,48 @@ async fn run(
         }
     };
     let replacement = override_tool(runtime, handlers, &call, input).await?;
-    let action = runtime::capability(runtime, &call.name);
     let result = if let Some(text) = replacement {
         let event = labelled(format!("{}: tools.scm", call.name));
         output.send(event).await?;
         text
     } else if matches!(action, Some(Capability::Preview)) {
-        let arguments: serde_json::Value = serde_json::from_str(&call.arguments)?;
-        let state = arguments.get("state").and_then(serde_json::Value::as_str);
-        let directory = handlers.and_then(std::path::Path::parent);
-        let card = match state {
-            Some(value) => preview(directory, value).await,
-            None => "Expected preview state".to_owned(),
-        };
-        let copy = card.clone();
+        let card = preview_tool(handlers, &call.arguments).await?;
+        let copy = card.content.clone();
         let label = labelled(copy);
         output.send(label).await?;
-        let valid = state.is_some();
-        outcome(card, valid)
+        card
     } else if matches!(action, Some(Capability::Jobs)) {
-        let running = jobs::running(registry).await;
-        let request = runtime::job_request(runtime, call.arguments, running)?;
-        let file = handlers.map(|path| path.with_file_name("agent.scm"));
-        let path = file.as_deref();
-        let label = call.name.clone();
-        let event = labelled(label);
+        let scoped = job_scope(runtime, registry, &call);
+        let request = job_request(runtime, registry, call.arguments).await?;
+        let name = call.name.clone();
+        let event = labelled(name);
         output.send(event).await?;
-        let enabled = runtime::extension_tools(runtime);
-        let scoped = jobs::invocation(registry, &call.call_id, &call.name, enabled);
-        job_outcome(&scoped, path, &call.name, &request).await
-    } else if matches!(action, Some(Capability::Usage)) {
-        let label = labelled(call.name);
-        output.send(label).await?;
-        let report = usage_report(input, metrics, turn.context, handlers).await;
-        outcome(report, true)
+        job_outcome(&scoped, handlers, &call.name, &request).await
     } else {
         let name = call.name.clone();
         let label = labelled(name);
         output.send(label).await?;
-        let access = dynamic_tools(runtime, handlers);
-        let execution = native_tool(checked, turn, action, &call, access, input, output);
-        Box::pin(execution).await?
+        match action {
+            Some(Capability::Usage) => {
+                let report = usage_report(input, metrics, turn.context, handlers).await;
+                outcome(report, true)
+            }
+            Some(Capability::Compact) => compact_tool(&checked, input),
+            Some(Capability::Codemode) => {
+                let work = codemode(checked, turn, runtime, &call, input, metrics, output);
+                let result = Box::pin(work).await?;
+                tool_outcome(result)
+            }
+            Some(Capability::Sessions(query)) => {
+                let work = transcript_tool(query, input, handlers, &call.arguments);
+                Box::pin(work).await
+            }
+            _ => {
+                let observer = input.experiment.as_ref();
+                let work = native_tool(checked, turn, action, &call, observer);
+                Box::pin(work).await
+            }
+        }
     };
     finish_tool(runtime, call.call_id, result, output).await
 }

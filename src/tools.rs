@@ -5,6 +5,7 @@ use crate::{
     operation::{self, Operation, Outcome},
     shell,
 };
+use futures_util::StreamExt as _;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -91,7 +92,7 @@ struct Write {
     path: PathBuf,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Capability {
     Codemode,
@@ -117,9 +118,9 @@ pub enum Query {
     Search,
 }
 
-pub struct Access<'policy> {
+pub struct Access<R> {
     pub enabled: Vec<javascript::Tool>,
-    pub handlers: Option<&'policy Path>,
+    pub invoke: R,
 }
 
 pub struct Registry {
@@ -194,10 +195,6 @@ fn write_file(arguments: &Write) -> Result<String, Error> {
 
 fn code_paths(arguments: &str) -> Result<Vec<PathBuf>, Error> {
     let code: Code = serde_json::from_str(arguments)?;
-    if code.paths.len() > 8 {
-        let error = Error::Code("expected up to eight paths");
-        return Err(error);
-    }
     let paths = code
         .paths
         .into_iter()
@@ -271,8 +268,7 @@ pub async fn execute_checked(checked: lifecycle::Checked<'_>) -> Result<String, 
         }
         "codemode" => {
             let (progress, steps) = mpsc::unbounded_channel();
-            let access = read_only();
-            let result = code_checked(checked, &progress, None, "", None, access).await;
+            let result = read_only(checked, &progress, None, "", None).await;
             drop(steps);
             result
         }
@@ -391,76 +387,47 @@ pub async fn code_observed(
     };
     let paths = code_paths(arguments)?;
     let checked = check(registry, None, tool, &paths).await?;
-    let access = read_only();
-    code_checked(checked, progress, observer, call, registry, access).await
+    read_only(checked, progress, observer, call, registry).await
 }
 
-fn read_only() -> Access<'static> {
-    Access {
-        enabled: vec![javascript::Tool::Read],
-        handlers: None,
-    }
-}
-
-async fn nested(
-    method: javascript::Tool,
-    arguments: String,
-    handlers: Option<&Path>,
-    cwd: Option<&Path>,
-    observer: Option<&crate::experiment::Recorder>,
-    call: &str,
-    registry: Option<&jobs::Registry>,
-) -> Result<javascript::Output, Error> {
-    let name = match &method {
-        javascript::Tool::Extension(name) => name.as_str(),
-        javascript::Tool::Read => "read",
-        javascript::Tool::Shell => "bash",
-    };
-    let tool = Tool {
-        arguments: &arguments,
-        cwd,
-        name,
-    };
-    let checked = check(registry, handlers, tool, &[]).await?;
-    match method {
-        javascript::Tool::Extension(extension) => {
-            let jobs = registry.ok_or(Error::Registry)?;
-            let emitter = jobs::emitter(jobs);
-            let text = crate::events::invoke(emitter, extension, arguments)
-                .await
-                .map_err(Error::Evaluation)?;
-            let response = javascript::Output::Text(text);
-            Ok(response)
-        }
-        javascript::Tool::Read => {
-            let text = read_checked(checked, observer, call, registry).await?;
-            let response = javascript::Output::Text(text);
-            Ok(response)
-        }
-        javascript::Tool::Shell => {
-            let jobs = registry.ok_or(Error::Registry)?;
-            let file = handlers.map(|path| path.with_file_name("agent.scm"));
-            let policy = file.as_deref();
-            let result = jobs::shell_result(jobs, policy, checked).await?;
-            let response = javascript::Output::Shell(result);
-            Ok(response)
-        }
-    }
-}
-
-pub async fn code_checked(
+async fn read_only(
     checked: lifecycle::Checked<'_>,
     progress: &Progress,
     observer: Option<&crate::experiment::Recorder>,
     call: &str,
     registry: Option<&jobs::Registry>,
-    access: Access<'_>,
 ) -> Result<String, Error> {
+    let cwd = lifecycle::directory(&checked);
+    let invoke = |_, arguments: String| async move {
+        read_observed(&arguments, cwd, observer, call, registry)
+            .await
+            .map(javascript::Output::Text)
+            .map_err(|error| error.to_string())
+    };
+    let access = Access {
+        enabled: vec![javascript::Tool::Read],
+        invoke,
+    };
+    code_checked(checked, progress, observer, call, registry, access).await
+}
+
+pub async fn code_checked<R, F>(
+    checked: lifecycle::Checked<'_>,
+    progress: &Progress,
+    observer: Option<&crate::experiment::Recorder>,
+    call: &str,
+    registry: Option<&jobs::Registry>,
+    access: Access<R>,
+) -> Result<String, Error>
+where
+    R: Fn(javascript::Tool, String) -> F + Send + Sync,
+    F: Future<Output = Result<javascript::Output, String>> + Send,
+{
     let raw = lifecycle::arguments(&checked);
     let cwd = lifecycle::directory(&checked);
     let code: Code = serde_json::from_str(raw)?;
-    if code.paths.len() > 8 || code.source.len() > 0x0001_0000 {
-        let error = Error::Code("expected up to eight paths and 65536 source bytes");
+    if code.source.len() > 0x0001_0000 {
+        let error = Error::Code("expected up to 65536 source bytes");
         return Err(error);
     }
     let decisions = lifecycle::inputs(checked);
@@ -491,17 +458,24 @@ pub async fn code_checked(
                 };
                 track(progress, index, task)
             });
-    let results = futures_util::future::join_all(reads).await;
+    let results = futures_util::stream::iter(reads).buffered(8);
+    tokio::pin!(results);
+    let mut preloaded = 0;
     let mut files = Vec::new();
     let mut report = String::new();
-    for (index, result) in results.into_iter().enumerate() {
+    while let Some(result) = results.next().await {
         match result? {
             Ok(text) => {
+                preloaded += text.len();
+                if preloaded > 16 * 1024 * 1024 {
+                    let error = Error::Code("preloaded text exceeds 16 MiB");
+                    return Err(error);
+                }
                 let input = Some(text);
                 files.push(input);
             }
             Err(error) => {
-                let number = index + 1;
+                let number = files.len() + 1;
                 let notice = format!("File {number}: {error}\n");
                 report.push_str(&notice);
                 files.push(None);
@@ -517,20 +491,7 @@ pub async fn code_checked(
         match code.language {
             Language::Scheme => hooks::code(code.source, files).await.map_err(Error::Code),
             Language::JavaScript => {
-                let invoke = |method, arguments| async move {
-                    nested(
-                        method,
-                        arguments,
-                        access.handlers,
-                        cwd,
-                        observer,
-                        call,
-                        registry,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                };
-                javascript::run(code.source, files, paths, access.enabled, invoke)
+                javascript::run(code.source, files, paths, access.enabled, access.invoke)
                     .await
                     .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}")))
             }
