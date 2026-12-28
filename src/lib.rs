@@ -37,6 +37,7 @@ pub mod host;
 mod identity;
 mod instruction_files;
 pub mod instructions;
+mod javascript;
 pub mod jobs;
 pub mod journal;
 mod lifecycle;

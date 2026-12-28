@@ -22,6 +22,7 @@ rmcp = { version = "=3.17.0", default-features = false, features = [
   "transport-child-process",
   "transport-streamable-http-client-reqwest",
 ] }
+rquickjs = "=0.15.0"
 rustls = { version = "=0.23.49", default-features = false, features = ["std"] }
 scopeguard = "=1.2.0"
 serde = { version = "=1.0.230", features = ["derive"] }

@@ -55,8 +55,18 @@ pub enum Error {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Code {
+    #[serde(default)]
+    language: Language,
     paths: Vec<Source>,
     source: String,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Language {
+    JavaScript,
+    #[default]
+    Scheme,
 }
 
 #[derive(serde::Deserialize)]
@@ -406,19 +416,22 @@ pub async fn code_checked(
         return Err(error);
     }
     let denied = !decisions.is_empty() && decisions.iter().all(Result::is_err);
+    let requests = code.paths.into_iter().map(|source| match source {
+        Source::Path(path) => Read {
+            path,
+            query: crate::log_read::Query::default(),
+        },
+        Source::Query(query) => query,
+    });
+    let (paths, requests): (Vec<_>, Vec<_>) = requests
+        .map(|request| (request.path.display().to_string(), request))
+        .unzip();
     let reads =
-        code.paths
+        requests
             .into_iter()
             .zip(decisions)
             .enumerate()
-            .map(|(index, (path, decision))| {
-                let request = match path {
-                    Source::Path(path) => Read {
-                        path,
-                        query: crate::log_read::Query::default(),
-                    },
-                    Source::Query(query) => query,
-                };
+            .map(|(index, (request, decision))| {
                 let task = async move {
                     decision.map_err(Error::Denied)?;
                     source(request, cwd, observer, call, registry).await
@@ -447,14 +460,21 @@ pub async fn code_checked(
         return Err(error);
     }
     let script = files.len();
-    let evaluation = hooks::code(code.source, files);
+    let evaluation = async move {
+        match code.language {
+            Language::Scheme => hooks::code(code.source, files).await.map_err(Error::Code),
+            Language::JavaScript => crate::javascript::run(code.source, files, paths)
+                .await
+                .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}"))),
+        }
+    };
     let text = track(progress, script, evaluation)
         .await?
         .map_err(|error| {
             if report.is_empty() {
-                return Error::Code(error);
+                return error;
             }
-            let message = format!("{report}Code Mode: {error}");
+            let message = format!("{report}{error}");
             Error::Evaluation(message)
         })?;
     report.push_str(&text);
