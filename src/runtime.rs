@@ -1,7 +1,7 @@
 use crate::{
     acp,
     capabilities::api,
-    config, diagnostics,
+    config, delegation, diagnostics,
     events::Offer,
     modules::{self, Extension},
     process,
@@ -20,6 +20,8 @@ pub enum Error {
     Action(&'static str),
     #[error("Cannot load {name}: {reason}")]
     Compile { name: &'static str, reason: String },
+    #[error(transparent)]
+    Delegation(#[from] delegation::Invalid),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -155,11 +157,15 @@ pub enum Schedule {
     Steer,
 }
 
-pub type Action = (
-    String,
-    usize,
-    tokio::sync::oneshot::Sender<Result<String, String>>,
-);
+pub enum Action {
+    Roster {
+        reply: tokio::sync::oneshot::Sender<Vec<Value>>,
+    },
+    Tool {
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+        request: delegation::Request,
+    },
+}
 
 #[derive(serde::Deserialize)]
 struct DelegationSchema {
@@ -167,10 +173,10 @@ struct DelegationSchema {
     tools: Vec<Value>,
 }
 
-pub struct Requests {
-    pub limit: usize,
-    pub names: BTreeSet<String>,
-    pub sender: tokio::sync::mpsc::Sender<Action>,
+struct Requests {
+    limit: usize,
+    names: BTreeSet<String>,
+    sender: tokio::sync::mpsc::Sender<Action>,
 }
 
 #[derive(Clone)]
@@ -189,16 +195,37 @@ pub struct Runtime {
     delegation: Option<Requests>,
     tools: tools::Registry,
 }
-#[must_use]
-pub fn channel<'runtime>(runtime: &'runtime Runtime, name: &str) -> Option<&'runtime Requests> {
-    runtime
-        .delegation
-        .as_ref()
-        .filter(|requests| requests.names.contains(name))
+
+struct DelegationTool(String);
+
+pub struct Route<'runtime> {
+    agent: &'runtime mut Engine,
+    arguments: &'runtime str,
+    name: DelegationTool,
+    requests: &'runtime Requests,
 }
+
 #[must_use]
-pub fn delegates(runtime: &Runtime) -> Option<&Requests> {
-    runtime.delegation.as_ref()
+pub fn route<'runtime>(
+    runtime: &'runtime mut Runtime,
+    name: &str,
+    arguments: &'runtime str,
+) -> Option<Route<'runtime>> {
+    let requests = runtime.delegation.as_ref()?;
+    let registered = requests.names.get(name)?.clone();
+    let tool = DelegationTool(registered);
+    let route = Route {
+        agent: &mut runtime.agent,
+        arguments,
+        name: tool,
+        requests,
+    };
+    Some(route)
+}
+
+#[must_use]
+pub fn delegates(runtime: &Runtime) -> Option<&tokio::sync::mpsc::Sender<Action>> {
+    runtime.delegation.as_ref().map(|requests| &requests.sender)
 }
 
 fn known(tools: &tools::Registry, name: &str) -> bool {
@@ -221,7 +248,11 @@ fn expand(runtime: &mut Runtime, names: &BTreeSet<String>) -> Result<BTreeSet<St
     let expanded = call(&mut runtime.agent, "role-tools", vec![encoded])?;
     let values: BTreeSet<String> = serde_json::from_str(&expanded)?;
     for name in &values {
-        if !known(&runtime.tools, name) && channel(runtime, name).is_none() {
+        let delegated = runtime
+            .delegation
+            .as_ref()
+            .is_some_and(|requests| requests.names.contains(name));
+        if !known(&runtime.tools, name) && !delegated {
             let key = name.clone();
             let error = Error::Tool(key);
             return Err(error);
@@ -324,7 +355,11 @@ pub fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Err
     let mut names = BTreeSet::new();
     for tool in &schema.tools {
         let invalid = Error::Action("delegation-schema");
-        let name = tool.get("name").and_then(Value::as_str).ok_or(invalid)?;
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or(invalid)?;
         let key = name.to_owned();
         if known(&runtime.tools, name) || !names.insert(key) {
             let duplicate = Error::Action("duplicate delegation tool");
@@ -772,39 +807,27 @@ pub fn instructions(runtime: &mut Runtime, omitted: String, prompt: &str) -> Res
     call(&mut runtime.agent, "agent-instructions", args)
 }
 
-pub async fn delegation_request(
-    runtime: &mut Runtime,
-    name: &str,
-    arguments: &str,
-) -> Result<String, Error> {
-    let args = vec![name.to_owned(), arguments.to_owned()];
-    let raw = call(&mut runtime.agent, "delegation-request", args)?;
+pub async fn delegation_request(route: &mut Route<'_>) -> Result<delegation::Request, Error> {
+    let args = vec![route.name.0.clone(), route.arguments.to_owned()];
+    let raw = call(route.agent, "delegation-request", args)?;
     if raw.is_empty() {
         let invalid = Error::Action("delegation-request");
         return Err(invalid);
     }
-    let mut request: Value = serde_json::from_str(&raw)?;
-    let Some(cwd) = request.get_mut("cwd") else {
-        return Ok(raw);
-    };
-    let invalid = Error::Action("subagent workspace");
-    let path = cwd.as_str().ok_or(invalid)?;
-    let directory = tokio::fs::canonicalize(path).await?;
-    let entries = tokio::fs::read_dir(&directory).await?;
-    drop(entries);
-    *cwd = serde_json::to_value(directory)?;
-    let resolved = request.to_string();
-    Ok(resolved)
+    let request = delegation::request(&raw, route.requests.limit).await?;
+    Ok(request)
 }
 
-pub fn delegation_result(
-    runtime: &mut Runtime,
-    name: &str,
-    response: String,
-    arguments: &str,
-) -> Result<String, Error> {
-    let args = vec![name.to_owned(), response, arguments.to_owned()];
-    call(&mut runtime.agent, "delegation-result", args)
+pub async fn send(
+    route: &mut Route<'_>,
+    action: Action,
+) -> Result<(), tokio::sync::mpsc::error::SendError<Action>> {
+    route.requests.sender.send(action).await
+}
+
+pub fn delegation_result(route: Route<'_>, response: String) -> Result<String, Error> {
+    let args = vec![route.name.0, response, route.arguments.to_owned()];
+    call(route.agent, "delegation-result", args)
 }
 
 pub fn job_request(

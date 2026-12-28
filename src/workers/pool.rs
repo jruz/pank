@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     context,
+    delegation::{self, Action, Message, Request},
     events::{self, Event},
     identity, jobs, outcome, roles, sessions,
     steering::{self, Steering},
@@ -15,33 +16,64 @@ use crate::{
 use futures_util::{StreamExt as _, future, stream};
 use std::{collections, io, mem, path, sync};
 
-#[derive(serde::Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-enum Action {
-    Close {
-        id: String,
-    },
-    CloseAll,
-    List,
-    Spawn {
-        message: String,
-        role: String,
-        cwd: path::PathBuf,
-    },
-    Steer {
-        id: String,
-        message: String,
-    },
+pub fn roster(pool: &Pool) -> Vec<serde_json::Value> {
+    snapshot::view(pool)
+        .map(|worker| worker.arguments)
+        .collect()
+}
+
+pub fn dispatch(
+    pool: &mut Pool,
+    launch: &Launch,
+    roles: &roles::Roles,
+    request: Request,
+) -> Result<String, Error> {
+    match delegation::action(request) {
+        Action::Spawn { role, message, cwd } => {
+            let role = delegation::role(role);
+            let config = roles::select(roles, &role).map_err(|source| Error::Settings {
+                role: role.clone(),
+                source,
+            })?;
+            let launch = launch.clone();
+            spawn(pool, launch, config, message, cwd)
+        }
+        Action::CloseAll => {
+            let ids = close_all(pool);
+            Ok(format!("Closed {ids:?}"))
+        }
+        Action::List => {
+            let rows = roster(pool);
+            let listed = serde_json::to_string(&rows)?;
+            Ok(listed)
+        }
+        Action::Steer { id, message } => {
+            let (number, worker) = take_child(pool, &id)?;
+            let message = delegation::text(message);
+            steering::push(&worker.pending, message);
+            let worker = execution::resume(&mut pool.tasks, worker);
+            pool.entries.insert(number, worker);
+            let key = delegation::key(&id).to_owned();
+            Ok(key)
+        }
+        Action::Close { id } => {
+            let (_, worker) = take_child(pool, &id)?;
+            release_settled(pool, worker);
+            let key = delegation::key(&id).to_owned();
+            Ok(key)
+        }
+    }
 }
 
 fn spawn(
     pool: &mut Pool,
     launch: Launch,
-    name: String,
     role: roles::Role,
-    message: String,
+    message: Message,
     cwd: path::PathBuf,
 ) -> Result<String, Error> {
+    let message = delegation::text(message);
+    let name = role.name.clone();
     let owner = pool.owner.as_ref().ok_or(Error::Owner)?;
     let project = cwd
         .to_str()
@@ -105,62 +137,14 @@ fn spawn(
     Ok(key)
 }
 
-pub fn dispatch(
-    pool: &mut Pool,
-    launch: &Launch,
-    roles: &roles::Roles,
-    raw: &str,
-    limit: usize,
-) -> Result<String, Error> {
-    let action: Action = serde_json::from_str(raw)?;
-    if let Action::Spawn { message, .. } | Action::Steer { message, .. } = &action
-        && (message.trim().is_empty() || message.chars().count() > limit)
-    {
-        let error = Error::Message(limit);
-        return Err(error);
-    }
-    match action {
-        Action::Spawn { role, message, cwd } => {
-            let config = roles::select(roles, &role).map_err(|source| Error::Settings {
-                role: role.clone(),
-                source,
-            })?;
-            let launch = launch.clone();
-            spawn(pool, launch, role, config, message, cwd)
-        }
-        Action::CloseAll => {
-            let ids = close_all(pool);
-            Ok(format!("Closed {ids:?}"))
-        }
-        Action::List => {
-            let rows = snapshot::view(pool)
-                .map(|worker| worker.arguments)
-                .collect::<Vec<_>>();
-            let listed = serde_json::to_string(&rows)?;
-            Ok(listed)
-        }
-        Action::Steer { id, message } => {
-            let (number, worker) = take_child(pool, &id)?;
-            steering::push(&worker.pending, message);
-            let worker = execution::resume(&mut pool.tasks, worker);
-            pool.entries.insert(number, worker);
-            Ok(id)
-        }
-        Action::Close { id } => {
-            let (_, worker) = take_child(pool, &id)?;
-            release_settled(pool, worker);
-            Ok(id)
-        }
-    }
-}
-
-fn take_child(pool: &mut Pool, session: &str) -> Result<(usize, Worker), Error> {
+fn take_child(pool: &mut Pool, id: &delegation::Target) -> Result<(usize, Worker), Error> {
+    let session = delegation::key(id);
     let number = pool.entries.iter().find_map(|(&number, worker)| {
         (worker.session == session && matches!(worker.lifecycle, Lifecycle::Active))
             .then_some(number)
     });
     number
-        .and_then(|id| pool.entries.remove_entry(&id))
+        .and_then(|index| pool.entries.remove_entry(&index))
         .ok_or_else(|| {
             let key = session.to_owned();
             Error::Missing(key)

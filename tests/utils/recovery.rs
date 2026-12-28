@@ -526,9 +526,12 @@ async fn retire_during_worker_checkpoint(core: &mut Core) {
         let message =
             serde_json::json!({"action":"steer","id":id,"message":"late checkpoint steering"})
                 .to_string();
+        let request = pank::delegation::request(&message, 4096)
+            .await
+            .expect("valid steering request");
         delegation
             .sender
-            .send((message, 4096, reply))
+            .send(pank::runtime::Action::Tool { request, reply })
             .await
             .expect("steering action");
         assert_eq!(

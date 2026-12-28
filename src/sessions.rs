@@ -95,7 +95,7 @@ pub fn journal(root: &Path, project: &str, id: &str) -> Journal {
 }
 
 pub fn identifier(value: &str) -> Result<Identifier, &'static str> {
-    if !uuid(value) {
+    if !identity::uuid(value) {
         return Err("expected a UUID in xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx form");
     }
     let id = value.to_ascii_lowercase();
@@ -762,14 +762,6 @@ fn child(root: &Path, owner: &str, id: &str) -> Result<Conversation, Error> {
     Err(unknown)
 }
 
-fn uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(index, byte)| match index {
-            8 | 13 | 18 | 23 => byte == b'-',
-            _ => byte.is_ascii_hexdigit(),
-        })
-}
-
 fn missing(error: &Error) -> bool {
     matches!(error, Error::Unknown(_) | Error::NotFound)
 }
@@ -800,7 +792,7 @@ async fn find_child(root: &Path, owner: &str, id: &str) -> Result<Conversation, 
     if id.starts_with("worker-") {
         return find(root, owner, id).await;
     }
-    if !uuid(id)
+    if !identity::uuid(id)
         || id.as_bytes().get(14) != Some(&b'4')
         || !matches!(id.as_bytes().get(19), Some(b'8' | b'9' | b'a' | b'b'))
     {

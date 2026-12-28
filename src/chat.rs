@@ -1361,12 +1361,9 @@ async fn override_tool(
     call: &Invocation,
     input: &mut Conversation,
 ) -> Result<Option<Outcome>, Error> {
-    if let Some(channel) = runtime::channel(runtime, &call.name) {
-        let sender = channel.sender.clone();
-        let limit = channel.limit;
-        let request = runtime::delegation_request(runtime, &call.name, &call.arguments);
-        let arguments = match request.await {
-            Ok(raw) => raw,
+    if let Some(mut route) = runtime::route(runtime, &call.name, &call.arguments) {
+        let request = match runtime::delegation_request(&mut route).await {
+            Ok(request) => request,
             Err(error) => {
                 let message = format!("Tool failed: {error}");
                 let invalid = outcome(message, false);
@@ -1375,12 +1372,11 @@ async fn override_tool(
             }
         };
         let (reply, response) = tokio::sync::oneshot::channel();
-        let action = (arguments, limit, reply);
-        sender.send(action).await?;
+        let action = runtime::Action::Tool { request, reply };
+        runtime::send(&mut route, action).await?;
         let result = match response.await? {
             Ok(text) => {
-                let result =
-                    runtime::delegation_result(runtime, &call.name, text, &call.arguments)?;
+                let result = runtime::delegation_result(route, text)?;
                 outcome(result, true)
             }
             Err(text) => outcome(text, false),
@@ -1716,16 +1712,14 @@ async fn assemble(
 }
 
 async fn subagents(runtime: &Runtime) -> Result<serde_json::Value, Error> {
-    let Some(requests) = runtime::delegates(runtime) else {
+    let Some(sender) = runtime::delegates(runtime) else {
         let none = serde_json::json!([]);
         return Ok(none);
     };
-    let request = serde_json::json!({"action":"list"}).to_string();
     let (reply, response) = tokio::sync::oneshot::channel();
-    let action = (request, requests.limit, reply);
-    requests.sender.send(action).await?;
-    let listed = response.await?.map_err(Error::Undelivered)?;
-    let rows = serde_json::from_str(&listed)?;
+    let action = runtime::Action::Roster { reply };
+    sender.send(action).await?;
+    let rows = serde_json::Value::Array(response.await?);
     Ok(rows)
 }
 

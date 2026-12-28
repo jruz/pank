@@ -14,3 +14,12 @@ pub fn create() -> Result<String, getrandom::Error> {
     );
     Ok(id)
 }
+
+#[must_use]
+pub fn uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}

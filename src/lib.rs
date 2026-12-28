@@ -17,6 +17,7 @@ pub mod config;
 mod connection;
 pub mod context;
 pub mod delay;
+pub mod delegation;
 pub mod diagnostics;
 mod digest;
 pub mod edit;

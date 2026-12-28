@@ -21,8 +21,6 @@ pub enum Error {
     Join(#[from] task::JoinError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error("Expected a nonempty message up to {0} characters")]
-    Message(usize),
     #[error("Subagent {0} is unavailable")]
     Missing(String),
     #[error("Missing worker workspace")]

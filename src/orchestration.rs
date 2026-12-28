@@ -107,16 +107,26 @@ pub fn turn(parent: &Parent) -> Turn {
 pub fn dispatch(
     parent: &Parent,
     pool: &mut model::Pool,
-    (raw, limit, reply): runtime::Action,
+    action: runtime::Action,
 ) -> Result<(), Error> {
-    let response = workers::dispatch(pool, &parent.launch, &parent.roles, &raw, limit)
-        .map_err(|error| format!("Tool failed: {error}"));
-    if let Err(message) = reply.send(response) {
-        let bytes = match message {
-            Ok(text) | Err(text) => text.len(),
-        };
-        tracing::debug!(bytes, "Parent disconnected");
-        return Err(Error::Disconnected);
+    match action {
+        runtime::Action::Tool { request, reply } => {
+            let result = workers::dispatch(pool, &parent.launch, &parent.roles, request)
+                .map_err(|error| format!("Tool failed: {error}"));
+            reply.send(result).map_err(|message| {
+                let bytes = match message {
+                    Ok(text) | Err(text) => text.len(),
+                };
+                tracing::debug!(bytes, "Parent disconnected");
+                Error::Disconnected
+            })
+        }
+        runtime::Action::Roster { reply } => {
+            let rows = workers::roster(pool);
+            reply.send(rows).map_err(|rows| {
+                tracing::debug!(workers = rows.len(), "Parent disconnected");
+                Error::Disconnected
+            })
+        }
     }
-    Ok(())
 }
