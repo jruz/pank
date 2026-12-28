@@ -14,7 +14,7 @@ use tokio::{
 };
 
 const LIMIT: Duration = Duration::from_secs(2);
-const CALLS: usize = 8;
+const PARALLELISM: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -53,9 +53,8 @@ struct Reply {
 
 struct Bridge {
     enabled: Vec<Tool>,
-    remaining: usize,
-    replies: mpsc::UnboundedReceiver<Reply>,
-    requests: mpsc::UnboundedSender<Request>,
+    replies: mpsc::Receiver<Reply>,
+    requests: mpsc::Sender<Request>,
 }
 
 struct Pending<'js> {
@@ -63,7 +62,7 @@ struct Pending<'js> {
     resolve: Function<'js>,
 }
 
-type Queue<'js> = Rc<RefCell<Vec<Option<Pending<'js>>>>>;
+type Queue<'js> = Rc<RefCell<[Option<Pending<'js>>; PARALLELISM]>>;
 
 pub async fn run<R, F>(
     source: String,
@@ -80,12 +79,10 @@ where
     let active = Arc::downgrade(&caller);
     let deadline = Some(Instant::now() + LIMIT);
     let (clock, timer) = watch::channel(deadline);
-    let (requests, incoming) = mpsc::unbounded_channel();
-    let (outgoing, replies) = mpsc::unbounded_channel();
-    let supplied = paths.len();
+    let (requests, incoming) = mpsc::channel(PARALLELISM);
+    let (outgoing, replies) = mpsc::channel(PARALLELISM);
     let bridge = Bridge {
         enabled,
-        remaining: CALLS.saturating_sub(supplied),
         replies,
         requests,
     };
@@ -94,9 +91,20 @@ where
         let runtime = runtime(active, interrupt)?;
         let context = Context::full(&runtime)?;
         let result = context.with(|ctx| {
-            execute(&ctx, source, files, paths, bridge, &clock)
-                .catch(&ctx)
-                .map_err(|error| diagnostic(&error))
+            let output = Rc::<RefCell<String>>::default();
+            let buffer = Rc::clone(&output);
+            let helper = helper(&ctx, buffer);
+            let result =
+                helper.and_then(|helper| execute(&helper, source, files, paths, bridge, &clock));
+            let result = result.catch(&ctx);
+            let text = output.take();
+            match result {
+                Ok(()) => Ok(text),
+                Err(error) => {
+                    let failure = diagnostic(&error, &text);
+                    Err(failure)
+                }
+            }
         });
         let end = *clock.borrow();
         if expired(end) {
@@ -139,11 +147,8 @@ async fn timeout(mut timer: watch::Receiver<Option<Instant>>) {
     }
 }
 
-async fn serve<R, F>(
-    incoming: mpsc::UnboundedReceiver<Request>,
-    outgoing: mpsc::UnboundedSender<Reply>,
-    invoke: R,
-) where
+async fn serve<R, F>(incoming: mpsc::Receiver<Request>, outgoing: mpsc::Sender<Reply>, invoke: R)
+where
     R: Fn(Tool, String) -> F + Send + Sync,
     F: Future<Output = Result<Output, String>> + Send,
 {
@@ -161,10 +166,10 @@ async fn serve<R, F>(
                 }
             }
         })
-        .buffer_unordered(CALLS);
+        .buffer_unordered(PARALLELISM);
     tokio::pin!(replies);
     while let Some(reply) = replies.next().await {
-        if let Err(closed) = outgoing.send(reply) {
+        if let Err(closed) = outgoing.send(reply).await {
             tracing::debug!(%closed, "JavaScript finished before tool delivery");
             break;
         }
@@ -185,56 +190,73 @@ fn runtime(active: Weak<()>, timer: watch::Receiver<Option<Instant>>) -> Result<
     Ok(runtime)
 }
 
+fn helper<'js>(engine: &Ctx<'js>, output: Rc<RefCell<String>>) -> rquickjs::Result<Object<'js>> {
+    let emit = move |ctx: Ctx<'js>, line: String| {
+        let mut text = output.borrow_mut();
+        let separator = if text.is_empty() { "" } else { "\n" };
+        if text.len() + separator.len() + line.len() > 0x0001_0000 {
+            let error = Exception::throw_message(&ctx, "Tool output exceeds 65536 bytes");
+            return Err(error);
+        }
+        text.push_str(separator);
+        text.push_str(&line);
+        Ok(())
+    };
+    let context = engine.clone();
+    let sink = Function::new(context, emit)?;
+    let init: Function<'_> = engine.eval(include_str!("javascript.js"))?;
+    init.call((PARALLELISM, sink))
+}
+
 fn method<'js>(
-    engine: &Ctx<'js>,
+    factory: &Function<'js>,
     calls: &Queue<'js>,
-    requests: mpsc::UnboundedSender<Request>,
-    remaining: usize,
+    requests: mpsc::Sender<Request>,
     tool: Tool,
 ) -> rquickjs::Result<Function<'js>> {
     let pending = Rc::downgrade(calls);
     let submit = move |ctx: Ctx<'js>, arguments: String| {
         let closed = || Exception::throw_message(&ctx, "tool channel closed");
         let queue = pending.upgrade().ok_or_else(closed)?;
-        let index = queue.borrow().len();
-        if index >= remaining || arguments.len() > 0x0001_0000 {
-            let error = Exception::throw_message(
-                &ctx,
-                "expected up to eight tool calls including paths and 65536 argument bytes",
-            );
+        if arguments.len() > 0x0001_0000 {
+            let error = Exception::throw_message(&ctx, "Tool arguments exceed 65536 bytes");
             return Err(error);
         }
         let (promise, resolve, reject) = ctx.promise()?;
+        let mut slots = queue.borrow_mut();
+        let (index, slot) = slots
+            .iter_mut()
+            .enumerate()
+            .find(|(_, entry)| entry.is_none())
+            .ok_or_else(closed)?;
         let request = Request {
             arguments,
             index,
             tool: tool.clone(),
         };
-        requests.send(request).map_err(|error| {
+        requests.try_send(request).map_err(|error| {
             let reason = error.to_string();
             Exception::throw_message(&ctx, &reason)
         })?;
-        let entry = Some(Pending { reject, resolve });
-        queue.borrow_mut().push(entry);
+        *slot = Some(Pending { reject, resolve });
         Ok(promise)
     };
-    let context = engine.clone();
+    let context = factory.ctx().clone();
     let send = Function::new(context, submit)?;
-    let factory: Function<'_> =
-        engine.eval("send => async query => send(JSON.stringify(query))")?;
     factory.call((send,))
 }
 
 fn tools<'js>(
-    ctx: &Ctx<'js>,
+    helper: &Object<'js>,
     queue: &Queue<'js>,
     bridge: &Bridge,
 ) -> rquickjs::Result<Object<'js>> {
-    let api: Object<'_> = ctx.eval("Object.create(null)")?;
+    let factory = helper.get("method")?;
+    let api: Object<'_> = helper.ctx().eval("Object.create(null)")?;
     for tool in &bridge.enabled {
         let requests = bridge.requests.clone();
         let method_tool = tool.clone();
-        let call = method(ctx, queue, requests, bridge.remaining, method_tool)?;
+        let call = method(&factory, queue, requests, method_tool)?;
         match tool {
             Tool::Extension(name) => {
                 let key = name.as_str();
@@ -248,15 +270,17 @@ fn tools<'js>(
 }
 
 fn execute(
-    ctx: &Ctx<'_>,
+    helper: &Object<'_>,
     source: String,
     files: Vec<Option<String>>,
     paths: Vec<String>,
     bridge: Bridge,
     clock: &watch::Sender<Option<Instant>>,
-) -> rquickjs::Result<String> {
+) -> rquickjs::Result<()> {
+    let ctx = helper.ctx();
+    let evaluate: Function<'_> = helper.get("evaluate")?;
     let queue = Queue::default();
-    let api = tools(ctx, &queue, &bridge)?;
+    let api = tools(helper, &queue, &bridge)?;
     let constructor: Function<'_> = ctx.eval("(async function(){}).constructor")?;
     let run: Function<'_> = constructor.call(("files", "paths", "tools", source))?;
     let inputs = files
@@ -266,7 +290,7 @@ fn execute(
             None => rquickjs::Null.into_js(ctx),
         })
         .collect::<rquickjs::Result<Vec<_>>>()?;
-    let result: Promise<'_> = run.call((inputs, paths, api))?;
+    let result: Promise<'_> = evaluate.call((run, inputs, paths, api))?;
     finish(ctx, &result, &queue, bridge.replies, clock)
 }
 
@@ -274,9 +298,9 @@ fn finish<'js>(
     ctx: &Ctx<'js>,
     result: &Promise<'js>,
     queue: &Queue<'js>,
-    mut replies: mpsc::UnboundedReceiver<Reply>,
+    mut replies: mpsc::Receiver<Reply>,
     clock: &watch::Sender<Option<Instant>>,
-) -> rquickjs::Result<String> {
+) -> rquickjs::Result<()> {
     loop {
         let state = result.finish();
         if !matches!(state, Err(rquickjs::Error::WouldBlock))
@@ -313,9 +337,13 @@ fn finish<'js>(
     }
 }
 
-fn diagnostic(error: &rquickjs::CaughtError<'_>) -> Error {
+fn diagnostic(error: &rquickjs::CaughtError<'_>, output: &str) -> Error {
     let mut message = error.to_string();
     let end = message.floor_char_boundary(4096);
     message.truncate(end);
+    if !output.is_empty() {
+        message.push('\n');
+        message.push_str(output);
+    }
     Error::Script(message)
 }
