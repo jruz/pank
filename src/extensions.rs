@@ -868,7 +868,20 @@ pub fn connected(
     changes: &Changes,
 ) -> io::Result<Renderer> {
     let scripts = modules::bundled(extension);
-    let active = compile(&scripts)?;
+    let deferred = matches!(
+        extension,
+        Extension::Context
+            | Extension::Help
+            | Extension::Sessions
+            | Extension::Mouse
+            | Extension::Builtins
+    );
+    let active = if deferred {
+        None
+    } else {
+        let engine = compile(&scripts)?;
+        Some(engine)
+    };
     connected_sources(directory, extension, changes, scripts, active)
 }
 
@@ -900,7 +913,7 @@ pub async fn replacement(
         }
         Ok(scripts) => match startup(extension, &scripts).await {
             Ok(prepared) => {
-                let active = prepared.engine;
+                let active = Some(prepared.engine);
                 return connected_sources(directory, extension, changes, scripts, active);
             }
             Err(error) => (error.to_string(), Ok(scripts)),
@@ -973,14 +986,14 @@ fn connected_sources(
     extension: Extension,
     changes: &Changes,
     scripts: Vec<Script>,
-    active: Engine,
+    active: Option<Engine>,
 ) -> io::Result<Renderer> {
-    let version = Version {
+    let active = active.map(|engine| Version {
         customized: modules::customized(&scripts),
-        engine: active,
-    };
+        engine,
+    });
     Ok(Renderer {
-        active: Some(version),
+        active,
         changes: changes.clone(),
         directory: directory.to_owned(),
         extension,

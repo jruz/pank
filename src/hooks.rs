@@ -181,6 +181,9 @@ pub async fn ask(
         mut engine,
         scripts,
     } = session;
+    let bundled_lifecycle = calls.len() == 1
+        && matches!(function, "lifecycle-command" | "lifecycle-result")
+        && matches!(scripts.as_slice(), [Script::Embedded(text)] if text == modules::source(Extension::Lifecycle));
     let control = engine.get_thread_state_controller();
     let span = tracing::Span::current();
     let work = move || {
@@ -201,11 +204,15 @@ pub async fn ask(
             (engine, answers)
         })
     };
-    let (returned, answers) = watchdog::run(control, work).await.map_err(|error| {
-        let reason = stopped(&error);
-        diagnostics::handler(function, reason);
-        reason
-    })?;
+    let (returned, answers) = if bundled_lifecycle {
+        work()
+    } else {
+        watchdog::run(control, work).await.map_err(|error| {
+            let reason = stopped(&error);
+            diagnostics::handler(function, reason);
+            reason
+        })?
+    };
     let settled = Session {
         engine: returned,
         scripts,

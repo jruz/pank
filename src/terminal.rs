@@ -352,14 +352,15 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
     api::publish(&initial_facts);
     let changes = watch::extensions(extensions).map_err(io::Error::other)?;
     let (bus, notices) = host::start(extensions, &changes, port);
-    let (layout, initial_layout) = initial_layout(extensions, &changes).await?;
-    let visible = visible_blocks(&initial_layout.blocks);
-    let overlays = load_overlays(extensions, &changes);
-    let load = |extension| {
-        let replacement =
-            !matches!(extension, Extension::Statusline) || visible.contains(&Extension::Statusline);
-        load_renderer(extensions, extension, &changes, replacement)
+    let layout_and_status = async {
+        let (layout, initial) = initial_layout(extensions, &changes).await?;
+        let visible = visible_blocks(&initial.blocks);
+        let replace = visible.contains(&Extension::Statusline);
+        let status = load_renderer(extensions, Extension::Statusline, &changes, replace).await?;
+        Ok((layout, initial, visible, status))
     };
+    let overlays = load_overlays(extensions, &changes);
+    let load = |extension| load_renderer(extensions, extension, &changes, true);
     let (
         activity,
         messages,
@@ -371,7 +372,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         prompt,
         overlays,
         responses,
-        status,
+        (layout, initial_layout, visible, status),
         theme,
     ) = tokio::try_join!(
         load(Extension::Activityline),
@@ -384,7 +385,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         load(Extension::Input),
         Box::pin(overlays),
         load(Extension::Conversation),
-        load(Extension::Statusline),
+        Box::pin(layout_and_status),
         load(Extension::Theme),
     )?;
     let directory = extensions.to_owned();
