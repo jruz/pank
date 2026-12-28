@@ -39,6 +39,7 @@ mod identity;
 mod instruction_files;
 pub mod instructions;
 mod javascript;
+mod javascript_store;
 pub mod jobs;
 pub mod journal;
 mod lifecycle;

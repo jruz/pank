@@ -52,6 +52,8 @@ pub struct Conversation {
     #[serde(skip)]
     pub instructions: crate::instructions::Snapshot,
     #[serde(skip)]
+    pub javascript: crate::javascript_store::Store,
+    #[serde(skip)]
     pub journal: crate::journal::Journal,
     pub last_input_tokens: Option<u32>,
     #[serde(default)]

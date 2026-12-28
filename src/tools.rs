@@ -121,6 +121,7 @@ pub enum Query {
 pub struct Access<R> {
     pub enabled: Vec<javascript::Tool>,
     pub invoke: R,
+    pub store: crate::javascript_store::Store,
 }
 
 pub struct Registry {
@@ -407,6 +408,7 @@ async fn read_only(
     let access = Access {
         enabled: vec![javascript::Tool::Read],
         invoke,
+        store: crate::javascript_store::Store::default(),
     };
     code_checked(checked, progress, observer, call, registry, access).await
 }
@@ -490,11 +492,16 @@ where
     let evaluation = async move {
         match code.language {
             Language::Scheme => hooks::code(code.source, files).await.map_err(Error::Code),
-            Language::JavaScript => {
-                javascript::run(code.source, files, paths, access.enabled, access.invoke)
-                    .await
-                    .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}")))
-            }
+            Language::JavaScript => javascript::run(
+                code.source,
+                files,
+                paths,
+                access.enabled,
+                access.store,
+                access.invoke,
+            )
+            .await
+            .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}"))),
         }
     };
     let text = track(progress, script, evaluation)

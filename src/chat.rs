@@ -1126,6 +1126,7 @@ async fn codemode(
     let emitter = jobs::emitter(registry);
     let enabled = runtime::script_tools(runtime);
     let recorder = input.experiment.clone();
+    let store = input.javascript.clone();
     let state = Session { input, runtime };
     let work = async move {
         let session = tokio::sync::Mutex::new(state);
@@ -1136,7 +1137,11 @@ async fn codemode(
             turn,
         };
         let invoke = |method, arguments| nested(&dispatch, &call.call_id, method, arguments);
-        let access = tools::Access { enabled, invoke };
+        let access = tools::Access {
+            enabled,
+            invoke,
+            store,
+        };
         let observer = dispatch.observer.as_ref();
         let jobs = Some(registry);
         tools::code_checked(checked, &progress, observer, &call.call_id, jobs, access).await

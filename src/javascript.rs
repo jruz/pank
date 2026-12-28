@@ -69,6 +69,7 @@ pub async fn run<R, F>(
     files: Vec<Option<String>>,
     paths: Vec<String>,
     enabled: Vec<Tool>,
+    store: crate::javascript_store::Store,
     invoke: R,
 ) -> Result<String, Error>
 where
@@ -91,6 +92,7 @@ where
         let runtime = runtime(active, interrupt)?;
         let context = Context::full(&runtime)?;
         let result = context.with(|ctx| {
+            crate::javascript_store::install(&ctx, store)?;
             let output = Rc::<RefCell<String>>::default();
             let buffer = Rc::clone(&output);
             let helper = helper(&ctx, buffer);
