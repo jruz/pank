@@ -327,15 +327,11 @@ async fn browse(
 
 pub async fn execute(
     query: Query,
-    conversation: &Conversation,
+    target: Option<&crate::journal::Target>,
     file: Option<&Path>,
     arguments: &str,
 ) -> Result<String, Error> {
-    let location = conversation
-        .journal
-        .target
-        .as_ref()
-        .ok_or(Error::Detached)?;
+    let location = target.ok_or(Error::Detached)?;
     if !matches!(query, Query::Read) {
         let requested = policy(file, "session-index-request", arguments).await?;
         let request = serde_json::from_str::<Browse>(&requested)?;

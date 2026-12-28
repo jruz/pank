@@ -27,6 +27,12 @@ pub struct Tool<'call> {
 
 pub struct Checked<'call>(Tool<'call>, Vec<Decision>);
 
+pub struct Approved {
+    arguments: String,
+    cwd: Option<PathBuf>,
+    name: String,
+}
+
 #[derive(Clone, Copy)]
 pub struct Call<'call> {
     pub arguments: Option<&'call str>,
@@ -60,6 +66,46 @@ pub enum Error {
     Process(#[from] shell::Error),
     #[error("hook timed out")]
     Timeout(#[from] tokio::time::error::Elapsed),
+}
+
+pub fn checked(approved: &Approved) -> Checked<'_> {
+    let tool = Tool {
+        arguments: &approved.arguments,
+        cwd: approved.cwd.as_deref(),
+        name: &approved.name,
+    };
+    let inputs = Vec::new();
+    Checked(tool, inputs)
+}
+
+pub async fn batch(
+    reserve: &Reserve,
+    file: Option<&Path>,
+    tools: &[Tool<'_>],
+) -> Result<Vec<Result<Approved, String>>, String> {
+    let calls = tools
+        .iter()
+        .map(|tool| Call {
+            arguments: Some(tool.arguments),
+            cwd: tool.cwd,
+            tool: tool.name,
+        })
+        .collect::<Vec<_>>();
+    let decisions = approve(reserve, file, &calls).await?;
+    let approved = tools
+        .iter()
+        .zip(decisions)
+        .map(|(tool, decision)| {
+            decision?;
+            let approval = Approved {
+                arguments: tool.arguments.to_owned(),
+                cwd: tool.cwd.map(Path::to_owned),
+                name: tool.name.to_owned(),
+            };
+            Ok(approval)
+        })
+        .collect();
+    Ok(approved)
 }
 
 pub const fn arguments<'call>(checked: &Checked<'call>) -> &'call str {

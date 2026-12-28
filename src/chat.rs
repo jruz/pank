@@ -964,6 +964,15 @@ pub async fn usage_report(
     handlers: Option<&std::path::Path>,
 ) -> String {
     let summary = context::report(input);
+    usage_snapshot(summary, metrics, window, handlers).await
+}
+
+async fn usage_snapshot(
+    summary: String,
+    metrics: &Metrics,
+    window: Option<u32>,
+    handlers: Option<&std::path::Path>,
+) -> String {
     let count = match &metrics.usage {
         None => String::new(),
         Some(usage) => usage.input_tokens.to_string(),
@@ -1032,13 +1041,7 @@ async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
 }
 
 fn nested_output(result: Outcome) -> Result<javascript::Output, String> {
-    match result.status {
-        Status::Success => {
-            let output = javascript::Output::Text(result.content);
-            Ok(output)
-        }
-        Status::Cancelled | Status::Error => Err(result.content),
-    }
+    job_text(result).map(javascript::Output::Text)
 }
 
 async fn nested(
@@ -1060,7 +1063,7 @@ async fn nested(
     };
     let checked = authorize(turn, &call, action).await?;
     let mut session = dispatch.session.lock().await;
-    let Session { runtime, input } = &mut *session;
+    let Session { input, runtime } = &mut *session;
     let replacement = override_tool(runtime, turn.handlers, &call, input)
         .await
         .map_err(|error| error.to_string())?;
@@ -1069,15 +1072,22 @@ async fn nested(
     }
     let result = match action {
         Some(Capability::Jobs) => {
-            let scoped = job_scope(runtime, registry, &call);
-            let request = job_request(runtime, registry, call.arguments)
+            let args = call.arguments.clone();
+            let request = job_request(runtime, registry, args)
                 .await
                 .map_err(|error| error.to_string())?;
-            drop(session);
-            job_outcome(&scoped, turn.handlers, &call.name, &request).await
+            job_outcome(
+                Session { input, runtime },
+                turn,
+                dispatch.metrics,
+                &call,
+                &request,
+            )
+            .await
         }
         Some(Capability::Sessions(query)) => {
-            transcript_tool(query, input, turn.handlers, &call.arguments).await
+            let location = input.journal.target.as_ref();
+            transcript_tool(query, location, turn.handlers, &call.arguments).await
         }
         Some(Capability::Usage) => {
             let report = usage_report(input, dispatch.metrics, turn.context, turn.handlers).await;
@@ -1110,7 +1120,7 @@ async fn nested(
         _ => {
             drop(session);
             let observer = dispatch.observer.as_ref();
-            native_tool(checked, turn, action, &call, observer).await
+            native_tool(checked, registry, turn.handlers, action, &call, observer).await
         }
     };
     nested_output(result)
@@ -1173,13 +1183,13 @@ async fn codemode(
 
 async fn transcript_tool(
     query: tools::Query,
-    input: &Conversation,
+    target: Option<&crate::journal::Target>,
     handlers: Option<&std::path::Path>,
     arguments: &str,
 ) -> Outcome {
     let file = handlers.map(|path| path.with_file_name("sessions.scm"));
     let path = file.as_deref();
-    match archive::execute(query, input, path, arguments).await {
+    match archive::execute(query, target, path, arguments).await {
         Ok(text) => outcome(text, true),
         Err(error) => outcome(format!("Tool failed: {error}"), false),
     }
@@ -1206,7 +1216,17 @@ fn compact_tool(checked: &crate::lifecycle::Checked<'_>, input: &mut Conversatio
 }
 
 fn job_scope(runtime: &Runtime, registry: &jobs::Registry, call: &Invocation) -> jobs::Registry {
-    let enabled = runtime::extension_tools(runtime);
+    let enabled = runtime::nested_tools(runtime)
+        .filter(|(name, action, _)| {
+            !matches!(action, Capability::Jobs)
+                && (*name != "bash" || matches!(action, Capability::Shell))
+        })
+        .map(|(name, action, _)| {
+            let capability = Some(action);
+            let hook = hook_name(name, capability);
+            (name.to_owned(), hook.to_owned())
+        })
+        .collect();
     jobs::invocation(registry, &call.call_id, &call.name, enabled)
 }
 
@@ -1235,13 +1255,12 @@ async fn preview_tool(handlers: Option<&std::path::Path>, raw: &str) -> Result<O
 
 async fn native_tool(
     checked: crate::lifecycle::Checked<'_>,
-    turn: &Turn<'_>,
+    registry: &jobs::Registry,
+    handlers: Option<&std::path::Path>,
     action: Option<Capability>,
     call: &Invocation,
     observer: Option<&crate::experiment::Recorder>,
 ) -> Outcome {
-    let registry = turn.registry;
-    let handlers = turn.handlers;
     let result = match action {
         Some(Capability::Read) => {
             let jobs = Some(registry);
@@ -1348,15 +1367,101 @@ async fn override_tool(
     let response = Some(result);
     Ok(response)
 }
+fn job_text(result: Outcome) -> Result<String, String> {
+    match result.status {
+        Status::Success => Ok(result.content),
+        Status::Cancelled | Status::Error => Err(result.content),
+    }
+}
+
+async fn prepare_job(
+    session: &mut Session<'_>,
+    turn: &Turn<'_>,
+    metrics: &Metrics,
+    call: Invocation,
+    approval: crate::lifecycle::Approved,
+) -> Result<Option<jobs::Task>, String> {
+    let action = runtime::capability(session.runtime, &call.name).copied();
+    let replacement = override_tool(session.runtime, turn.handlers, &call, session.input)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(result) = replacement {
+        let task: jobs::Task = Box::pin(async move { job_text(result) });
+        let prepared = Some(task);
+        return Ok(prepared);
+    }
+    let file = turn.handlers.map(std::path::Path::to_owned);
+    let task: jobs::Task = match action {
+        Some(Capability::Shell) => return Ok(None),
+        Some(Capability::Sessions(query)) => {
+            let target = session.input.journal.target.clone();
+            Box::pin(async move {
+                let location = target.as_ref();
+                let handlers = file.as_deref();
+                let result = transcript_tool(query, location, handlers, &call.arguments).await;
+                job_text(result)
+            })
+        }
+        Some(Capability::Usage) => {
+            let summary = context::report(session.input);
+            let snapshot = metrics.clone();
+            let window = turn.context;
+            Box::pin(async move {
+                let handlers = file.as_deref();
+                let text = usage_snapshot(summary, &snapshot, window, handlers).await;
+                Ok(text)
+            })
+        }
+        Some(Capability::Preview) => Box::pin(async move {
+            let handlers = file.as_deref();
+            let result = preview_tool(handlers, &call.arguments)
+                .await
+                .map_err(|error| error.to_string())?;
+            job_text(result)
+        }),
+        _ => {
+            let registry = std::sync::Arc::clone(turn.registry);
+            let observer = session.input.experiment.clone();
+            Box::pin(async move {
+                let checked = crate::lifecycle::checked(&approval);
+                let handlers = file.as_deref();
+                let recorder = observer.as_ref();
+                let result =
+                    native_tool(checked, &registry, handlers, action, &call, recorder).await;
+                job_text(result)
+            })
+        }
+    };
+    let prepared = Some(task);
+    Ok(prepared)
+}
+
 async fn job_outcome(
-    registry: &jobs::Registry,
-    path: Option<&std::path::Path>,
-    route: &str,
+    session: Session<'_>,
+    turn: &Turn<'_>,
+    metrics: &Metrics,
+    parent: &Invocation,
     request: &str,
 ) -> Outcome {
-    let file = path.map(|root| root.with_file_name("agent.scm"));
+    let registry = job_scope(session.runtime, turn.registry, parent);
+    let state = tokio::sync::Mutex::new(session);
+    let prepare = |name, approval| {
+        let shared = &state;
+        async move {
+            let mut active = shared.lock().await;
+            let checked = crate::lifecycle::checked(&approval);
+            let arguments = crate::lifecycle::arguments(&checked).to_owned();
+            let call = Invocation {
+                name,
+                arguments,
+                call_id: parent.call_id.clone(),
+            };
+            prepare_job(&mut active, turn, metrics, call, approval).await
+        }
+    };
+    let file = turn.handlers.map(|root| root.with_file_name("agent.scm"));
     let policy = file.as_deref();
-    match jobs::workflow(registry, policy, route, request).await {
+    match jobs::workflow(&registry, policy, &parent.name, request, prepare).await {
         Ok(text) => outcome(text, true),
         Err(error) => {
             let text = error.to_string();
@@ -1365,20 +1470,24 @@ async fn job_outcome(
     }
 }
 
-async fn authorize<'call>(
-    turn: &'call Turn<'_>,
-    call: &'call Invocation,
-    action: Option<Capability>,
-) -> Result<crate::lifecycle::Checked<'call>, String> {
-    let name = match action {
+fn hook_name(name: &str, action: Option<Capability>) -> &str {
+    match action {
         Some(Capability::Edit) => "edit",
         Some(Capability::Write) => "write",
         Some(Capability::Search(kind)) => crate::search::name(kind),
         Some(Capability::Shell) => "bash",
         Some(Capability::Read) => "read",
         Some(Capability::Codemode) => "codemode",
-        _ => call.name.as_str(),
-    };
+        _ => name,
+    }
+}
+
+async fn authorize<'call>(
+    turn: &'call Turn<'_>,
+    call: &'call Invocation,
+    action: Option<Capability>,
+) -> Result<crate::lifecycle::Checked<'call>, String> {
+    let name = hook_name(&call.name, action);
     let tool = crate::lifecycle::Tool {
         arguments: &call.arguments,
         cwd: jobs::workspace(turn.registry),
@@ -1435,12 +1544,12 @@ async fn run(
         output.send(label).await?;
         card
     } else if matches!(action, Some(Capability::Jobs)) {
-        let scoped = job_scope(runtime, registry, &call);
-        let request = job_request(runtime, registry, call.arguments).await?;
+        let args = call.arguments.clone();
+        let request = job_request(runtime, registry, args).await?;
         let name = call.name.clone();
         let event = labelled(name);
         output.send(event).await?;
-        job_outcome(&scoped, handlers, &call.name, &request).await
+        job_outcome(Session { input, runtime }, turn, metrics, &call, &request).await
     } else {
         let name = call.name.clone();
         let label = labelled(name);
@@ -1457,12 +1566,13 @@ async fn run(
                 tool_outcome(result)
             }
             Some(Capability::Sessions(query)) => {
-                let work = transcript_tool(query, input, handlers, &call.arguments);
+                let location = input.journal.target.as_ref();
+                let work = transcript_tool(query, location, handlers, &call.arguments);
                 Box::pin(work).await
             }
             _ => {
                 let observer = input.experiment.as_ref();
-                let work = native_tool(checked, turn, action, &call, observer);
+                let work = native_tool(checked, registry, handlers, action, &call, observer);
                 Box::pin(work).await
             }
         }

@@ -11,7 +11,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     sync::Arc,
 };
 use tokio::{
@@ -57,7 +57,7 @@ pub struct Notice {
 pub struct Scope {
     changes: watch::Sender<usize>,
     cwd: Option<PathBuf>,
-    enabled: BTreeSet<String>,
+    enabled: BTreeMap<String, String>,
     events: Emitter,
     invocation: Option<Invocation>,
     owner: Owner,
@@ -103,8 +103,15 @@ struct Jobs {
     running: Vec<Job>,
 }
 
+pub type Task = futures_util::future::BoxFuture<'static, Result<String, String>>;
+
+enum Prepared {
+    Shell(ShellSpec),
+    Tool(String, Task),
+}
+
 struct Batch {
-    commands: BTreeMap<usize, Spec>,
+    commands: BTreeMap<usize, Prepared>,
     rejected: BTreeMap<usize, String>,
 }
 
@@ -247,7 +254,7 @@ pub fn worker_in(parent: &Registry, key: &str, events: Emitter, cwd: Option<Path
     let scope = Scope {
         changes: parent.changes.clone(),
         cwd,
-        enabled: BTreeSet::new(),
+        enabled: BTreeMap::new(),
         events,
         invocation: None,
         owner: Owner::Worker(id),
@@ -262,7 +269,7 @@ pub fn main(jobs: &Registry, events: Emitter) -> Registry {
     let scope = Scope {
         changes: jobs.changes.clone(),
         cwd: None,
-        enabled: BTreeSet::new(),
+        enabled: BTreeMap::new(),
         events,
         invocation: None,
         owner: Owner::Main,
@@ -277,7 +284,7 @@ pub fn invocation(
     registry: &Registry,
     call: &str,
     tool: &str,
-    enabled: BTreeSet<String>,
+    enabled: BTreeMap<String, String>,
 ) -> Registry {
     let source = Invocation {
         call: call.to_owned(),
@@ -442,9 +449,9 @@ where
 
 fn permitted(registry: &Registry, spec: &Spec) -> bool {
     match spec {
-        Spec::Shell(_) => true,
+        Spec::Shell(_) => registry.invocation.is_none() || registry.enabled.contains_key("bash"),
         Spec::Tool { tool, .. } => {
-            registry.enabled.contains(tool)
+            registry.enabled.contains_key(tool)
                 && registry
                     .invocation
                     .as_ref()
@@ -467,11 +474,16 @@ fn hook_input<'spec>(
     }
 }
 
-async fn preflight(
+async fn preflight<P, F>(
+    prepare: P,
     registry: &Registry,
     file: Option<&Path>,
     commands: Vec<Spec>,
-) -> Result<Batch, Error> {
+) -> Result<Batch, Error>
+where
+    P: Fn(String, lifecycle::Approved) -> F + Send + Sync,
+    F: Future<Output = Result<Option<Task>, String>> + Send,
+{
     let mut rejected = BTreeMap::new();
     let eligible = commands
         .into_iter()
@@ -492,20 +504,46 @@ async fn preflight(
         .collect::<Vec<_>>();
     let calls = inputs
         .iter()
-        .map(|(tool, arguments, cwd)| lifecycle::Call {
-            arguments: Some(arguments),
+        .map(|(tool, arguments, cwd)| lifecycle::Tool {
+            arguments,
             cwd: cwd.as_deref(),
-            tool,
+            name: match registry.enabled.get(*tool) {
+                Some(canonical) => canonical,
+                None => tool,
+            },
         })
         .collect::<Vec<_>>();
-    let decisions = lifecycle::approve(&registry.reserve, file, &calls)
+    let decisions = lifecycle::batch(&registry.reserve, file, &calls)
         .await
         .map_err(Error::Denied)?;
     let mut approved = BTreeMap::new();
     for ((index, spec), decision) in eligible.into_iter().zip(decisions) {
-        match decision {
-            Ok(_) => {
-                approved.insert(index, spec);
+        let result = async {
+            let checked = decision?;
+            let name = match &spec {
+                Spec::Shell(_) => "bash".to_owned(),
+                Spec::Tool { tool, .. } => tool.clone(),
+            };
+            let label = name.clone();
+            if let Some(task) = prepare(name, checked).await? {
+                let operation = Prepared::Tool(label, task);
+                return Ok(operation);
+            }
+            match spec {
+                Spec::Shell(command) => {
+                    let operation = Prepared::Shell(command);
+                    Ok(operation)
+                }
+                Spec::Tool { .. } => {
+                    let message = "Use a command entry for Bash".to_owned();
+                    Err(message)
+                }
+            }
+        }
+        .await;
+        match result {
+            Ok(operation) => {
+                approved.insert(index, operation);
             }
             Err(reason) => {
                 let number = index + 1;
@@ -526,14 +564,9 @@ async fn preflight(
     })
 }
 
-async fn run_tool(
-    registry: &Registry,
-    key: (u64, usize),
-    name: String,
-    arguments: String,
-) -> std::io::Result<i32> {
+async fn run_tool(registry: &Registry, key: (u64, usize), task: Task) -> std::io::Result<i32> {
     let (file, writer) = output::spool().await?;
-    let (code, text) = match events::invoke(&registry.events, name, arguments).await {
+    let (code, text) = match task.await {
         Ok(result) => (0_i32, result),
         Err(reason) => (1_i32, reason),
     };
@@ -546,8 +579,7 @@ async fn run_tool(
 fn background_tool(
     registry: &Registry,
     key: (u64, usize),
-    name: String,
-    arguments: String,
+    task: Task,
     timeout: u64,
     stopped: oneshot::Receiver<()>,
 ) {
@@ -562,7 +594,7 @@ fn background_tool(
                 let error = shell::Error::Timeout(timeout);
                 State::Failed { reason: error.to_string() }
             },
-            result = run_tool(&registry, key, name, arguments) => match result {
+            result = run_tool(&registry, key, task) => match result {
                 Ok(code) => State::Exited { code, millis: start.elapsed().as_millis() },
                 Err(error) => State::Failed { reason: error.to_string() },
             },
@@ -1075,29 +1107,43 @@ async fn wait_for_idle(registry: &Registry, target: Option<u64>) {
 }
 
 pub async fn dispatch(registry: &Registry, file: Option<&Path>, route: &str, args: &str) -> String {
-    match workflow(registry, file, route, args).await {
+    match workflow(registry, file, route, args, |_, _| async { Ok(None) }).await {
         Ok(message) => message,
         Err(error) => error.to_string(),
     }
 }
 
-pub async fn workflow(
+pub async fn workflow<P, F>(
     registry: &Registry,
     file: Option<&Path>,
     route: &str,
     args: &str,
-) -> Result<String, Error> {
+    prepare: P,
+) -> Result<String, Error>
+where
+    P: Fn(String, lifecycle::Approved) -> F + Send + Sync,
+    F: Future<Output = Result<Option<Task>, String>> + Send,
+{
     let raw = policy(file, "job-command", &[route, args]).await?;
     let action = serde_json::from_str(&raw)?;
     if let Action::Notice { text } = action {
         return Ok(text);
     }
-    let event = apply(registry, file, action).await?;
+    let event = apply(registry, file, action, prepare).await?;
     let data = event.to_string();
     policy(file, "job-feedback", &[&data]).await
 }
 
-async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Result<Value, Error> {
+async fn apply<P, F>(
+    registry: &Registry,
+    file: Option<&Path>,
+    action: Action,
+    prepare: P,
+) -> Result<Value, Error>
+where
+    P: Fn(String, lifecycle::Approved) -> F + Send + Sync,
+    F: Future<Output = Result<Option<Task>, String>> + Send,
+{
     let event = match action {
         Action::Snapshot { include_completed } => {
             let jobs = registry.shared.lock().await;
@@ -1151,7 +1197,7 @@ async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Resu
             json!({"stopped":id})
         }
         Action::Launch(spec) => {
-            let check = preflight(registry, file, spec.request.commands);
+            let check = preflight(prepare, registry, file, spec.request.commands);
             let batch = Box::pin(check).await?;
             let declared = policy(file, "job-requires-delivery", &[&spec.mode]).await?;
             let delivery = serde_json::from_str(&declared)?;
@@ -1189,7 +1235,7 @@ fn start_batch(
     if batch
         .commands
         .values()
-        .any(|spec| matches!(spec, Spec::Shell(command) if command.command.trim().is_empty() || command.command.len() > TAIL))
+        .any(|spec| matches!(spec, Prepared::Shell(command) if command.command.trim().is_empty() || command.command.len() > TAIL))
     {
         return json!({"bytes":TAIL});
     }
@@ -1257,7 +1303,7 @@ fn start(
     registry: &Registry,
     jobs: &mut Jobs,
     key: (u64, usize),
-    spec: Spec,
+    spec: Prepared,
     timeout: u64,
     interval_ms: u64,
 ) -> Process {
@@ -1266,19 +1312,19 @@ fn start(
     let running = operation::start();
     let (cancel, stopped) = oneshot::channel();
     let (spec, launch) = match spec {
-        Spec::Shell(command) => {
+        Prepared::Shell(command) => {
             let result = background(registry, key, &command, timeout, stopped);
             (command, result)
         }
-        Spec::Tool { tool, arguments } => {
+        Prepared::Tool(tool, task) => {
             let label = ShellSpec {
                 search: None,
-                command: tool.clone(),
+                command: tool,
                 cwd: None,
                 ready: None,
                 alert: None,
             };
-            background_tool(registry, key, tool, arguments, timeout, stopped);
+            background_tool(registry, key, task, timeout, stopped);
             (label, Ok(()))
         }
     };
@@ -1351,7 +1397,7 @@ async fn launch_foreground(
     let mut jobs = registry.shared.lock().await;
     jobs.next += 1;
     let id = jobs.next;
-    let spec = Spec::Shell(ShellSpec {
+    let spec = Prepared::Shell(ShellSpec {
         command,
         search,
         cwd: None,

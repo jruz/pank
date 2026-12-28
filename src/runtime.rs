@@ -344,45 +344,32 @@ pub fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Err
 
 #[must_use]
 pub fn script_tools(runtime: &Runtime) -> Vec<crate::javascript::Tool> {
-    use crate::script_catalog;
-    use tools::Capability;
-    let definitions = runtime.tools.definitions.as_array();
-    definitions
-        .into_iter()
-        .flatten()
-        .filter_map(|schema| {
-            let name = schema.get("name")?.as_str()?;
-            let action = runtime.tools.actions.get(name)?;
-            match action {
-                Capability::Compact | Capability::Codemode => None,
-                Capability::Read
-                | Capability::Search(_)
-                | Capability::Shell
-                | Capability::Scheme
-                | Capability::Edit
-                | Capability::Write
-                | Capability::Preview
-                | Capability::Usage
-                | Capability::Extension
-                | Capability::Jobs
-                | Capability::Sessions(_) => {
-                    let method = script_catalog::describe(name, schema);
-                    Some(method)
-                }
-            }
-        })
+    nested_tools(runtime)
+        .map(|(name, _, schema)| crate::script_catalog::describe(name, schema))
         .collect()
 }
 
-#[must_use]
-pub fn extension_tools(runtime: &Runtime) -> BTreeSet<String> {
-    runtime
-        .tools
-        .actions
-        .iter()
-        .filter(|(_, action)| matches!(action, tools::Capability::Extension))
-        .map(|(name, _)| name.clone())
-        .collect()
+pub fn nested_tools(runtime: &Runtime) -> impl Iterator<Item = (&str, tools::Capability, &Value)> {
+    use tools::Capability;
+    let definitions = runtime.tools.definitions.as_array();
+    definitions.into_iter().flatten().filter_map(|schema| {
+        let name = schema.get("name")?.as_str()?;
+        let action = runtime.tools.actions.get(name)?;
+        match action {
+            Capability::Compact | Capability::Codemode => None,
+            Capability::Read
+            | Capability::Search(_)
+            | Capability::Shell
+            | Capability::Scheme
+            | Capability::Edit
+            | Capability::Write
+            | Capability::Preview
+            | Capability::Usage
+            | Capability::Extension
+            | Capability::Jobs
+            | Capability::Sessions(_) => Some((name, *action, schema)),
+        }
+    })
 }
 
 #[must_use]
