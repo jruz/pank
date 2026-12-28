@@ -17,13 +17,20 @@ pub struct Session {
 }
 
 #[derive(Default)]
-pub struct Reserve(tokio::sync::Mutex<Option<Session>>);
+pub struct Reserve {
+    activity: crate::hook_activity::Activity,
+    session: tokio::sync::Mutex<Option<Session>>,
+}
 
 type Answer = Result<Option<String>, &'static str>;
 
 enum Program {
     Codemode(String),
     Extension(Vec<Script>),
+}
+
+pub const fn activity(reserve: &Reserve) -> &crate::hook_activity::Activity {
+    &reserve.activity
 }
 
 fn load(program: Program, engine: &mut Engine) -> std::io::Result<()> {
@@ -153,7 +160,7 @@ pub async fn open(
     extension: Extension,
 ) -> Result<Session, &'static str> {
     let scripts = sources(path, extension, "load").await?;
-    let idle = reserve.0.lock().await.take();
+    let idle = reserve.session.lock().await.take();
     if let Some(session) = idle
         && session.scripts == scripts
     {
@@ -169,7 +176,7 @@ pub async fn open(
 }
 
 pub async fn keep(reserve: &Reserve, session: Session) {
-    *reserve.0.lock().await = Some(session);
+    *reserve.session.lock().await = Some(session);
 }
 
 pub async fn ask(

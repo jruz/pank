@@ -208,7 +208,9 @@ pub async fn approve(
     file: Option<&Path>,
     calls: &[Call<'_>],
 ) -> Result<(), (usize, String)> {
-    consult(reserve, file, "on_tool", calls)
+    let task = consult(reserve, file, "on_tool", calls);
+    let activity = hooks::activity(reserve);
+    crate::hook_activity::track(activity, "on_tool", task)
         .await
         .map_err(|(index, error)| (index, format!("on_tool: {error}")))?;
     Ok(())
@@ -242,14 +244,17 @@ pub async fn check<'call>(
     Ok(checked)
 }
 
-pub async fn notify(reserve: &Reserve, file: &Path, event: &str) -> Result<bool, Error> {
+pub async fn notify(reserve: &Reserve, file: &Path, event: &'static str) -> Result<bool, Error> {
     let call = Call {
         arguments: None,
         cwd: None,
         tool: "",
     };
     let source = Some(file);
-    consult(reserve, source, event, &[call])
+    let calls = [call];
+    let task = consult(reserve, source, event, &calls);
+    let activity = hooks::activity(reserve);
+    crate::hook_activity::track(activity, event, task)
         .await
         .map_err(|(_, error)| error)
 }

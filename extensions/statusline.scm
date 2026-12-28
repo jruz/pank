@@ -70,11 +70,15 @@
         (else effort)))
 
 (define (hook-status facts)
-  (define hook (ui-field facts "hook"))
-  (cond ((not hook) "")
-        ((equal? hook "warning") "  [[status.warning]]Hooks: warning[[status.value]]")
-        ((equal? hook "on_input") "  [[status.label]]Hooks: [[status.value]]active")
-        (else "  [[status.label]]Hooks: [[status.value]]done")))
+  (define hook (ui-field facts "hook-status"))
+  (define state (and hook (ui-field hook "state")))
+  (if hook
+      (string-append "  [[status.label]]Hooks: [[status.value]]" (ui-field hook "name") " "
+        (cond ((equal? state "pending") "[[status.warning]]●")
+              ((equal? state "failure") "[[status.error]]✗")
+              (else "[[status.meter]]✓"))
+        "[[status.value]]")
+      ""))
 
 (define (render-statusline)
   (define facts (ui-snapshot))

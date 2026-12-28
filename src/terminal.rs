@@ -146,7 +146,7 @@ pub type Input<'driver> =
 
 type AgentAction = futures_util::future::BoxFuture<'static, Result<Option<Submission>, Error>>;
 
-type InputHook = futures_util::future::BoxFuture<'static, Result<bool, crate::lifecycle::Error>>;
+type Notification = futures_util::future::BoxFuture<'static, Result<bool, crate::lifecycle::Error>>;
 
 enum Flow {
     Continuation(String),
@@ -189,7 +189,7 @@ struct Views {
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
     initial_layout: Option<extensions::Layout>,
-    input_hook: Option<InputHook>,
+    input_hook: Option<Notification>,
     instructions: std::path::PathBuf,
     interface: Renderer,
     layout: Renderer,
@@ -206,6 +206,7 @@ struct Views {
     status_context: Option<(reqwest::Client, Option<u16>)>,
     status_provider: Option<crate::provider::Provider>,
     status_request: Option<futures_util::future::BoxFuture<'static, Result<chat::Metrics, String>>>,
+    stop_hook: Option<Notification>,
     theme: Renderer,
     visible: Vec<Extension>,
 }
@@ -408,6 +409,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         handoff: path(Extension::Handoff),
         initial_layout: Some(initial_layout),
         input_hook: None,
+        stop_hook: None,
         builtins,
         commands: path(Extension::Commands),
         config,
@@ -1376,7 +1378,14 @@ async fn background(
     let expired = Box::pin(expiration);
     let refresh = ui::Message::Refresh;
     let named = extensions::role(&screen.views.settings).is_some();
+    let registry = session::registry(execution);
+    let reserve = crate::jobs::reserve(&registry);
+    let activity = hooks::activity(reserve);
     tokio::select! {
+        notice = hook_update(activity, screen.model.hook, &mut screen.views.input_hook, &mut screen.views.stop_hook) => {
+            hook_feedback(screen, notice);
+            Ok(refresh)
+        },
         message = expired => Ok(message),
         result = session::poll(turn, execution) => {
             let event = ui::Message::Agent(result?);
@@ -1395,11 +1404,6 @@ async fn background(
         result = requested(screen.views.status_request.as_mut()) => {
             screen.views.status_request = None;
             Ok(ui::Message::Status(result))
-        },
-        result = requested(screen.views.input_hook.as_mut()) => {
-            screen.views.input_hook = None;
-            hook_feedback(screen, "on_input", result);
-            Ok(refresh)
         },
         _tick = screen.views.refresh.tick() => {
             Ok(refresh)
@@ -2614,6 +2618,10 @@ fn paint(
     screen: &mut Screen,
     execution: &mut session::Execution,
 ) -> Result<(), Error> {
+    let registry = session::registry(execution);
+    let reserve = crate::jobs::reserve(&registry);
+    let hooks = hooks::activity(reserve);
+    screen.model.hook = crate::hook_activity::snapshot(hooks);
     let detailed = modal::shows_workers(&screen.model.transcript.tools);
     let activity = session::activity(execution, detailed);
     let snapshot = activity.now_or_never();
@@ -2751,6 +2759,8 @@ fn dispatch(screen: &mut Screen, turn: Option<&mut session::Turn<'_>>, action: A
     match action {
         Action::Exit if turn.is_none() => return Outcome::Exit,
         Action::Cancel | Action::Exit => {
+            screen.views.input_hook = None;
+            screen.views.stop_hook = None;
             if turn.is_some() {
                 let notice = extensions::text(&mut screen.views.interface, &["cancelled"]);
                 let cancelled = ui::Message::Cancelled(notice);
@@ -2913,9 +2923,7 @@ async fn next_message(
                 action = None;
                 match result {
                     Ok(Some(submission)) => return Ok(Some(submission)),
-                    Ok(None) => {
-                        run_stop_hook(terminal, events, screen, execution).await?;
-                    }
+                    Ok(None) => start_stop_hook(screen, execution),
                     Err(error) => {
                         report_feedback(terminal, events, screen, execution, "handoff", &error).await?;
                         if matches!(screen.flow, Flow::Exit) {
@@ -2939,65 +2947,59 @@ async fn next_message(
 }
 
 fn start_input_hook(screen: &mut Screen, execution: &session::Execution) {
-    if screen.views.input_hook.is_some() {
-        return;
-    }
-    let file = screen.views.handlers.clone();
-    let registry = session::registry(execution);
-    let task = async move {
-        let reserve = crate::jobs::reserve(&registry);
-        crate::lifecycle::notify(reserve, &file, "on_input").await
-    };
-    let hook = Box::pin(task);
+    screen.views.stop_hook = None;
+    let hook = notification(screen, execution, "on_input");
     screen.views.input_hook = Some(hook);
 }
 
-async fn finish_input_hook(
-    terminal: &mut Render<'_>,
-    events: &mut Input<'_>,
-    screen: &mut Screen,
-    execution: &mut session::Execution,
-) -> Result<(), Error> {
-    if let Some(task) = screen.views.input_hook.take() {
-        let result = responsive(terminal, events, screen, execution, task).await?;
-        hook_feedback(screen, "on_input", result);
-    }
-    if screen.model.hook == Some("on_input") {
-        screen.model.hook = None;
-    }
-    Ok(())
-}
-
-async fn run_stop_hook(
-    terminal: &mut Render<'_>,
-    events: &mut Input<'_>,
-    screen: &mut Screen,
-    execution: &mut session::Execution,
-) -> Result<(), Error> {
-    finish_input_hook(terminal, events, screen, execution).await?;
+fn notification(
+    screen: &Screen,
+    execution: &session::Execution,
+    event: &'static str,
+) -> Notification {
     let file = screen.views.handlers.clone();
     let registry = session::registry(execution);
-    let reserve = crate::jobs::reserve(&registry);
-    let task = crate::lifecycle::notify(reserve, &file, "on_stop");
-    let result = responsive(terminal, events, screen, execution, task).await?;
-    hook_feedback(screen, "on_stop", result);
-    Ok(())
+    Box::pin(async move {
+        let reserve = crate::jobs::reserve(&registry);
+        crate::lifecycle::notify(reserve, &file, event).await
+    })
 }
 
-fn hook_feedback(
-    screen: &mut Screen,
-    event: &'static str,
-    result: Result<bool, crate::lifecycle::Error>,
-) {
-    screen.model.hook = match result {
-        Ok(true) => Some(event),
-        Ok(false) => None,
-        Err(error) => {
-            let notice = format!("{event}: {error}");
-            show_text(screen, &notice);
-            Some("warning")
-        }
+fn start_stop_hook(screen: &mut Screen, execution: &session::Execution) {
+    let hook = notification(screen, execution, "on_stop");
+    screen.views.stop_hook = Some(hook);
+}
+
+fn hook_feedback(screen: &mut Screen, notice: Option<String>) {
+    if let Some(text) = notice {
+        show_text(screen, &text);
+    }
+}
+
+async fn hook_update(
+    activity: &crate::hook_activity::Activity,
+    shown: Option<crate::hook_activity::Status>,
+    input: &mut Option<Notification>,
+    stop: &mut Option<Notification>,
+) -> Option<String> {
+    let (event, hook) = if input.is_some() {
+        ("on_input", input)
+    } else {
+        ("on_stop", stop)
     };
+    tokio::select! {
+        () = crate::hook_activity::changed(activity, shown) => None,
+        result = requested(hook.as_mut()) => {
+            *hook = None;
+            match result {
+                Ok(_) => None,
+                Err(error) => {
+                    let notice = format!("{event}: {error}");
+                    Some(notice)
+                }
+            }
+        }
+    }
 }
 
 fn display_request(screen: &mut Screen, request: &Request) -> Option<String> {
@@ -3201,12 +3203,6 @@ async fn select_request(
     screen: &mut Screen,
     state: &mut session::Session,
 ) -> Result<Selection, Error> {
-    if matches!(screen.flow, Flow::Idle | Flow::Steered) {
-        finish_input_hook(terminal, events, screen, &mut state.execution).await?;
-        if matches!(screen.flow, Flow::Exit) {
-            return Ok(Selection::Exit);
-        }
-    }
     let request = match next_message(terminal, events, screen, state).await? {
         None => return Ok(Selection::Exit),
         Some(Submission::Prepared(request)) => Some(request),

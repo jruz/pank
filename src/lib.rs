@@ -31,6 +31,7 @@ mod footer;
 pub mod handoff;
 mod herdr;
 mod highlight;
+pub mod hook_activity;
 pub mod hooks;
 pub mod host;
 mod identity;

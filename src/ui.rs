@@ -21,7 +21,7 @@ pub struct Model {
     pub exit_until: Option<clock::Instant>,
     pub facts: serde_json::Value,
     pub feedback: feedback::Feedback,
-    pub hook: Option<&'static str>,
+    pub hook: Option<crate::hook_activity::Status>,
     pub measurements: measurements::Measurements,
     pub metrics: chat::Metrics,
     pub native_mouse: bool,
