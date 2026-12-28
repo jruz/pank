@@ -68,7 +68,8 @@ fn paste(text: &str) -> event::Event {
 
 async fn view() -> View {
     let extensions = path::Path::new("extensions");
-    let screen = terminal::new_screen(extensions, None)
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let screen = terminal::new_screen(executable, extensions, None)
         .await
         .expect("screen");
     let display = display(160, 36);

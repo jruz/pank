@@ -234,3 +234,29 @@ fn limits(data: &mut Measurements, provider: &ProviderId, metrics: &chat::Metric
         long: metrics.weekly.clone(),
     });
 }
+
+pub fn usage(data: &Measurements, provider: &Provider) -> Option<pank_gleam::domain::Usage> {
+    let entry = data
+        .requests
+        .iter()
+        .find(|entry| matches(&entry.owner, provider))?;
+    Some(pank_gleam::domain::Usage {
+        input: entry.input,
+        cached: entry.cached,
+        missed: entry.missed,
+    })
+}
+
+pub fn windows<'data>(
+    data: &'data Measurements,
+    provider: &Provider,
+) -> (Option<&'data chat::Window>, Option<&'data chat::Window>) {
+    let entry = data
+        .quotas
+        .iter()
+        .find(|entry| entry.provider.0 == provider.name);
+    (
+        entry.and_then(|quota| quota.short.as_ref()),
+        entry.and_then(|quota| quota.long.as_ref()),
+    )
+}

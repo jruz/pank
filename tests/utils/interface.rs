@@ -185,7 +185,15 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     } else {
         pank::sessions::Opening::Fresh
     };
-    let task = terminal::drive(&mut stream, &mut render, local, source, &opening);
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let task = terminal::drive(
+        executable,
+        &mut stream,
+        &mut render,
+        local,
+        source,
+        &opening,
+    );
     Box::pin(task).await.expect("UI");
     assert_eq!(verified, commands.len());
 }
@@ -315,12 +323,15 @@ pub async fn workers() {
 pub async fn jobs() {
     let root = std::env::temp_dir().join(format!("pank-job-views-{}", std::process::id()));
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root, None).await.expect("screen");
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let screen = terminal::new_screen(executable, &root, None)
+        .await
+        .expect("screen");
     let display = super::display(160, 36);
     let mut view = super::View { display, screen };
     super::draw(&mut view);
-    let status = root.join("statusline.scm");
-    fs::write(status, include_str!("../../examples/plan/statusline.scm"))
+    let status = root.join("statusline.gleam");
+    fs::write(status, include_str!("../../examples/plan/statusline.gleam"))
         .await
         .expect("personal status");
     reload(&mut view, "Process:").await;

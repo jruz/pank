@@ -34,8 +34,12 @@ async fn copies_bundled_sources_without_overwriting_edits() {
     ] {
         let output = eject(&home, name).await;
         assert!(output.status.success(), "{output:?}");
-        let file = format!("{name}.scm");
-        let source = path::Path::new("extensions").join(&file);
+        let (directory, file) = if name == "statusline" {
+            ("extensions/src", "statusline.gleam".to_owned())
+        } else {
+            ("extensions", format!("{name}.scm"))
+        };
+        let source = path::Path::new(directory).join(&file);
         let copy = config.join(&file);
         assert_eq!(
             fs::read(source).await.expect("bundled"),

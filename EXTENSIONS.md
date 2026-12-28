@@ -1,7 +1,7 @@
 # Pank extensions
 
 `just run` builds in Docker, runs Pank on the host and watches `extensions/`.
-The executable embeds the same Scheme files and runs without a separate Scheme installation.
+The executable embeds the Scheme and Gleam extensions and their runtimes.
 Outside the checkout, Pank uses the current directory as the project unless `PANK_PROJECT` is set.
 
 Run `just run --continue` (or `pank -c`) to reopen this project's most recent conversation without sending a message.
@@ -36,40 +36,40 @@ Pank evaluates the embedded file first, then your override, for every module.
 Define only what you want to change.
 Bundled functions use your constants, lists and helpers.
 
-| Module                                      | Entry point                          | When evaluated                         |
-| ------------------------------------------- | ------------------------------------ | -------------------------------------- |
-| [commands](extensions/commands.scm)         | `handle-command`                     | Submitted slash command                |
-| [handoff](extensions/handoff.scm)           | `session-workflow`                   | Session commands                       |
-| [handoff](extensions/handoff.scm)           | `handoff`                            | Instruction loading and summary text   |
-| [handoff](extensions/handoff.scm)           | `summary-prompt`                     | After worker shutdown for handoff      |
-| [handoff](extensions/handoff.scm)           | `context-support`                    | Each turn and manual context edits     |
-| [handoff](extensions/handoff.scm)           | `context-projection`                 | Context compaction                     |
-| [handoff](extensions/handoff.scm)           | `context-handoff`                    | Context compaction                     |
-| [handoff](extensions/handoff.scm)           | `agent-action`                       | Non-summary main replies               |
-| [handoff](extensions/handoff.scm)           | `reference-prompt`                   | `/reference` and `--reference`         |
-| [help](extensions/help.scm)                 | `help-view`, `help-card`             | Help redraw                            |
-| [instructions](extensions/instructions.scm) | `instruction-order`                  | Startup, session changes and `/reload` |
-| [lifecycle](extensions/lifecycle.scm)       | `lifecycle-command`                  | Messages, Pank tool calls and replies  |
-| [lifecycle](extensions/lifecycle.scm)       | `lifecycle-result`                   | After each hook program finishes       |
-| [preview](extensions/preview.scm)           | `render-preview`                     | `/preview` or `chat_preview`           |
-| [activityline](extensions/activityline.scm) | `render-activityline`                | Activity redraw                        |
-| [conversation](extensions/conversation.scm) | `render-response`, `render-markdown` | Conversation redraw                    |
-| [context](extensions/context.scm)           | `context-view`, `context-card`       | Context manager redraw                 |
-| [sessions](extensions/sessions.scm)         | `sessions-view`, `session-card`      | Session picker redraw                  |
-| [sessions](extensions/sessions.scm)         | `read-session-page`                  | `sessions_read` calls                  |
-| [layout](extensions/layout.scm)             | `layout`, `layout-blocks`            | Terminal redraw                        |
-| [messages](extensions/messages.scm)         | `render-messages`                    | Notification redraw                    |
-| [messenger](extensions/messenger.scm)       | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
-| [woodpecker](extensions/woodpecker.scm)     | `woodpecker-event`                   | Session events, responses and timers   |
-| [exa](extensions/exa.scm)                   | `exa-request`, `exa-response`        | `exa_search` calls                     |
-| [mcp](extensions/mcp.scm)                   | `mcp-definitions`, `mcp-response`    | Main and subagent turns, MCP calls     |
-| [accounts](extensions/accounts.scm)         | `account-event`                      | Session events and `/account`          |
-| [codex-models](extensions/codex-models.scm) | `discovery-event`                    | `/codex-models`, responses and timers  |
-| [input](extensions/input.scm)               | `render-prompt`                      | Editor redraw                          |
-| [models](extensions/models.scm)             | `select-model`                       | Startup and extension changes          |
-| [providers](extensions/providers.scm)       | `register-provider`                  | Startup and extension changes          |
-| [statusline](extensions/statusline.scm)     | `render-statusline`                  | Footer redraw                          |
-| [tools](extensions/tools.scm)               | `handle-tool`                        | Before each model tool call            |
+| Module                                        | Entry point                          | When evaluated                         |
+| --------------------------------------------- | ------------------------------------ | -------------------------------------- |
+| [commands](extensions/commands.scm)           | `handle-command`                     | Submitted slash command                |
+| [handoff](extensions/handoff.scm)             | `session-workflow`                   | Session commands                       |
+| [handoff](extensions/handoff.scm)             | `handoff`                            | Instruction loading and summary text   |
+| [handoff](extensions/handoff.scm)             | `summary-prompt`                     | After worker shutdown for handoff      |
+| [handoff](extensions/handoff.scm)             | `context-support`                    | Each turn and manual context edits     |
+| [handoff](extensions/handoff.scm)             | `context-projection`                 | Context compaction                     |
+| [handoff](extensions/handoff.scm)             | `context-handoff`                    | Context compaction                     |
+| [handoff](extensions/handoff.scm)             | `agent-action`                       | Non-summary main replies               |
+| [handoff](extensions/handoff.scm)             | `reference-prompt`                   | `/reference` and `--reference`         |
+| [help](extensions/help.scm)                   | `help-view`, `help-card`             | Help redraw                            |
+| [instructions](extensions/instructions.scm)   | `instruction-order`                  | Startup, session changes and `/reload` |
+| [lifecycle](extensions/lifecycle.scm)         | `lifecycle-command`                  | Messages, Pank tool calls and replies  |
+| [lifecycle](extensions/lifecycle.scm)         | `lifecycle-result`                   | After each hook program finishes       |
+| [preview](extensions/preview.scm)             | `render-preview`                     | `/preview` or `chat_preview`           |
+| [activityline](extensions/activityline.scm)   | `render-activityline`                | Activity redraw                        |
+| [conversation](extensions/conversation.scm)   | `render-response`, `render-markdown` | Conversation redraw                    |
+| [context](extensions/context.scm)             | `context-view`, `context-card`       | Context manager redraw                 |
+| [sessions](extensions/sessions.scm)           | `sessions-view`, `session-card`      | Session picker redraw                  |
+| [sessions](extensions/sessions.scm)           | `read-session-page`                  | `sessions_read` calls                  |
+| [layout](extensions/layout.scm)               | `layout`, `layout-blocks`            | Terminal redraw                        |
+| [messages](extensions/messages.scm)           | `render-messages`                    | Notification redraw                    |
+| [messenger](extensions/messenger.scm)         | `messenger-event`, `messenger-tool`  | Session events and `messenger` calls   |
+| [woodpecker](extensions/woodpecker.scm)       | `woodpecker-event`                   | Session events, responses and timers   |
+| [exa](extensions/exa.scm)                     | `exa-request`, `exa-response`        | `exa_search` calls                     |
+| [mcp](extensions/mcp.scm)                     | `mcp-definitions`, `mcp-response`    | Main and subagent turns, MCP calls     |
+| [accounts](extensions/accounts.scm)           | `account-event`                      | Session events and `/account`          |
+| [codex-models](extensions/codex-models.scm)   | `discovery-event`                    | `/codex-models`, responses and timers  |
+| [input](extensions/input.scm)                 | `render-prompt`                      | Editor redraw                          |
+| [models](extensions/models.scm)               | `select-model`                       | Startup and extension changes          |
+| [providers](extensions/providers.scm)         | `register-provider`                  | Startup and extension changes          |
+| [statusline](extensions/src/statusline.gleam) | `render`                             | Footer redraw                          |
+| [tools](extensions/tools.scm)                 | `handle-tool`                        | Before each model tool call            |
 
 ### Project instructions
 
@@ -536,21 +536,20 @@ Keep the original draft in `render-prompt`'s return value.
 The editor places `▏` at the insertion point, moving a trailing `▏` if present.
 Neither the cursor nor soft wraps are sent.
 
-- Use `pank eject statusline` to install a standalone replacement.
-- Edit `statusline.scm` to define a zero-argument `render-statusline`.
-- Read runtime facts through `ui-snapshot` and `ui-field`.
-- See [src/facts.rs](src/facts.rs) for named fields.
-- Read custom facts from the `extensions` field.
+Use `pank eject statusline` to install an editable `statusline.gleam`.
+Select it explicitly with `--extension path/to/statusline.gleam` even with `--no-extensions`.
+Edits must compile and render before replacing the working view.
 
-Return newline-separated rows with color tags such as `[[cyan]]` and `[[reset]]`.
-Keep formatting helpers in the replacement file.
-See [examples/plan/statusline.scm](examples/plan/statusline.scm) for an opt-in dashboard.
+Read [typed status facts](extensions/src/pank/status.gleam) and return rows of cells.
+Use `Fixed(columns, text, suffix)` or `Remaining(text, suffix)` for grapheme-safe clipping.
+See the [plan dashboard](examples/plan/statusline.gleam) for a responsive layout.
 
-```scheme
-(define (render-statusline)
-  (define facts (ui-snapshot))
-  (string-append (ui-field facts "provider") " | "
-    (ui-field (ui-field facts "session") "state")))
+```gleam
+import pank/status as s
+
+pub fn render(data: s.Status) -> s.Rows {
+  [[s.Remaining(data.label <> " | " <> data.phase, "...")]]
+}
 ```
 
 ## Terminal reference

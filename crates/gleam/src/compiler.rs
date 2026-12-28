@@ -1,10 +1,10 @@
+use crate::{Module, Profile};
 use crate::{check, lower, run};
 use ecow::EcoString;
 use gleam_core::{
     build::Target,
     type_::{ModuleInterface, PRELUDE_MODULE_NAME},
 };
-use pank_gleam::{Module, Profile};
 use std::{
     collections::HashMap,
     rc::{Rc, Weak},
@@ -79,7 +79,7 @@ fn compile_module(
     let start = Instant::now();
     let sources = std::slice::from_ref(module);
     let (shapes, functions) =
-        lower::lower(linker, &typed).map_err(|error| super::diagnostic(error, sources))?;
+        lower::lower(linker, &typed).map_err(|error| crate::worker::diagnostic(error, sources))?;
     profile.lower += start.elapsed();
     let name = module.name.clone();
     profile.checked.push(name);

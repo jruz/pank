@@ -1,3 +1,10 @@
+mod boundary;
+mod check;
+mod compiler;
+mod lower;
+mod run;
+mod worker;
+pub use worker::worker;
 pub mod domain;
 pub mod host;
 
@@ -24,6 +31,7 @@ pub struct Module {
 pub enum Call {
     Evaluate(Entry),
     Render(domain::Facts),
+    Status(Box<domain::Status>),
     Update(domain::Event),
 }
 
@@ -66,6 +74,10 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("Invalid Gleam worker message: {0}")]
     Message(#[from] serde_json::Error),
+    #[error("Encoding Gleam call: {0}")]
+    Encode(#[from] rmp_serde::encode::Error),
+    #[error("Decoding Gleam result: {0}")]
+    Decode(#[from] rmp_serde::decode::Error),
 }
 
 struct Worker {
@@ -73,7 +85,11 @@ struct Worker {
     output: BufReader<ChildStdout>,
 }
 
-pub struct Program(Option<Worker>);
+pub struct Program {
+    executable: Executable,
+    image: Vec<u8>,
+    worker: Option<Worker>,
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Profile {
@@ -168,13 +184,23 @@ async fn candidate(
     modules: Vec<Module>,
 ) -> Result<(Program, Profile), Error> {
     let (profile, image) = build_image(session, modules).await?;
-    let mut evaluator = start(&session.executable, Role::Evaluator).await?;
-    exchange::<()>(&mut evaluator, &image)
+    let executable = session.executable.clone();
+    let ready = evaluator(&executable, &image).await?;
+    let worker = Some(ready);
+    let program = Program {
+        executable,
+        image,
+        worker,
+    };
+    Ok((program, profile))
+}
+
+async fn evaluator(executable: &Executable, image: &[u8]) -> Result<Worker, Error> {
+    let mut evaluator = start(executable, Role::Evaluator).await?;
+    exchange::<()>(&mut evaluator, image)
         .await?
         .map_err(Error::Diagnostic)?;
-    let worker = Some(evaluator);
-    let program = Program(worker);
-    Ok((program, profile))
+    Ok(evaluator)
 }
 
 async fn build_image(
@@ -217,12 +243,36 @@ async fn invoke<T: serde::de::DeserializeOwned>(
     call: &Call,
     size: usize,
 ) -> Result<T, Error> {
-    let request = encode(call, size)?;
-    let mut worker = program.0.take().ok_or(Error::Stopped)?;
-    let call = exchange(&mut worker, &request);
+    if size as u64 > MAX_FRAME {
+        return Err(Error::TooLarge);
+    }
+    let request = rmp_serde::to_vec(call)?;
+    if request.len() as u64 > MAX_FRAME {
+        return Err(Error::TooLarge);
+    }
+    let mut worker = match program.worker.take() {
+        Some(worker) => worker,
+        None => {
+            let restart = evaluator(&program.executable, &program.image);
+            let limit = Duration::from_secs(5);
+            timeout(limit, restart).await??
+        }
+    };
+    let call = async {
+        let input = worker.child.stdin.as_mut().ok_or(Error::Stopped)?;
+        input.write_all(&request).await?;
+        let size = worker.output.read_u32().await?;
+        if u64::from(size) > MAX_FRAME {
+            return Err(Error::TooLarge);
+        }
+        let mut bytes = vec![0; size as usize];
+        worker.output.read_exact(&mut bytes).await?;
+        let result: Result<T, String> = rmp_serde::from_slice(&bytes)?;
+        Ok(result)
+    };
     let limit = Duration::from_secs(1);
     let result = timeout(limit, call).await??;
-    program.0 = Some(worker);
+    program.worker = Some(worker);
     result.map_err(Error::Diagnostic)
 }
 

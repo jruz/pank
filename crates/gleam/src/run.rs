@@ -133,7 +133,7 @@ pub fn evaluate(program: &Program, entry: &Function, frame: Vec<Value>) -> Outco
     enter(&mut budget, entry, frame)
 }
 
-fn list(values: impl DoubleEndedIterator<Item = Value>, tail: List) -> Value {
+pub fn list(values: impl DoubleEndedIterator<Item = Value>, tail: List) -> Value {
     let cells = values.rev().fold(tail, |tail, head| {
         let cell = Rc::new(Cell { head, tail });
         Some(cell)
@@ -141,7 +141,7 @@ fn list(values: impl DoubleEndedIterator<Item = Value>, tail: List) -> Value {
     Value::List(cells)
 }
 
-fn items(list: &List) -> impl Iterator<Item = &Value> {
+pub fn items(list: &List) -> impl Iterator<Item = &Value> {
     let first = list.as_deref();
     std::iter::successors(first, |cell| cell.tail.as_deref()).map(|cell| &cell.head)
 }

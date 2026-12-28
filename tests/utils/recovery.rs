@@ -285,7 +285,8 @@ async fn workers(core: &mut Core, port: u16) {
 
 async fn cancel_during_input(execution: &mut session::Execution) {
     let root = path::Path::new("extensions");
-    let mut screen = pank::terminal::new_screen(root, None)
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let mut screen = pank::terminal::new_screen(executable, root, None)
         .await
         .expect("terminal");
     let count: usize = 128;
@@ -364,7 +365,8 @@ async fn jobs(core: &mut Core, retire_completed: bool) {
 
 async fn contend_release(execution: &mut session::Execution) {
     let root = path::Path::new("extensions");
-    let mut screen = pank::terminal::new_screen(root, None)
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let mut screen = pank::terminal::new_screen(executable, root, None)
         .await
         .expect("terminal");
     let foreground = session::retire(execution).expect("retire");
@@ -393,7 +395,8 @@ async fn contend_release(execution: &mut session::Execution) {
 
 async fn interrupt_completion(execution: &mut session::Execution) {
     let root = path::Path::new("extensions");
-    let mut screen = pank::terminal::new_screen(root, None)
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let mut screen = pank::terminal::new_screen(executable, root, None)
         .await
         .expect("terminal");
     finish_worker(execution).await;

@@ -253,6 +253,16 @@ pub fn configure(sources: Sources) -> io::Result<()> {
     Ok(())
 }
 
+#[must_use]
+pub fn statusline() -> Option<&'static path::Path> {
+    SOURCES
+        .get()?
+        .files
+        .get("statusline.gleam")?
+        .last()
+        .map(path::PathBuf::as_path)
+}
+
 pub fn selected() -> io::Result<Vec<path::PathBuf>> {
     let mut paths = Vec::new();
     let sources = SOURCES.get();
@@ -270,6 +280,9 @@ pub fn selected() -> io::Result<Vec<path::PathBuf>> {
         .into_iter()
         .flat_map(|selected| selected.files.values().flatten())
     {
+        if file.ends_with("statusline.gleam") {
+            continue;
+        }
         let explicit = path::absolute(file)?;
         paths.push(explicit);
     }
@@ -281,6 +294,7 @@ fn explicit(provider: bool) -> impl Iterator<Item = String> {
         .get()
         .into_iter()
         .flat_map(|selected| selected.files.keys())
+        .filter(|name| *name != "statusline.gleam")
         .filter(move |name| name.starts_with(PROVIDERS) == provider)
         .cloned()
 }
@@ -289,6 +303,10 @@ pub async fn names(directory: &path::Path) -> io::Result<BTreeSet<String>> {
     let mut names = listing(directory).await?;
     let selected = explicit(false);
     names.extend(selected);
+    if names.contains("statusline.scm") {
+        let error = io::Error::other("Replace statusline.scm with statusline.gleam");
+        return Err(error);
+    }
     Ok(names)
 }
 
@@ -452,7 +470,7 @@ pub async fn models(provider: &str) -> io::Result<Option<Script>> {
     Ok(script)
 }
 
-async fn optional(path: &path::Path) -> io::Result<Option<String>> {
+pub async fn optional(path: &path::Path) -> io::Result<Option<String>> {
     match crate::local_text::read(path).await {
         Ok(text) => {
             let found = Some(text);
@@ -524,4 +542,9 @@ pub fn instruction_roots() -> Result<(path::PathBuf, path::PathBuf), env::VarErr
         _ => home.join(".codex"),
     };
     Ok((home, codex))
+}
+
+#[must_use]
+pub fn discover() -> bool {
+    SOURCES.get().is_none_or(|sources| sources.discover)
 }

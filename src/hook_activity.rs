@@ -112,3 +112,14 @@ where
     settle(activity, &entry, state);
     Ok(verdicts)
 }
+
+#[must_use]
+pub fn fact(status: Status) -> pank_gleam::domain::Hook {
+    use pank_gleam::domain::Hook;
+    let name = status.name.to_owned();
+    match status.state {
+        State::Pending => Hook::Pending(name),
+        State::Success { .. } => Hook::Success(name),
+        State::Failure { .. } => Hook::Failure(name),
+    }
+}

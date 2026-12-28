@@ -18,7 +18,7 @@ fn metrics(input: u32, cached: u32, short: Option<f64>, long: Option<f64>) -> ch
     }
 }
 
-fn report(view: &mut super::View, metrics: chat::Metrics) -> String {
+async fn report(view: &mut super::View, metrics: chat::Metrics, expected: &str) -> String {
     terminal::update(&mut view.screen, ui::Message::Reset);
     let provider = pank::provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let owner = ui::Message::Begin(&provider);
@@ -26,7 +26,8 @@ fn report(view: &mut super::View, metrics: chat::Metrics) -> String {
     let progress = pank::session::Event::Progress(metrics);
     let event = ui::Message::Agent(progress);
     terminal::update(&mut view.screen, event);
-    super::draw(view)
+    super::draw(view);
+    super::interface::reload(view, expected).await
 }
 
 fn color(view: &super::View, text: &str, expected: ratatui::style::Color) {
@@ -54,17 +55,21 @@ pub async fn layouts() {
     let long_used: f64 = 90.0;
     let root = std::env::temp_dir().join(format!("pank-statusline-{}", std::process::id()));
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root, None).await.expect("screen");
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let screen = terminal::new_screen(executable, &root, None)
+        .await
+        .expect("screen");
     let display = super::display(200, 36);
     let mut view = super::View { display, screen };
-    let empty = super::draw(&mut view);
+    super::draw(&mut view);
+    let empty = super::interface::reload(&mut view, "codex/gpt-6.3-astra:medium").await;
     assert!(empty.contains("codex/gpt-6.3-astra:medium"));
     assert!(!empty.contains("Context:") && !empty.contains("5h:") && !empty.contains("7d:"));
     let short = Some(short_used);
     let warning = Some(warning_used);
     let long = Some(long_used);
     let initial_metrics = metrics(100_000, 50_000, short, long);
-    let bundled = report(&mut view, initial_metrics);
+    let bundled = report(&mut view, initial_metrics, "37%").await;
     let footer = bundled
         .lines()
         .find(|line| line.contains("codex/"))
@@ -79,7 +84,7 @@ pub async fn layouts() {
         ratatui::style::Color::Cyan,
     );
     let weekly_metrics = metrics(200_000, 50_000, None, warning);
-    let weekly = report(&mut view, weekly_metrics);
+    let weekly = report(&mut view, weekly_metrics, "40%").await;
     assert!(weekly.contains("5h:"));
     assert!(weekly.contains(
         "7d: \u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 40%"
@@ -89,13 +94,13 @@ pub async fn layouts() {
         "\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}",
         ratatui::style::Color::Yellow,
     );
-    let file = root.join("statusline.scm");
-    fs::write(&file, include_str!("../../examples/plan/statusline.scm"))
+    let file = root.join("statusline.gleam");
+    fs::write(&file, include_str!("../../examples/plan/statusline.gleam"))
         .await
         .expect("personal statusline");
     super::interface::reload(&mut view, "Cache:").await;
     let personal_metrics = metrics(100_000, 50_000, short, long);
-    let personal = report(&mut view, personal_metrics);
+    let personal = report(&mut view, personal_metrics, "100k").await;
     for value in [
         "Context: \u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 37% (100k)",
         "Cache:   \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 50% (50k)",
@@ -111,7 +116,7 @@ pub async fn layouts() {
         ratatui::style::Color::Cyan,
     );
     let miss_metrics = metrics(200_000, 0, warning, long);
-    let miss = report(&mut view, miss_metrics);
+    let miss = report(&mut view, miss_metrics, "MISS").await;
     assert!(miss.contains("MISS"));
     color(&view, "MISS", ratatui::style::Color::Red);
     color(
@@ -129,22 +134,24 @@ pub async fn layouts() {
 pub async fn standalone() {
     let root = std::env::temp_dir().join(format!("pank-standalone-{}", std::process::id()));
     fs::create_dir(&root).await.expect("extension directory");
-    let file = root.join("statusline.scm");
-    let source = r#"(define (render-statusline)
-        (set-extension-state! "remembered")
-        (string-append "Standalone: " (ui-field (ui-field (ui-snapshot) "model") "name")))"#;
+    let file = root.join("statusline.gleam");
+    let source = r#"import pank/status
+import pank/facts
+pub fn render(data:status.Status)->status.Rows {
+ [[status.Remaining("Standalone: " <> facts.model_name(data.facts.model), "")]]
+}"#;
     fs::write(&file, source).await.expect("standalone");
-    let screen = terminal::new_screen(&root, None).await.expect("screen");
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let screen = terminal::new_screen(executable, &root, None)
+        .await
+        .expect("screen");
     let display = super::display(200, 36);
     let mut view = super::View { display, screen };
-    assert!(super::draw(&mut view).contains("Standalone: gpt-6.3-astra"));
-    fs::write(
-        &file,
-        r#"(define (render-statusline) (string-append "Reloaded: " (extension-state)))"#,
-    )
-    .await
-    .expect("replacement");
-    super::interface::reload(&mut view, "Reloaded: remembered").await;
+    super::draw(&mut view);
+    super::interface::reload(&mut view, "Standalone: gpt-6.3-astra").await;
+    let replacement = source.replace("Standalone:", "Reloaded:");
+    fs::write(&file, replacement).await.expect("replacement");
+    super::interface::reload(&mut view, "Reloaded: gpt-6.3-astra").await;
     fs::remove_file(file).await.expect("remove replacement");
     super::interface::reload(&mut view, "codex/gpt-6.3-astra:medium").await;
     fs::remove_dir_all(root).await.expect("cleanup");

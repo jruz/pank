@@ -126,6 +126,7 @@ async fn discover(directory: &path::Path) -> io::Result<Sources> {
                 | Extension::Models
                 | Extension::Openai
                 | Extension::Providers
+                | Extension::Statusline
         ) {
             continue;
         }

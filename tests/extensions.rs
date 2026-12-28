@@ -44,8 +44,8 @@ const SHOUT: &str = r#"(register-tool "shout" "Repeat text loudly"
   "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}"
   (lambda (arguments) (string-append (string->upper (ui-field arguments "text")) "!")))"#;
 
-const STATUS: &str =
-    r#"(define (render-statusline) (ui-field (ui-field (ui-snapshot) "session") "state"))"#;
+const STATUS: &str = r#"import pank/status as s
+pub fn render(data: s.Status) -> s.Rows { [[s.Remaining(data.phase, "")]] }"#;
 
 const SESSION: [&str; 9] = [
     "session_start",
@@ -285,7 +285,9 @@ async fn terminal_session() {
     let text = port.to_str().expect("port text");
     let number = text.parse().expect("port");
     let local = Some(number);
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
     let task = terminal::drive(
+        executable,
         &mut stream,
         &mut render,
         local,
@@ -302,7 +304,7 @@ async fn sessions_emit_matching_events_and_run_registered_tools() {
     let sources = [
         ("trace.scm", source.as_str()),
         ("shout.scm", SHOUT),
-        ("statusline.scm", STATUS),
+        ("statusline.gleam", STATUS),
     ];
     let fixture = fixture("trace", &sources).await;
     let server = serve(&fixture.server);
@@ -436,7 +438,7 @@ async fn role_request(
 
 #[tokio::test]
 async fn named_roles_match_delegation_in_terminal_and_print() {
-    let mut fixture = fixture("roles", &[("statusline.scm", STATUS)]).await;
+    let mut fixture = fixture("roles", &[("statusline.gleam", STATUS)]).await;
     fixture.cwd = fixture.root.join("project");
     let global = fixture.root.join(".config/pank");
     for (dir, text) in [(&global, "private global"), (&fixture.cwd, "project rules")] {
@@ -1097,7 +1099,7 @@ async fn invalid_cli_stops_before_provider_contact() {
 
 #[tokio::test]
 async fn bad_role_stops_before_provider_contact() {
-    let fixture = fixture("bad-role", &[("statusline.scm", STATUS)]).await;
+    let fixture = fixture("bad-role", &[("statusline.gleam", STATUS)]).await;
     let config = fixture.root.join("config.scm");
     for (name, settings, reason) in [
         ("missing", NAMED.to_owned(), "Unknown subagent role"),

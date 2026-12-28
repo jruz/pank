@@ -10,6 +10,7 @@ use crate::modules::{self, Extension};
 use crate::orchestration;
 use crate::outcome;
 use crate::session;
+use crate::statusline;
 use crate::ui;
 use crate::watch::{self, Changes};
 use crate::{
@@ -208,7 +209,7 @@ struct Views {
     reporter: Reporter,
     responses: Renderer,
     settings: Settings,
-    status: Renderer,
+    status: statusline::View,
     status_context: Option<(reqwest::Client, Option<u16>)>,
     status_request: Option<futures_util::future::BoxFuture<'static, measurements::Response>>,
     stop_hook: Option<Notification>,
@@ -272,18 +273,6 @@ fn restore(screen: &mut Screen, draft: String) {
     ui::update(&mut screen.model, restore);
 }
 
-async fn load_renderer(
-    directory: &std::path::Path,
-    extension: Extension,
-    changes: &Changes,
-    replacement: bool,
-) -> io::Result<Renderer> {
-    if replacement && matches!(extension, Extension::Statusline | Extension::Layout) {
-        return extensions::replacement(directory, extension, changes).await;
-    }
-    extensions::bundled(directory, extension, changes).await
-}
-
 fn block_extension(block: &blocks::Block) -> Extension {
     match block.body {
         blocks::Body::Conversation => Extension::Conversation,
@@ -313,7 +302,7 @@ async fn initial_layout(
     directory: &std::path::Path,
     changes: &Changes,
 ) -> io::Result<(Renderer, extensions::Layout)> {
-    let mut renderer = load_renderer(directory, Extension::Layout, changes, true).await?;
+    let mut renderer = extensions::replacement(directory, Extension::Layout, changes).await?;
     tokio::task::spawn_blocking(move || {
         let prepared = extensions::layout(&mut renderer)?;
         Ok((renderer, prepared))
@@ -326,7 +315,7 @@ async fn load_overlays(
     directory: &std::path::Path,
     changes: &Changes,
 ) -> io::Result<Box<Overlays>> {
-    let load = |extension| load_renderer(directory, extension, changes, true);
+    let load = |extension| extensions::bundled(directory, extension, changes);
     let (context, help, sessions, tools) = tokio::try_join!(
         load(Extension::Context),
         load(Extension::Help),
@@ -343,7 +332,11 @@ async fn load_overlays(
     Ok(boxed)
 }
 
-pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::Result<Screen> {
+pub async fn new_screen(
+    worker: &std::path::Path,
+    extensions: &std::path::Path,
+    port: Option<u16>,
+) -> io::Result<Screen> {
     let cwd = std::env::current_dir()?;
     let path = |extension| {
         let name = modules::file(extension);
@@ -358,15 +351,9 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
     let initial_facts = crate::facts::snapshot(&model, &provider, &settings, None);
     api::publish(&initial_facts);
     let (bus, notices) = host::start(extensions, &changes, port);
-    let layout_and_status = async {
-        let (layout, initial) = initial_layout(extensions, &changes).await?;
-        let visible = visible_blocks(&initial.blocks);
-        let replace = visible.contains(&Extension::Statusline);
-        let status = load_renderer(extensions, Extension::Statusline, &changes, replace).await?;
-        Ok((layout, initial, visible, status))
-    };
+    let status = statusline::start(extensions, worker)?;
     let overlays = load_overlays(extensions, &changes);
-    let load = |extension| load_renderer(extensions, extension, &changes, true);
+    let load = |extension| extensions::bundled(extensions, extension, &changes);
     let (
         activity,
         messages,
@@ -377,7 +364,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         prompt,
         overlays,
         responses,
-        (layout, initial_layout, visible, status),
+        (layout, initial_layout),
         theme,
     ) = tokio::try_join!(
         load(Extension::Activityline),
@@ -389,9 +376,10 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         load(Extension::Input),
         Box::pin(overlays),
         load(Extension::Conversation),
-        Box::pin(layout_and_status),
+        Box::pin(initial_layout(extensions, &changes)),
         load(Extension::Theme),
     )?;
+    let visible = visible_blocks(&initial_layout.blocks);
     let directory = extensions.to_owned();
     let facts = crate::facts::subscribe(directory, &changes);
     let views = Views {
@@ -765,13 +753,6 @@ async fn context_command(
     Some(hint)
 }
 
-fn status_line(views: &mut Views) -> String {
-    if extensions::generation(&views.settings).is_none() {
-        return String::new();
-    }
-    extensions::text(&mut views.status, &[])
-}
-
 fn renderer_errors(views: &Views) -> Vec<String> {
     let blocks = [
         (
@@ -786,7 +767,6 @@ fn renderer_errors(views: &Views) -> Vec<String> {
         ),
         (Extension::Input, &views.prompt, "Input error"),
         (Extension::Messages, &views.messages, "Messages error"),
-        (Extension::Statusline, &views.status, "Statusline error"),
     ];
     let visible = blocks
         .into_iter()
@@ -835,6 +815,10 @@ fn system_line(
     }
     let diagnostics = renderer_errors(views);
     errors.extend(diagnostics);
+    if is_visible(views, Extension::Statusline) {
+        let failure = statusline::error(&views.status);
+        errors.extend(failure);
+    }
     if model.stop_until.is_some() && model.stop_workers {
         let active = model.agents;
         if active > 0 {
@@ -959,8 +943,9 @@ fn component_content(
     let content = match component {
         blocks::Component::Input => Content::Input,
         blocks::Component::Statusline => {
-            let source = status_line(views);
-            let text = footer::styled(&source, colors);
+            let rows = statusline::rows(&views.status);
+            let columns = width.saturating_sub(2);
+            let text = footer::styled(rows, colors, columns);
             text_content(text, 1)
         }
         blocks::Component::Messages => {
@@ -1199,6 +1184,9 @@ fn view(
     let facts = crate::facts::snapshot(model, &provider, &views.settings, dimensions);
     api::publish(&facts);
     let prepared = prepare_layout(views)?;
+    if is_visible(views, Extension::Statusline) {
+        statusline::update(&views.status, model, &views.settings, &provider, area.width)?;
+    }
     let spacing = prepared.spacing;
     let palette = extensions::text(&mut views.theme, &[]);
     let colors = theme::parse(&palette)?;
@@ -1464,7 +1452,10 @@ async fn background(
         () = appearance_changed(&mut screen.views.layout, &mut screen.views.theme) => Ok(refresh),
         () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => Ok(refresh),
         () = overlays_changed(&mut screen.views.overlays, &mut screen.api_keys) => Ok(refresh),
-        () = extensions::changed(&mut screen.views.status,&[]), if is_visible(&screen.views, Extension::Statusline) => Ok(refresh),
+        result = statusline::changed(&mut screen.views.status), if is_visible(&screen.views, Extension::Statusline) => {
+            result?;
+            Ok(refresh)
+        },
         () = prompt_changed(&mut screen.views.completion, &mut screen.views.prompt, &prompt_args), if is_visible(&screen.views, Extension::Input) => Ok(refresh),
     }
 }
@@ -2528,7 +2519,15 @@ pub async fn run(
             layout::enable_hyperlinks(&mut screen.views.conversation, hyperlinks);
             draw(&mut terminal, screen, loading)
         };
-        let task = drive(&mut events, &mut render, port, extensions_dir, &opening);
+        let worker = std::env::current_exe()?;
+        let task = drive(
+            &worker,
+            &mut events,
+            &mut render,
+            port,
+            extensions_dir,
+            &opening,
+        );
         Box::pin(task).await
     }
     .await;
@@ -3253,6 +3252,7 @@ async fn select_request(
 }
 
 pub async fn drive(
+    worker: &std::path::Path,
     events: &mut Input<'_>,
     terminal: &mut Render<'_>,
     port: Option<u16>,
@@ -3261,7 +3261,7 @@ pub async fn drive(
 ) -> Result<Option<String>, Error> {
     let (root, extensions, project) = locations(extensions_dir, port)?;
 
-    let mut screen = new_screen(&extensions, port).await?;
+    let mut screen = new_screen(worker, &extensions, port).await?;
     let resume = matches!(opening, sessions::Opening::Latest);
     draw_initial(resume, terminal, &mut screen)?;
     let policy = reqwest::redirect::Policy::none();

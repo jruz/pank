@@ -13,7 +13,10 @@ pub async fn compose() {
     let name = format!("pank-blocks-{process}");
     let root = std::env::temp_dir().join(name);
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root, None).await.expect("screen");
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let screen = terminal::new_screen(executable, &root, None)
+        .await
+        .expect("screen");
     let display = super::display(100, 30);
     let mut view = super::View { display, screen };
     let text = "transcript-marker".to_owned();
@@ -205,7 +208,10 @@ pub async fn anchored() {
     let name = format!("pank-anchored-blocks-{process}");
     let root = std::env::temp_dir().join(name);
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root, None).await.expect("screen");
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let screen = terminal::new_screen(executable, &root, None)
+        .await
+        .expect("screen");
     let display = super::display(100, 20);
     let mut view = super::View { display, screen };
     let messages: usize = 30;
@@ -253,7 +259,10 @@ pub async fn stateful() {
     let name = format!("pank-stateful-blocks-{process}");
     let root = std::env::temp_dir().join(name);
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root, None).await.expect("screen");
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let screen = terminal::new_screen(executable, &root, None)
+        .await
+        .expect("screen");
     let display = super::display(100, 30);
     let mut view = super::View { display, screen };
     let paste = super::paste("stateful-draft");
@@ -321,8 +330,11 @@ pub async fn hidden() {
             "render-messages feedback hints errors",
             "yellow ",
         ),
-        ("statusline", "render-statusline", ""),
     ];
+    let status = root.join("statusline.gleam");
+    let hidden = "import pank/status as s
+pub fn render(data: s.Status) -> s.Rows { render(data) }";
+    fs::write(&status, hidden).await.expect("hidden statusline");
     for (name, _, _) in cases {
         let file = format!("{name}.scm");
         let path = root.join(file);
@@ -347,7 +359,10 @@ pub async fn hidden() {
     fs::write(&probe, "(define (render-block) \"visible-probe-one\")")
         .await
         .expect("probe renderer");
-    let screen = terminal::new_screen(&root, None).await.expect("screen");
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let screen = terminal::new_screen(executable, &root, None)
+        .await
+        .expect("screen");
     let display = super::display(100, 30);
     let mut view = super::View { display, screen };
     let paste = super::paste("hidden-draft");
@@ -357,6 +372,9 @@ pub async fn hidden() {
         .await
         .expect("updated probe renderer");
     super::interface::reload(&mut view, "visible-probe-two").await;
+    let fresh = r#"import pank/status as s
+pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("fresh-statusline", "")]] }"#;
+    fs::write(status, fresh).await.expect("visible statusline");
     for (name, signature, prefix) in cases {
         let result = if name == "input" {
             format!("(string-append draft \" fresh-{name}\")")
@@ -381,6 +399,7 @@ pub async fn hidden() {
         let marker = format!("fresh-{name}");
         super::interface::reload(&mut view, &marker).await;
     }
+    super::interface::reload(&mut view, "fresh-statusline").await;
     let visible = super::draw(&mut view);
     assert!(visible.contains("hidden-draft"), "{visible}");
     assert!(!visible.contains("unexpected-"), "{visible}");

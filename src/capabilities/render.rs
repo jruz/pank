@@ -459,7 +459,7 @@ where
     Some(row)
 }
 
-fn take_columns(mut text: String, mut columns: usize) -> String {
+pub fn take_columns(mut text: String, mut columns: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation as _;
     use unicode_width::UnicodeWidthStr as _;
 

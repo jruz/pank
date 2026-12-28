@@ -1,0 +1,110 @@
+import pank/facts
+import pank/status
+
+fn meter(label: String, amount: Int, color: String) -> String {
+  "  [[status.label]]"
+  <> label
+  <> ": "
+  <> status.bar(amount, color, "[[status.label]]")
+  <> "[[status.value]] "
+  <> status.percent(amount)
+}
+
+fn context(data: status.Status) -> String {
+  case data.usage, data.context {
+    status.Present(status.Usage(status.Present(input), _, _)),
+      status.Present(budget)
+    -> {
+      let amount = status.ratio(input, budget)
+      let color = case amount {
+        n if n >= 75_000_000 -> "[[status.error]]"
+        n if n >= 50_000_000 -> "[[status.warning]]"
+        _ -> "[[status.meter]]"
+      }
+      meter("Context", amount, color)
+    }
+    _, _ -> ""
+  }
+}
+
+fn quota(label: String, window: status.Optional(status.Window)) -> String {
+  case window {
+    status.Absent -> ""
+    status.Present(value) -> {
+      let left = status.remaining(value)
+      let color = case left {
+        n if n < 20_000_000 -> "[[status.error]]"
+        n if n <= 40_000_000 -> "[[status.warning]]"
+        _ -> "[[status.meter]]"
+      }
+      meter(label, left, color)
+    }
+  }
+}
+
+fn hooks(hook: status.Hook) -> String {
+  let prefix = "  [[status.label]]Hooks: [[status.value]]"
+  case hook {
+    status.Idle -> ""
+    status.Pending(name) ->
+      prefix <> name <> " [[status.warning]]●[[status.value]]"
+    status.Success(name) ->
+      prefix <> name <> " [[status.meter]]✓[[status.value]]"
+    status.Failure(name) ->
+      prefix <> name <> " [[status.error]]✗[[status.value]]"
+  }
+}
+
+fn activity(data: status.Status) -> String {
+  let cache = case data.usage {
+    status.Present(status.Usage(_, _, True)) ->
+      "  [[status.label]]Cache:[[status.value]] [[status.error]]MISS[[status.value]]"
+    _ -> ""
+  }
+  let agents = case data.agents {
+    0 -> ""
+    n -> "  [[status.label]]Agents:[[status.value]] " <> status.number(n)
+  }
+  let account = case data.account {
+    status.Absent -> ""
+    status.Present(name) ->
+      "  [[status.label]]Account:[[status.value]] " <> name
+  }
+  let messages = case data.unread {
+    status.Present(n) if n > 0 ->
+      "  [[status.warning]]Messages: "
+      <> status.number(n)
+      <> " unread[[status.value]]"
+    _ -> ""
+  }
+  let pipelines = case data.watches, status.contains(data.watches, True) {
+    [], _ -> ""
+    _, True -> "  [[status.error]]CI: retrying[[status.value]]"
+    watches, False -> {
+      let count = status.size(watches)
+      "  [[status.label]]CI:[[status.value]] "
+      <> status.number(count)
+      <> " watched"
+    }
+  }
+  cache <> agents <> account <> messages <> pipelines
+}
+
+pub fn render(data: status.Status) -> status.Rows {
+  let model =
+    "[[status.value]]"
+    <> facts.provider_name(data.facts.provider)
+    <> "/"
+    <> facts.model_name(data.facts.model)
+    <> ":"
+    <> status.thinking(data)
+    <> "[[status.value]]"
+  let body =
+    model
+    <> hooks(data.hook)
+    <> context(data)
+    <> quota("5h", data.short)
+    <> quota("7d", data.long)
+    <> activity(data)
+  [[status.Remaining(body, "")]]
+}

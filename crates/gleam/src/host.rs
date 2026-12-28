@@ -104,3 +104,31 @@ where
     let effect = invoke(&mut handler.program, &call, 0).await?;
     dispatch(&scope, effect, execute).await
 }
+
+const STATUS: &str = include_str!("../../../extensions/src/pank/status.gleam");
+const STATUS_ENTRY: &str = "import statusline
+import pank/status
+pub fn render(data:status.Status) -> status.Rows {statusline.render(data)}";
+
+pub struct Statusline(Program);
+
+pub async fn statusline(session: &mut Session, source: &str) -> Result<Statusline, Error> {
+    let modules = vec![
+        module("pank/facts", FACTS),
+        module("pank/status", STATUS),
+        module("statusline", source),
+        module("pank_entry", STATUS_ENTRY),
+    ];
+    let (program, _) = compile(session, modules).await?;
+    let statusline = Statusline(program);
+    Ok(statusline)
+}
+
+pub async fn rows(
+    view: &mut Statusline,
+    data: crate::domain::Status,
+) -> Result<crate::domain::Rows, Error> {
+    let data = Box::new(data);
+    let call = crate::Call::Status(data);
+    invoke(&mut view.0, &call, 0).await
+}

@@ -82,6 +82,7 @@ pub mod shell;
 mod silence;
 pub mod skills;
 mod status;
+mod statusline;
 pub mod steering;
 pub mod terminal;
 mod theme;

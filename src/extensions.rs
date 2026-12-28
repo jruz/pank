@@ -641,6 +641,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::Stop
         | Extension::Tools
         | Extension::Usage
+        | Extension::Statusline
         | Extension::Woodpecker => {
             let reason = format!("{} does not render", modules::file(extension));
             let error = io::Error::other(reason);
@@ -660,7 +661,6 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         Extension::Help => ("help-view", args),
         Extension::Sessions => ("sessions-view", args),
         Extension::Theme => ("theme-source", args),
-        Extension::Statusline => ("render-statusline", &[][..]),
     };
     let values = strings(args);
     let result = engine

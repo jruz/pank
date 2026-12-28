@@ -45,7 +45,7 @@ struct Arguments {
         short = 'e',
         long,
         value_name = "PATH",
-        help = "Load a trusted Scheme file by extension name, for example custom-theme.scm. Repeatable; files for the same extension run in argument order."
+        help = "Load statusline.gleam or a trusted Scheme extension such as custom-theme.scm. Scheme files run in argument order."
     )]
     extension: Vec<std::path::PathBuf>,
     #[arg(
@@ -303,6 +303,18 @@ async fn parse() -> std::io::Result<Arguments> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os()
+        .next()
+        .is_some_and(|name| name == "pank-gleam")
+    {
+        return match pank_gleam::worker() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {

@@ -85,7 +85,8 @@ pub async fn startup() {
     ];
     for (source, cause) in cases {
         fs::write(&layout, source).await.expect("malformed layout");
-        let screen = terminal::new_screen(&root, None)
+        let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+        let screen = terminal::new_screen(executable, &root, None)
             .await
             .expect("recovered screen");
         let display = super::display(160, 30);
@@ -114,28 +115,31 @@ pub async fn causes() {
     let name = format!("pank-renderer-causes-{process}");
     let root = std::env::temp_dir().join(name);
     fs::create_dir(&root).await.expect("extension directory");
-    let screen = terminal::new_screen(&root, None).await.expect("screen");
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    let screen = terminal::new_screen(executable, &root, None)
+        .await
+        .expect("screen");
     let display = super::display(160, 36);
     let mut view = super::View { display, screen };
     let cases = [
         (
-            "statusline",
-            "(define (render-statusline) (error \"status-sentinel-cause\"))",
+            "statusline.gleam",
+            "pub fn render(_data) { panic as \"status-sentinel-cause\" }",
             "status-sentinel-cause",
         ),
         (
-            "theme",
+            "theme.scm",
             "(define (theme) \"red\")",
             "invalid theme declaration: red",
         ),
         (
-            "input",
+            "input.scm",
             "(define (render-prompt draft) 42)",
             "render-prompt: expected text",
         ),
     ];
     for (extension, source, cause) in cases {
-        let file = root.join(format!("{extension}.scm"));
+        let file = root.join(extension);
         fs::write(file, source).await.expect("broken renderer");
         super::interface::reload(&mut view, cause).await;
     }

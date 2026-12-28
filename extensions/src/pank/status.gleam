@@ -1,0 +1,188 @@
+import pank/facts
+
+pub type Optional(a) {
+  Absent
+  Present(a)
+}
+
+pub type Hook {
+  Idle
+  Pending(String)
+  Success(String)
+  Failure(String)
+}
+
+pub type Window {
+  Window(used_millionths: Int, minutes: Optional(Int))
+}
+
+pub type Usage {
+  Usage(input: Optional(Int), cached: Optional(Int), missed: Bool)
+}
+
+pub type Plan {
+  Plan(state: String, completed: Optional(Int), total: Optional(Int))
+}
+
+pub type Status {
+  Status(
+    facts: facts.Facts,
+    label: String,
+    effort: String,
+    letters: List(String),
+    modes: List(String),
+    context: Optional(Int),
+    usage: Optional(Usage),
+    short: Optional(Window),
+    long: Optional(Window),
+    state: String,
+    phase: String,
+    path: String,
+    folders: List(String),
+    has_input: Bool,
+    processes: Int,
+    worker_jobs: Int,
+    agents: Int,
+    hook: Hook,
+    account: Optional(String),
+    unread: Optional(Int),
+    watches: List(Bool),
+    plan: Optional(Plan),
+    model_parts: List(String),
+  )
+}
+
+pub type Cell {
+  Fixed(Int, String, String)
+  Remaining(String, String)
+}
+
+pub type Rows =
+  List(List(Cell))
+
+pub fn number(n: Int) -> String {
+  case n {
+    0 -> "0"
+    1 -> "1"
+    2 -> "2"
+    3 -> "3"
+    4 -> "4"
+    5 -> "5"
+    6 -> "6"
+    7 -> "7"
+    8 -> "8"
+    9 -> "9"
+    _ -> number(n / 10) <> number(n % 10)
+  }
+}
+
+pub fn size(items: List(a)) -> Int {
+  case items {
+    [] -> 0
+    [_, ..rest] -> 1 + size(rest)
+  }
+}
+
+pub fn contains(items: List(a), value: a) -> Bool {
+  case items {
+    [] -> False
+    [item, ..rest] -> item == value || contains(rest, value)
+  }
+}
+
+pub fn repeat(text: String, n: Int) -> String {
+  case n <= 0 {
+    True -> ""
+    False -> text <> repeat(text, n - 1)
+  }
+}
+
+pub fn ratio(used: Int, total: Int) -> Int {
+  case used, total {
+    _, 0 -> 0
+    n, _ if n <= 0 -> 0
+    n, t if n >= t -> 100_000_000
+    _, _ -> { used * 100_000_000 + total / 2 } / total
+  }
+}
+
+pub fn remaining(window: Window) -> Int {
+  case window.used_millionths {
+    n if n <= 0 -> 100_000_000
+    n if n >= 100_000_000 -> 0
+    n -> 100_000_000 - n
+  }
+}
+
+pub fn bar(amount: Int, filled: String, empty: String) -> String {
+  let count = { amount + 9_999_999 } / 10_000_000
+  filled <> repeat("━", count) <> empty <> repeat("─", 10 - count)
+}
+
+pub fn percent(amount: Int) -> String {
+  number({ amount + 500_000 } / 1_000_000) <> "%"
+}
+
+fn color(colors: List(String), index: Int) -> String {
+  case colors, index {
+    [value, ..], 0 -> value
+    [_, ..rest], _ -> color(rest, index - 1)
+    [], _ -> panic as "Incomplete color scale"
+  }
+}
+
+fn gradient(
+  letters: List(String),
+  colors: List(String),
+  index: Int,
+  end: Int,
+) -> String {
+  case letters {
+    [] -> ""
+    [first, ..rest] -> {
+      let slot = { index * { size(colors) - 1 } + end / 2 } / end
+      "[["
+      <> color(colors, slot)
+      <> "]]"
+      <> first
+      <> gradient(rest, colors, index + 1, end)
+    }
+  }
+}
+
+pub fn fast(letters: List(String)) -> String {
+  let colors = case size(letters) {
+    5 -> ["#facc15", "#fdad00", "#fe8c00", "#fc661b", "#ef4444"]
+    6 -> ["#facc15", "#fdb300", "#fe9a00", "#fe7d00", "#fa5f26", "#ef4444"]
+    _ -> [
+      "#facc15",
+      "#fcc500",
+      "#fcbe00",
+      "#fdb700",
+      "#fdb000",
+      "#fda900",
+      "#fea200",
+      "#fe9b00",
+      "#fe9400",
+      "#fe8c00",
+      "#fe8400",
+      "#fe7b00",
+      "#ff7200",
+      "#fe6a13",
+      "#fb6221",
+      "#f95b2c",
+      "#f65335",
+      "#f34c3d",
+      "#ef4444",
+    ]
+  }
+  gradient(letters, colors, 0, size(letters) - 1)
+}
+
+pub fn thinking(data: Status) -> String {
+  case contains(data.modes, "fast"), data.effort {
+    True, _ -> fast(data.letters)
+    _, "persistent" -> "[[#a855f7]]persistent"
+    _, effort -> effort
+  }
+}

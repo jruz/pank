@@ -127,7 +127,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Preview => "preview.scm",
         Extension::Providers => "providers.scm",
         Extension::Sessions => "sessions.scm",
-        Extension::Statusline => "statusline.scm",
+        Extension::Statusline => "statusline.gleam",
         Extension::Stop => "stop.scm",
         Extension::Theme => "theme.scm",
         Extension::ToolView => "tool-view.scm",
@@ -175,7 +175,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Preview => include_str!("../extensions/preview.scm"),
         Extension::Providers => include_str!("../extensions/providers.scm"),
         Extension::Sessions => include_str!("../extensions/sessions.scm"),
-        Extension::Statusline => include_str!("../extensions/statusline.scm"),
+        Extension::Statusline => include_str!("../extensions/src/statusline.gleam"),
         Extension::Stop => include_str!("../extensions/stop.scm"),
         Extension::Theme => include_str!("../extensions/theme.scm"),
         Extension::ToolView => include_str!("../extensions/tool-view.scm"),
@@ -326,9 +326,14 @@ fn basename(extension: Extension) -> &'static str {
 }
 
 pub fn explicit(path: &path::Path) -> io::Result<String> {
+    let status = file(Extension::Statusline);
+    if path.ends_with(status) {
+        let name = status.to_owned();
+        return Ok(name);
+    }
     let invalid = || {
         let message = format!(
-            "Expected a Scheme extension such as theme.scm: {}",
+            "Expected statusline.gleam or a Scheme extension such as theme.scm: {}",
             path.display()
         );
         io::Error::other(message)
@@ -338,6 +343,10 @@ pub fn explicit(path: &path::Path) -> io::Result<String> {
         .and_then(ffi::OsStr::to_str)
         .filter(|_name| path.extension().is_some_and(|kind| kind == "scm"))
         .ok_or_else(invalid)?;
+    if name == "statusline.scm" {
+        let error = io::Error::other("Replace statusline.scm with statusline.gleam");
+        return Err(error);
+    }
     if name == file(Extension::Config) {
         let error = io::Error::other("Use --config for config.scm");
         return Err(error);
@@ -383,7 +392,7 @@ pub async fn flags(
     }
     for file in files {
         let name = explicit(file)?;
-        if !no_mcp || name != "mcp.scm" {
+        if name != basename(Extension::Statusline) && (!no_mcp || name != "mcp.scm") {
             let path = file.clone();
             paths.push(path);
         }
