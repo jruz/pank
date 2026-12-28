@@ -72,8 +72,12 @@ fn checkpoint(input: &Conversation, provider: &Provider) -> Result<Option<Checkp
     Ok(current)
 }
 
-fn map_acp_event(event: acp::Event) -> Activity {
-    match event {
+fn map_acp_event(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    event: acp::Event,
+) -> Result<Activity, Error> {
+    let activity = match event {
         acp::Event::Failed { message, settled } => Activity::Failed {
             limit: None,
             message,
@@ -82,12 +86,32 @@ fn map_acp_event(event: acp::Event) -> Activity {
         acp::Event::Finished {
             items,
             session,
-            usage,
-        } => Activity::Finished {
-            output: items,
-            session,
-            usage,
-        },
+            context,
+            metadata,
+        } => {
+            let turn = if let Some(meta) = metadata {
+                let args = vec![provider.name.clone(), meta.to_string()];
+                match runtime::adapter(runtime, "provider-acp-usage", args) {
+                    Ok(counts) => counts,
+                    Err(error) => {
+                        let runtime::Error::Json(cause) = error else {
+                            let failure = Error::Runtime(error);
+                            return Err(failure);
+                        };
+                        tracing::warn!(column = cause.column(), "Invalid optional ACP turn usage");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let usage = crate::requests::acp_usage(context, turn)?;
+            Activity::Finished {
+                output: items,
+                session,
+                usage,
+            }
+        }
         acp::Event::Ignore => Activity::Ignore,
         acp::Event::Reasoning(active) => Activity::Reasoning { active },
         acp::Event::Started => Activity::Started,
@@ -104,7 +128,8 @@ fn map_acp_event(event: acp::Event) -> Activity {
             call,
             name,
         },
-    }
+    };
+    Ok(activity)
 }
 
 async fn step(
@@ -118,7 +143,7 @@ async fn step(
         let activity = match &mut attachment.session {
             AttachmentSession::Acp(state) => {
                 let event = acp::advance(&mut attachment.process, state, cancelling).await?;
-                map_acp_event(event)
+                map_acp_event(runtime, provider, event)?
             }
             AttachmentSession::Process(_) => {
                 let line = process::read(&mut attachment.process).await?;

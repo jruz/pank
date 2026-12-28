@@ -34,12 +34,17 @@
 (define (token-count value) (or value "--"))
 (define (request-text number request)
   (define usage (ui-field request "usage"))
+  (define context (and usage (ui-field usage "context")))
+  (define output (and usage (ui-field usage "output_tokens")))
   (define details (and usage (ui-field usage "input_tokens_details")))
   (define cached (and details (ui-field details "cached_tokens")))
   (define written (and details (ui-field details "cache_write_tokens")))
   (string-append "Request " (number->string number) ": "
     (if usage
-        (string-append "input " (ui-field usage "input_tokens")
+        (string-append (if context
+            (string-append "context " (ui-field context "used") "/" (ui-field context "size") ", ") "")
+          "input " (token-count (ui-field usage "input_tokens"))
+          (if context (string-append ", output " (token-count output)) "")
           ", cached " (token-count cached) ", written " (token-count written))
         "usage not reported")
     (prefix-text (ui-field request "changed") cached)

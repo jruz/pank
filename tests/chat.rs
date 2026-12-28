@@ -1912,15 +1912,13 @@ async fn replay_provider_corpus() {
                 assert_eq!(weekly.reset_at, Some(1_797_667_535));
                 assert_eq!(weekly.used_percent.to_string(), "6");
                 assert!(metrics.five_hour.is_none());
-                assert_eq!(metrics.usage.expect("usage").input_tokens, 2438);
+                let usage = metrics.usage.expect("usage");
+                assert_eq!(pank::requests::input(&usage), Some(2438));
             }
             Some("observed-usage") => {
                 let usage = metrics.usage.expect("usage");
-                assert_eq!(usage.input_tokens, 181_333);
-                assert_eq!(
-                    usage.input_tokens_details.expect("details").cached_tokens,
-                    Some(177_152)
-                );
+                assert_eq!(pank::requests::input(&usage), Some(181_333));
+                assert_eq!(pank::requests::cached(&usage), Some(177_152));
             }
             Some("malformed") => {
                 assert!(metrics.usage.is_none());

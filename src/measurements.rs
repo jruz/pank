@@ -33,7 +33,7 @@ pub fn restore(data: &mut Measurements, input: Option<u32>, records: &[requests:
             let usage = requests::usage(record);
             Usage {
                 cached: usage.as_ref().and_then(requests::cached),
-                input: usage.map(|counts| counts.input_tokens),
+                input: usage.as_ref().and_then(requests::input),
                 missed: requests::missed(records),
                 model: record.model.clone(),
                 provider: record.provider.clone(),
@@ -45,8 +45,8 @@ pub fn restore(data: &mut Measurements, input: Option<u32>, records: &[requests:
 
 pub fn answered(data: &mut Measurements, owner: &provider::Provider, metrics: &chat::Metrics) {
     let usage = metrics.usage.as_ref();
-    if let Some(counts) = usage {
-        data.input = Some(counts.input_tokens);
+    if let Some(input) = usage.and_then(requests::input) {
+        data.input = Some(input);
     }
     let provider::Provider { model, name, .. } = owner;
     data.requests
@@ -56,7 +56,7 @@ pub fn answered(data: &mut Measurements, owner: &provider::Provider, metrics: &c
     }
     data.requests.push(Usage {
         cached: usage.and_then(requests::cached),
-        input: usage.map(|counts| counts.input_tokens),
+        input: usage.and_then(requests::input),
         missed: metrics.missed,
         model: owner.model.clone(),
         provider: owner.name.clone(),

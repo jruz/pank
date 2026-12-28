@@ -203,7 +203,7 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     let (text, metrics) = response?;
     let id = state.id;
     if args.json {
-        let tokens = metrics.usage.as_ref().map(|usage| usage.input_tokens);
+        let tokens = metrics.usage.as_ref().and_then(pank::requests::input);
         let mut result = experiment::report(events, &sources).await;
         let saved = state.conversation.saved_id.map(|key| {
             sessions::directory(&state.root, &state.project).join(format!("{key}.jsonl"))

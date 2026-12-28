@@ -44,22 +44,32 @@ pub struct McpServer {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Selection {
-    pub effort: String,
-    pub model: String,
+    effort: String,
+    model: String,
+}
+
+#[derive(Debug)]
+struct Selector {
+    current: String,
+    id: String,
+}
+
+#[derive(Debug)]
+struct Prompt {
+    accumulated: String,
+    context: Option<crate::requests::Occupancy>,
+    id: u64,
+    metadata: Option<Value>,
 }
 
 #[derive(Debug)]
 pub struct State {
-    accumulated: String,
-    active_prompt: Option<u64>,
+    active_prompt: Option<Prompt>,
     config: Config,
-    current_effort: Option<String>,
-    current_model: Option<String>,
-    effort_option: Option<String>,
+    effort: Option<Selector>,
     http_mcp: bool,
-    last_usage: Option<Value>,
     load_session: bool,
-    model_option: Option<String>,
+    model: Option<Selector>,
     next_id: u64,
     open_tools: BTreeSet<String>,
     session_id: String,
@@ -74,7 +84,8 @@ pub enum Event {
     Finished {
         items: Vec<Value>,
         session: Value,
-        usage: Option<Value>,
+        context: Option<crate::requests::Occupancy>,
+        metadata: Option<Value>,
     },
     Ignore,
     Reasoning(bool),
@@ -318,29 +329,6 @@ async fn await_response(
     }
 }
 
-fn capability_bool(capabilities: &Value, camel: &str, snake: &str) -> bool {
-    let first = capabilities.get(camel).and_then(Value::as_bool);
-    let second = capabilities.get(snake).and_then(Value::as_bool);
-    matches!(first, Some(true)) || matches!(second, Some(true))
-}
-
-fn nested_capability_bool(
-    capabilities: &Value,
-    camel_parent: &str,
-    snake_parent: &str,
-    field: &str,
-) -> bool {
-    let first = capabilities
-        .get(camel_parent)
-        .and_then(|parent| parent.get(field))
-        .and_then(Value::as_bool);
-    let second = capabilities
-        .get(snake_parent)
-        .and_then(|parent| parent.get(field))
-        .and_then(Value::as_bool);
-    matches!(first, Some(true)) || matches!(second, Some(true))
-}
-
 fn pick_auth_method(config: &Config, methods: &[Value]) -> Option<String> {
     if let Some(id) = config.auth_method.as_deref() {
         for method in methods {
@@ -356,51 +344,25 @@ fn pick_auth_method(config: &Config, methods: &[Value]) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn find_option(
-    options: &[Value],
-    configured: Option<&str>,
-    category: &str,
-    fallback_id: &str,
-) -> Option<(String, Option<String>)> {
-    if let Some(target) = configured {
-        for option in options {
-            if option.get("id").and_then(Value::as_str) == Some(target) {
-                let current = option
-                    .get("currentValue")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                return Some((target.to_owned(), current));
+fn selector(options: &[Value], configured: Option<&str>, category: &str) -> Option<Selector> {
+    let option = options.iter().find(|option| {
+        option.get("type").and_then(Value::as_str) == Some("select")
+            && match configured {
+                Some(id) => option.get("id").and_then(Value::as_str) == Some(id),
+                None => option.get("category").and_then(Value::as_str) == Some(category),
             }
-        }
-    }
-    for option in options {
-        let matches_category = option.get("category").and_then(Value::as_str) == Some(category);
-        let matches_id = option.get("id").and_then(Value::as_str) == Some(fallback_id);
-        if (matches_category || matches_id)
-            && let Some(id) = option.get("id").and_then(Value::as_str)
-        {
-            let current = option
-                .get("currentValue")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            return Some((id.to_owned(), current));
-        }
-    }
-    None
+    })?;
+    Some(Selector {
+        id: option.get("id")?.as_str()?.to_owned(),
+        current: option.get("currentValue")?.as_str()?.to_owned(),
+    })
 }
 
 fn apply_config_options(state: &mut State, options: &[Value]) {
-    let model_pref = state.config.model_option.as_deref();
-    if let Some((id, current)) = find_option(options, model_pref, "model", "model") {
-        state.model_option = Some(id);
-        state.current_model = current;
-    }
-    let effort_pref = state.config.effort_option.as_deref();
-    if let Some((id, current)) = find_option(options, effort_pref, "thought_level", "thought_level")
-    {
-        state.effort_option = Some(id);
-        state.current_effort = current;
-    }
+    let model = state.config.model_option.as_deref();
+    let effort = state.config.effort_option.as_deref();
+    state.model = selector(options, model, "model");
+    state.effort = selector(options, effort, "thought_level");
 }
 
 fn spawn_process(config: &Config) -> Result<process::Process, Error> {
@@ -480,16 +442,12 @@ pub async fn start(
 ) -> Result<(process::Process, State, bool), Error> {
     let mut process = spawn_process(&config)?;
     let mut state = State {
-        accumulated: String::new(),
         active_prompt: None,
         config,
-        current_effort: None,
-        current_model: None,
-        effort_option: None,
+        effort: None,
         http_mcp: false,
-        last_usage: None,
         load_session: false,
-        model_option: None,
+        model: None,
         next_id: 1,
         open_tools: BTreeSet::new(),
         session_id: String::new(),
@@ -501,13 +459,19 @@ pub async fn start(
     });
     send_request(&process, init_id, "initialize", &init_params)?;
     let init = await_response(&mut process, &state.config, init_id).await?;
-    let capabilities = match init.get("agentCapabilities") {
-        Some(value) => value,
-        None => &Value::Null,
-    };
-    state.load_session = capability_bool(capabilities, "loadSession", "load_session");
-    state.http_mcp =
-        nested_capability_bool(capabilities, "mcpCapabilities", "mcp_capabilities", "http");
+    if init.get("protocolVersion").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) {
+        let message = "ACP initialize requires protocolVersion 1".to_owned();
+        let error = Error::Protocol(message);
+        return Err(error);
+    }
+    state.load_session = init
+        .pointer("/agentCapabilities/loadSession")
+        .and_then(Value::as_bool)
+        == Some(true);
+    state.http_mcp = init
+        .pointer("/agentCapabilities/mcpCapabilities/http")
+        .and_then(Value::as_bool)
+        == Some(true);
     if let Some(methods) = init.get("authMethods").and_then(Value::as_array)
         && let Some(method_id) = pick_auth_method(&state.config, methods)
     {
@@ -546,9 +510,14 @@ async fn set_option(
     });
     send_request(process, id, "session/set_config_option", &params)?;
     let result = await_response(process, &state.config, id).await?;
-    if let Some(options) = result.get("configOptions").and_then(Value::as_array) {
-        apply_config_options(state, options);
-    }
+    let options = result
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            let message = "ACP session/set_config_option returned no configOptions".to_owned();
+            Error::Protocol(message)
+        })?;
+    apply_config_options(state, options);
     Ok(())
 }
 
@@ -557,19 +526,17 @@ pub async fn apply_selection(
     state: &mut State,
     selection: &Selection,
 ) -> Result<(), Error> {
-    if let Some(option_id) = state.model_option.clone()
-        && state.current_model.as_ref() != Some(&selection.model)
+    if let Some(model) = &state.model
+        && model.current != selection.model
     {
-        set_option(process, state, &option_id, &selection.model).await?;
-        let model = selection.model.clone();
-        state.current_model = Some(model);
+        let id = model.id.clone();
+        set_option(process, state, &id, &selection.model).await?;
     }
-    if let Some(option_id) = state.effort_option.clone()
-        && state.current_effort.as_ref() != Some(&selection.effort)
+    if let Some(effort) = &state.effort
+        && effort.current != selection.effort
     {
-        set_option(process, state, &option_id, &selection.effort).await?;
-        let effort = selection.effort.clone();
-        state.current_effort = Some(effort);
+        let id = effort.id.clone();
+        set_option(process, state, &id, &selection.effort).await?;
     }
     Ok(())
 }
@@ -717,59 +684,19 @@ pub fn submit(
         .map(|text| json!({"type": "text", "text": text}))
         .collect::<Vec<_>>();
     let id = next_id(state);
-    state.active_prompt = Some(id);
-    state.accumulated.clear();
-    state.last_usage = None;
-    state.open_tools.clear();
     let params = json!({
         "sessionId": state.session_id,
         "prompt": prompt,
     });
-    send_request(process, id, "session/prompt", &params)
-}
-
-fn normalize_usage(value: &Value) -> Option<Value> {
-    let source = match value.pointer("/_meta/antigravity/turnUsage") {
-        Some(usage) => usage,
-        None => value,
-    };
-    let input = source
-        .get("inputTokens")
-        .or_else(|| source.get("input_tokens"))
-        .and_then(Value::as_u64);
-    let output = source
-        .get("outputTokens")
-        .or_else(|| source.get("output_tokens"))
-        .and_then(Value::as_u64);
-    let cached = source
-        .get("cachedReadTokens")
-        .or_else(|| source.get("cached_tokens"))
-        .and_then(Value::as_u64);
-    let cache_write = source
-        .get("cachedWriteTokens")
-        .or_else(|| source.get("cache_write_tokens"))
-        .and_then(Value::as_u64);
-    let (input_tokens, output_tokens) = match (input, output) {
-        (Some(input), Some(output)) => (input, output),
-        (Some(input), None) => (input, 0),
-        (None, _) => {
-            let used = value.get("used").and_then(Value::as_u64)?;
-            let normalized = json!({
-                "input_tokens": used,
-                "output_tokens": 0_u64,
-            });
-            return Some(normalized);
-        }
-    };
-    let normalized = json!({
-        "input_tokens": input_tokens,
-        "input_tokens_details": {
-            "cached_tokens": cached,
-            "cache_write_tokens": cache_write,
-        },
-        "output_tokens": output_tokens,
+    send_request(process, id, "session/prompt", &params)?;
+    state.active_prompt = Some(Prompt {
+        id,
+        accumulated: String::new(),
+        context: None,
+        metadata: None,
     });
-    Some(normalized)
+    state.open_tools.clear();
+    Ok(())
 }
 
 fn tool_output_text(update: &Value) -> String {
@@ -784,10 +711,7 @@ fn tool_output_text(update: &Value) -> String {
     };
     let mut lines = Vec::new();
     for entry in content {
-        let text = entry
-            .pointer("/content/text")
-            .or_else(|| entry.get("text"))
-            .and_then(Value::as_str);
+        let text = entry.pointer("/content/text").and_then(Value::as_str);
         if let Some(value) = text {
             let line = value.to_owned();
             lines.push(line);
@@ -797,11 +721,7 @@ fn tool_output_text(update: &Value) -> String {
 }
 
 fn handle_update(state: &mut State, update: &Value) -> Event {
-    let Some(kind) = update
-        .get("sessionUpdate")
-        .or_else(|| update.get("type"))
-        .and_then(Value::as_str)
-    else {
+    let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
         return Event::Ignore;
     };
     match kind {
@@ -814,17 +734,16 @@ fn handle_update(state: &mut State, update: &Value) -> Event {
             let Some(delta) = text else {
                 return Event::Ignore;
             };
-            state.accumulated.push_str(&delta);
+            if let Some(prompt) = &mut state.active_prompt {
+                prompt.accumulated.push_str(&delta);
+            }
             Event::Text(delta)
         }
         "tool_call" => {
             let Some(call) = update.get("toolCallId").and_then(Value::as_str) else {
                 return Event::Ignore;
             };
-            let title = update
-                .get("title")
-                .or_else(|| update.get("kind"))
-                .and_then(Value::as_str);
+            let title = update.get("title").and_then(Value::as_str);
             let name = match title {
                 Some(text) if !text.is_empty() => text.to_owned(),
                 _ => "tool".to_owned(),
@@ -874,8 +793,14 @@ fn handle_update(state: &mut State, update: &Value) -> Event {
             Event::Ignore
         }
         "usage_update" => {
-            if let Some(usage) = normalize_usage(update) {
-                state.last_usage = Some(usage);
+            if let Some(prompt) = &mut state.active_prompt
+                && let Ok(context) = serde::Deserialize::deserialize(update)
+            {
+                prompt.context = Some(context);
+                if let Some(metadata @ Value::Object(_)) = update.get("_meta") {
+                    let opaque = metadata.clone();
+                    prompt.metadata = Some(opaque);
+                }
             }
             Event::Ignore
         }
@@ -911,6 +836,10 @@ pub async fn advance(
         return Ok(Event::Ignore);
     }
     if message.get("method").and_then(Value::as_str) == Some("session/update") {
+        let session = state.session_id.as_str();
+        if message.pointer("/params/sessionId").and_then(Value::as_str) != Some(session) {
+            return Ok(Event::Ignore);
+        }
         let Some(update) = message.pointer("/params/update") else {
             return Ok(Event::Ignore);
         };
@@ -918,8 +847,10 @@ pub async fn advance(
         return Ok(event);
     }
     let response_id = message.get("id").and_then(Value::as_u64);
-    if response_id.is_some() && response_id == state.active_prompt {
-        state.active_prompt = None;
+    if let Some(prompt) = state
+        .active_prompt
+        .take_if(|prompt| Some(prompt.id) == response_id)
+    {
         if let Some(error) = message.get("error") {
             let parsed = parse_error(&state.config, error);
             return Ok(Event::Failed {
@@ -927,15 +858,17 @@ pub async fn advance(
                 settled: true,
             });
         }
-        let result = match message.get("result") {
-            Some(value) => value,
-            None => &Value::Null,
-        };
-        let usage = result
-            .get("usage")
-            .and_then(normalize_usage)
-            .or_else(|| state.last_usage.take());
-        let text = std::mem::take(&mut state.accumulated);
+        if !matches!(
+            message
+                .pointer("/result/stopReason")
+                .and_then(Value::as_str),
+            Some("end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled")
+        ) {
+            let reason = "Invalid ACP session/prompt stopReason".to_owned();
+            let error = Error::Protocol(reason);
+            return Err(error);
+        }
+        let text = prompt.accumulated;
         let items = if text.is_empty() {
             Vec::new()
         } else {
@@ -945,7 +878,8 @@ pub async fn advance(
         return Ok(Event::Finished {
             items,
             session,
-            usage,
+            context: prompt.context,
+            metadata: prompt.metadata,
         });
     }
     Ok(Event::Ignore)

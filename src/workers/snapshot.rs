@@ -39,7 +39,7 @@ pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
     pool.entries.iter().map(|(id, worker)| {
         let model = &worker.model;
         let tokens = match &worker.state {
-            model::State::Running(running) => running.progress.borrow().usage.as_ref().map(|usage|usage.input_tokens).or(worker.tokens),
+            model::State::Running(running) => running.progress.borrow().usage.as_ref().and_then(crate::requests::input).or(worker.tokens),
             model::State::Settled(_) => worker.tokens,
         };
         let (state, settlement) = match &worker.state {

@@ -158,7 +158,7 @@ async fn deepseek_streams_text_and_replays_tool_calls() {
     assert_eq!(field(&second, "/input/6/call_id"), "call_two");
 
     let usage = metrics.usage.expect("usage");
-    assert_eq!(usage.input_tokens, 3100);
+    assert_eq!(requests::input(&usage), Some(3100));
     assert_eq!(requests::cached(&usage), Some(3000));
 }
 

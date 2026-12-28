@@ -6,18 +6,36 @@ use serde::Deserialize as _;
 use serde_json::Value;
 use std::{borrow::Cow, collections::BTreeMap};
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct Occupancy {
+    size: u64,
+    used: u64,
+}
+
 pub type Files = BTreeMap<String, String>;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Usage {
-    pub input_tokens: u32,
-    pub input_tokens_details: Option<Details>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<Occupancy>,
+    #[serde(flatten)]
+    turn: Turn,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+pub struct Turn {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_tokens_details: Option<Details>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
-pub struct Details {
-    pub cache_write_tokens: Option<u32>,
-    pub cached_tokens: Option<u32>,
+struct Details {
+    cache_write_tokens: Option<u32>,
+    cached_tokens: Option<u32>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -221,9 +239,27 @@ pub fn usage(record: &Record) -> Option<Usage> {
     }
 }
 
+pub fn acp_usage(
+    context: Option<Occupancy>,
+    turn: Option<Turn>,
+) -> Result<Option<Value>, serde_json::Error> {
+    let turn = match turn {
+        Some(counts) => counts,
+        None if context.is_none() => return Ok(None),
+        None => Turn::default(),
+    };
+    let usage = Usage { context, turn };
+    serde_json::to_value(usage).map(Some)
+}
+
+#[must_use]
+pub const fn input(usage: &Usage) -> Option<u32> {
+    usage.turn.input_tokens
+}
+
 #[must_use]
 pub fn cached(usage: &Usage) -> Option<u32> {
-    usage.input_tokens_details.as_ref()?.cached_tokens
+    usage.turn.input_tokens_details.as_ref()?.cached_tokens
 }
 
 #[must_use]

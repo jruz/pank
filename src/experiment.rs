@@ -171,9 +171,9 @@ pub async fn report(mut events: mpsc::UnboundedReceiver<Event>, sources: &[Skill
         "requests":requests, "request_count": requests.len(),
         "prompt_hash": requests.first().and_then(|row| row.prompt_hash.as_ref()),
         "totals": {
-            "input_tokens": requests.iter().filter_map(|row| row.input_tokens).sum::<u64>(),
-            "cached_input_tokens": requests.iter().filter_map(|row| row.cached_input_tokens).sum::<u64>(),
-            "output_tokens": requests.iter().filter_map(|row| row.output_tokens).sum::<u64>()
+            "input_tokens": requests.iter().map(|row| row.input_tokens).sum::<Option<u64>>(),
+            "cached_input_tokens": requests.iter().map(|row| row.cached_input_tokens).sum::<Option<u64>>(),
+            "output_tokens": requests.iter().map(|row| row.output_tokens).sum::<Option<u64>>()
         },
         "tool_calls":tools,"tool_call_count":tools.len(),"tool_failures":failures,
         "skills":sources, "advertised_skills":advertised, "injected_skills":injected,"skill_reads":observed

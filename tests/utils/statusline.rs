@@ -7,14 +7,10 @@ fn metrics(input: u32, cached: u32, short: Option<f64>, long: Option<f64>) -> ch
         reset_at: None,
         used_percent,
     };
+    let reported = serde_json::json!({"input_tokens": input, "input_tokens_details": {"cached_tokens": cached}});
+    let usage = serde_json::from_value(reported).expect("reported usage");
     chat::Metrics {
-        usage: Some(chat::Usage {
-            input_tokens: input,
-            input_tokens_details: Some(chat::Details {
-                cache_write_tokens: None,
-                cached_tokens: Some(cached),
-            }),
-        }),
+        usage: Some(usage),
         five_hour: short.map(window),
         missed: cached == 0,
         weekly: long.map(window),

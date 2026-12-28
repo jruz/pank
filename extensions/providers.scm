@@ -81,6 +81,10 @@
 (define (provider-process name)
   (if (assoc 'process-launch (provider-fields name)) "true" "false"))
 
+(define (provider-acp-usage name metadata)
+  (define decoder (assoc 'acp-usage (provider-fields name)))
+  (if decoder ((cdr decoder) metadata) "null"))
+
 (define (provider-acp name)
   (if (assoc 'acp-config (provider-fields name)) "true" "false"))
 

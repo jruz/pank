@@ -162,7 +162,6 @@ pub struct Metrics {
     pub weekly: Option<Window>,
 }
 
-pub type Details = requests::Details;
 pub type Usage = requests::Usage;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -975,9 +974,9 @@ async fn usage_snapshot(
     window: Option<u32>,
     handlers: Option<&std::path::Path>,
 ) -> String {
-    let count = match &metrics.usage {
+    let count = match metrics.usage.as_ref().and_then(requests::input) {
         None => String::new(),
-        Some(usage) => usage.input_tokens.to_string(),
+        Some(input) => input.to_string(),
     };
     let requests = cache_report(&metrics.cache, 0, handlers).await;
     let size = window.map(|tokens| tokens.to_string());
@@ -1996,8 +1995,8 @@ fn record_round(
     input.journal.requests.push(request);
     metrics.missed = requests::missed(&input.journal.requests);
     metrics.cache.push(record);
-    if let Some(usage) = &metrics.usage {
-        input.last_input_tokens = Some(usage.input_tokens);
+    if let Some(tokens) = metrics.usage.as_ref().and_then(requests::input) {
+        input.last_input_tokens = Some(tokens);
     }
     Ok(calls)
 }

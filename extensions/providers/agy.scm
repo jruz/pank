@@ -21,6 +21,14 @@
     ",\"model_option\":\"model\""
     ",\"effort_option\":\"thought_level\"}"))
 
+(define (agy-usage metadata)
+  (define turn (json-at metadata "/antigravity/turnUsage"))
+  (if (equal? turn "null") "null"
+    (string-append "{\"input_tokens\":" (json-at turn "/inputTokens")
+      ",\"output_tokens\":" (json-at turn "/outputTokens")
+      ",\"input_tokens_details\":{\"cached_tokens\":" (json-at turn "/cachedReadTokens")
+      ",\"cache_write_tokens\":" (json-at turn "/cachedWriteTokens") "}}")))
+
 (define (agy-quota-slot minutes) "ignore")
 
 (define (agy-fields)
@@ -29,6 +37,7 @@
     (cons 'models agy-models)
     (cons 'cache-seconds #f)
     (cons 'acp-config agy-config)
+    (cons 'acp-usage agy-usage)
     (cons 'quota-slot agy-quota-slot)
     (cons 'status-endpoint #f)))
 
