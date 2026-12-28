@@ -24,8 +24,8 @@ setup:
 agent-list:
     nu scripts/agent-list.nu
 
-agent-restart project:
-    nu scripts/restart.nu agent {{ quote(project) }}
+agent-restart PROJECT:
+    nu scripts/restart.nu agent {{ quote(PROJECT) }}
 
 [arg('restart', long='restart', value='yes')]
 install restart='no':

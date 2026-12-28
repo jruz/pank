@@ -45,14 +45,22 @@ export def status [process: record, term: record]: nothing -> string {
     }
 }
 
-export def list []: nothing -> list {
-    let local = processes
+def agent-terminals []: nothing -> list {
     let raw = ^herdr-core ls
-    let terminals = ($raw
+    let agents = ($raw
         | from json
         | get terminals
-        | where agent == pank and address !~ '/'
-        | each {|t| terminal $t.address })
+        | where agent == pank and address !~ '/')
+    mut terminals = []
+    for agent in $agents {
+        $terminals ++= [(terminal $agent.address)]
+    }
+    $terminals
+}
+
+export def list []: nothing -> list {
+    let local = processes
+    let terminals = agent-terminals
     ($local | each {|p|
         let matches = $terminals | where pid == $p.pid
         match ($matches | length) {
