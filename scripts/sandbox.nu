@@ -17,11 +17,12 @@ const CONFIG_TYPES = {
 
 const RUNTIME_COMMANDS = {
     bun: [bun]
+    gleam: [gleam]
     node: [node pnpm]
     rust: [cargo cargo-* rustc rustup rustfmt rust-analyzer sqlx]
 }
 
-const BUILT_RUNTIMES = [node rust]
+const BUILT_RUNTIMES = [gleam node rust]
 
 def known-commands []: nothing -> list<string> {
     $RUNTIME_COMMANDS | values | flatten
@@ -116,6 +117,7 @@ def ensure-image []: record -> nothing {
 
 def image-config [root: path, runtime: string]: nothing -> record {
     match $runtime {
+        gleam => { {name: gleam, build_args: {}} }
         node => {
             let engines = (open ($root | path join package.json) | get engines)
             {
@@ -173,6 +175,7 @@ def pnpm-cache []: nothing -> path {
 def cache-dirs [runtime: string]: nothing -> list<path> {
     match $runtime {
         bun => []
+        gleam => [(cache-home | path join gleam)]
         node => [(pnpm-store) (pnpm-cache)]
         rust => [(cargo-home | path join registry) (cargo-home | path join git)]
     }
@@ -181,6 +184,7 @@ def cache-dirs [runtime: string]: nothing -> list<path> {
 def runtime-env [runtime: string]: nothing -> list<string> {
     match $runtime {
         bun => []
+        gleam => [--env $"XDG_CACHE_HOME=(cache-home)"]
         node => [
             --env $"pnpm_config_store_dir=(pnpm-store)/store"
             --env $"pnpm_config_cache_dir=(pnpm-cache)"
@@ -216,12 +220,12 @@ def readonly-home-mounts []: list<string> -> list<string> {
         | bind-mounts --readonly)
 }
 
-def ager-mounts [root: path, manifest: path]: nothing -> list<string> {
+def ager-mounts [root: path, workspace: path, manifest: path]: nothing -> list<string> {
     (open ($root | path join $manifest)
         | get entries
         | where ($root | path join $it | path exists)
         | each {|entry|
-            [--mount $"type=bind,src=/dev/null,dst=/app/($entry),readonly"]
+            [--mount $"type=bind,src=/dev/null,dst=($workspace)/($entry),readonly"]
         }
         | flatten)
 }
@@ -246,7 +250,7 @@ def config-errors []: record -> list<string> {
         | flatten
 }
 
-def configured-mounts [root: path]: record -> list<string> {
+def configured-mounts [root: path, workspace: path]: record -> list<string> {
     let config = $in
     let home = if $config has readonlyHomeDirectories {
         $config.readonlyHomeDirectories | readonly-home-mounts
@@ -254,7 +258,7 @@ def configured-mounts [root: path]: record -> list<string> {
         []
     }
     let secrets = if $config has agerManifest {
-        ager-mounts $root $config.agerManifest
+        ager-mounts $root $workspace $config.agerManifest
     } else {
         []
     }
@@ -287,6 +291,7 @@ def run-sandbox [request: record]: record -> nothing {
     let config = $project.config
     let relative = ($env.PWD | path relative-to $root)
     let runtime = (runtime-of $request.command)
+    let workspace = if $runtime == "gleam" { $root } else { "/app" }
     let image = (runtime-image $root $runtime)
     let caches = (cache-dirs $runtime | create-dirs)
     let uid = (^id --user | str trim)
@@ -304,12 +309,12 @@ def run-sandbox [request: record]: record -> nothing {
         --env $"HOME=($env.HOME)"
         --env TMPDIR=/tmp
         --env REVISION
-        --mount $"type=bind,src=($root),dst=/app"
-        --workdir $"/app/($relative)"
+        --mount $"type=bind,src=($root),dst=($workspace)"
+        --workdir $"($workspace)/($relative)"
         ...(repository-mounts $root)
         ...($caches | bind-mounts)
         ...(runtime-env $runtime)
-        ...($config | configured-mounts $root)
+        ...($config | configured-mounts $root $workspace)
         ...$request.docker_options
         $image
         $request.command
