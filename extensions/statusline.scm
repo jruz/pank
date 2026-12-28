@@ -69,12 +69,20 @@
         ((equal? effort "persistent") (string-append "[[#a855f7]]" effort))
         (else effort)))
 
+(define (hook-status facts)
+  (define hook (ui-field facts "hook"))
+  (cond ((not hook) "")
+        ((equal? hook "warning") "  [[status.warning]]Hooks: warning[[status.value]]")
+        ((equal? hook "on_input") "  [[status.label]]Hooks: [[status.value]]active")
+        (else "  [[status.label]]Hooks: [[status.value]]done")))
+
 (define (render-statusline)
   (define facts (ui-snapshot))
   (define model (ui-field facts "model"))
   (define limits (ui-field facts "limits"))
   (string-append "[[status.value]]" (ui-field facts "provider") "/"
     (ui-field model "name") ":" (status-effort model) "[[status.value]]"
+    (hook-status facts)
     (context-meter (ui-field facts "usage") model)
     (quota-meter limits "short" "5h")
     (quota-meter limits "long" "7d")

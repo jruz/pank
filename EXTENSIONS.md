@@ -49,6 +49,8 @@ Bundled functions use your constants, lists and helpers.
 | [handoff](extensions/handoff.scm)           | `reference-prompt`                   | `/reference` and `--reference`         |
 | [help](extensions/help.scm)                 | `help-view`, `help-card`             | Help redraw                            |
 | [instructions](extensions/instructions.scm) | `instruction-order`                  | Startup, session changes and `/reload` |
+| [lifecycle](extensions/lifecycle.scm)       | `lifecycle-command`                  | Messages, Pank tool calls and replies  |
+| [lifecycle](extensions/lifecycle.scm)       | `lifecycle-result`                   | After each hook program finishes       |
 | [preview](extensions/preview.scm)           | `render-preview`                     | `/preview` or `chat_preview`           |
 | [activityline](extensions/activityline.scm) | `render-activityline`                | Activity redraw                        |
 | [conversation](extensions/conversation.scm) | `render-response`, `render-markdown` | Conversation redraw                    |

@@ -38,6 +38,7 @@ mod instruction_files;
 pub mod instructions;
 pub mod jobs;
 pub mod journal;
+mod lifecycle;
 mod log_read;
 mod log_view;
 pub mod logs;

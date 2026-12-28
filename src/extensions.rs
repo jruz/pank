@@ -609,6 +609,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::Openai
         | Extension::Preview
         | Extension::Providers
+        | Extension::Lifecycle
         | Extension::Stop
         | Extension::Tools
         | Extension::Usage
@@ -707,6 +708,7 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         | Extension::Providers
         | Extension::Input
         | Extension::Sessions
+        | Extension::Lifecycle
         | Extension::Stop
         | Extension::ToolView
         | Extension::Tools

@@ -3,7 +3,7 @@ use crate::{command_alerts as alerts, command_output as output};
 
 use crate::{
     events::{self, Emitter, Event},
-    hooks,
+    hooks, lifecycle,
     modules::Extension,
     operation::{self, Calls, Change, Operation, Outcome},
     shell,
@@ -60,6 +60,7 @@ pub struct Scope {
     events: Emitter,
     invocation: Option<Invocation>,
     owner: Owner,
+    reserve: Arc<hooks::Reserve>,
     shared: Arc<Mutex<Jobs>>,
 }
 
@@ -180,6 +181,8 @@ struct Delivery {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("{0}")]
+    Denied(String),
     #[error("Shell result unavailable")]
     Disconnected(#[from] oneshot::error::RecvError),
     #[error("agent.scm: {0}")]
@@ -216,6 +219,7 @@ pub fn worker_in(parent: &Registry, key: &str, events: Emitter, cwd: Option<Path
         events,
         invocation: None,
         owner: Owner::Worker(id),
+        reserve: Arc::clone(&parent.reserve),
         shared: Arc::clone(&parent.shared),
     };
     Arc::new(scope)
@@ -229,6 +233,7 @@ pub fn main(jobs: &Registry, events: Emitter) -> Registry {
         events,
         invocation: None,
         owner: Owner::Main,
+        reserve: Arc::clone(&jobs.reserve),
         shared: Arc::clone(&jobs.shared),
     };
     Arc::new(scope)
@@ -246,6 +251,7 @@ pub fn invocation(registry: &Registry, call: &str, tool: &str) -> Registry {
         events: registry.events.clone(),
         invocation: Some(source),
         owner: registry.owner.clone(),
+        reserve: Arc::clone(&registry.reserve),
         shared: Arc::clone(&registry.shared),
     };
     Arc::new(scope)
@@ -254,6 +260,11 @@ pub fn invocation(registry: &Registry, call: &str, tool: &str) -> Registry {
 #[must_use]
 pub fn workspace(registry: &Registry) -> Option<&Path> {
     registry.cwd.as_deref()
+}
+
+#[must_use]
+pub fn reserve(registry: &Registry) -> &Arc<hooks::Reserve> {
+    &registry.reserve
 }
 
 #[must_use]
@@ -371,6 +382,46 @@ fn exited(status: std::process::ExitStatus, elapsed: std::time::Duration) -> Sta
     State::Interrupted { signal }
 }
 
+fn command_directory(registry: &Registry, spec: &Spec) -> Option<PathBuf> {
+    match (workspace(registry), spec.cwd.as_deref()) {
+        (Some(base), Some(directory)) => {
+            let resolved = base.join(directory);
+            Some(resolved)
+        }
+        (base, directory) => directory.or(base).map(Path::to_owned),
+    }
+}
+
+async fn preflight(
+    registry: &Registry,
+    file: Option<&Path>,
+    commands: &[Spec],
+) -> Result<(), Error> {
+    let inputs = commands
+        .iter()
+        .map(|spec| {
+            let cwd = command_directory(registry, spec);
+            let arguments = json!({"command":spec.command,"cwd":cwd}).to_string();
+            (arguments, cwd)
+        })
+        .collect::<Vec<_>>();
+    let calls = inputs
+        .iter()
+        .map(|(arguments, cwd)| lifecycle::Call {
+            arguments: Some(arguments),
+            cwd: cwd.as_deref(),
+            tool: "shell",
+        })
+        .collect::<Vec<_>>();
+    lifecycle::approve(&registry.reserve, file, &calls)
+        .await
+        .map_err(|(index, reason)| {
+            let number = index + 1;
+            let message = format!("Command {number}: {reason}");
+            Error::Denied(message)
+        })
+}
+
 fn background(
     registry: &Registry,
     key: (u64, usize),
@@ -379,13 +430,7 @@ fn background(
     stopped: oneshot::Receiver<()>,
 ) -> Result<(), shell::Error> {
     let start = std::time::Instant::now();
-    let cwd = match (workspace(registry), spec.cwd.as_deref()) {
-        (Some(base), Some(directory)) => {
-            let resolved = base.join(directory);
-            Some(resolved)
-        }
-        (base, directory) => directory.or(base).map(Path::to_owned),
-    };
+    let cwd = command_directory(registry, spec);
     let directory = cwd.as_deref();
     let child = shell::launch_in(&spec.command, directory)?;
     let registry = Arc::clone(registry);
@@ -942,6 +987,8 @@ async fn apply(registry: &Registry, file: Option<&Path>, action: Action) -> Resu
             json!({"stopped":id})
         }
         Action::Launch(spec) => {
+            let check = preflight(registry, file, &spec.request.commands);
+            Box::pin(check).await?;
             let declared = policy(file, "job-requires-delivery", &[&spec.mode]).await?;
             let delivery = serde_json::from_str(&declared)?;
             let timeout = shell::command_timeout(file, spec.request.timeout).await?;
@@ -1131,6 +1178,23 @@ pub async fn run(
     file: Option<&Path>,
     raw: &str,
 ) -> Result<(String, bool), Error> {
+    let call = lifecycle::Tool {
+        arguments: raw,
+        cwd: workspace(registry),
+        name: "shell",
+    };
+    let checked = lifecycle::check(&registry.reserve, file, call, &[])
+        .await
+        .map_err(Error::Denied)?;
+    run_checked(registry, file, checked).await
+}
+
+pub async fn run_checked(
+    registry: &Registry,
+    file: Option<&Path>,
+    checked: lifecycle::Checked<'_>,
+) -> Result<(String, bool), Error> {
+    let raw = lifecycle::arguments(&checked);
     let args: shell::Shell = serde_json::from_str(raw)?;
     let timeout = shell::command_timeout(file, args.timeout).await?;
     let (id, receiver) = launch_foreground(registry, args.command, timeout).await;

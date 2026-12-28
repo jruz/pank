@@ -21,6 +21,7 @@ pub struct Model {
     pub exit_until: Option<clock::Instant>,
     pub facts: serde_json::Value,
     pub feedback: feedback::Feedback,
+    pub hook: Option<&'static str>,
     pub measurements: measurements::Measurements,
     pub metrics: chat::Metrics,
     pub native_mouse: bool,
@@ -134,6 +135,7 @@ pub enum Effect {
 #[must_use]
 pub fn init(cwd: &path::Path) -> Model {
     Model {
+        hook: None,
         status: Status::Unavailable,
         provider_revision: 0,
         published: serde_json::Map::new(),

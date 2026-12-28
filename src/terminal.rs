@@ -146,6 +146,8 @@ pub type Input<'driver> =
 
 type AgentAction = futures_util::future::BoxFuture<'static, Result<Option<Submission>, Error>>;
 
+type InputHook = futures_util::future::BoxFuture<'static, Result<bool, crate::lifecycle::Error>>;
+
 enum Flow {
     Continuation(String),
     Deciding(AgentAction),
@@ -187,6 +189,7 @@ struct Views {
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
     initial_layout: Option<extensions::Layout>,
+    input_hook: Option<InputHook>,
     instructions: std::path::PathBuf,
     interface: Renderer,
     layout: Renderer,
@@ -403,6 +406,7 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         handlers: path(Extension::Tools),
         handoff: path(Extension::Handoff),
         initial_layout: Some(initial_layout),
+        input_hook: None,
         builtins,
         commands: path(Extension::Commands),
         config,
@@ -1335,6 +1339,13 @@ async fn requested<T>(request: Option<&mut futures_util::future::BoxFuture<'stat
     }
 }
 
+async fn appearance_changed(layout: &mut Renderer, theme: &mut Renderer) {
+    tokio::select! {
+        () = extensions::changed(layout, &[]) => {},
+        () = extensions::changed(theme, &[]) => {},
+    }
+}
+
 async fn overlays_changed(overlays: &mut Overlays) {
     tokio::select! {
         () = extensions::changed(&mut overlays.context, &["0", "0", ""]) => {},
@@ -1381,6 +1392,11 @@ async fn background(
             screen.views.status_request = None;
             Ok(ui::Message::Status(result))
         },
+        result = requested(screen.views.input_hook.as_mut()) => {
+            screen.views.input_hook = None;
+            hook_feedback(screen, "on_input", result);
+            Ok(refresh)
+        },
         _tick = screen.views.refresh.tick() => {
             Ok(refresh)
         },
@@ -1407,10 +1423,9 @@ async fn background(
         () = extensions::changed(&mut screen.views.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.mouse,&["press","left","false","false","false","chat","0","0","none"]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.interface,&["loading"]) => Ok(refresh),
-        () = extensions::changed(&mut screen.views.layout,&[]) => Ok(refresh),
+        () = appearance_changed(&mut screen.views.layout, &mut screen.views.theme) => Ok(refresh),
         () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => Ok(refresh),
         () = overlays_changed(&mut screen.views.overlays) => Ok(refresh),
-        () = extensions::changed(&mut screen.views.theme,&[]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.status,&[]), if is_visible(&screen.views, Extension::Statusline) => Ok(refresh),
         () = prompt_changed(&mut screen.views.completion, &mut screen.views.prompt, &prompt_args), if is_visible(&screen.views, Extension::Input) => Ok(refresh),
     }
@@ -2715,6 +2730,10 @@ async fn effect(
             session::stop_workers(execution);
             Outcome::Refresh
         }
+        ui::Effect::Dispatch(action @ Action::Steer(_)) if turn.is_some() => {
+            start_input_hook(screen, execution);
+            dispatch(screen, turn, action)
+        }
         ui::Effect::Dispatch(action) => dispatch(screen, turn, action),
     };
     Ok(outcome)
@@ -2886,7 +2905,9 @@ async fn next_message(
                 action = None;
                 match result {
                     Ok(Some(submission)) => return Ok(Some(submission)),
-                    Ok(None) => {}
+                    Ok(None) => {
+                        run_stop_hook(terminal, events, screen, execution).await?;
+                    }
                     Err(error) => {
                         report_feedback(terminal, events, screen, execution, "handoff", &error).await?;
                         if matches!(screen.flow, Flow::Exit) {
@@ -2907,6 +2928,67 @@ async fn next_message(
             Outcome::Submit(message) => enqueue(screen, message),
         }
     }
+}
+
+fn start_input_hook(screen: &mut Screen, execution: &session::Execution) {
+    if screen.views.input_hook.is_some() {
+        return;
+    }
+    let file = screen.views.handlers.clone();
+    let registry = session::registry(execution);
+    let task = async move {
+        let reserve = crate::jobs::reserve(&registry);
+        crate::lifecycle::notify(reserve, &file, "on_input").await
+    };
+    screen.views.input_hook = Some(Box::pin(task));
+}
+
+async fn finish_input_hook(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    execution: &mut session::Execution,
+) -> Result<(), Error> {
+    if let Some(task) = screen.views.input_hook.take() {
+        let result = responsive(terminal, events, screen, execution, task).await?;
+        hook_feedback(screen, "on_input", result);
+    }
+    if screen.model.hook == Some("on_input") {
+        screen.model.hook = None;
+    }
+    Ok(())
+}
+
+async fn run_stop_hook(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    execution: &mut session::Execution,
+) -> Result<(), Error> {
+    finish_input_hook(terminal, events, screen, execution).await?;
+    let file = screen.views.handlers.clone();
+    let registry = session::registry(execution);
+    let reserve = crate::jobs::reserve(&registry);
+    let task = crate::lifecycle::notify(reserve, &file, "on_stop");
+    let result = responsive(terminal, events, screen, execution, task).await?;
+    hook_feedback(screen, "on_stop", result);
+    Ok(())
+}
+
+fn hook_feedback(
+    screen: &mut Screen,
+    event: &'static str,
+    result: Result<bool, crate::lifecycle::Error>,
+) {
+    screen.model.hook = match result {
+        Ok(true) => Some(event),
+        Ok(false) => None,
+        Err(error) => {
+            let notice = format!("{event}: {error}");
+            show_text(screen, &notice);
+            Some("warning")
+        }
+    };
 }
 
 fn display_request(screen: &mut Screen, request: &Request) -> Option<String> {
@@ -3108,6 +3190,12 @@ async fn select_request(
     screen: &mut Screen,
     state: &mut session::Session,
 ) -> Result<Selection, Error> {
+    if matches!(screen.flow, Flow::Idle | Flow::Steered) {
+        finish_input_hook(terminal, events, screen, &mut state.execution).await?;
+        if matches!(screen.flow, Flow::Exit) {
+            return Ok(Selection::Exit);
+        }
+    }
     let request = match next_message(terminal, events, screen, state).await? {
         None => return Ok(Selection::Exit),
         Some(Submission::Prepared(request)) => Some(request),
@@ -3158,6 +3246,9 @@ pub async fn drive(
                 Selection::Idle => continue,
                 Selection::Send(request) => request,
             };
+            if matches!(request, Request::Compact | Request::Message(_)) {
+                start_input_hook(&mut screen, &state.execution);
+            }
             let draft = display_request(&mut screen, &request);
             let checkpoint = submit_request(&mut state, &request, draft);
             let work = (&mut state.conversation, &mut state.execution);

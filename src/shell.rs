@@ -35,7 +35,10 @@ pub struct Shell {
     pub timeout: Option<u64>,
 }
 
-async fn capture(reader: impl tokio::io::AsyncRead + Unpin) -> Result<String, Error> {
+pub async fn capture<R>(reader: R) -> Result<String, Error>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
     let mut bytes = Vec::new();
     reader
         .take(bounded::LIMIT + 1)

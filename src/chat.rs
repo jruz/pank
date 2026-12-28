@@ -1034,6 +1034,7 @@ async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
 }
 
 async fn codemode(
+    checked: crate::lifecycle::Checked<'_>,
     registry: &jobs::Registry,
     call: &Invocation,
     input: &mut Conversation,
@@ -1041,18 +1042,9 @@ async fn codemode(
 ) -> Result<Result<String, tools::Error>, Error> {
     let (progress, mut steps) = mpsc::unbounded_channel();
     let emitter = jobs::emitter(registry);
-    let workspace = jobs::workspace(registry);
     let observer = input.experiment.as_ref();
     let work = async move {
-        tools::code_observed(
-            &call.arguments,
-            &progress,
-            workspace,
-            observer,
-            &call.call_id,
-            Some(registry),
-        )
-        .await
+        tools::code_checked(checked, &progress, observer, &call.call_id, Some(registry)).await
     };
     let report = async {
         let mut operations = Operations::new();
@@ -1090,6 +1082,7 @@ async fn transcript_tool(
 }
 
 async fn native_tool(
+    checked: crate::lifecycle::Checked<'_>,
     registry: &jobs::Registry,
     action: Option<&Capability>,
     call: &Invocation,
@@ -1097,10 +1090,9 @@ async fn native_tool(
     input: &mut Conversation,
     output: &mpsc::Sender<Update>,
 ) -> Result<Outcome, Error> {
-    let workspace = jobs::workspace(registry);
-    let arguments = call.arguments.as_str();
     let result = match action {
         Some(Capability::Compact) => {
+            let arguments = crate::lifecycle::arguments(&checked);
             let request = match serde_json::from_str::<context::Compact>(arguments) {
                 Ok(request) => request,
                 Err(error) => {
@@ -1116,20 +1108,13 @@ async fn native_tool(
         }
         Some(Capability::Read) => {
             let observer = input.experiment.as_ref();
-            tools::read_observed(
-                arguments,
-                workspace,
-                observer,
-                &call.call_id,
-                Some(registry),
-            )
-            .await
+            tools::read_checked(checked, observer, &call.call_id, Some(registry)).await
         }
-        Some(Capability::Write) => tools::execute_in("write", arguments, workspace).await,
+        Some(Capability::Write | Capability::Edit) => tools::execute_checked(checked).await,
         Some(Capability::Shell) => {
             let file = handlers.map(|path| path.with_file_name("agent.scm"));
             let path = file.as_deref();
-            match jobs::run(registry, path, arguments).await {
+            match jobs::run_checked(registry, path, checked).await {
                 Ok((text, success)) => {
                     let finished = outcome(text, success);
                     return Ok(finished);
@@ -1140,14 +1125,14 @@ async fn native_tool(
                 }
             }
         }
-        Some(Capability::Edit) => tools::execute_in("edit", arguments, workspace).await,
-        Some(Capability::Codemode) => codemode(registry, call, input, output).await?,
+        Some(Capability::Codemode) => codemode(checked, registry, call, input, output).await?,
         Some(Capability::Extension) => {
             let emitter = jobs::emitter(registry);
             let finished = extension_tool(emitter, call).await;
             return Ok(finished);
         }
         Some(Capability::Sessions(query)) => {
+            let arguments = crate::lifecycle::arguments(&checked);
             let finished = transcript_tool(*query, input, handlers, arguments).await;
             return Ok(finished);
         }
@@ -1236,6 +1221,28 @@ async fn job_outcome(
     }
 }
 
+fn tool_kind<'call>(runtime: &Runtime, call: &'call Invocation) -> &'call str {
+    match runtime::capability(runtime, &call.name) {
+        Some(Capability::Edit) => "edit",
+        Some(Capability::Write) => "write",
+        Some(Capability::Shell) => "shell",
+        Some(Capability::Read) => "read",
+        Some(Capability::Codemode) => "codemode",
+        _ => call.name.as_str(),
+    }
+}
+
+async fn approve<'call>(
+    registry: &jobs::Registry,
+    handlers: Option<&std::path::Path>,
+    call: crate::lifecycle::Tool<'call>,
+    reads: Result<Vec<std::path::PathBuf>, tools::Error>,
+) -> Result<crate::lifecycle::Checked<'call>, String> {
+    let paths = reads.map_err(|error| format!("Tool failed: {error}"))?;
+    let reserve = jobs::reserve(registry);
+    crate::lifecycle::check(reserve, handlers, call, &paths).await
+}
+
 async fn run(
     runtime: &mut Runtime,
     call: Invocation,
@@ -1257,6 +1264,24 @@ async fn run(
         name: call.name.clone(),
     };
     output.send(started).await?;
+    let tool = tool_kind(runtime, &call);
+    let workspace = jobs::workspace(registry);
+    let requested = crate::lifecycle::Tool {
+        arguments: &call.arguments,
+        cwd: workspace,
+        name: tool,
+    };
+    let reads = tools::reads(runtime::capability(runtime, &call.name), &call.arguments);
+    let approval = approve(registry, handlers, requested, reads);
+    let checked = match Box::pin(approval).await {
+        Ok(approved) => approved,
+        Err(reason) => {
+            let label = labelled(format!("{}: on_tool", call.name));
+            output.send(label).await?;
+            let denied = outcome(reason, false);
+            return finish_tool(runtime, call.call_id, denied, output).await;
+        }
+    };
     let replacement = override_tool(runtime, handlers, &call, input).await?;
     let action = runtime::capability(runtime, &call.name);
     let result = if let Some(text) = replacement {
@@ -1295,15 +1320,23 @@ async fn run(
         let name = call.name.clone();
         let label = labelled(name);
         output.send(label).await?;
-        let execution = native_tool(registry, action, &call, handlers, input, output);
+        let execution = native_tool(checked, registry, action, &call, handlers, input, output);
         Box::pin(execution).await?
     };
-    let identity = call.call_id.clone();
-    let finished = tool_update(identity, &result);
+    finish_tool(runtime, call.call_id, result, output).await
+}
 
+async fn finish_tool(
+    runtime: &mut Runtime,
+    id: String,
+    result: Outcome,
+    output: &mpsc::Sender<Update>,
+) -> Result<(serde_json::Value, Outcome), Error> {
+    let identity = id.clone();
+    let finished = tool_update(identity, &result);
     output.send(finished).await?;
     let args = vec![
-        serde_json::to_string(&call.call_id)?,
+        serde_json::to_string(&id)?,
         serde_json::to_string(&result.content)?,
     ];
     let item = runtime::adapter(runtime, "tool-output", args)?;

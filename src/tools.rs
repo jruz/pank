@@ -1,5 +1,6 @@
 use crate::{
     bounded, command_output, hooks, jobs,
+    lifecycle::{self, Tool},
     modules::Extension,
     operation::{self, Operation, Outcome},
     shell,
@@ -7,7 +8,7 @@ use crate::{
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::{fs, io, sync::Arc};
 use tokio::sync::mpsc;
 
 const WRITE_LIMIT: usize = 0x0010_0000;
@@ -21,6 +22,8 @@ pub enum Error {
     Arguments(#[from] serde_json::Error),
     #[error("Code Mode: {0}")]
     Code(&'static str),
+    #[error("{0}")]
+    Denied(String),
     #[error(transparent)]
     Edit(#[from] crate::edit::Error),
     #[error(transparent)]
@@ -186,6 +189,33 @@ fn write_file(arguments: &Write) -> Result<String, Error> {
     Ok(format!("Wrote {} bytes", arguments.content.len()))
 }
 
+fn code_paths(arguments: &str) -> Result<Vec<PathBuf>, Error> {
+    let code: Code = serde_json::from_str(arguments)?;
+    if code.paths.len() > 8 {
+        return Err(Error::Code("expected up to eight paths"));
+    }
+    let paths = code
+        .paths
+        .into_iter()
+        .map(|source| match source {
+            Source::Path(path) => path,
+            Source::Query(query) => query.path,
+        })
+        .collect();
+    Ok(paths)
+}
+
+fn reserve(registry: Option<&jobs::Registry>) -> Arc<hooks::Reserve> {
+    registry.map_or_else(Arc::default, |owner| Arc::clone(jobs::reserve(owner)))
+}
+
+pub fn reads(action: Option<&Capability>, arguments: &str) -> Result<Vec<PathBuf>, Error> {
+    if matches!(action, Some(Capability::Codemode)) {
+        return code_paths(arguments);
+    }
+    Ok(Vec::new())
+}
+
 pub fn execute<'call>(
     name: &'call str,
     arguments: &'call str,
@@ -196,6 +226,25 @@ pub fn execute<'call>(
 
 #[tracing::instrument(skip_all)]
 pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Result<String, Error> {
+    let call = Tool {
+        arguments,
+        cwd,
+        name,
+    };
+    let paths = match name {
+        "codemode" => code_paths(arguments)?,
+        _ => Vec::new(),
+    };
+    let checked = lifecycle::check(&reserve(None), None, call, &paths)
+        .await
+        .map_err(Error::Denied)?;
+    execute_checked(checked).await
+}
+
+pub async fn execute_checked(checked: lifecycle::Checked<'_>) -> Result<String, Error> {
+    let arguments = lifecycle::arguments(&checked);
+    let cwd = lifecycle::directory(&checked);
+    let name = lifecycle::tool(&checked);
     match name {
         "edit" => {
             let edit = serde_json::from_str(arguments)?;
@@ -209,15 +258,15 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
         }
         "codemode" => {
             let (progress, steps) = mpsc::unbounded_channel();
-            let result = codemode(arguments, &progress, cwd).await;
+            let result = code_checked(checked, &progress, None, "", None).await;
             drop(steps);
             result
         }
+        "read" => read_checked(checked, None, "", None).await,
         "shell" => {
             let (output, _) = shell::run(None, arguments, cwd).await?;
             Ok(output)
         }
-        "read" => read_observed(arguments, cwd, None, "", None).await,
         "write" => {
             let mut arguments: Write = serde_json::from_str(arguments)?;
             arguments.path = resolve(cwd, arguments.path);
@@ -257,7 +306,26 @@ pub async fn read_observed(
     call: &str,
     registry: Option<&jobs::Registry>,
 ) -> Result<String, Error> {
-    let arguments: Read = serde_json::from_str(arguments)?;
+    let tool = Tool {
+        arguments,
+        cwd,
+        name: "read",
+    };
+    let checked = lifecycle::check(&reserve(registry), None, tool, &[])
+        .await
+        .map_err(Error::Denied)?;
+    read_checked(checked, observer, call, registry).await
+}
+
+pub async fn read_checked(
+    checked: lifecycle::Checked<'_>,
+    observer: Option<&crate::experiment::Recorder>,
+    call: &str,
+    registry: Option<&jobs::Registry>,
+) -> Result<String, Error> {
+    let raw = lifecycle::arguments(&checked);
+    let cwd = lifecycle::directory(&checked);
+    let arguments: Read = serde_json::from_str(raw)?;
     source(arguments, cwd, observer, call, registry).await
 }
 
@@ -298,7 +366,28 @@ pub async fn code_observed(
     call: &str,
     registry: Option<&jobs::Registry>,
 ) -> Result<String, Error> {
-    let code: Code = serde_json::from_str(arguments)?;
+    let tool = Tool {
+        arguments,
+        cwd,
+        name: "codemode",
+    };
+    let paths = code_paths(arguments)?;
+    let checked = lifecycle::check(&reserve(registry), None, tool, &paths)
+        .await
+        .map_err(Error::Denied)?;
+    code_checked(checked, progress, observer, call, registry).await
+}
+
+pub async fn code_checked(
+    checked: lifecycle::Checked<'_>,
+    progress: &Progress,
+    observer: Option<&crate::experiment::Recorder>,
+    call: &str,
+    registry: Option<&jobs::Registry>,
+) -> Result<String, Error> {
+    let raw = lifecycle::arguments(&checked);
+    let cwd = lifecycle::directory(&checked);
+    let code: Code = serde_json::from_str(raw)?;
     if code.paths.len() > 8 || code.source.len() > 0x0001_0000 {
         let error = Error::Code("expected up to eight paths and 65536 source bytes");
         return Err(error);
