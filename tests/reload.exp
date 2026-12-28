@@ -391,13 +391,31 @@ try {
     absent "Session ID:"
     local input {(define (render-prompt draft) (if (extension-state) "unexpected" "fresh state"))}
     statuses {}
-    set savedDir $home/.config/pank/sessions/rust
+    set hash 0xcbf29ce484222325
+    binary scan [encoding convertto utf-8 $home/fixture] cu* bytes
+    foreach byte $bytes {
+        set hash [expr {(($hash ^ $byte) * 0x100000001b3) & 0xffffffffffffffff}]
+    }
+    set savedDir $home/.config/pank/sessions/project-[format %016llx $hash]
     file mkdir $savedDir
-    set checkpoint [open $savedDir/continue.json w]
-    set source [open tests/fixtures/checkpoint.json]
-    set history [read $source]
-    close $source
-    puts $checkpoint [format {{"project":"%s/fixture","last_input_tokens":136000,"history":%s,"omitted":[1]}} $home $history]
+    set checkpoint [open $savedDir/continue.jsonl w]
+    puts $checkpoint [format {{"type":"pank_session","id":"continue","version":1,"project":"%s/fixture"}} $home]
+    puts $checkpoint [exec nu -c {
+        let history = open tests/fixtures/checkpoint.json
+        mut parent = 'continue'
+        for item in ($history | enumerate) {
+            let id = $"message-($item.index)"
+            let value = $item.item
+            let record = match $value.type? {
+                function_call => { {type: tool_call, callId: $value.call_id, name: $value.name, arguments: ($value.arguments | from json)} }
+                function_call_output => { {type: tool_result, callId: $value.call_id, content: $value.output, status: success} }
+                _ => { {type: message} }
+            }
+            print ($record | merge {provider: $value, id: $id, parentId: $parent} | to json --raw)
+            $parent = $id
+        }
+        {type: checkpoint, id: end, parentId: $parent, state: {history: [], last_input_tokens: 136000, omitted: [1]}} | to json --raw
+    }]
     close $checkpoint
     set start [file size $home/terminal.log]
     exec tmux send-keys -t $pane "($launch -c; $finish; echo continued-exited:\$result)" Enter
@@ -482,13 +500,9 @@ try {
     managed "1 of 1"
     quit
     restored saved
-    set files [glob $savedDir/*/*.json*]
-    if {[llength $files] != 2} {error "Expected a new checkpoint: $files"}
-    foreach path $files {
-        if {$path eq "$savedDir/rust/continue.json"} {continue}
-        set id [file rootname [file tail $path]]
-        puts [screen "Session ID: $id\nsaved-exited:0"]
-    }
+    set files [glob $savedDir/project-*/*.jsonl]
+    if {[llength $files] != 1} {error "Expected an appended checkpoint: $files"}
+    puts [screen "Session ID: continue\nsaved-exited:0"]
     local handoff "(define (handoff action) (begin [signal startup-loading] (let loop () (loop))))"
     exec tmux send-keys -t $pane "($launch -c; $finish; echo delayed-exited:\$result)" Enter
     marker startup-loading

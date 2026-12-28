@@ -368,45 +368,13 @@ pub fn finish_pending(saved: &mut Conversation, status: &str) {
 }
 
 fn candidates(root: &Path, project: &str, id: &str) -> Result<Vec<Candidate>, Error> {
-    let native = directory(root, project);
-    let legacy = root.join("rust");
-    let mut ordered = Vec::new();
-    let mut directories = vec![root.to_path_buf()];
-    while let Some(dir) = directories.pop() {
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            let file = entry.path();
-            let kind = entry.file_type()?;
-            if kind.is_dir()
-                && dir == root
-                && (file == native || !entry.file_name().to_string_lossy().starts_with("project-"))
-            {
-                directories.push(file);
-                continue;
-            }
-            let extension = if dir == native { "jsonl" } else { "json" };
-            if kind.is_symlink()
-                || kind.is_dir()
-                || file.extension().is_none_or(|ext| ext != extension)
-            {
-                continue;
-            }
-            if !id.is_empty()
-                && ((dir != native && dir != legacy)
-                    || file.file_stem().is_none_or(|name| name != id))
-            {
-                continue;
-            }
-            ordered.push((entry.metadata()?.modified()?, file));
-        }
+    let name = project.to_owned();
+    let scope = Scope::Project(name);
+    let mut selected = files(root, &scope)?;
+    if !id.is_empty() {
+        selected.retain(|candidate| candidate.file.file_stem().is_some_and(|stem| stem == id));
     }
-    ordered.sort_unstable();
-    let files = ordered
-        .into_iter()
-        .rev()
-        .map(|(modified, file)| Candidate { file, modified })
-        .collect();
-    Ok(files)
+    Ok(selected)
 }
 
 fn read(
@@ -422,28 +390,14 @@ fn read(
     let metadata = fs::metadata(file)?;
     let version = stamp(&metadata);
     let bytes = fs::read(file)?;
-    if file.extension().is_some_and(|ext| ext == "jsonl") {
-        let log = parse(&bytes, project, id)?;
-        let location = target(root, project, id);
-        if log.head.is_none() {
-            return Ok(None);
-        }
-        let clean = log.end == version.2;
-        let mut saved = restore(log, branch, location)?;
-        saved.journal.stamp = clean.then_some(version);
-        let found = Some(saved);
-        return Ok(found);
-    }
-    let value: Value = serde_json::from_slice(&bytes)?;
-    if field(&value, "project")? != project || branch.is_some() {
+    let log = parse(&bytes, project, id)?;
+    let location = target(root, project, id);
+    if log.head.is_none() {
         return Ok(None);
     }
-    let mut saved = decode(value)?;
-    let legacy = root.join("rust");
-    if file.parent() == Some(&legacy) && valid_id(id) && !saved.history.is_empty() {
-        let key = id.to_owned();
-        saved.saved_id = Some(key);
-    }
+    let clean = log.end == version.2;
+    let mut saved = restore(log, branch, location)?;
+    saved.journal.stamp = clean.then_some(version);
     let found = Some(saved);
     Ok(found)
 }
@@ -470,14 +424,8 @@ where
 }
 
 fn resumable(root: &Path, project: &str) -> Result<Vec<(String, Candidate)>, Error> {
-    let legacy = root.join("rust");
-    let native = directory(root, project);
     let named = candidates(root, project, "")?
         .into_iter()
-        .filter(|candidate| {
-            let parent = candidate.file.parent();
-            parent == Some(&legacy) || parent == Some(&native)
-        })
         .filter_map(|candidate| {
             let stem = candidate.file.file_stem()?.to_str()?;
             let id = valid_id(stem).then(|| stem.to_owned())?;
@@ -512,29 +460,8 @@ fn first_message(file: &Path) -> Result<Option<String>, Error> {
     Ok(confirmed)
 }
 
-fn preview(root: &Path, project: &str, file: &Path) -> Result<Option<String>, Error> {
-    if file.extension().is_some_and(|ext| ext == "jsonl") {
-        return first_message(file);
-    }
-    let saved = read(root, project, file, None)?;
-    let text = saved.map(|conversation| {
-        conversation
-            .history
-            .iter()
-            .find(|item| context::user(item))
-            .map(context::headline)
-            .into_iter()
-            .collect()
-    });
-    Ok(text)
-}
-
-fn entry(
-    root: &Path,
-    project: &str,
-    (id, candidate): (String, Candidate),
-) -> Result<Option<Entry>, Error> {
-    let preview = match preview(root, project, &candidate.file) {
+fn entry((id, candidate): (String, Candidate)) -> Result<Option<Entry>, Error> {
+    let preview = match first_message(&candidate.file) {
         Ok(None) => return Ok(None),
         Ok(Some(text)) => Preview::Text(text),
         Err(error) => {
@@ -562,7 +489,7 @@ pub async fn entries(root: &Path, project: &str) -> Result<Vec<Entry>, Error> {
     inspect(root, project, |path, name| {
         resumable(path, name)?
             .into_iter()
-            .filter_map(|found| entry(path, name, found).transpose())
+            .filter_map(|found| entry(found).transpose())
             .collect()
     })
     .await
@@ -628,25 +555,19 @@ pub async fn find(root: &Path, project: &str, id: &str) -> Result<Conversation, 
 
 fn stored_project(root: &Path, file: &Path) -> Result<Option<String>, Error> {
     let source = fs::File::open(file)?;
-    let native = file.extension().is_some_and(|ext| ext == "jsonl");
-    let header: Value = if native {
-        let mut reader = io::BufReader::new(source);
-        let mut line = Vec::new();
-        reader.read_until(b'\n', &mut line)?;
-        if !line.ends_with(b"\n") {
-            return Ok(None);
-        }
-        serde_json::from_slice(&line)?
-    } else {
-        serde_json::from_reader(source)?
-    };
+    let mut reader = io::BufReader::new(source);
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line)?;
+    if !line.ends_with(b"\n") {
+        return Ok(None);
+    }
+    let header: Value = serde_json::from_slice(&line)?;
     let Some(name) = header.get("project").and_then(Value::as_str) else {
         return Ok(None);
     };
     let expected = directory(root, name);
-    if native
-        && (header.get("type").and_then(Value::as_str) != Some("pank_session")
-            || file.parent() != Some(&expected))
+    if header.get("type").and_then(Value::as_str) != Some("pank_session")
+        || file.parent() != Some(&expected)
     {
         return Ok(None);
     }
@@ -656,25 +577,21 @@ fn stored_project(root: &Path, file: &Path) -> Result<Option<String>, Error> {
 }
 
 fn files(root: &Path, scope: &Scope) -> Result<Vec<Candidate>, Error> {
-    let legacy = root.join("rust");
     let mut files = Vec::new();
     for folder in fs::read_dir(root)? {
         let folder = folder?;
         let dir = folder.path();
-        let native = dir != legacy;
         let selected = match scope {
             Scope::All => folder.file_name().to_string_lossy().starts_with("project-"),
             Scope::Project(name) => dir == directory(root, name),
         };
-        if (native && !selected) || !folder.file_type()?.is_dir() {
+        if !selected || !folder.file_type()?.is_dir() {
             continue;
         }
-        let extension = if native { "jsonl" } else { "json" };
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let file = entry.path();
-            if entry.file_type()?.is_symlink()
-                || file.extension().is_none_or(|ext| ext != extension)
+            if entry.file_type()?.is_symlink() || file.extension().is_none_or(|ext| ext != "jsonl")
             {
                 continue;
             }

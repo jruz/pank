@@ -78,10 +78,40 @@ async fn cancelled_tool_checkpoint_finishes_before_the_next_append() {
 }
 
 async fn fixture(root: &path::Path, name: &str, data: &serde_json::Value, seconds: u64) {
-    let file = root.join(name);
-    let parent = file.parent().expect("fixture parent");
-    fs::create_dir_all(parent).await.expect("fixture parents");
-    let bytes = serde_json::to_vec(data).expect("fixture JSON");
+    let project = data
+        .get("project")
+        .and_then(serde_json::Value::as_str)
+        .expect("project");
+    let directory = sessions::directory(root, project);
+    fs::create_dir_all(&directory)
+        .await
+        .expect("fixture directory");
+    let file = directory.join(format!("{name}.jsonl"));
+    let mut state = data.clone();
+    let mut parent = name.to_owned();
+    let mut bytes = format!(
+        "{}\n",
+        serde_json::json!({"type":"pank_session","id":name,"project":project,"version":1_u8})
+    );
+    if let Some(history) = state
+        .get_mut("history")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for (index, item) in history.drain(..).enumerate() {
+            let id = format!("message-{index}");
+            let entry =
+                serde_json::json!({"type":"message","id":id,"parentId":parent,"provider":item});
+            let line = entry.to_string();
+            bytes.push_str(&line);
+            bytes.push('\n');
+            parent = id;
+        }
+    }
+    let checkpoint =
+        serde_json::json!({"type":"checkpoint","id":"end","parentId":parent,"state":state});
+    let line = checkpoint.to_string();
+    bytes.push_str(&line);
+    bytes.push('\n');
     fs::write(&file, bytes).await.expect("fixture write");
     tokio::task::spawn_blocking(move || {
         let output = std::fs::OpenOptions::new()
@@ -96,40 +126,40 @@ async fn fixture(root: &path::Path, name: &str, data: &serde_json::Value, second
 }
 
 #[tokio::test]
-async fn jank_recovery_matches_metadata_and_preserves_originals() {
+async fn journal_recovery_matches_metadata_and_preserves_originals() {
     let root = root().await;
     let history = serde_json::json!([
         {"role":"system","content":"original prelude"},
         {"role":"user","content":[{"type":"input_text","text":"omit me"}]},
-        {"type":"function_call","call_id":"old","name":"shell","arguments":"{}"},
+        {"type":"function_call","call_id":"old","name":"bash","arguments":"{}"},
         {"type":"function_call_output","call_id":"old","output":"old output"},
         {"role":"assistant","content":"old answer"},
         {"role":"user","content":"keep me"},
-        {"type":"function_call","call_id":"new","name":"shell","arguments":"{}"},
+        {"type":"function_call","call_id":"new","name":"bash","arguments":"{}"},
         {"type":"function_call_output","call_id":"new","output":"verbatim\noutput"},
         {"role":"assistant","content":[{"type":"output_text","text":"answer"}],"extra":"preserved"}
     ]);
     let omitted: u64 = 1;
     let original = serde_json::json!({
-        "project":"/synthetic/project", "model":"legacy-model", "skills":["rust"],
+        "project":"/synthetic/project",
         "history":history, "omitted":[omitted]
     });
-    fixture(&root, "arbitrary-cpp-hash/legacy.json", &original, 20).await;
+    fixture(&root, "latest", &original, 20).await;
     fixture(
         &root,
-        "other-hash/newer.json",
+        "newer",
         &serde_json::json!({"project":"/synthetic/project-other","history":[],"omitted":[]}),
         30,
     )
     .await;
     fixture(
         &root,
-        "another-hash/older.json",
+        "older",
         &serde_json::json!({"project":"/synthetic/project","history":[],"omitted":[]}),
         10,
     )
     .await;
-    let file = root.join("arbitrary-cpp-hash/legacy.json");
+    let file = sessions::directory(&root, "/synthetic/project").join("latest.jsonl");
     let before = fs::read(&file).await.expect("original bytes");
     let modified = fs::metadata(&file)
         .await
@@ -138,7 +168,7 @@ async fn jank_recovery_matches_metadata_and_preserves_originals() {
         .expect("original modified time");
     let mut recovered = sessions::resume(&root, "/synthetic/project")
         .await
-        .expect("recover Jank");
+        .expect("recover journal");
     let expected: Vec<_> = history
         .as_array()
         .expect("history array")
@@ -172,6 +202,8 @@ async fn jank_recovery_matches_metadata_and_preserves_originals() {
         .expect("recover native history");
     assert_eq!(resumed.saved_id.take().as_deref(), Some("new-process"));
     resumed.journal = sessions::Journal::default();
+    recovered.saved_id = None;
+    recovered.journal = sessions::Journal::default();
     assert_conversation(&resumed, &recovered);
     fs::remove_dir_all(root).await.expect("cleanup");
 }
@@ -414,7 +446,7 @@ async fn checkpoint_readers_wait_for_publication_or_rollback() {
     let root = root().await;
     let original =
         serde_json::json!({"project":"/project","history":[{"role":"user","content":"original"}]});
-    fixture(&root, "rust/original.json", &original, 10).await;
+    fixture(&root, "original", &original, 10).await;
     let directory = root.clone();
     let locked = tokio::task::spawn_blocking(move || {
         let file = std::fs::File::open(directory).expect("session directory");
@@ -424,7 +456,7 @@ async fn checkpoint_readers_wait_for_publication_or_rollback() {
     .await
     .expect("lock task");
     let provisional = serde_json::json!({"project":"/project","history":[{"role":"user","content":"unconfirmed"}]});
-    fixture(&root, "rust/provisional.json", &provisional, 20).await;
+    fixture(&root, "provisional", &provisional, 20).await;
     let load_task = sessions::resume(&root, "/project");
     let list_task = sessions::list(&root, "/project");
     let mut resume = Box::pin(load_task);
@@ -436,7 +468,7 @@ async fn checkpoint_readers_wait_for_publication_or_rollback() {
     );
     assert!(loading.is_err(), "resume waits for confirmed publication");
     assert!(listing.is_err(), "listing waits for confirmed publication");
-    let failed = root.join("rust/provisional.json");
+    let failed = sessions::directory(&root, "/project").join("provisional.jsonl");
     fs::remove_file(failed).await.expect("rollback");
     drop(locked);
     let (loaded, listed) = tokio::join!(resume, list);
@@ -466,7 +498,7 @@ async fn missing_project_and_invalid_sessions_are_explicit_errors() {
     ));
     fixture(
         &root,
-        "flat.json",
+        "flat",
         &serde_json::json!({"project":"/other","history":[]}),
         10,
     )
@@ -476,18 +508,18 @@ async fn missing_project_and_invalid_sessions_are_explicit_errors() {
         Err(sessions::Error::NotFound)
     ));
     for invalid in [
-        serde_json::json!({"project":"/project","history":null}),
+        serde_json::json!({"project":"/project","missing":null}),
         serde_json::json!({"project":"/project","history":[],"omitted":["1"]}),
         serde_json::json!({"project":"/project","history":[],"omitted":null}),
     ] {
-        fixture(&root, "flat.json", &invalid, 20).await;
+        fixture(&root, "flat", &invalid, 20).await;
         assert!(matches!(
             sessions::resume(&root, "/project").await,
             Err(sessions::Error::InvalidSession)
         ));
     }
-    let file0 = root.join("flat.json");
-    fs::write(file0, b"{").await.expect("malformed fixture");
+    let file0 = sessions::directory(&root, "/project").join("flat.jsonl");
+    fs::write(file0, b"{\n").await.expect("malformed fixture");
     assert!(matches!(
         sessions::resume(&root, "/project").await,
         Err(sessions::Error::Json(_))
@@ -519,7 +551,7 @@ async fn flat_history_without_omissions_and_io_errors() {
     let history = vec![serde_json::json!({"role":"user","content":"flat"})];
     fixture(
         &root,
-        "flat.json",
+        "flat",
         &serde_json::json!({"project":"/project","history":history}),
         10,
     )
@@ -535,7 +567,7 @@ async fn flat_history_without_omissions_and_io_errors() {
             .history,
         history
     );
-    let file = root.join("flat.json");
+    let file = sessions::directory(&root, "/project").join("flat.jsonl");
     assert!(matches!(
         sessions::resume(&file, "/project").await,
         Err(sessions::Error::Io(_))
@@ -568,14 +600,14 @@ async fn named_recovery_is_scoped_to_native_project_checkpoints() {
         .expect("save other");
     fixture(
         &root,
-        "rust/legacy.json",
+        "older",
         &serde_json::json!({"project":"a","history":[]}),
         1,
     )
     .await;
     assert_eq!(
         sessions::list(&root, "a").await.expect("list"),
-        "/resume here  (0 turns)\n/resume legacy  (0 turns)"
+        "/resume here  (0 turns)\n/resume older  (0 turns)"
     );
     assert_eq!(
         sessions::load(&root, "a", "here")
