@@ -988,6 +988,17 @@ fn encode(mut batch: Batch) -> Result<(String, Vec<u8>), Error> {
             .duration_since(time::UNIX_EPOCH)?
             .as_millis();
         let fields = entry.as_object_mut().ok_or(Error::InvalidSession)?;
+        if matches!(
+            fields.get("type").and_then(Value::as_str),
+            Some("pank_session" | "request")
+        ) {
+            let build = json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "revision": env!("REVISION"),
+            });
+            let key = String::from("pank");
+            fields.insert(key, build);
+        }
         for (name, value) in [
             ("id", json!(id)),
             ("timestamp", json!(timestamp)),
