@@ -64,6 +64,8 @@ pub struct Conversation {
     pub pending_notices: Vec<String>,
     #[serde(skip)]
     pub saved_id: Option<String>,
+    #[serde(skip)]
+    pub scripts: crate::javascript::Scripts,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]

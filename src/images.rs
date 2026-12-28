@@ -31,14 +31,14 @@ pub enum Input {
     Text(String),
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Report {
     pub bytes: usize,
     pub images: Vec<Image>,
     pub text: String,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {
     data: String,

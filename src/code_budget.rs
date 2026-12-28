@@ -3,6 +3,7 @@ use std::time::Duration;
 
 const INLINE_BYTES: usize = 0x0001_0000;
 
+#[derive(Clone, Copy, Debug)]
 pub struct Preview(usize);
 
 pub fn preview(bytes: Option<usize>) -> Result<Preview, &'static str> {

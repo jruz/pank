@@ -42,6 +42,7 @@ mod instruction_files;
 pub mod instructions;
 mod javascript;
 mod javascript_store;
+mod javascript_yield;
 pub mod jobs;
 pub mod journal;
 mod lifecycle;

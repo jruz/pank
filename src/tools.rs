@@ -58,6 +58,13 @@ pub enum Error {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Request {
+    Control(javascript::Control),
+    Run(Code),
+}
+
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Code {
     #[serde(default)]
@@ -123,12 +130,6 @@ pub enum Query {
     List,
     Read,
     Search,
-}
-
-pub struct Access<R> {
-    pub enabled: Vec<javascript::Tool>,
-    pub invoke: R,
-    pub store: crate::javascript_store::Store,
 }
 
 pub struct Registry {
@@ -202,7 +203,11 @@ fn write_file(arguments: &Write) -> Result<String, Error> {
 }
 
 fn code_paths(arguments: &str) -> Result<Vec<PathBuf>, Error> {
-    let code: Code = serde_json::from_str(arguments)?;
+    let request: Request = serde_json::from_str(arguments)?;
+    let Request::Run(code) = request else {
+        let paths = Vec::new();
+        return Ok(paths);
+    };
     let paths = code
         .paths
         .into_iter()
@@ -439,9 +444,10 @@ async fn read_only(
             .map_err(|error| error.to_string())
     };
     let read = crate::script_catalog::read();
-    let access = Access {
+    let access = javascript::Access {
         enabled: vec![read],
         invoke,
+        scripts: None,
         store: crate::javascript_store::Store::default(),
     };
     let report = code_checked(checked, progress, observer, call, registry, access).await?;
@@ -449,21 +455,7 @@ async fn read_only(
     Ok(output)
 }
 
-pub async fn code_checked<R, F>(
-    checked: lifecycle::Checked<'_>,
-    progress: &Progress,
-    observer: Option<&crate::experiment::Recorder>,
-    call: &str,
-    registry: Option<&jobs::Registry>,
-    access: Access<R>,
-) -> Result<Report, Error>
-where
-    R: Fn(javascript::Tool, String) -> F + Send + Sync,
-    F: Future<Output = Result<javascript::Output, String>> + Send,
-{
-    let raw = lifecycle::arguments(&checked);
-    let cwd = lifecycle::directory(&checked);
-    let code: Code = serde_json::from_str(raw)?;
+fn limits(code: &Code) -> Result<(code_budget::Preview, std::time::Duration), Error> {
     let preview = code_budget::preview(code.max_output_bytes).map_err(Error::Code)?;
     if matches!(code.language, Language::Scheme) && code.timeout_ms.is_some() {
         let error = Error::Code("timeout_ms requires language javascript");
@@ -474,6 +466,38 @@ where
         let error = Error::Code("expected up to 65536 source bytes");
         return Err(error);
     }
+    Ok((preview, limit))
+}
+
+pub async fn code_checked<R, F>(
+    checked: lifecycle::Checked<'_>,
+    progress: &Progress,
+    observer: Option<&crate::experiment::Recorder>,
+    call: &str,
+    registry: Option<&jobs::Registry>,
+    access: javascript::Access<R>,
+) -> Result<Report, Error>
+where
+    R: Fn(javascript::Tool, String) -> F + Send + Sync,
+    F: Future<Output = Result<javascript::Output, String>> + Send,
+{
+    let raw = lifecycle::arguments(&checked);
+    let cwd = lifecycle::directory(&checked);
+    let submission: Request = serde_json::from_str(raw)?;
+    let code = match submission {
+        Request::Run(code) => code,
+        Request::Control(control) => {
+            let scripts = access.scripts.as_ref();
+            let mut preview = code_budget::preview(None).map_err(Error::Code)?;
+            let task = javascript::control(scripts, control, &mut preview, access.invoke);
+            let result = track(progress, 0, task)
+                .await?
+                .map_err(|error| script_error(&error));
+            let report = String::new();
+            return code_report(result, report, preview, registry).await;
+        }
+    };
+    let (preview, limit) = limits(&code)?;
     let decisions = lifecycle::inputs(checked);
     if decisions.len() != code.paths.len() {
         let error = Error::Code("missing input checks");
@@ -542,9 +566,21 @@ where
         return Err(error);
     }
     let script = files.len();
-    let evaluation = evaluate(code.language, code.source, limit, files, paths, access);
+    let evaluation = evaluate(
+        code.language,
+        code.source,
+        limit,
+        files,
+        paths,
+        preview,
+        access,
+    );
     let result = track(progress, script, evaluation).await?;
     code_report(result, report, preview, registry).await
+}
+
+fn script_error(error: &javascript::Error) -> Error {
+    Error::Evaluation(format!("Code Mode: JavaScript: {error}"))
 }
 
 async fn code_report(
@@ -578,7 +614,8 @@ async fn evaluate<R, F>(
     limit: std::time::Duration,
     files: Vec<Option<Input>>,
     paths: Vec<String>,
-    access: Access<R>,
+    preview: code_budget::Preview,
+    access: javascript::Access<R>,
 ) -> Result<Report, Error>
 where
     R: Fn(javascript::Tool, String) -> F + Send + Sync,
@@ -600,17 +637,9 @@ where
                 .into_iter()
                 .map(|file| file.map(images::value))
                 .collect();
-            javascript::run(
-                source,
-                limit,
-                inputs,
-                paths,
-                access.enabled,
-                access.store,
-                access.invoke,
-            )
-            .await
-            .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}")))
+            javascript::run(source, limit, inputs, paths, preview, access)
+                .await
+                .map_err(|error| script_error(&error))
         }
     }
 }

@@ -1071,6 +1071,12 @@ async fn nested(
     let registry = turn.registry;
     let action = {
         let session = dispatch.session.lock().await;
+        let available =
+            runtime::nested_tools(session.runtime).any(|(name, _, _)| name == call.name);
+        if !available {
+            let reason = "Tool no longer available".to_owned();
+            return Err(reason);
+        }
         runtime::capability(session.runtime, &call.name).copied()
     };
     let checked = authorize(turn, &call, action).await?;
@@ -1152,6 +1158,7 @@ async fn codemode(
     let emitter = jobs::emitter(registry);
     let enabled = runtime::script_tools(runtime);
     let recorder = input.experiment.clone();
+    let scripts = input.scripts.clone();
     let store = input.javascript.clone();
     let state = Session { input, runtime };
     let work = async move {
@@ -1163,9 +1170,10 @@ async fn codemode(
             turn,
         };
         let invoke = |method, arguments| nested(&dispatch, &call.call_id, method, arguments);
-        let access = tools::Access {
+        let access = javascript::Access {
             enabled,
             invoke,
+            scripts: Some(scripts),
             store,
         };
         let observer = dispatch.observer.as_ref();

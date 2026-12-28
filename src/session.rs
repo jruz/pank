@@ -422,6 +422,7 @@ pub async fn finish_workers(session: &mut Session) -> Result<(), Error> {
 }
 
 pub async fn shutdown(session: &mut Session) -> Result<(), Error> {
+    crate::javascript::close(&session.conversation.scripts).await;
     let finished = finish_workers(session).await;
     let shutdown = jobs::shutdown(&session.execution.workers.jobs).await;
     let persisted = persist_jobs(session).await;

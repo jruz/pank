@@ -1,17 +1,20 @@
+use crate::code_budget::Preview;
 use crate::images::{self, Report};
-use crate::script_catalog;
+use crate::{javascript_yield as yielding, script_catalog};
 use futures_util::{StreamExt as _, stream};
 use rquickjs::{
     CatchResultExt as _, Context, Ctx, Exception, Function, IntoJs as _, Object, Promise, Runtime,
 };
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     rc::Rc,
     sync::{Arc, Weak},
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{Mutex, mpsc, oneshot, watch},
+    task::JoinHandle,
     time::{self, Instant},
 };
 
@@ -21,12 +24,18 @@ const PARALLELISM: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Four scripts already paused; resume or stop one first")]
+    Capacity,
     #[error("execution exceeded {0:?} of JavaScript time")]
     Deadline(Duration),
     #[error(transparent)]
     Engine(#[from] rquickjs::Error),
+    #[error(transparent)]
+    Identity(#[from] getrandom::Error),
     #[error("{0}")]
     Script(String),
+    #[error("Unknown or consumed JavaScript handle")]
+    Unknown,
     #[error(transparent)]
     Worker(#[from] tokio::task::JoinError),
 }
@@ -36,6 +45,41 @@ pub type Tool = script_catalog::Tool;
 pub enum Output {
     Json(serde_json::Value),
     Text(String),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Control {
+    Resume(String),
+    Stop(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Scripts(Arc<Mutex<BTreeMap<String, Suspended>>>);
+
+#[derive(Debug)]
+struct Suspended {
+    execution: Execution,
+    resume: oneshot::Sender<()>,
+}
+
+#[derive(Debug)]
+struct Execution {
+    _caller: Arc<()>,
+    incoming: mpsc::Receiver<Request>,
+    limit: Duration,
+    outgoing: mpsc::Sender<Reply>,
+    pauses: mpsc::Receiver<yielding::Pause>,
+    preview: Preview,
+    timer: watch::Receiver<Option<Instant>>,
+    worker: JoinHandle<Result<Report, Error>>,
+}
+
+pub struct Access<R> {
+    pub enabled: Vec<Tool>,
+    pub invoke: R,
+    pub scripts: Option<Scripts>,
+    pub store: crate::javascript_store::Store,
 }
 
 struct Request {
@@ -51,6 +95,7 @@ struct Reply {
 
 struct Bridge {
     enabled: Vec<Tool>,
+    pauses: mpsc::Sender<yielding::Pause>,
     replies: mpsc::Receiver<Reply>,
     requests: mpsc::Sender<Request>,
 }
@@ -67,9 +112,8 @@ pub async fn run<R, F>(
     limit: Duration,
     files: Vec<Option<serde_json::Value>>,
     paths: Vec<String>,
-    enabled: Vec<Tool>,
-    store: crate::javascript_store::Store,
-    invoke: R,
+    preview: Preview,
+    access: Access<R>,
 ) -> Result<Report, Error>
 where
     R: Fn(Tool, String) -> F + Send + Sync,
@@ -81,28 +125,41 @@ where
     let (clock, timer) = watch::channel(deadline);
     let (requests, incoming) = mpsc::channel(PARALLELISM);
     let (outgoing, replies) = mpsc::channel(PARALLELISM);
+    let Access {
+        enabled,
+        store,
+        scripts,
+        invoke,
+    } = access;
+    let session = scripts.is_some();
+    let (pauses, checkpoints) = mpsc::channel(1);
     let bridge = Bridge {
         enabled,
+        pauses,
         replies,
         requests,
     };
-    let mut worker = tokio::task::spawn_blocking(move || {
+    let worker = tokio::task::spawn_blocking(move || {
         let interrupt = clock.subscribe();
         let runtime = runtime(active, interrupt)?;
         let context = Context::full(&runtime)?;
         let result = context.with(|ctx| {
             crate::javascript_store::install(&ctx, store)?;
-            let output = Rc::<RefCell<Report>>::default();
-            let buffer = Rc::clone(&output);
+            let checkpoint = Rc::<yielding::Checkpoint<'_>>::default();
+            if session {
+                yielding::install(&ctx, &checkpoint)?;
+            }
+            let buffer = Rc::clone(&checkpoint.output);
             let helper = helper(&ctx, buffer);
-            let result =
-                helper.and_then(|helper| execute(&helper, source, files, paths, bridge, &clock));
+            let result = helper.and_then(|helper| {
+                execute(&helper, source, files, paths, bridge, &clock, &checkpoint)
+            });
             let result = result.catch(&ctx);
-            let text = output.take();
+            let report = checkpoint.output.take();
             match result {
-                Ok(()) => Ok(text),
+                Ok(()) => Ok(report),
                 Err(error) => {
-                    let failure = diagnostic(&error, &text.text);
+                    let failure = diagnostic(&error, &report.text);
                     Err(failure)
                 }
             }
@@ -114,12 +171,18 @@ where
         }
         result
     });
-    let service = serve(incoming, outgoing, invoke);
-    tokio::select! {
-        result = &mut worker => result?,
-        () = service => worker.await?,
-        () = timeout(timer) => Err(Error::Deadline(limit)),
-    }
+    let execution = Execution {
+        _caller: caller,
+        incoming,
+        limit,
+        outgoing,
+        pauses: checkpoints,
+        preview,
+        timer,
+        worker,
+    };
+    let owner = scripts.as_ref();
+    drive(execution, owner, invoke).await
 }
 
 fn expired(deadline: Option<Instant>) -> bool {
@@ -149,15 +212,15 @@ async fn timeout(mut timer: watch::Receiver<Option<Instant>>) {
     }
 }
 
-async fn serve<R, F>(incoming: mpsc::Receiver<Request>, outgoing: mpsc::Sender<Reply>, invoke: R)
-where
+async fn serve<R, F>(
+    incoming: &mut mpsc::Receiver<Request>,
+    outgoing: &mpsc::Sender<Reply>,
+    invoke: R,
+) where
     R: Fn(Tool, String) -> F + Send + Sync,
     F: Future<Output = Result<Output, String>> + Send,
 {
-    let requests = stream::unfold(incoming, |mut input| async move {
-        let request = input.recv().await?;
-        Some((request, input))
-    });
+    let requests = stream::poll_fn(|ctx| incoming.poll_recv(ctx));
     let replies = requests
         .map(|request| {
             let task = invoke(request.tool, request.arguments);
@@ -203,13 +266,16 @@ fn helper<'js>(engine: &Ctx<'js>, output: Rc<RefCell<Report>>) -> rquickjs::Resu
     };
     let image_context = engine.clone();
     let image = Function::new(image_context, attach)?;
+    let captured = std::cell::Cell::new(0);
     let emit = move |ctx: Ctx<'js>, line: String| {
         let text = &mut output.borrow_mut().text;
         let separator = if text.is_empty() { "" } else { "\n" };
-        if text.len() + separator.len() + line.len() > CAPTURE_BYTES {
+        let size = captured.get() + separator.len() + line.len();
+        if size > CAPTURE_BYTES {
             let error = Exception::throw_message(&ctx, "JavaScript output exceeds 16 MiB");
             return Err(error);
         }
+        captured.set(size);
         text.push_str(separator);
         text.push_str(&line);
         Ok(())
@@ -277,13 +343,14 @@ fn tools<'js>(
     Ok(api)
 }
 
-fn execute(
-    helper: &Object<'_>,
+fn execute<'js>(
+    helper: &Object<'js>,
     source: String,
     files: Vec<Option<serde_json::Value>>,
     paths: Vec<String>,
     bridge: Bridge,
     clock: &watch::Sender<Option<Instant>>,
+    checkpoint: &yielding::Checkpoint<'js>,
 ) -> rquickjs::Result<()> {
     let ctx = helper.ctx();
     let evaluate: Function<'_> = helper.get("evaluate")?;
@@ -303,21 +370,20 @@ fn execute(
         })
         .collect::<rquickjs::Result<Vec<_>>>()?;
     let result: Promise<'_> = evaluate.call((run, inputs, paths, api))?;
-    finish(ctx, &result, &queue, bridge.replies, clock)
+    finish(ctx, &result, &queue, bridge, clock, checkpoint)
 }
 
 fn finish<'js>(
     ctx: &Ctx<'js>,
     result: &Promise<'js>,
     queue: &Queue<'js>,
-    mut replies: mpsc::Receiver<Reply>,
+    mut bridge: Bridge,
     clock: &watch::Sender<Option<Instant>>,
+    checkpoint: &yielding::Checkpoint<'js>,
 ) -> rquickjs::Result<()> {
     loop {
         let state = result.finish();
-        if !matches!(state, Err(rquickjs::Error::WouldBlock))
-            || queue.borrow().iter().all(Option::is_none)
-        {
+        if !matches!(state, Err(rquickjs::Error::WouldBlock)) {
             return state;
         }
         let now = Instant::now();
@@ -330,7 +396,23 @@ fn finish<'js>(
             clock.send_replace(expired);
             return Err(rquickjs::Error::WouldBlock);
         }
-        let reply = replies.blocking_recv().ok_or(rquickjs::Error::WouldBlock)?;
+        if queue.borrow().iter().all(Option::is_none) {
+            let resolve = checkpoint
+                .resolve
+                .take()
+                .ok_or(rquickjs::Error::WouldBlock)?;
+            let output = checkpoint.output.take();
+            checkpoint.output.borrow_mut().bytes = output.bytes;
+            yielding::suspend(&bridge.pauses, output)?;
+            let resumed = Some(Instant::now() + remaining);
+            clock.send_replace(resumed);
+            resolve.call::<_, ()>(())?;
+            continue;
+        }
+        let reply = bridge
+            .replies
+            .blocking_recv()
+            .ok_or(rquickjs::Error::WouldBlock)?;
         let resumed = Some(Instant::now() + remaining);
         clock.send_replace(resumed);
         let pending = queue
@@ -363,4 +445,79 @@ fn diagnostic(error: &rquickjs::CaughtError<'_>, output: &str) -> Error {
         message.push_str(output);
     }
     Error::Script(message)
+}
+
+pub async fn close(scripts: &Scripts) {
+    let mut entries = scripts.0.lock().await;
+    let paused = std::mem::take(&mut *entries);
+    drop(entries);
+    for script in paused.into_values() {
+        drop(script.resume);
+        if let Err(error) = script.execution.worker.await {
+            tracing::error!(%error, "JavaScript shutdown failed");
+        }
+    }
+}
+
+pub async fn control<R, F>(
+    scripts: Option<&Scripts>,
+    control: Control,
+    preview: &mut Preview,
+    invoke: R,
+) -> Result<Report, Error>
+where
+    R: Fn(Tool, String) -> F + Send + Sync,
+    F: Future<Output = Result<Output, String>> + Send,
+{
+    let (Control::Resume(handle) | Control::Stop(handle)) = &control;
+    let owner = scripts.ok_or(Error::Unknown)?;
+    let script = owner.0.lock().await.remove(handle).ok_or(Error::Unknown)?;
+    *preview = script.execution.preview;
+    if matches!(control, Control::Stop(_)) {
+        drop(script.resume);
+        if let Err(error) = script.execution.worker.await? {
+            tracing::debug!(%error, "JavaScript stopped");
+        }
+        let message = "Stopped JavaScript".to_owned();
+        let report = images::plain(message);
+        return Ok(report);
+    }
+    script.resume.send(()).map_err(|()| Error::Unknown)?;
+    drive(script.execution, scripts, invoke).await
+}
+
+async fn drive<R, F>(
+    mut execution: Execution,
+    scripts: Option<&Scripts>,
+    invoke: R,
+) -> Result<Report, Error>
+where
+    R: Fn(Tool, String) -> F + Send + Sync,
+    F: Future<Output = Result<Output, String>> + Send,
+{
+    let pause = {
+        let service = serve(&mut execution.incoming, &execution.outgoing, invoke);
+        let timer = execution.timer.clone();
+        tokio::select! {
+            result = &mut execution.worker => return result?,
+            () = service => return execution.worker.await?,
+            () = timeout(timer) => return Err(Error::Deadline(execution.limit)),
+            Some(pause) = execution.pauses.recv() => pause,
+        }
+    };
+    let handle = crate::identity::create()?;
+    let mut report = pause.output;
+    report.text = format!("Yielded {handle}\n{}", report.text);
+    let owner = scripts.ok_or(Error::Unknown)?;
+    let mut paused = owner.0.lock().await;
+    if paused.len() >= 4 {
+        return Err(Error::Capacity);
+    }
+    let script = Suspended {
+        execution,
+        resume: pause.resume,
+    };
+    paused.insert(handle, script);
+    drop(paused);
+    Ok(report)
 }
