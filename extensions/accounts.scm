@@ -1,24 +1,31 @@
 (define account-command "/account")
 (define account-provider "codex")
 (define account-follow-up "continue")
-(define account-active #f)
+(define account-active 'unobserved)
 
 (define (account-fact active)
   (action-fact "account"
-    (string-append "{\"provider\":" (json-string account-provider)
-      ",\"active\":" (json-string active) "}")))
+    (if active
+        (string-append "{\"provider\":" (json-string account-provider)
+          ",\"active\":" (json-string active) "}")
+        "null")))
 
 (define (show-account! active)
-  (define replaced account-active)
+  (define previous account-active)
   (set! account-active active)
-  (if replaced
-      (list (account-fact active) (action-refresh-quotas account-provider))
-      (list (account-fact active))))
+  (cond ((equal? active previous) '())
+        ((equal? previous 'unobserved) (list (account-fact active)))
+        (else (list (account-fact active) (action-refresh-quotas account-provider)))))
 
-(define (observe-account)
-  (define accounts (chatgpt-accounts))
-  (define active (and accounts (ui-field accounts "active")))
-  (if (or (not active) (equal? active account-active)) #f (show-account! active)))
+(define (lookup-account requested)
+  (define accounts (with-handler (lambda (failure) 'failed) (chatgpt-accounts)))
+  (cond ((equal? accounts 'failed)
+         (append (show-account! #f) (list (action-notice "Cannot read saved accounts. Check auth.json."))))
+        ((not accounts)
+         (append (show-account! #f)
+           (if requested (list (action-notice "No saved accounts. Add accounts to auth.json first.")) '())))
+        (requested (select-account accounts requested))
+        (else (show-account! (ui-field accounts "active")))))
 
 (define (following-account names active)
   (define later (cdr (member active names)))
@@ -44,20 +51,16 @@
   (define target (if (equal? requested "") (following-account names active) requested))
   (cond
     ((not (member target names))
-     (action-notice (string-append "Unknown account " target ". Saved accounts: " (string-join names ", "))))
+     (append (show-account! active)
+       (list (action-notice (string-append "Unknown account " target ". Saved accounts: " (string-join names ", "))))))
     ((equal? target active)
-     (action-notice (string-append "Account " active " is already active.")))
+     (append (show-account! active)
+       (list (action-notice (string-append "Account " active " is already active.")))))
     (else (switch-account active target))))
-
-(define (run-account-command requested)
-  (define accounts (chatgpt-accounts))
-  (if accounts
-      (select-account accounts requested)
-      (action-notice "No saved accounts. Add accounts to auth.json first.")))
 
 (define (account-event event)
   (cond
-    ((not (equal? (ui-field event "name") "command")) (observe-account))
+    ((not (equal? (ui-field event "name") "command")) (lookup-account #f))
     ((equal? (ui-field event "command") account-command)
-     (run-account-command (ui-field event "arguments")))
+     (lookup-account (ui-field event "arguments")))
     (else #f)))

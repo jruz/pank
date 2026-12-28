@@ -33,20 +33,28 @@ pub fn calls(pool: &model::Pool) -> Vec<tool_log::Worker> {
         .collect()
 }
 
+fn input(worker: &model::Worker) -> Option<u32> {
+    let model::State::Running(running) = &worker.state else {
+        return worker.tokens;
+    };
+    let progress = running.progress.borrow();
+    if progress.cache.is_empty() {
+        return worker.tokens;
+    }
+    progress.usage.as_ref().and_then(crate::requests::input)
+}
+
 pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
     pool.entries.iter().map(|(id, worker)| {
         let model = &worker.model;
-        let tokens = match &worker.state {
-            model::State::Running(running) => running.progress.borrow().usage.as_ref().and_then(crate::requests::input).or(worker.tokens),
-            model::State::Settled(_) => worker.tokens,
-        };
+        let tokens = input(worker);
         let (state, settlement) = match &worker.state {
             model::State::Running(running) if running.updates.is_closed() => (serde_json::json!("settling"), None),
             model::State::Running(_) => (serde_json::json!("running"), None),
             model::State::Settled(finished) => (serde_json::json!(finished.destination), Some(&*finished.settlement)),
         };
         let cwd = jobs::workspace(&worker.registry);
-        let arguments = serde_json::json!({"id":id,"session":worker.session,"cwd":cwd,"role":worker.name,"model":model,"tokens":tokens,"state":state,"message":worker.assignment});
+        let arguments = serde_json::json!({"id":id,"session":worker.session,"cwd":cwd,"role":worker.name,"model":model,"tokens":tokens,"window":worker.window,"state":state,"message":worker.assignment});
         tool_log::Snapshot {
             arguments,
             output: worker.output.clone(),

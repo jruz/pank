@@ -7,39 +7,28 @@ use crate::{
 use std::{path, time};
 use tokio::time as clock;
 
-pub enum Status {
-    Failed(String),
-    Pending,
-    Ready,
-    Unavailable,
-}
+pub type CustomFacts = serde_json::Map<String, serde_json::Value>;
 
 pub struct Model {
     pub agents: usize,
     pub copied_until: Option<clock::Instant>,
     pub editor: editor::Editor,
     pub exit_until: Option<clock::Instant>,
-    pub facts: serde_json::Value,
+    pub facts: CustomFacts,
     pub feedback: feedback::Feedback,
     pub hook: Option<crate::hook_activity::Status>,
     pub measurements: measurements::Measurements,
-    pub metrics: chat::Metrics,
     pub native_mouse: bool,
     pub palette: Option<editor::Palette>,
     pub path: String,
     pub processes: usize,
-    pub provider_revision: usize,
     pub published: serde_json::Map<String, serde_json::Value>,
-    pub refreshing: Option<crate::provider::Provider>,
-    pub request_revision: usize,
-    pub requesting: Option<crate::provider::Provider>,
     pub scroll_label: Option<ratatui::layout::Rect>,
     pub selection: crate::selection::Selection,
     pub session: Option<String>,
     pub spinner: usize,
     pub spinner_enabled: bool,
     pub state: herdr::State,
-    pub status: Status,
     pub stop_until: Option<clock::Instant>,
     pub stop_workers: bool,
     pub transcript: transcript::Transcript,
@@ -75,14 +64,13 @@ pub enum Message<'data> {
     CopyExpired,
     Dequeue(&'data str),
     ExitExpired,
-    Facts(serde_json::Value),
+    Facts(CustomFacts),
     Feedback(&'data str),
     Key(Key),
     Latest,
     Layout(Arrangement),
     PaletteChosen(Key),
     Paste(String),
-    ProviderChanged,
     Published(String, serde_json::Value),
     Queue(&'data str),
     QuotasExpired(&'data str),
@@ -90,7 +78,7 @@ pub enum Message<'data> {
     Replay(&'data [serde_json::Value], &'data str),
     Reset,
     Restore(String),
-    RestoredUsage(Option<u32>, &'data [requests::Record]),
+    RestoredUsage(&'data [requests::Record]),
     Retain(String),
     Select(crate::selection::Action, ratatui::layout::Position),
     SendFailed(String),
@@ -99,8 +87,7 @@ pub enum Message<'data> {
     SessionsListed(Result<Vec<sessions::Entry>, String>),
     SessionsOpened(String),
     Spinner(bool),
-    Status(Result<chat::Metrics, String>),
-    StatusPending(&'data crate::provider::Provider),
+    Status(measurements::Response),
     StopExpired,
     ToolHistory(&'data [serde_json::Value]),
     ToolNotice(String),
@@ -136,12 +123,7 @@ pub enum Effect {
 pub fn init(cwd: &path::Path) -> Model {
     Model {
         hook: None,
-        status: Status::Unavailable,
-        provider_revision: 0,
         published: serde_json::Map::new(),
-        request_revision: 0,
-        requesting: None,
-        refreshing: None,
         scroll_label: None,
         agents: 0,
         editor: editor::Editor::default(),
@@ -149,9 +131,8 @@ pub fn init(cwd: &path::Path) -> Model {
         copied_until: None,
         exit_until: None,
         feedback: feedback::Feedback::default(),
-        facts: serde_json::json!({}),
+        facts: CustomFacts::new(),
         measurements: measurements::Measurements::default(),
-        metrics: chat::Metrics::default(),
         path: cwd.display().to_string(),
         native_mouse: false,
         processes: 0,
@@ -373,23 +354,15 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
     Effect::Dispatch(command)
 }
 
-fn record_request(model: &mut Model, metrics: chat::Metrics) {
-    if let Some(owner) = &model.requesting {
-        measurements::answered(&mut model.measurements, owner, &metrics);
-    }
-    if model.request_revision == model.provider_revision {
-        model.metrics = metrics;
-    }
-}
-
 fn agent(model: &mut Model, event: session::Event) -> Effect {
     match event {
         session::Event::Update(chat::Update::Switched(provider)) => {
-            model.requesting = Some(*provider);
-            model.request_revision = model.provider_revision;
+            measurements::begin(&mut model.measurements, &provider);
         }
         session::Event::Update(delta) => transcript::append(&mut model.transcript, delta),
-        session::Event::Progress(metrics) => record_request(model, metrics),
+        session::Event::Progress(metrics) => {
+            measurements::answered(&mut model.measurements, metrics);
+        }
         session::Event::JobsChanged | session::Event::WorkersChanged => {}
         session::Event::Job(notice) => {
             let tools = &model.transcript.tools.log;
@@ -402,7 +375,7 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
             };
         }
         session::Event::Finished(Ok(reply)) => {
-            record_request(model, reply.metrics);
+            measurements::answered(&mut model.measurements, reply.metrics);
             model.state = herdr::State::Done;
             transcript::accept(&mut model.transcript);
             let answer = TurnOutcome::Completed(reply.text);
@@ -442,26 +415,8 @@ fn select(
     Effect::Copy(text)
 }
 
-fn status(model: &mut Model, result: Result<chat::Metrics, String>) {
-    match result {
-        Ok(metrics) => {
-            if let Some(owner) = model.refreshing.take() {
-                measurements::limits(&mut model.measurements, &owner, &metrics);
-            }
-            model.status = if metrics.five_hour.is_some() || metrics.weekly.is_some() {
-                Status::Ready
-            } else {
-                Status::Unavailable
-            };
-        }
-        Err(error) => model.status = Status::Failed(error),
-    }
-}
-
 fn begin(model: &mut Model, provider: &crate::provider::Provider) {
-    let owner = provider.clone();
-    model.requesting = Some(owner);
-    model.request_revision = model.provider_revision;
+    measurements::begin(&mut model.measurements, provider);
     model.transcript.reasoning = false;
     model.transcript.delay = None;
     model.state = herdr::State::Working;
@@ -469,11 +424,8 @@ fn begin(model: &mut Model, provider: &crate::provider::Provider) {
 
 fn reset(model: &mut Model) {
     feedback::clear(&mut model.feedback);
-    model.measurements.input = None;
-    model.measurements.requests.clear();
-    model.requesting = None;
+    measurements::reset(&mut model.measurements);
     model.state = herdr::State::Idle;
-    model.metrics = crate::chat::Metrics::default();
     transcript::reset(&mut model.transcript);
 }
 
@@ -581,19 +533,8 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Published(name, fact) => {
             model.published.insert(name, fact);
         }
-        Message::StatusPending(provider) => {
-            let owner = provider.clone();
-            model.refreshing = Some(owner);
-            model.status = Status::Pending;
-        }
-        Message::RestoredUsage(tokens, records) => {
-            measurements::restore(&mut model.measurements, tokens, records);
-        }
-        Message::ProviderChanged => {
-            model.provider_revision += 1;
-            model.metrics = chat::Metrics::default();
-        }
-        Message::Status(result) => status(model, result),
+        Message::RestoredUsage(records) => measurements::restore(&mut model.measurements, records),
+        Message::Status(result) => measurements::receive(&mut model.measurements, result),
         Message::Refresh => {}
         Message::Replay(history, internal) => {
             let mut rows = transcript::replay(history, internal);

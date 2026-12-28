@@ -25,14 +25,14 @@
       ""))
 
 (define (unread-messages facts)
-  (define status (ui-field (ui-field facts "extensions") "messenger"))
+  (define status (ui-field (ui-field facts "published") "messenger"))
   (define unread (and status (ui-field status "unread")))
   (if (and unread (not (equal? unread "0")))
       (string-append "  [[status.warning]]Messages: " unread " unread[[status.value]]")
       ""))
 
 (define (watched-pipelines facts)
-  (define status (ui-field (ui-field facts "extensions") "woodpecker"))
+  (define status (ui-field (ui-field facts "published") "woodpecker"))
   (define watches (if status (ui-field status "watches") '()))
   (define retrying (filter (lambda (watch) (ui-field watch "problem")) watches))
   (cond ((null? watches) "")
@@ -40,9 +40,9 @@
         (else (string-append "  [[status.label]]CI:[[status.value]] " (number->string (length watches)) " watched"))))
 
 (define (selected-account facts)
-  (define selected (ui-field (ui-field facts "extensions") "account"))
-  (if (and selected (equal? (ui-field selected "provider") (ui-field facts "provider")))
-      (string-append "  [[status.label]]Account:[[status.value]] " (ui-field facts "account"))
+  (define selected (ui-field facts "account"))
+  (if selected
+      (string-append "  [[status.label]]Account:[[status.value]] " selected)
       ""))
 
 (define (active-agents facts)

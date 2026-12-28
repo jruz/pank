@@ -12,7 +12,7 @@
       (lambda (item)
         (and (equal? provider (ui-field item "provider"))
              (equal? model (ui-field item "model"))))))
-  (list (list "input" (ui-field data "input"))
+  (list (list "input" (and request (ui-field request "input")))
         (list "missed" (and request (ui-field request "missed")))
         (list "cached" (and request (ui-field request "cached")))
         (list "cache-input" (and request (ui-field request "input")))
@@ -36,10 +36,10 @@
               (number->string (exact (ceiling (/ (max 0 (- (string->number reset) (string->number now))) 60)))))))))
 
 (define (measurement-account facts)
-  (define selected (ui-field (ui-field facts "extensions") "account"))
+  (define selected (ui-field (ui-field facts "published") "account"))
   (if (and selected (equal? (ui-field selected "provider") (ui-field facts "provider")))
       (ui-field selected "active")
-      (ui-field facts "account")))
+      #f))
 
 (define (ui-snapshot)
   (define facts (ui-measurements))

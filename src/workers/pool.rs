@@ -56,6 +56,7 @@ fn spawn(
     let source = owner.0.clone();
     journal.source = Some(source);
     let model_name = role.provider.model.clone();
+    let window = role.context;
     let cache_key = key.clone();
     let history = context::Conversation {
         experiment: launch.experiment.clone(),
@@ -87,6 +88,7 @@ fn spawn(
         lifecycle: Lifecycle::Active,
         name,
         model: model_name,
+        window,
         pending,
         policy,
         registry,

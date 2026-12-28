@@ -4,6 +4,7 @@ use crate::completion;
 use crate::events::{Bus, Notice};
 use crate::host::{self, Notices};
 use crate::log_view;
+use crate::measurements;
 use crate::modal;
 use crate::modules::{self, Extension};
 use crate::orchestration;
@@ -188,7 +189,7 @@ struct Views {
     config_loading: bool,
     config_recovering: bool,
     conversation: layout::Cache,
-    facts: tokio::sync::watch::Receiver<serde_json::Value>,
+    facts: tokio::sync::watch::Receiver<ui::CustomFacts>,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
     initial_layout: Option<extensions::Layout>,
@@ -207,8 +208,7 @@ struct Views {
     settings: Settings,
     status: Renderer,
     status_context: Option<(reqwest::Client, Option<u16>)>,
-    status_provider: Option<crate::provider::Provider>,
-    status_request: Option<futures_util::future::BoxFuture<'static, Result<chat::Metrics, String>>>,
+    status_request: Option<futures_util::future::BoxFuture<'static, measurements::Response>>,
     stop_hook: Option<Notification>,
     theme: Renderer,
     visible: Vec<Extension>,
@@ -428,7 +428,6 @@ pub async fn new_screen(extensions: &std::path::Path, port: Option<u16>) -> io::
         responses,
         status,
         status_context: None,
-        status_provider: None,
         status_request: None,
         theme,
         visible,
@@ -449,16 +448,9 @@ fn reload_provider(screen: &mut Screen) {
 
 fn selection_changed(screen: &mut Screen) {
     let next = extensions::active(&screen.views.settings);
-    if screen
-        .views
-        .status_provider
-        .as_ref()
-        .is_some_and(|previous| previous.name == next.name && previous.model == next.model)
-    {
-        return;
+    if !measurements::selected(&screen.model.measurements, &next) {
+        refresh_status(screen);
     }
-    ui::update(&mut screen.model, ui::Message::ProviderChanged);
-    refresh_status(screen);
 }
 
 fn refresh_status(screen: &mut Screen) {
@@ -466,22 +458,15 @@ fn refresh_status(screen: &mut Screen) {
         return;
     };
     let client = client.clone();
-    let local_port = *port;
     let provider = extensions::active(&screen.views.settings);
-    let owner = ui::Message::StatusPending(&provider);
-    ui::update(&mut screen.model, owner);
-    let status_provider = provider.clone();
-    screen.views.status_provider = Some(status_provider);
     let directory = screen.views.handlers.with_file_name("");
-    let request = Box::pin(async move {
-        match crate::status::fetch(&client, local_port, &provider, &directory).await {
-            Ok(metrics) => Ok(metrics),
-            Err(error) => {
-                let reason = error.to_string();
-                Err(reason)
-            }
-        }
-    });
+    let request = measurements::refresh(
+        &mut screen.model.measurements,
+        client,
+        *port,
+        provider,
+        directory,
+    );
     screen.views.status_request = Some(request);
 }
 
@@ -811,7 +796,7 @@ fn system_line(
         hints.push(hint);
     }
     let mut errors = Vec::new();
-    if let ui::Status::Failed(reason) = &model.status {
+    if let Some(reason) = measurements::failure(&model.measurements) {
         errors.push(format!("Status error: {reason}"));
     }
     if let Some(reason) = extensions::error(&views.settings) {
@@ -1342,12 +1327,7 @@ fn settings_refreshed(screen: &mut Screen, changed: bool, named: bool) {
     {
         return;
     }
-    if changed {
-        selection_changed(screen);
-    }
-    if screen.views.status_provider.is_none() {
-        refresh_status(screen);
-    }
+    selection_changed(screen);
 }
 
 async fn requested<T>(request: Option<&mut futures_util::future::BoxFuture<'static, T>>) -> T {
@@ -1768,7 +1748,7 @@ async fn workflow(
     action_name: &str,
 ) -> Result<Option<SessionStep>, Error> {
     let pending = (!editor::draft(&screen.model.editor).is_empty()).to_string();
-    let facts = screen.model.facts.to_string();
+    let facts = serde_json::to_string(&screen.model.facts).map_err(io::Error::other)?;
     let empty = state.conversation.history.is_empty().to_string();
     let args = [action_name, &pending, &facts, &empty];
     let file = screen.views.handoff.clone();
@@ -2182,7 +2162,7 @@ fn replay_session(
     conversation: &Conversation,
 ) -> Result<(), Error> {
     let records = &conversation.journal.requests;
-    let usage = ui::Message::RestoredUsage(conversation.last_input_tokens, records);
+    let usage = ui::Message::RestoredUsage(records);
     ui::update(&mut screen.model, usage);
     let history = &conversation.history;
     let start = history
@@ -2396,13 +2376,14 @@ async fn handle_context(
         return Ok(true);
     }
     let previous = state.conversation.omitted.clone();
+    let metrics = measurements::metrics(&screen.model.measurements);
     if let Some(notice) = context_command(
         &screen.views.handlers,
         &screen.views.settings,
         &mut state.conversation,
         command,
         args,
-        &screen.model.metrics,
+        metrics,
     )
     .await
     {

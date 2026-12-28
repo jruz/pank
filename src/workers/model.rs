@@ -135,6 +135,7 @@ pub struct Worker {
     pub state: State,
     pub tokens: Option<u32>,
     pub tools: sync::Arc<tool_log::History>,
+    pub window: Option<u32>,
 }
 
 #[derive(serde::Serialize)]

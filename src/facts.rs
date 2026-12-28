@@ -21,15 +21,6 @@ pub enum Error {
     Watch(#[from] files::Error),
 }
 
-fn extension_facts(model: &ui::Model) -> Value {
-    let mut facts = model.published.clone();
-    if let Some(custom) = model.facts.as_object() {
-        let fields = custom.clone();
-        facts.extend(fields);
-    }
-    Value::Object(facts)
-}
-
 pub fn snapshot(
     model: &ui::Model,
     provider: &provider::Provider,
@@ -70,18 +61,14 @@ pub fn snapshot(
     };
     serde_json::json!({
         "terminal": terminal,
-        "status": match &model.status {
-            ui::Status::Pending => "pending",
-            ui::Status::Unavailable => "unavailable",
-            ui::Status::Ready => "ready",
-            ui::Status::Failed(_) => "failed",
-        },
+        "status": crate::measurements::state(data),
         "model": {"name":provider.model,"effort":crate::provider::thinking_text(&provider.effort),
             "effort-source":provider.effort_source,"settings":provider.settings,"maximum":provider.maximum,
             "modes":active_modes,"context":details.context,"cache-seconds":details.cache_seconds},
         "presets":presets,
         "provider":provider.name,
-        "account":details.label,
+        "provider-label":details.label,
+        "published":model.published,
         "session":{
             "id":model.session,
             "has-user-input":model.transcript.rows.iter().any(|row| matches!(row,crate::transcript::Row::User(..))),
@@ -90,14 +77,14 @@ pub fn snapshot(
             "state":ui::phase(model),
             "path":model.path
         },
-        "measurements":{"input":data.input,"requests":data.requests,"quotas":data.quotas},
+        "measurements":crate::measurements::snapshot(data),
         "pauses":pauses,
         "retries":retries,
         "time":clock,
         "main":{"jobs":model.processes,"tools":tool_log::running(&model.transcript.tools.log)},
         "workers":{"active":model.agents,"jobs":model.worker_jobs,"tools":model.worker_tools},
         "hook-status":model.hook,
-        "extensions":extension_facts(model)
+        "extensions":model.facts
     })
 }
 
@@ -137,7 +124,7 @@ async fn sources(
 async fn collect(
     scripts: &[Script],
     inputs: &collections::BTreeMap<String, path::PathBuf>,
-) -> Result<Value, Error> {
+) -> Result<ui::CustomFacts, Error> {
     let mut data = serde_json::Map::new();
     for (name, file) in inputs {
         let (state, text) = match read(file).await {
@@ -162,16 +149,15 @@ async fn collect(
             data.insert(key, value);
         }
     }
-    let value = Value::Object(data);
-    Ok(value)
+    Ok(data)
 }
 
-fn publish(sender: &watch::Sender<Value>, result: Result<Value, Error>) {
+fn publish(sender: &watch::Sender<ui::CustomFacts>, result: Result<ui::CustomFacts, Error>) {
     let next = match result {
         Ok(data) => data,
         Err(error) => {
             tracing::error!(%error);
-            serde_json::json!({})
+            ui::CustomFacts::new()
         }
     };
     sender.send_if_modified(|current| {
@@ -183,7 +169,7 @@ fn publish(sender: &watch::Sender<Value>, result: Result<Value, Error>) {
     });
 }
 
-async fn follow(scripts: &[Script], sender: &watch::Sender<Value>) -> Result<(), Error> {
+async fn follow(scripts: &[Script], sender: &watch::Sender<ui::CustomFacts>) -> Result<(), Error> {
     let definitions = scripts.to_vec();
     let inputs = sources(definitions).await?;
     let paths = inputs.values().cloned().collect::<Vec<_>>();
@@ -196,7 +182,7 @@ async fn follow(scripts: &[Script], sender: &watch::Sender<Value>) -> Result<(),
     Ok(())
 }
 
-async fn observe(directory: &path::Path, sender: &watch::Sender<Value>) {
+async fn observe(directory: &path::Path, sender: &watch::Sender<ui::CustomFacts>) {
     let result = match modules::scripts(Extension::Facts, directory).await {
         Ok(scripts) => follow(&scripts, sender).await,
         Err(error) => {
@@ -211,8 +197,8 @@ async fn observe(directory: &path::Path, sender: &watch::Sender<Value>) {
     }
 }
 
-pub fn subscribe(directory: path::PathBuf, changes: &Changes) -> watch::Receiver<Value> {
-    let empty = serde_json::json!({});
+pub fn subscribe(directory: path::PathBuf, changes: &Changes) -> watch::Receiver<ui::CustomFacts> {
+    let empty = ui::CustomFacts::new();
     let (sender, receiver) = watch::channel(empty);
     let mut updates = changes.clone();
     tokio::spawn(async move {

@@ -85,15 +85,15 @@
         ((equal? state "closed") "closed")
         (else (error "Unknown worker state" state))))
 
-(define (worker-context count)
+(define (worker-context count window)
   (if (not count) ""
-      (let* ((used (/ (* 100 (string->number count)) 400000))
+      (let* ((used (/ (* 100 (string->number count)) (handoff-budget (or window ""))))
              (remaining (exact (floor (+ 0.5 (max 0 (- 100 used))))))
              (role (cond ((>= used 75) "error") ((>= used 50) "number") (else "string"))))
         (ui-style role (string-append "  Context: " (number->string remaining) "% remaining")))))
 
 (define (worker-card event args result full)
-  (define context (worker-context (ui-field args "tokens")))
+  (define context (worker-context (ui-field args "tokens") (ui-field args "window")))
   (define session (ui-field args "session"))
   (define cwd (ui-field args "cwd"))
   (define settlement (ui-field event "settlement"))

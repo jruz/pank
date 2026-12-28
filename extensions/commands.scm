@@ -26,7 +26,7 @@
         (map (lambda (row) (string-append "\n  " row)) (ui-field status "recent"))))))
 
 (define (messenger-report)
-  (define status (ui-field (ui-field (ui-snapshot) "extensions") "messenger"))
+  (define status (ui-field (ui-field (ui-snapshot) "published") "messenger"))
   (if status (messenger-status status) "Messenger has not started."))
 
 (define (roster-entry agent)
@@ -58,7 +58,7 @@
   (string-append (woodpecker-ago (ui-field row "time")) "  " (ui-field row "text")))
 
 (define (woodpecker-report)
-  (define status (ui-field (ui-field (ui-snapshot) "extensions") "woodpecker"))
+  (define status (ui-field (ui-field (ui-snapshot) "published") "woodpecker"))
   (define watches (if status (ui-field status "watches") '()))
   (define recent (if status (ui-field status "recent") '()))
   (string-append "Woodpecker watches:"

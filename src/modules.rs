@@ -205,7 +205,14 @@ fn chain(extension: Extension) -> Vec<Extension> {
         return [PROVIDERS, &settings].concat();
     }
     if matches!(extension, Extension::Activityline) {
-        return vec![Extension::ToolView, Extension::Activityline];
+        return vec![
+            Extension::Usage,
+            Extension::ToolView,
+            Extension::Activityline,
+        ];
+    }
+    if matches!(extension, Extension::ToolView) {
+        return vec![Extension::Usage, Extension::ToolView];
     }
     if matches!(extension, Extension::Context) {
         return vec![Extension::Usage, Extension::Context];

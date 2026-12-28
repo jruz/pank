@@ -61,10 +61,14 @@ pub fn complete(pool: &mut model::Pool, done: model::Completion) -> Result<(), m
             let tools = sync::Arc::make_mut(&mut worker.tools);
             tool_log::cancel(tools, "Cancelled");
         }
-        worker.tokens = done.session.history.last_input_tokens.or(worker.tokens);
         let event = settle(&worker, &done);
         let resuming = event.resuming;
         if let Ok(reply) = &done.result {
+            worker.tokens = reply
+                .metrics
+                .usage
+                .as_ref()
+                .and_then(crate::requests::input);
             worker.output.clone_from(&reply.text);
         } else {
             worker.output.clear();
