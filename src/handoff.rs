@@ -45,7 +45,7 @@ pub fn size<'item, Items>(items: Items) -> usize
 where
     Items: IntoIterator<Item = &'item Value>,
 {
-    items.into_iter().map(|item| item.to_string().len()).sum()
+    items.into_iter().map(crate::images::text_size).sum()
 }
 
 pub async fn due(

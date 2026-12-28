@@ -257,7 +257,7 @@ pub fn outline(conversation: &Conversation) -> Vec<Turn> {
             attached = false;
         }
         if attached && let Some(turn) = rows.last_mut() {
-            turn.bytes += item.to_string().len();
+            turn.bytes += crate::images::text_size(item);
         }
     }
     rows

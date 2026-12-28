@@ -257,6 +257,8 @@ struct Outcome {
     content: String,
     details: Option<String>,
     entries: Vec<Entry>,
+    #[serde(skip)]
+    images: Vec<crate::images::Image>,
     status: Status,
 }
 
@@ -386,7 +388,7 @@ async fn request(
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     });
-    let replay = runtime::replay(runtime, working)?;
+    let replay = runtime::replay(runtime, provider, working)?;
     let attached = runtime::is_process(runtime, provider)? || runtime::is_acp(runtime, provider)?;
     let body = if attached {
         serde_json::json!({"model":provider.model})
@@ -1013,6 +1015,7 @@ fn outcome(content: String, success: bool) -> Outcome {
         Status::Error
     };
     Outcome {
+        images: Vec::new(),
         content,
         details: None,
         status,
@@ -1041,7 +1044,16 @@ async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
 }
 
 fn nested_output(result: Outcome) -> Result<javascript::Output, String> {
-    job_text(result).map(javascript::Output::Text)
+    match result.status {
+        Status::Success => {
+            let output = match result.images.into_iter().next() {
+                Some(image) => javascript::Output::Json(serde_json::json!(image)),
+                None => javascript::Output::Text(result.content),
+            };
+            Ok(output)
+        }
+        Status::Cancelled | Status::Error => Err(result.content),
+    }
 }
 
 async fn nested(
@@ -1105,7 +1117,7 @@ async fn nested(
             let path = file.as_deref();
             return jobs::search(registry, path, checked, kind)
                 .await
-                .map(javascript::Output::Search)
+                .map(javascript::Output::Json)
                 .map_err(|error| error.to_string());
         }
         Some(Capability::Shell) => {
@@ -1114,7 +1126,7 @@ async fn nested(
             let path = file.as_deref();
             return jobs::shell_result(registry, path, checked)
                 .await
-                .map(javascript::Output::Shell)
+                .map(javascript::Output::Json)
                 .map_err(|error| error.to_string());
         }
         _ => {
@@ -1134,7 +1146,7 @@ async fn codemode(
     input: &mut Conversation,
     metrics: &Metrics,
     output: &mpsc::Sender<Update>,
-) -> Result<Result<String, tools::Error>, Error> {
+) -> Result<Result<crate::images::Report, tools::Error>, Error> {
     let registry = turn.registry;
     let (progress, mut steps) = mpsc::unbounded_channel();
     let emitter = jobs::emitter(registry);
@@ -1264,7 +1276,14 @@ async fn native_tool(
     let result = match action {
         Some(Capability::Read) => {
             let jobs = Some(registry);
-            tools::read_checked(checked, observer, &call.call_id, jobs).await
+            return match tools::read_checked(checked, observer, &call.call_id, jobs).await {
+                Ok(crate::images::Input::Image(image)) => {
+                    let text = String::new();
+                    image_outcome(text, vec![image])
+                }
+                Ok(crate::images::Input::Text(text)) => outcome(text, true),
+                Err(error) => tool_failure(&error),
+            };
         }
         Some(Capability::Write | Capability::Edit) => tools::execute_checked(checked).await,
         Some(Capability::Search(kind)) => {
@@ -1299,17 +1318,29 @@ async fn native_tool(
     tool_outcome(result)
 }
 
+fn image_outcome(text: String, images: Vec<crate::images::Image>) -> Outcome {
+    let mut result = outcome(text, true);
+    if !images.is_empty() {
+        let details = crate::images::details(&result.content, &images);
+        result.details = Some(details);
+        result.images = images;
+    }
+    result
+}
+
 fn tool_outcome(result: Result<String, tools::Error>) -> Outcome {
     match result {
         Ok(text) => outcome(text, true),
-        Err(error) => {
-            let mut failure = outcome(format!("Tool failed: {error}"), false);
-            if matches!(error, tools::Error::Shell(shell::Error::Cancelled)) {
-                failure.status = Status::Cancelled;
-            }
-            failure
-        }
+        Err(error) => tool_failure(&error),
     }
+}
+
+fn tool_failure(error: &tools::Error) -> Outcome {
+    let mut failure = outcome(format!("Tool failed: {error}"), false);
+    if matches!(error, tools::Error::Shell(shell::Error::Cancelled)) {
+        failure.status = Status::Cancelled;
+    }
+    failure
 }
 
 async fn override_tool(
@@ -1369,6 +1400,11 @@ async fn override_tool(
 }
 fn job_text(result: Outcome) -> Result<String, String> {
     match result.status {
+        Status::Success if !result.images.is_empty() => {
+            let reason =
+                "Background jobs cannot return images. Use read or codemode directly.".to_owned();
+            Err(reason)
+        }
         Status::Success => Ok(result.content),
         Status::Cancelled | Status::Error => Err(result.content),
     }
@@ -1562,8 +1598,10 @@ async fn run(
             Some(Capability::Compact) => compact_tool(&checked, input),
             Some(Capability::Codemode) => {
                 let work = codemode(checked, turn, runtime, &call, input, metrics, output);
-                let result = Box::pin(work).await?;
-                tool_outcome(result)
+                match Box::pin(work).await? {
+                    Ok(report) => image_outcome(report.text, report.images),
+                    Err(error) => tool_failure(&error),
+                }
             }
             Some(Capability::Sessions(query)) => {
                 let location = input.journal.target.as_ref();
@@ -1591,7 +1629,7 @@ async fn finish_tool(
     output.send(finished).await?;
     let args = vec![
         serde_json::to_string(&id)?,
-        serde_json::to_string(&result.content)?,
+        crate::images::content(&result.content, &result.images).to_string(),
     ];
     let item = runtime::adapter(runtime, "tool-output", args)?;
     Ok((item, result))
@@ -2018,7 +2056,7 @@ async fn execute(
     }
     let args = vec![
         serde_json::to_string(&id)?,
-        serde_json::to_string(&content.content)?,
+        crate::images::content(&content.content, &content.images).to_string(),
         duration.to_string(),
         serde_json::to_string(&content.status)?,
         serde_json::to_string(&content.details)?,

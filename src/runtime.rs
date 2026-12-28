@@ -568,18 +568,24 @@ pub fn activity(
 
 pub fn replay<'input>(
     runtime: &mut Runtime,
+    provider: &Provider,
     items: Vec<&'input Value>,
 ) -> Result<Vec<Cow<'input, Value>>, Error> {
     items
         .into_iter()
         .map(|item| {
-            if item.get("type").and_then(Value::as_str) != Some("tool_result") {
-                let original = Cow::Borrowed(item);
-                return Ok(original);
+            let mut wire = if item.get("type").and_then(Value::as_str) == Some("tool_result") {
+                let replay = normalize(runtime, "session-replay", item)?;
+                Cow::Owned(replay)
+            } else {
+                Cow::Borrowed(item)
+            };
+            if let Some(parts) = wire.get("output").filter(|output| output.is_array()) {
+                let args = vec![provider.name.clone(), parts.to_string()];
+                let output: Value = adapter(runtime, "provider-tool-parts", args)?;
+                wire.to_mut()["output"] = output;
             }
-            let wire = normalize(runtime, "session-replay", item)?;
-            let converted = Cow::Owned(wire);
-            Ok(converted)
+            Ok(wire)
         })
         .collect()
 }

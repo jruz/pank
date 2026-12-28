@@ -8,7 +8,7 @@ pub struct Tool {
 }
 
 pub fn read() -> Tool {
-    let description = "Read a file as text.".to_owned();
+    let description = "Read text or a PNG/JPEG image block.".to_owned();
     Tool {
         name: "read".to_owned(),
         description: Some(description),

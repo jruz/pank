@@ -1,4 +1,10 @@
-(parallelism, emit) => {
+(parallelism, emit, attach) => {
+  const image = ({ mimeType, data }) => {
+    if (typeof mimeType !== "string" || typeof data !== "string")
+      throw new TypeError("Expected an image with mimeType and base64 data");
+    attach(mimeType, data);
+  };
+  globalThis.image = image;
   const stringify = JSON.stringify;
   const format = (value) => {
     if (typeof value === "string") return value;
@@ -37,7 +43,8 @@
   };
   const evaluate = async (run, files, paths, tools) => {
     const result = await run(files, paths, tools);
-    if (result !== undefined) emit(format(result));
+    if (result?.type === "image") image(result);
+    else if (result !== undefined) emit(format(result));
   };
   return { method, evaluate };
 };

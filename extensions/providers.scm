@@ -38,6 +38,15 @@
   (parameterize ((request-fields fields))
     (apply (provider-field name 'request-body) arguments)))
 
+(define (provider-tool-parts name raw)
+  (define render (assoc 'tool-parts (provider-fields name)))
+  (define (text part)
+    (if (equal? (json-at part "/type") "\"text\"")
+        (json-text (json-at part "/text"))
+        (string-append "Image omitted: " name " does not support image tool results.")))
+  (define parts (json-items raw))
+  (if render ((cdr render) parts) (json-string (string-join (map text parts) "\n"))))
+
 (define (provider-label name) (provider-field name 'label))
 
 (define (saved-model row)

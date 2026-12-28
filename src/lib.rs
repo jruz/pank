@@ -37,6 +37,7 @@ pub mod hook_activity;
 pub mod hooks;
 pub mod host;
 mod identity;
+mod images;
 mod instruction_files;
 pub mod instructions;
 mod javascript;

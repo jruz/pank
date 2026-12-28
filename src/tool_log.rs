@@ -241,8 +241,13 @@ pub fn entry(saved: &crate::context::Conversation, index: usize, item: &Value) -
             serde_json::json!({"type":"function_call","name":record.get("name"),"arguments":arguments,"call_id":record.get("callId")}),
         );
     }
+    let content = record.get("content");
+    let output = match content {
+        Some(Value::Array(_)) => record.get("details"),
+        _ => content,
+    };
     Some(
-        serde_json::json!({"call_id":record.get("callId"),"output":record.get("content"),"details":record.get("details"),"status":record.get("status"),"elapsed":record.get("durationMs")}),
+        serde_json::json!({"call_id":record.get("callId"),"output":output,"details":record.get("details"),"status":record.get("status"),"elapsed":record.get("durationMs")}),
     )
 }
 

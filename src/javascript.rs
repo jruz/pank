@@ -1,3 +1,4 @@
+use crate::images::{self, Report};
 use crate::script_catalog;
 use futures_util::{StreamExt as _, stream};
 use rquickjs::{
@@ -33,8 +34,7 @@ pub enum Error {
 pub type Tool = script_catalog::Tool;
 
 pub enum Output {
-    Search(serde_json::Value),
-    Shell(serde_json::Value),
+    Json(serde_json::Value),
     Text(String),
 }
 
@@ -65,12 +65,12 @@ type Queue<'js> = Rc<RefCell<[Option<Pending<'js>>; PARALLELISM]>>;
 pub async fn run<R, F>(
     source: String,
     limit: Duration,
-    files: Vec<Option<String>>,
+    files: Vec<Option<serde_json::Value>>,
     paths: Vec<String>,
     enabled: Vec<Tool>,
     store: crate::javascript_store::Store,
     invoke: R,
-) -> Result<String, Error>
+) -> Result<Report, Error>
 where
     R: Fn(Tool, String) -> F + Send + Sync,
     F: Future<Output = Result<Output, String>> + Send,
@@ -92,7 +92,7 @@ where
         let context = Context::full(&runtime)?;
         let result = context.with(|ctx| {
             crate::javascript_store::install(&ctx, store)?;
-            let output = Rc::<RefCell<String>>::default();
+            let output = Rc::<RefCell<Report>>::default();
             let buffer = Rc::clone(&output);
             let helper = helper(&ctx, buffer);
             let result =
@@ -102,7 +102,7 @@ where
             match result {
                 Ok(()) => Ok(text),
                 Err(error) => {
-                    let failure = diagnostic(&error, &text);
+                    let failure = diagnostic(&error, &text.text);
                     Err(failure)
                 }
             }
@@ -192,9 +192,19 @@ fn runtime(active: Weak<()>, timer: watch::Receiver<Option<Instant>>) -> Result<
     Ok(runtime)
 }
 
-fn helper<'js>(engine: &Ctx<'js>, output: Rc<RefCell<String>>) -> rquickjs::Result<Object<'js>> {
+fn helper<'js>(engine: &Ctx<'js>, output: Rc<RefCell<Report>>) -> rquickjs::Result<Object<'js>> {
+    let attachments = Rc::clone(&output);
+    let attach = move |ctx: Ctx<'js>, mime: String, data: String| {
+        let mut report = attachments.borrow_mut();
+        images::attach(&mut report, &mime, data).map_err(|error| {
+            let message = error.to_string();
+            Exception::throw_message(&ctx, &message)
+        })
+    };
+    let image_context = engine.clone();
+    let image = Function::new(image_context, attach)?;
     let emit = move |ctx: Ctx<'js>, line: String| {
-        let mut text = output.borrow_mut();
+        let text = &mut output.borrow_mut().text;
         let separator = if text.is_empty() { "" } else { "\n" };
         if text.len() + separator.len() + line.len() > CAPTURE_BYTES {
             let error = Exception::throw_message(&ctx, "JavaScript output exceeds 16 MiB");
@@ -207,7 +217,7 @@ fn helper<'js>(engine: &Ctx<'js>, output: Rc<RefCell<String>>) -> rquickjs::Resu
     let context = engine.clone();
     let sink = Function::new(context, emit)?;
     let init: Function<'_> = engine.eval(include_str!("javascript.js"))?;
-    init.call((PARALLELISM, sink))
+    init.call((PARALLELISM, sink, image))
 }
 
 fn method<'js>(
@@ -270,7 +280,7 @@ fn tools<'js>(
 fn execute(
     helper: &Object<'_>,
     source: String,
-    files: Vec<Option<String>>,
+    files: Vec<Option<serde_json::Value>>,
     paths: Vec<String>,
     bridge: Bridge,
     clock: &watch::Sender<Option<Instant>>,
@@ -284,7 +294,11 @@ fn execute(
     let inputs = files
         .into_iter()
         .map(|file| match file {
-            Some(text) => text.into_js(ctx),
+            Some(serde_json::Value::String(text)) => text.into_js(ctx),
+            Some(value) => {
+                let raw = value.to_string();
+                ctx.json_parse(raw)
+            }
             None => rquickjs::Null.into_js(ctx),
         })
         .collect::<rquickjs::Result<Vec<_>>>()?;
@@ -326,7 +340,7 @@ fn finish<'js>(
             .ok_or(rquickjs::Error::WouldBlock)?;
         match reply.result {
             Ok(Output::Text(text)) => pending.resolve.call::<_, ()>((text,))?,
-            Ok(Output::Shell(value) | Output::Search(value)) => {
+            Ok(Output::Json(value)) => {
                 let raw = value.to_string();
                 let object = ctx.json_parse(raw)?;
                 pending.resolve.call::<_, ()>((object,))?;

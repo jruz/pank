@@ -17,6 +17,14 @@
     ("gpt-5.2" 400000 "none" "low" "medium" "high" "xhigh")
     ("gpt-5.2-pro" 400000 "medium" "high" "xhigh"))))
 
+(define (openai-tool-part part)
+  (if (equal? (json-at part "/type") "\"image\"")
+      (let ((mime (json-text (json-at part "/mimeType")))
+            (data (json-text (json-at part "/data"))))
+        (string-append "{\"type\":\"input_image\",\"image_url\":"
+                       (json-string (string-append "data:" mime ";base64," data)) "}"))
+      (string-append "{\"type\":\"input_text\",\"text\":" (json-at part "/text") "}")))
+
 (define (openai-fields)
   (list
     (cons 'label "OpenAI")
@@ -26,6 +34,7 @@
     (cons 'endpoint "https://api.openai.com/v1/responses")
     (cons 'headers '())
     (cons 'session-headers '())
+    (cons 'tool-parts (lambda (parts) (json-array (map openai-tool-part parts))))
     (cons 'request-body request-body)
     (cons 'event-kind event-kind)
     (cons 'response-event response-event)

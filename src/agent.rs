@@ -380,7 +380,7 @@ async fn submit_acp(
             (attachment, items, "restore")
         }
     };
-    let replay = runtime::replay(runtime, items)?;
+    let replay = runtime::replay(runtime, provider, items)?;
     let owned = replay
         .into_iter()
         .map(std::borrow::Cow::into_owned)
@@ -421,7 +421,7 @@ fn deliver(
         let selected = select(runtime, provider)?;
         process::write(&attachment.process, &selected.input);
     }
-    let replay = runtime::replay(runtime, items)?;
+    let replay = runtime::replay(runtime, provider, items)?;
     let args = vec![
         mode.to_owned(),
         serde_json::to_string(&replay)?,

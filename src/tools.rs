@@ -1,5 +1,7 @@
 use crate::{
-    bounded, code_budget, command_output, hooks, javascript, jobs,
+    bounded, code_budget, command_output, hooks,
+    images::{self, Input, Report},
+    javascript, jobs,
     lifecycle::{self, Tool},
     modules::Extension,
     operation::{self, Operation, Outcome},
@@ -29,6 +31,8 @@ pub enum Error {
     Edit(#[from] crate::edit::Error),
     #[error("{0}")]
     Evaluation(String),
+    #[error(transparent)]
+    Image(#[from] images::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -276,7 +280,9 @@ pub async fn execute_checked(checked: lifecycle::Checked<'_>) -> Result<String, 
             drop(steps);
             result
         }
-        "read" => read_checked(checked, None, "", None).await,
+        "read" => read_checked(checked, None, "", None)
+            .await
+            .map(images::display),
         "bash" => {
             let (output, _) = shell::run(None, arguments, cwd).await?;
             Ok(output)
@@ -308,13 +314,19 @@ async fn track<T, E>(
     Ok(result)
 }
 
-async fn load(path: &Path, query: crate::log_read::Query) -> Result<String, Error> {
+async fn load(path: &Path, query: crate::log_read::Query) -> Result<Input, Error> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
-        let file = open_file(&path, false)?;
+        let mut file = open_file(&path, false)?;
+        let filtered = query != crate::log_read::Query::default();
+        if let Some(image) = images::read(&mut file, &path, filtered)? {
+            let input = Input::Image(image);
+            return Ok(input);
+        }
         let name = path.display().to_string();
         let text = crate::log_read::file(file, name, &query)?;
-        Ok(text)
+        let input = Input::Text(text);
+        Ok(input)
     })
     .await?
 }
@@ -326,6 +338,18 @@ pub async fn read_observed(
     call: &str,
     registry: Option<&jobs::Registry>,
 ) -> Result<String, Error> {
+    read_input(arguments, cwd, observer, call, registry)
+        .await
+        .map(images::display)
+}
+
+async fn read_input(
+    arguments: &str,
+    cwd: Option<&Path>,
+    observer: Option<&crate::experiment::Recorder>,
+    call: &str,
+    registry: Option<&jobs::Registry>,
+) -> Result<Input, Error> {
     let tool = Tool {
         arguments,
         cwd,
@@ -340,7 +364,7 @@ pub async fn read_checked(
     observer: Option<&crate::experiment::Recorder>,
     call: &str,
     registry: Option<&jobs::Registry>,
-) -> Result<String, Error> {
+) -> Result<Input, Error> {
     let raw = lifecycle::arguments(&checked);
     let cwd = lifecycle::directory(&checked);
     let arguments: Read = serde_json::from_str(raw)?;
@@ -353,19 +377,22 @@ async fn source(
     observer: Option<&crate::experiment::Recorder>,
     call: &str,
     registry: Option<&jobs::Registry>,
-) -> Result<String, Error> {
+) -> Result<Input, Error> {
     if let Some(path) = arguments.path.to_str()
         && path.starts_with("job://")
     {
         let owner = registry.ok_or(command_output::Error::Missing)?;
         let logs = jobs::logs(owner, path).await?;
         let output = crate::log_read::read(logs, arguments.query).await?;
-        return Ok(output);
+        let input = Input::Text(output);
+        return Ok(input);
     }
     let path = resolve(cwd, arguments.path);
-    let text = load(&path, arguments.query).await?;
-    crate::experiment::read(observer, call, &path, &text).await;
-    Ok(text)
+    let input = load(&path, arguments.query).await?;
+    if let Input::Text(text) = &input {
+        crate::experiment::read(observer, call, &path, text).await;
+    }
+    Ok(input)
 }
 
 pub async fn codemode(
@@ -403,9 +430,12 @@ async fn read_only(
 ) -> Result<String, Error> {
     let cwd = lifecycle::directory(&checked);
     let invoke = |_, arguments: String| async move {
-        read_observed(&arguments, cwd, observer, call, registry)
+        read_input(&arguments, cwd, observer, call, registry)
             .await
-            .map(javascript::Output::Text)
+            .map(|input| match input {
+                Input::Text(text) => javascript::Output::Text(text),
+                Input::Image(image) => javascript::Output::Json(serde_json::json!(image)),
+            })
             .map_err(|error| error.to_string())
     };
     let read = crate::script_catalog::read();
@@ -414,7 +444,9 @@ async fn read_only(
         invoke,
         store: crate::javascript_store::Store::default(),
     };
-    code_checked(checked, progress, observer, call, registry, access).await
+    let report = code_checked(checked, progress, observer, call, registry, access).await?;
+    let output = images::details(&report.text, &report.images);
+    Ok(output)
 }
 
 pub async fn code_checked<R, F>(
@@ -424,7 +456,7 @@ pub async fn code_checked<R, F>(
     call: &str,
     registry: Option<&jobs::Registry>,
     access: Access<R>,
-) -> Result<String, Error>
+) -> Result<Report, Error>
 where
     R: Fn(javascript::Tool, String) -> F + Send + Sync,
     F: Future<Output = Result<javascript::Output, String>> + Send,
@@ -458,6 +490,7 @@ where
     let (paths, requests): (Vec<_>, Vec<_>) = requests
         .map(|request| (request.path.display().to_string(), request))
         .unzip();
+    let scheme = matches!(code.language, Language::Scheme);
     let reads =
         requests
             .into_iter()
@@ -466,25 +499,34 @@ where
             .map(|(index, (request, decision))| {
                 let task = async move {
                     decision.map_err(Error::Denied)?;
-                    source(request, cwd, observer, call, registry).await
+                    let input = source(request, cwd, observer, call, registry).await?;
+                    if scheme && matches!(input, Input::Image(_)) {
+                        let error = Error::Code("image inputs require JavaScript");
+                        return Err(error);
+                    }
+                    Ok(input)
                 };
                 track(progress, index, task)
             });
     let results = futures_util::stream::iter(reads).buffered(8);
     tokio::pin!(results);
     let mut preloaded = 0;
+    let mut image_bytes = 0;
     let mut files = Vec::new();
     let mut report = String::new();
     while let Some(result) = results.next().await {
         match result? {
-            Ok(text) => {
-                preloaded += text.len();
+            Ok(input) => {
+                match &input {
+                    Input::Text(text) => preloaded += text.len(),
+                    Input::Image(image) => image_bytes = images::preload(image, image_bytes)?,
+                }
                 if preloaded > 16 * 1024 * 1024 {
                     let error = Error::Code("preloaded text exceeds 16 MiB");
                     return Err(error);
                 }
-                let input = Some(text);
-                files.push(input);
+                let loaded = Some(input);
+                files.push(loaded);
             }
             Err(error) => {
                 let number = files.len() + 1;
@@ -500,36 +542,21 @@ where
         return Err(error);
     }
     let script = files.len();
-    let evaluation = async move {
-        match code.language {
-            Language::Scheme => hooks::code(code.source, files).await.map_err(Error::Code),
-            Language::JavaScript => javascript::run(
-                code.source,
-                limit,
-                files,
-                paths,
-                access.enabled,
-                access.store,
-                access.invoke,
-            )
-            .await
-            .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}"))),
-        }
-    };
+    let evaluation = evaluate(code.language, code.source, limit, files, paths, access);
     let result = track(progress, script, evaluation).await?;
     code_report(result, report, preview, registry).await
 }
 
 async fn code_report(
-    result: Result<String, Error>,
+    result: Result<Report, Error>,
     mut report: String,
     preview: code_budget::Preview,
     registry: Option<&jobs::Registry>,
-) -> Result<String, Error> {
+) -> Result<Report, Error> {
     match result {
-        Ok(text) => {
-            report.push_str(&text);
-            let output = code_budget::render(preview, report, registry).await?;
+        Ok(mut output) => {
+            report.push_str(&output.text);
+            output.text = code_budget::render(preview, report, registry).await?;
             Ok(output)
         }
         Err(error) => {
@@ -541,6 +568,49 @@ async fn code_report(
             let output = code_budget::render(preview, message, registry).await?;
             let failure = Error::Evaluation(output);
             Err(failure)
+        }
+    }
+}
+
+async fn evaluate<R, F>(
+    language: Language,
+    source: String,
+    limit: std::time::Duration,
+    files: Vec<Option<Input>>,
+    paths: Vec<String>,
+    access: Access<R>,
+) -> Result<Report, Error>
+where
+    R: Fn(javascript::Tool, String) -> F + Send + Sync,
+    F: Future<Output = Result<javascript::Output, String>> + Send,
+{
+    match language {
+        Language::Scheme => {
+            let inputs = files
+                .into_iter()
+                .map(|file| file.map(images::display))
+                .collect();
+            hooks::code(source, inputs)
+                .await
+                .map(images::plain)
+                .map_err(Error::Code)
+        }
+        Language::JavaScript => {
+            let inputs = files
+                .into_iter()
+                .map(|file| file.map(images::value))
+                .collect();
+            javascript::run(
+                source,
+                limit,
+                inputs,
+                paths,
+                access.enabled,
+                access.store,
+                access.invoke,
+            )
+            .await
+            .map_err(|error| Error::Evaluation(format!("Code Mode: JavaScript: {error}")))
         }
     }
 }
