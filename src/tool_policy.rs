@@ -169,9 +169,8 @@ pub async fn agent(file: Option<&Path>) -> io::Result<(Agent, Option<String>)> {
 }
 
 pub fn invoke(policy: &Agent, event: Event) -> io::Result<Value> {
-    let handle = tokio::runtime::Handle::current();
     let result = tokio::task::block_in_place(|| {
-        handle.block_on(async {
+        futures_executor::block_on(async {
             let mut active = policy.lock().await;
             contracts::request(&mut active, event).await
         })

@@ -2953,6 +2953,7 @@ dependencies = [
  "clap",
  "crossterm",
  "eventsource-stream",
+ "futures-executor",
  "futures-util",
  "getrandom 0.4.4",
  "ignore",

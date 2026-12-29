@@ -213,10 +213,9 @@ pub fn profile<'adapter>(adapter: &'adapter Adapter, name: &str) -> io::Result<&
 }
 
 fn invoke(policy: &mut Policy, event: Event) -> io::Result<Reply> {
-    let handle = tokio::runtime::Handle::current();
     let result = tokio::task::block_in_place(|| {
         let call = contracts::request(policy, event);
-        handle.block_on(call)
+        futures_executor::block_on(call)
     });
     result.map_err(io::Error::other)
 }
