@@ -93,6 +93,10 @@ pub enum Event {
         server: String,
         tool: Json,
     },
+    Assignment {
+        scope: String,
+        verification: String,
+    },
     Received {
         server: String,
         response: Json,
@@ -205,6 +209,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "Received",
                 &["server: String", "response: pank/document.Json"],
             ),
+            ("Assignment", &["scope: String", "verification: String"]),
         ],
     )
 }
@@ -274,6 +279,10 @@ fn encode(event: Event) -> Result<Value, String> {
         Event::Startup => variant(27, []),
         Event::Describe { server, tool } => variant(28, [text(&server), json(&tool)?]),
         Event::Received { server, response } => variant(29, [text(&server), json(&response)?]),
+        Event::Assignment {
+            scope,
+            verification,
+        } => variant(30, [text(&scope), text(&verification)]),
     };
     Ok(data)
 }

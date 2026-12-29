@@ -463,6 +463,7 @@ pub struct Subagent {
     pub role: String,
     pub message: String,
     pub state: String,
+    pub matches: Option<bool>,
     pub session: Option<String>,
     pub cwd: Option<String>,
 }
@@ -770,6 +771,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "role: String",
                 "message: String",
                 "state: String",
+                "matches: Optional(Bool)",
                 "session: Optional(String)",
                 "cwd: Optional(String)",
             ],
@@ -1075,7 +1077,8 @@ fn encode_subagent(agent: &Subagent) -> Value {
     let session = optional(sess, text);
     let dir = agent.cwd.as_deref();
     let cwd = optional(dir, text);
-    variant(0, [id, role, message, state, session, cwd])
+    let matches = optional(agent.matches, Value::Boolean);
+    variant(0, [id, role, message, state, matches, session, cwd])
 }
 
 fn run_subagents(

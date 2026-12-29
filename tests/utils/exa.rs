@@ -95,8 +95,8 @@ pub async fn fixture(server: &net::TcpListener) {
         assert!(!serialized.contains(KEY) && !serialized.contains(SAVED));
         let message = super::messenger::latest(&body);
         let text = match message.as_str() {
-            "Phase 1" => "search worker".to_owned(),
-            "Phase 2" => "offered".to_owned(),
+            super::BUILD => "search worker".to_owned(),
+            super::REVIEW => "offered".to_owned(),
             _ => message,
         };
         if let Some(query) = text.strip_prefix("search ") {

@@ -161,6 +161,7 @@ pub struct Settlement {
     #[serde(flatten)]
     pub outcome: Outcome,
     pub resuming: bool,
+    pub revision: Option<crate::review::Observation>,
     pub role: String,
     pub save: Report,
 }

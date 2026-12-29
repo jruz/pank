@@ -802,6 +802,55 @@ fn agent_text(policy: &tool_policy::Agent, event: Policy) -> Result<String, Erro
     serde_json::from_value(value).map_err(Error::Json)
 }
 
+async fn assignment(request: &mut Value) -> Result<Policy, Error> {
+    let invalid = Error::Action("delegation-request");
+    let fields = request.as_object_mut().ok_or(invalid)?;
+    let cwd = fields
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .ok_or(delegation::Invalid::Spawn)?;
+    let directory = tokio::fs::canonicalize(cwd).await?;
+    let workspace = serde_json::to_value(&directory)?;
+    let key = String::from("cwd");
+    fields.insert(key, workspace);
+    let label = match fields.remove("phase") {
+        Some(Value::String(text)) => text,
+        Some(Value::Number(number)) if number.is_u64() => number.to_string(),
+        _ => {
+            let error = Error::Action("PLAN.md phase");
+            return Err(error);
+        }
+    };
+    let phase = crate::phase::parse(&label).map_err(std::io::Error::other)?;
+    let path = directory.join("PLAN.md");
+    let plan = crate::local_text::read(&path).await.map_err(|error| {
+        let kind = error.kind();
+        let message = format!("PLAN.md: {error}");
+        std::io::Error::new(kind, message)
+    })?;
+    let scope = crate::phase::section(&plan, phase).map_err(std::io::Error::other)?;
+    let commands: Vec<String> = if let Some(value) = fields.remove("verification") {
+        serde_json::from_value(value)?
+    } else {
+        let file = directory.join(".pank/verification.json");
+        match crate::config::optional(&file).await? {
+            Some(text) => serde_json::from_str(&text)?,
+            None => Vec::new(),
+        }
+    };
+    if commands.iter().any(|command| command.trim().is_empty()) {
+        let error = Error::Action("verification commands");
+        return Err(error);
+    }
+    let verification = commands.join("\n");
+    let policy = Policy::Assignment {
+        scope,
+        verification,
+    };
+    Ok(policy)
+}
+
 pub async fn delegation_request(route: &mut Route<'_>) -> Result<delegation::Request, Error> {
     let arguments = serde_json::from_str(route.arguments)?;
     let event = Policy::Delegate {
@@ -819,21 +868,10 @@ pub async fn delegation_request(route: &mut Route<'_>) -> Result<delegation::Req
         return Err(invalid);
     }
     if action == Some("spawn") {
-        let raw_phase = match request.get("phase") {
-            Some(Value::String(text)) => text.clone(),
-            Some(Value::Number(number)) if number.is_u64() => number.to_string(),
-            _ => {
-                let error = Error::Action("PLAN.md phase");
-                return Err(error);
-            }
-        };
-        let phase = crate::phase::parse(&raw_phase).map_err(std::io::Error::other)?;
-        let label = crate::phase::label(phase);
-        let phase_event = Policy::Phase(label);
+        let phase_event = assignment(&mut request).await?;
         let message = agent_text(route.agent, phase_event)?;
         let invalid = Error::Action("delegation-request");
         let fields = request.as_object_mut().ok_or(invalid)?;
-        fields.remove("phase");
         let key = String::from("message");
         let value = Value::String(message);
         fields.insert(key, value);
@@ -851,9 +889,11 @@ pub async fn send(
     route.requests.sender.send(action).await
 }
 
-pub fn delegation_result(route: Route<'_>, response: String) -> Result<String, Error> {
+pub async fn delegation_result(route: Route<'_>, response: String) -> Result<String, Error> {
     let response = if response.starts_with('[') {
-        serde_json::from_str(&response)?
+        let mut rows: Vec<Value> = serde_json::from_str(&response)?;
+        crate::review::refresh_all(&mut rows).await;
+        Value::Array(rows)
     } else {
         Value::String(response)
     };

@@ -58,11 +58,11 @@ fn report_error(report: &model::Report) -> Option<String> {
 pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
     pool.entries.iter().map(|(id, worker)| {
         let tokens = input(worker);
-        let (state, settlement) = match &worker.state {
+        let (state, settlement, revision) = match &worker.state {
             model::State::Running(running) if running.updates.is_closed() => {
-                (chat::WorkerState::Settling, None)
+                (chat::WorkerState::Settling, None, None)
             }
-            model::State::Running(_) => (chat::WorkerState::Running, None),
+            model::State::Running(_) => (chat::WorkerState::Running, None, None),
             model::State::Settled(finished) => {
                 let state = match finished.destination {
                     model::Destination::Failed(_) => chat::WorkerState::Failed,
@@ -82,7 +82,8 @@ pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
                     cleanup_error: report_error(&finished.settlement.cleanup),
                     rejected: Vec::new(),
                 };
-                (state, Some(info))
+                let revision = finished.settlement.revision.clone();
+                (state, Some(info), revision)
             }
         };
         let cwd = jobs::workspace(&worker.registry).map(|path| path.display().to_string());
@@ -93,6 +94,7 @@ pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
             message: worker.assignment.clone(),
             model: worker.model.clone(),
             output: worker.output.clone(),
+            revision,
             role: worker.name.clone(),
             session: Some(session),
             settlement,

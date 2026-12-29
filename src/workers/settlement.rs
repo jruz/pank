@@ -188,11 +188,11 @@ fn settle(worker: &model::Worker, done: &model::Completion) -> model::Settlement
     let resuming = matches!(worker.lifecycle, model::Lifecycle::Active)
         && matches!((&done.save, &done.cleanup), (Ok(()), Ok(())))
         && steering::waiting(&worker.pending) > 0;
-    let outcome = match &done.result {
-        Ok(_) => model::Outcome::Completed,
+    let (outcome, revision) = match &done.result {
+        Ok(reply) => (model::Outcome::Completed, reply.revision.clone()),
         Err(error) => {
             let message = error.to_string();
-            model::Outcome::Failed(message)
+            (model::Outcome::Failed(message), None)
         }
     };
     model::Settlement {
@@ -200,6 +200,7 @@ fn settle(worker: &model::Worker, done: &model::Completion) -> model::Settlement
         role: worker.name.clone(),
         outcome,
         resuming,
+        revision,
         cleanup: report(&done.cleanup),
         save: report(&done.save),
     }

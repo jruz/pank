@@ -80,8 +80,8 @@ pub async fn fixture(server: &net::TcpListener) {
         assert!(!serialized.contains(KEY) && !serialized.contains("fixture-mcp-key"));
         let message = super::messenger::latest(&body);
         let text = match message.as_str() {
-            "Phase 1" => "call fixture_echo_text worker".to_owned(),
-            "Phase 2" => "offered".to_owned(),
+            super::BUILD => "call fixture_echo_text worker".to_owned(),
+            super::REVIEW => "offered".to_owned(),
             _ => message,
         };
         if let Some(request) = text.strip_prefix("call ") {

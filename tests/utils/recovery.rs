@@ -566,8 +566,9 @@ async fn retire_during_worker_checkpoint(core: &mut Core) {
             id
         );
         Ok(chat::Reply {
-            text: String::new(),
             metrics: chat::Metrics::default(),
+            revision: None,
+            text: String::new(),
         })
     });
     loop {

@@ -34,7 +34,7 @@ async fn handed_off(server: &net::TcpListener, messages: &[&str]) -> (net::TcpSt
     assert_eq!(restored, kept, "{body}");
     assert_eq!(pointer.get("role"), Some(&json!("developer")));
     let offered = body.get("tools").expect("tools").to_string();
-    if messages.contains(&"Phase 1") {
+    if messages.contains(&super::BUILD) {
         assert!(
             !offered.contains("sessions_") && !offered.contains("subagents_"),
             "{offered}"
@@ -84,7 +84,7 @@ async fn main_agent(server: &net::TcpListener, parent: net::TcpStream) -> String
         .lines()
         .find(|line| line.contains(" worker (running) in "))
         .expect("active child");
-    assert!(row.ends_with(": Phase 1"), "{row}");
+    assert!(row.ends_with(": ## Phase 1: Build"), "{row}");
     let id = row.split_whitespace().nth(1).expect("session").to_owned();
     let informed = recalled(server, fresh, &pointer, "first prompt").await;
     let steer = json!({"id":id,"message":"check the lights"});
@@ -101,7 +101,7 @@ async fn main_agent(server: &net::TcpListener, parent: net::TcpStream) -> String
 async fn subagent(server: &net::TcpListener, worker: net::TcpStream, child: &str) {
     let example = json!({"path":"example.txt"});
     call(worker, "read", &example, BUDGET).await;
-    let (fresh, pointer) = handed_off(server, &["Phase 1", "check the lights"]).await;
+    let (fresh, pointer) = handed_off(server, &[super::BUILD, "check the lights"]).await;
     assert!(pointer.contains(child), "{pointer}");
     super::respond(fresh, "stage inspected").await;
 }
@@ -118,7 +118,7 @@ pub async fn fixture(server: &net::TcpListener) {
     let notice = super::messenger::latest(&body);
     assert_eq!(
         notice,
-        format!("Subagent {child} (worker): stage inspected")
+        format!("Subagent {child} (worker): stage inspected\nReport unverifiable.")
     );
     super::respond(report, "both continued").await;
     let (resumed, continued, _) = super::capture(server).await;

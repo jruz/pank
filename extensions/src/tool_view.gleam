@@ -350,7 +350,7 @@ fn worker_state_label(state: c.WorkerState) -> String {
   case state {
     c.WorkerRunning -> "running"
     c.WorkerSettling -> "settling"
-    c.WorkerReady -> "ready for review"
+    c.WorkerReady -> "reported (check /subagents)"
     c.WorkerFailed -> "failed"
     c.WorkerSaveFailed -> "save failed"
     c.WorkerClosed -> "closed"

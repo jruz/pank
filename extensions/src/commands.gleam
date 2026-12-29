@@ -667,18 +667,24 @@ pub fn execute(id: String, _args: String, ctx: c.Environment) -> String {
 
 fn subagent_row(agent: c.Subagent) -> String {
   let identity = optional_text(agent.session, agent.id)
+  let status = case agent.state, agent.matches {
+    "ready", c.Present(True) -> "report current"
+    "ready", c.Present(False) -> "report stale"
+    "ready", c.Absent -> "report unverifiable"
+    state, _ -> state
+  }
   let directory = case agent.cwd {
     c.Present(cwd) -> "\n  " <> cwd
     c.Absent -> ""
   }
   agent.role
   <> "  ·  "
-  <> agent.message
-  <> "  ·  "
-  <> agent.state
+  <> status
   <> "\n  "
   <> identity
   <> directory
+  <> "\n  "
+  <> agent.message
 }
 
 fn subagent_rows(agents: List(c.Subagent)) -> List(String) {

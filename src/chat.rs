@@ -130,6 +130,7 @@ pub enum Update {
 
 pub struct Reply {
     pub metrics: Metrics,
+    pub revision: Option<crate::review::Observation>,
     pub text: String,
 }
 
@@ -1404,7 +1405,7 @@ async fn override_tool(
         runtime::send(&mut route, action).await?;
         let result = match response.await? {
             Ok(text) => {
-                let result = runtime::delegation_result(route, text)?;
+                let result = runtime::delegation_result(route, text).await?;
                 outcome(result, true)
             }
             Err(text) => outcome(text, false),
@@ -2524,7 +2525,8 @@ async fn converse(
     let mut note = reminder(input, handlers).await?;
     let worker = delegated(&turn.agent);
     let mut guard = None;
-    let text = loop {
+    let workspace = worker.then_some(registry).and_then(jobs::workspace);
+    let (text, revision) = loop {
         check_delivery(worker, registry).await?;
         if hand_off(&active, directory, input, answered, &turn, output).await? {
             guard = None;
@@ -2552,6 +2554,7 @@ async fn converse(
         };
         let start = input.history.len();
         let state = (&mut guard, &mut metrics);
+        let revision = crate::review::capture(workspace).await;
         let completing = complete_round(&link, &turn, runtime, input, state, notes);
         let (Round { items, session }, record) = match completing.await? {
             Completion::Finished(round, record) => (round, record),
@@ -2592,10 +2595,14 @@ async fn converse(
         }
         match runtime::round_action(runtime, count, messages)? {
             runtime::Round::Continue => {}
-            runtime::Round::Finish => break reply_text,
+            runtime::Round::Finish => break (reply_text, revision),
         }
     };
     check_delivery(worker, registry).await?;
-    let reply = Reply { metrics, text };
+    let reply = Reply {
+        metrics,
+        revision,
+        text,
+    };
     Ok(reply)
 }

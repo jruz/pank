@@ -15,6 +15,7 @@ pub struct Snapshot {
     pub message: String,
     pub model: String,
     pub output: String,
+    pub revision: Option<crate::review::Observation>,
     pub role: String,
     pub session: Option<String>,
     pub settlement: Option<chat::WorkerSettlement>,
@@ -161,6 +162,7 @@ pub fn worker_json(worker: &Snapshot) -> Value {
         "tokens": worker.tokens,
         "window": worker.window,
         "state": state,
+        "revision": worker.revision,
         "message": worker.message
     })
 }

@@ -108,6 +108,7 @@ pub type Subagent {
     role: String,
     message: String,
     state: String,
+    matches: Optional(Bool),
     session: Optional(String),
     cwd: Optional(String),
   )

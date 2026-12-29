@@ -38,6 +38,7 @@ async fn traffic(
     }
     let reply = chat::Reply {
         metrics: chat::Metrics::default(),
+        revision: None,
         text: String::new(),
     };
     Ok(reply)

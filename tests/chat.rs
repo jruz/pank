@@ -50,6 +50,9 @@ use tokio::{
     sync::mpsc,
 };
 
+const BUILD: &str = "## Phase 1: Build\n\nKeep this original scope even if PLAN.md is renumbered. Do not select work by the old number.";
+const REVIEW: &str = "## Phase 2: Review\n\nKeep this original scope even if PLAN.md is renumbered. Do not select work by the old number.";
+
 async fn request(server: &net::TcpListener, expected: &serde_json::Value) -> net::TcpStream {
     let (socket, data, _) = capture(server).await;
     assert_eq!(data.get("input"), Some(expected));
@@ -348,6 +351,12 @@ fn child_call(name: &str, id: &str, arguments: &serde_json::Value) -> serde_json
     serde_json::json!({"type":"function_call","name":name,"call_id":id,"arguments":arguments.to_string()})
 }
 
+async fn worker_plan(project: &std::path::Path) {
+    let file = project.join("PLAN.md");
+    let plan = "## Phase 1: Build\n## Phase 2: Review\n## Phase 3: Test\n## Phase 4: Check";
+    tokio::fs::write(file, plan).await.expect("worker plan");
+}
+
 fn spawn_phase(id: &str, role: &str, phase: u32) -> serde_json::Value {
     let args = serde_json::json!({"role":role,"phase":phase});
     child_call("subagents_spawn", id, &args)
@@ -609,8 +618,8 @@ async fn workers(server: &net::TcpListener) {
         children.push((connection, body));
     }
     let [(left, first), (right, second)] = children.try_into().expect("two children");
-    let task_a = serde_json::json!([{"role":"user","content":"Phase 1"}]);
-    let task_b = serde_json::json!([{"role":"user","content":"Phase 2"}]);
+    let task_a = serde_json::json!([{"role":"user","content":BUILD}]);
+    let task_b = serde_json::json!([{"role":"user","content":REVIEW}]);
     let (alpha, beta) = if first.get("input") == Some(&task_a) {
         assert_eq!(second.get("input"), Some(&task_b));
         (left, right)
@@ -621,7 +630,7 @@ async fn workers(server: &net::TcpListener) {
     };
     wait_for_terminal("worker-release").await;
     respond(alpha, "partial-a").await;
-    let expected = serde_json::json!([{"role":"user","content":"Phase 1"},{"role":"assistant","content":"partial-a"},{"role":"user","content":"change-a"}]);
+    let expected = serde_json::json!([{"role":"user","content":BUILD},{"role":"assistant","content":"partial-a"},{"role":"user","content":"change-a"}]);
     answer(server, &expected, "result-a").await;
     recover_provider(server).await;
     restricted_review(server, beta).await;
@@ -712,10 +721,12 @@ async fn stream_workers(
     for _ in 0_u8..3 {
         let (mut connection, body, _) = capture(server).await;
         if body.get("model").expect("model") == "builder-model" {
-            let id = body
+            let assignment = body
                 .pointer("/input/0/content")
                 .and_then(serde_json::Value::as_str)
                 .expect("message");
+            let (heading, _) = assignment.split_once(':').expect("phase title");
+            let id = heading.trim_start_matches("## ");
             let data = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"interrupted-{id}\"}}\n\n"
             );
@@ -1564,6 +1575,7 @@ async fn run_recovery(case: recovery::Case, name: &str) {
     tokio::fs::create_dir(&root).await.expect("fixture");
     let project = root.join("workspace");
     tokio::fs::create_dir(&project).await.expect("workspace");
+    worker_plan(&project).await;
     let binary = std::env::current_exe().expect("binary");
     let status = process::Command::new(binary)
         .args(["--exact", name, "--nocapture"])
@@ -1752,6 +1764,13 @@ async fn terminal_chat() {
     if let Some(home) = std::env::var_os("PANK_TEST_HOME") {
         let extensions = std::path::PathBuf::from(&home).join("extensions");
         let project = std::path::PathBuf::from(&home).join("fixture");
+        let scenario = std::env::var_os("PANK_SCENARIO");
+        if matches!(
+            scenario.as_deref().and_then(std::ffi::OsStr::to_str),
+            Some("tools" | "mcp" | "exa" | "handoff" | "subagents" | "delegation")
+        ) {
+            worker_plan(&project).await;
+        }
         let settings = std::path::PathBuf::from(&home).join("settings.gleam");
         std::fs::copy("extensions/src/config.gleam", &settings).expect("initial settings");
         child

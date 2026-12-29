@@ -44,4 +44,5 @@ pub type Event {
   Startup
   Describe(server: String, tool: document.Json)
   Received(server: String, response: document.Json)
+  Assignment(scope: String, verification: String)
 }

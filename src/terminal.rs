@@ -198,6 +198,7 @@ struct Views {
     reporter: Reporter,
     responses: ConversationView,
     root: std::path::PathBuf,
+    roster_request: Option<futures_util::future::BoxFuture<'static, String>>,
     session: pank_gleam::Session,
     settings: Settings,
     status: statusline::View,
@@ -566,6 +567,7 @@ pub async fn new_screen(
         responses,
         status,
         status_context: None,
+        roster_request: None,
         status_request: None,
         theme,
         visible,
@@ -1789,6 +1791,11 @@ async fn background(
         },
         result=crate::facts::changed(&mut screen.views.facts,&mut screen.views.listeners)=>{let message=result?.map_or(refresh,ui::Message::Facts);Ok(message)}
         event = extensions::settings_changed(&mut screen.views.settings) => Ok(settings_event(screen, execution, event)),
+        text = requested(screen.views.roster_request.as_mut()) => {
+            screen.views.roster_request = None;
+            show_text(screen, &text);
+            Ok(refresh)
+        },
         result = requested(screen.views.status_request.as_mut()) => {
             screen.views.status_request = None;
             Ok(ui::Message::Status(result))
@@ -3229,7 +3236,7 @@ async fn queue_invocation(
 
 async fn show_roster(screen: &mut Screen, execution: &mut session::Execution) {
     let activity = session::activity(execution, true).await;
-    let entries = activity
+    let mut entries = activity
         .workers
         .into_iter()
         .map(|worker| tool_log::worker_json(&worker))
@@ -3238,13 +3245,15 @@ async fn show_roster(screen: &mut Screen, execution: &mut session::Execution) {
         show_text(screen, "Commands unavailable");
         return;
     };
-    match command_host::subagent_report(&screen.views.session, &active, &entries).await {
-        Ok(text) => show_text(screen, &text),
-        Err(error) => {
-            let notice = format!("commands.gleam: {error}");
-            show_text(screen, &notice);
+    let session = screen.views.session.clone();
+    let request = Box::pin(async move {
+        crate::review::refresh_all(&mut entries).await;
+        match command_host::subagent_report(&session, &active, &entries).await {
+            Ok(text) => text,
+            Err(error) => format!("commands.gleam: {error}"),
         }
-    }
+    });
+    screen.views.roster_request = Some(request);
 }
 
 async fn effect(

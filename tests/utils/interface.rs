@@ -259,6 +259,7 @@ fn worker(id: u8, role: &str, assignment: &str, output: &str, state: &str) -> to
         _ => pank_gleam::contracts::chat::WorkerState::Closed,
     };
     tool_log::Snapshot {
+        revision: None,
         cwd: None,
         id: id.to_string(),
         message: assignment.to_owned(),
@@ -303,7 +304,11 @@ pub async fn workers() {
     ];
     activity(&mut view, 0, 0, 0, settled);
     let full = super::shortcut(&mut view, '2');
-    for text in ["ready for review", "result-b", "Context: 25% remaining"] {
+    for text in [
+        "reported (check /subagents)",
+        "result-b",
+        "Context: 25% remaining",
+    ] {
         assert!(full.contains(text), "{full}");
     }
     let recent = super::shortcut(&mut view, 'o');

@@ -10,6 +10,17 @@ const errors =
 pub fn handle(event: t.Event) -> d.Json {
   case event {
     t.Phase(label) -> d.Str("Phase " <> label)
+    t.Assignment(scope, verification) -> {
+      let checks = case verification {
+        "" -> ""
+        commands -> "\n\nVerification commands (not run):\n" <> commands
+      }
+      d.Str(
+        scope
+        <> "\n\nKeep this original scope even if PLAN.md is renumbered. Do not select work by the old number."
+        <> checks,
+      )
+    }
     t.Instructions(_, prompt) ->
       d.Str(
         "Never display credentials.\nCompacting context or changing turn selection invalidates the cached prefix from the first change. Prefer appending normally; use compact_context when available and tool history consumes the budget.\n\n"
@@ -159,11 +170,18 @@ fn delegation(roles: d.Json, limit: Int) -> d.Json {
       "role",
       d.Obj([d.Field("type", d.Str("string")), d.Field("enum", roles)]),
     )
+  let verification =
+    d.Field(
+      "verification",
+      d.Parsed(
+        "{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1},\"description\":\"Verification commands to supply as text, replacing .pank/verification.json in the worker workspace.\"}",
+      ),
+    )
   let spawn =
     tool(
       "subagents_spawn",
-      "Spawn a subagent for a PLAN.md phase in its working directory.\nReturns its session UUID.\nYou will receive a message when the subagent finishes.",
-      [cwd, phase, role],
+      "Spawn a subagent for a PLAN.md phase in its working directory.\nReturns its session UUID, also the stable assignment ID.\nYou will receive a message when the subagent finishes.",
+      [cwd, phase, role, verification],
       [d.Str("phase"), d.Str("role")],
     )
   let roster =
@@ -226,17 +244,26 @@ fn arity(args: d.Json) -> Int {
 fn request(name: String, args: d.Json) -> d.Json {
   let id = d.Field("id", d.get(args, "id"))
   case name, arity(args) {
-    "subagents_spawn", n if n == 2 || n == 3 -> {
-      let cwd = case n {
-        2 -> d.Str(".")
-        _ -> d.get(args, "cwd")
+    "subagents_spawn", n -> {
+      let #(cwd, paths) = case d.get(args, "cwd") {
+        d.Null -> #(d.Str("."), 0)
+        path -> #(path, 1)
       }
-      d.Obj([
-        d.Field("action", d.Str("spawn")),
-        d.Field("role", d.get(args, "role")),
-        d.Field("phase", d.get(args, "phase")),
-        d.Field("cwd", cwd),
-      ])
+      let checks = case d.get(args, "verification") {
+        d.Null -> []
+        commands -> [d.Field("verification", commands)]
+      }
+      case n == 2 + paths + size(checks) {
+        True ->
+          d.Obj([
+            d.Field("action", d.Str("spawn")),
+            d.Field("role", d.get(args, "role")),
+            d.Field("phase", d.get(args, "phase")),
+            d.Field("cwd", cwd),
+            ..checks
+          ])
+        False -> d.Null
+      }
     }
     "subagents_list", 0 -> d.Obj([d.Field("action", d.Str("list"))])
     "subagents_wait", 1 -> d.Obj([d.Field("action", d.Str("wait")), id])
@@ -281,7 +308,12 @@ fn roster(rows: List(d.Json)) -> String {
     [] -> ""
     [row, ..rest] -> {
       let label = case d.field(row, "state") {
-        "ready" -> "Ready for review"
+        "ready" ->
+          case d.get(row, "matches") {
+            d.Flag(True) -> "Report current"
+            d.Flag(False) -> "Report stale"
+            _ -> "Report unverifiable"
+          }
         "running" -> "Running"
         "settling" -> "Finishing"
         _ -> "Failed"
@@ -297,6 +329,8 @@ fn roster(rows: List(d.Json)) -> String {
       <> label
       <> "\ncwd: "
       <> d.field(row, "cwd")
+      <> "\nAssignment: "
+      <> d.field(row, "message")
       <> tail
     }
   }
@@ -325,6 +359,19 @@ fn problem(data: d.Json, key: String, label: String) -> String {
   }
 }
 
+fn observation(row: d.Json) -> String {
+  let revision = d.get(row, "revision")
+  case d.get(revision, "head"), d.get(revision, "staged") {
+    d.Str(head), d.Str(staged) if head != "" && staged != "" ->
+      "\nReported at HEAD "
+      <> head
+      <> ", staged "
+      <> staged
+      <> ". Check subagents_list before review."
+    _, _ -> "\nReport unverifiable."
+  }
+}
+
 fn notice(data: d.Json) -> d.Json {
   let row = d.get(data, "settlement")
   case d.get(row, "resuming"), d.field(row, "outcome") {
@@ -332,7 +379,7 @@ fn notice(data: d.Json) -> d.Json {
     _, state -> {
       let output = case state {
         "failed" -> "failed: " <> d.field(row, "error")
-        _ -> d.field(data, "output")
+        _ -> d.field(data, "output") <> observation(row)
       }
       d.Str(
         "Subagent "

@@ -180,6 +180,7 @@ fn parse_subagent(entry: &Value) -> commands::Subagent {
         role: text_field(entry, "role"),
         message: text_field(entry, "message"),
         state: text_field(entry, "state"),
+        matches: entry.get("matches").and_then(Value::as_bool),
         session: optional_text_field(entry, "session"),
         cwd: optional_text_field(entry, "cwd"),
     }

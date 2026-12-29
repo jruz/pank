@@ -58,6 +58,10 @@ async fn fixture(name: &str, extensions: &[(&str, &str)]) -> Fixture {
     let listeners = root.join("listeners");
     fs::create_dir_all(listeners).await.expect("listeners");
     fs::create_dir_all(&root).await.expect("directory");
+    let plan = root.join("PLAN.md");
+    fs::write(plan, "## Phase 1: Build\n## Phase 5: Review")
+        .await
+        .expect("plan");
     for (file, source) in extensions.iter().chain(&[("config.gleam", CONFIG)]) {
         let path = root.join(file);
         fs::write(path, source).await.expect("extension");
@@ -1093,9 +1097,10 @@ async fn workspace_child(server: &net::TcpListener) {
     } else {
         (two, second, one, first)
     };
+    let assignment = "## Phase 7: workspace plan\n\nKeep this original scope even if PLAN.md is renumbered. Do not select work by the old number.";
     assert_eq!(
         request.get("input"),
-        Some(&serde_json::json!([{"role":"user","content":"Phase 7"}]))
+        Some(&serde_json::json!([{"role":"user","content":assignment}]))
     );
     let prompt = request
         .get("instructions")
@@ -1152,7 +1157,9 @@ async fn terminated_worker_keeps_its_workspace_transcript() {
         .await
         .expect("instructions");
     let plan = workspace.join("PLAN.md");
-    fs::write(plan, "workspace plan").await.expect("plan");
+    fs::write(plan, "## Phase 7: workspace plan")
+        .await
+        .expect("plan");
     let provider = workspace_child(&fixture.server);
     let task = headless(&fixture, "delegate");
     let output = bounded(provider, task).await;

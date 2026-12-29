@@ -6,6 +6,8 @@ use tokio::{
 #[path = "utils/delegation.rs"]
 mod delegation;
 
+const BUILD: &str = "## Phase 1: Build\n\nKeep this original scope even if PLAN.md is renumbered. Do not select work by the old number.";
+
 enum Scenario {
     Commentary,
     Invalid,
@@ -76,7 +78,7 @@ async fn spawn_worker(server: &net::TcpListener) {
 
 async fn delegate(server: &net::TcpListener, expected: Option<&str>) {
     spawn_worker(server).await;
-    let task = serde_json::json!([{"role":"user","content":"Phase 1"}]);
+    let task = serde_json::json!([{"role":"user","content":BUILD}]);
     let mut received_worker = false;
     let requests: usize = 2;
     for _ in 0..requests {
@@ -303,7 +305,7 @@ async fn commentary(server: &net::TcpListener, root: &std::path::Path) {
         last_input(&result)
             .get("content")
             .and_then(serde_json::Value::as_str),
-        Some(format!("Subagent {id} (builder): final report").as_str())
+        Some(format!("Subagent {id} (builder): final report\nReport unverifiable.").as_str())
     );
     let workers = root.join("subagents");
     let project = root.to_str().expect("project");
@@ -403,7 +405,7 @@ async fn save_failure(server: &net::TcpListener, root: &std::path::Path) {
         last_input(&result)
             .get("content")
             .and_then(serde_json::Value::as_str),
-        Some(format!("Subagent {id} (builder): saved").as_str())
+        Some(format!("Subagent {id} (builder): saved\nReport unverifiable.").as_str())
     );
     answer(end, "final answer").await;
 }
@@ -428,7 +430,7 @@ async fn verify_assignment(server: &net::TcpListener, root: &std::path::Path) {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("entry"))
         .find(|entry| entry.get("type").and_then(serde_json::Value::as_str) == Some("message"))
         .expect("assignment");
-    let assignment = serde_json::json!({"role":"user","content":"Phase 1"});
+    let assignment = serde_json::json!({"role":"user","content":BUILD});
     assert_eq!(saved.get("provider"), Some(&assignment));
     let agents = root.join(".config/pank/AGENTS.md");
     tokio::fs::remove_dir(&agents)
@@ -440,7 +442,8 @@ async fn verify_assignment(server: &net::TcpListener, root: &std::path::Path) {
     steer(socket, id, "b", "try again").await;
     let (waiting, worker, request) = after_spawn(server).await;
     assert!(request.to_string().contains("Repaired worker instructions"));
-    let retry = serde_json::json!([{"role":"user","content":"Phase 1"},{"role":"user","content":"try again"}]);
+    let retry =
+        serde_json::json!([{"role":"user","content":BUILD},{"role":"user","content":"try again"}]);
     assert_eq!(request.get("input"), Some(&retry));
     answer(waiting, "waiting").await;
     answer(worker, "prepared").await;
@@ -537,7 +540,7 @@ async fn steer_during_failure(server: &net::TcpListener) {
         last_input(&result)
             .get("content")
             .and_then(serde_json::Value::as_str),
-        Some(format!("Subagent {id} (builder): recovered").as_str())
+        Some(format!("Subagent {id} (builder): recovered\nReport unverifiable.").as_str())
     );
     answer(end, "final answer").await;
 }
@@ -719,6 +722,10 @@ async fn run(scenario: Scenario) {
     let port = server.local_addr().expect("address").port().to_string();
     let root = std::env::temp_dir().join(format!("pank-headless-{}-{port}", std::process::id()));
     configure(&root, &scenario).await;
+    let plan = root.join("PLAN.md");
+    tokio::fs::write(plan, "## Phase 1: Build")
+        .await
+        .expect("plan");
     let mut command = process::Command::new(env!("CARGO_BIN_EXE_pank"));
     command
         .kill_on_drop(true)
@@ -747,7 +754,7 @@ async fn run(scenario: Scenario) {
                 }
                 Scenario::Reply => {
                     let expected =
-                        format!("Subagent {{session}} (builder): {progress}worker report");
+                        format!("Subagent {{session}} (builder): {progress}worker report\nReport unverifiable.");
                     let notice: Option<&str> = Some(&expected);
                     delegate(&server, notice).await;
                 }
