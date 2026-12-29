@@ -12,7 +12,7 @@ pub fn read() -> Tool {
     Tool {
         name: "read".to_owned(),
         description: Some(description),
-        arguments: "path: string, start?: integer, end?: integer, tail?: integer, pattern?: string, context?: integer, after?: string".to_owned(),
+        arguments: "path: string, start?: integer, end?: integer, ranges?: {start: integer, end: integer}[], tail?: integer, pattern?: string, context?: integer, after?: string".to_owned(),
     }
 }
 

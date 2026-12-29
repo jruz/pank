@@ -1,10 +1,10 @@
 use pank_gleam::contracts::chat::EditLine;
 use std::{path::Path, str::SplitInclusive};
 
-const MAX_ROWS: usize = 48;
+pub const MAX_ROWS: usize = 48;
 const MAX_BYTES: usize = 320;
 
-fn bounded(value: &str) -> String {
+pub fn bounded(value: &str) -> String {
     let mut preview = String::new();
     for ch in value.chars() {
         let safe = if ch.is_control() { ' ' } else { ch };

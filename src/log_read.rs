@@ -16,8 +16,16 @@ pub struct Query {
     context: usize,
     end: Option<usize>,
     pattern: Option<String>,
+    ranges: Option<Vec<LineRange>>,
     start: Option<usize>,
     tail: Option<usize>,
+}
+
+#[derive(serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct LineRange {
+    end: usize,
+    start: usize,
 }
 
 struct Page {
@@ -25,6 +33,31 @@ struct Page {
     cursors: Vec<String>,
     pattern: Option<Regex>,
     snapshot: Option<u64>,
+}
+
+fn file_end(query: &Query) -> Result<Option<usize>, Error> {
+    let Some(ranges) = &query.ranges else {
+        return Ok(query.end);
+    };
+    let count = ranges.len();
+    if !(1..=64).contains(&count)
+        || query.start.is_some()
+        || query.end.is_some()
+        || query.tail.is_some()
+        || query.pattern.is_some()
+        || query.context != 0
+    {
+        return Err(Error::Range);
+    }
+    let mut end = 0;
+    for range in ranges {
+        if range.start <= end || range.end < range.start {
+            return Err(Error::Range);
+        }
+        end = range.end;
+    }
+    let limit = Some(end);
+    Ok(limit)
 }
 
 fn position(cursor: &str) -> Result<Position, Error> {
@@ -129,6 +162,7 @@ fn section(
         page.body.push_str(name);
         page.body.push_str(warning);
     }
+    let mut ranges = query.ranges.as_ref().map(|items| items.iter().peekable());
     command_output::scan(log, false, |piece| {
         let point = piece.position;
         let number = point.line + 1;
@@ -139,6 +173,15 @@ fn section(
             return true;
         }
         found |= point == from;
+        if let Some(remaining) = &mut ranges {
+            while remaining.next_if(|range| range.end < number).is_some() {}
+            let Some(range) = remaining.peek() else {
+                return false;
+            };
+            if number < range.start {
+                return true;
+            }
+        }
         if let Some(selected) = &hits {
             let start = point.line.saturating_sub(query.context);
             let end = point.line.saturating_add(query.context);
@@ -211,7 +254,8 @@ pub fn file(file: File, name: String, query: &Query, strategy: Strategy) -> Resu
         command_output::publish(&mut log, &file, &buffer);
     } else {
         let digest = snapshot.as_mut();
-        index(&file, &mut log, query.end, digest)?;
+        let end = file_end(query)?;
+        index(&file, &mut log, end, digest)?;
     }
     command_output::end(&mut log, false);
     render(vec![(name, log)], query, snapshot)
@@ -240,5 +284,8 @@ fn index(
 }
 
 pub async fn read(logs: Vec<(String, Log)>, query: Query) -> Result<String, Error> {
+    if query.ranges.is_some() {
+        return Err(Error::Range);
+    }
     tokio::task::spawn_blocking(move || render(logs, &query, None)).await?
 }

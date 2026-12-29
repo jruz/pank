@@ -187,8 +187,8 @@ pub fn apply_in(
         None => fs::canonicalize(&edit.path)?,
     };
     let (file, original) = read(&path)?;
-    let result = match &edit.changes {
-        Changes::Exact(edits) => replace(&original, edits)?,
+    let (result, anchors) = match &edit.changes {
+        Changes::Exact(edits) => (replace(&original, edits)?, String::new()),
         Changes::Hashline(edits) => hashline::apply(&original, edits)?,
     };
     if result == original {
@@ -228,7 +228,7 @@ pub fn apply_in(
     let mut lines = Vec::new();
     diff::changes(&mut lines, &original, &result);
     Ok(Applied {
-        summary: format!("Applied {count} edits"),
+        summary: format!("Applied {count} edits{anchors}"),
         lines,
     })
 }

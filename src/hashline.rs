@@ -1,6 +1,6 @@
-use crate::digest;
+use crate::{diff, digest};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -84,7 +84,25 @@ fn render(line: &str, change: &Change, newline: &str) -> String {
     }
 }
 
-pub fn apply(original: &str, changes: &[Change]) -> Result<String, Error> {
+fn nearby(result: &str, selected: &BTreeSet<usize>) -> String {
+    let snapshot = digest::extend(digest::SEED, result);
+    let mut rows = String::new();
+    let mut lines = result.lines().enumerate();
+    for &number in selected {
+        let Some((_, line)) = lines.find(|(index, _)| index + 1 == number) else {
+            break;
+        };
+        let label = anchor(snapshot, number);
+        let text = diff::bounded(line);
+        rows.push('\n');
+        rows.push_str(&label);
+        rows.push('|');
+        rows.push_str(&text);
+    }
+    rows
+}
+
+pub fn apply(original: &str, changes: &[Change]) -> Result<(String, String), Error> {
     let snapshot = digest::extend(digest::SEED, original);
     let mut edits = targets(snapshot, changes)?;
     let newline = if original.contains("\r\n") {
@@ -93,17 +111,25 @@ pub fn apply(original: &str, changes: &[Change]) -> Result<String, Error> {
         "\n"
     };
     let mut result = String::new();
+    let mut selected = BTreeSet::new();
+    let mut written = 0;
     for (index, line) in original.split_inclusive('\n').enumerate() {
-        match edits.remove(&(index + 1)) {
-            Some(change) => {
-                let replacement = render(line, change, newline);
-                result.push_str(&replacement);
-            }
-            None => result.push_str(line),
+        if let Some(change) = edits.remove(&(index + 1)) {
+            let replacement = render(line, change, newline);
+            result.push_str(&replacement);
+            let first = written.max(1);
+            written += replacement.lines().count();
+            let window = first..=written + 1;
+            let nearby = window.take(diff::MAX_ROWS - selected.len());
+            selected.extend(nearby);
+        } else {
+            result.push_str(line);
+            written += 1;
         }
     }
     if !edits.is_empty() {
         return Err(Error::Stale);
     }
-    Ok(result)
+    let anchors = nearby(&result, &selected);
+    Ok((result, anchors))
 }
