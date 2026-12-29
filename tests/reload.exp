@@ -2058,49 +2058,44 @@ pub fn render(data: s.Status) -> s.Rows {
     puts [screen "Cache:   ────────── MISS"]
     exec tmux send-keys -t $pane /new Enter
     absent "MISS"
-    set age [expr {(60 + 72) * 60}]
+    set age [expr {132 * 60}]
     set sent [expr {[clock seconds] - $age}]
-    foreach path [glob $home/.config/pank/sessions/project-*/*.jsonl] {
-        set handle [open $path]
-        set saved [read $handle]
-        close $handle
-        if {[string first "fresh miss" $saved] < 0} {continue}
-        regsub -all {"sent":[0-9]+} $saved [format {"sent":%d} $sent] saved
-        writeModule $path [string trimright $saved]
-    }
+    set received [expr {$sent + 60}]
+    set sessions [lsort [glob $home/.config/pank/sessions/project-*/*.jsonl]]
+    set original [exec rg --files-with-matches --fixed-strings "fresh miss" {*}$sessions]
+    set handle [open $original]
+    set saved [read $handle]
+    close $handle
+    regsub -all {"sent":[0-9]+} $saved [format {"sent":%d} $sent] saved
+    regsub -all {"received":[0-9]+} $saved [format {"received":%d} $received] saved
+    writeModule $original [string trimright $saved]
     exec tmux send-keys -t $pane /continue Enter
     puts [screen "Cache:   ────────── MISS"]
     absent "restored"
-    puts [screen "Prompt cache expired! (1h 12m ago)"]
-    screen "run /reference-this to continue"
+    set expired "Last message 2h 11m ago. The next message will use fresh context."
+    puts [screen $expired]
     models {[c.preset("codex/gpt-6.1-sol:medium")]}
     screen "gpt-6.1-sol"
-    absent "Prompt cache"
+    absent $expired
     models {[c.preset("codex/gpt-6.3-astra:medium")]}
-    screen "Prompt cache expired! (1h 12m ago)"
-    file mkdir $home/extensions/providers
+    screen $expired
     codexProfile 0 {[]}
-    absent "Prompt cache"
+    absent $expired
     codexProfile [expr {$age + 300}] {[]}
     puts [screen "Prompt cache may expire in 5 min"]
     codexProfile $age {[]}
-    puts [screen "Prompt cache expired! (just now)"]
-    screen "run /reference-this to continue"
-    codexProfile 1 {[]}
-    screen "Prompt cache expired! (2h"
-    exec tmux send-keys -t $pane /reference-this Enter
+    puts [screen $expired]
+    exec tmux send-keys -t $pane "continue after expiry" Enter
     settled "picked up"
-    set reference [screen "Read saved session"]
-    puts $reference
-    absent "fresh miss"
-    if {![regexp {Read saved session ([0-9a-f-]{36}) with sessions_read} $reference _ original]} {error "Missing session ID: $reference"}
-    set stored [open [glob $home/.config/pank/sessions/project-*/$original.jsonl]]
-    set saved [read $stored]
-    close $stored
-    if {[string first "fresh miss" $saved] < 0} {error "Referenced another session: $saved"}
-    screen "Prompt cache expired"
+    screen "Context compacted with fresh context"
+    screen "fresh miss"
+    until {![catch {exec rg --quiet --fixed-strings "picked up" $original}]} {Missing continuation in $original}
+    if {[lsort [glob $home/.config/pank/sessions/project-*/*.jsonl]] ne $sessions} {error "Cache expiry changed the session"}
+    absent "The next message will use fresh context."
+    codexProfile 1 {[]}
+    screen "Last message just now. The next message will use fresh context."
     file delete $home/extensions/providers/codex.gleam
-    absent "Prompt cache"
+    absent "The next message will use fresh context."
     set states {idle working done clear idle working done working done idle working done working done idle working done clear}
     } elseif {$argv eq "context"} {
     foreach turn {first second} {
@@ -2129,8 +2124,9 @@ pub fn render(data: s.Status) -> s.Rows {
     herdr done
     exec tmux send-keys -t $pane "third prompt" Enter
     settled "third answered"
+    set original [glob $home/.config/pank/sessions/project-*/*.jsonl]
     quit
-    screen "Session ID:"
+    screen "Session ID: [file rootname [file tail $original]]"
     screen "third answered"
     screen "first answered"
     exec tmux send-keys -t $pane /context Enter
@@ -2173,8 +2169,9 @@ pub fn render(data: s.Status) -> s.Rows {
     puts [screen "› ✓ 1  first prompt"]
     exec tmux send-keys -t $pane Escape
     absent "turns active"
+    set original [glob $home/.config/pank/sessions/project-*/*.jsonl]
     quit
-    screen "Session ID:"
+    screen "Session ID: [file rootname [file tail $original]]"
     screen "both continued"
     exec tmux send-keys -t $pane "resumed prompt" Enter
     settled "resumed after handoff"
@@ -2298,6 +2295,7 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "› just now  alpha prompt"
     exec tmux send-keys -t $pane Enter
     puts [settled "picked referenced"]
+    screen "Context compacted with fresh context"
     screen "beta answered"
     contextFile $home/extensions {32_000 90}
     exec tmux send-keys -t $pane "/reference $alpha" Enter
