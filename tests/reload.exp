@@ -502,13 +502,15 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     screen "before restart"
     quit
     restored standalone
+    file delete $directory/messages.gleam
     set personal $home/.config/pank/config.gleam
     file mkdir [file dirname $personal]
     writeModule $personal [settings {models: [c.preset("codex/gpt-6.3-astra:medium")]}]
     set before [exec cat $personal]
     exec tmux send-keys -t $pane "($launch --effort high --no-mcp --tools read; $finish; echo override-exited:\$result)" Enter
     screen "codex/gpt-6.3-astra:high"
-    quit
+    binding C-c "Press Ctrl-C again to exit"
+    exec tmux send-keys -t $pane C-c
     restored override
     if {[exec cat $personal] ne $before} {error "CLI changed config.gleam"}
     file delete $personal
@@ -1922,18 +1924,17 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("Esc")], e.Edit(e.Ch
     statuses {idle}
     gleam preview {import pank/preview as p
 pub fn render(state: String) -> p.Preview { p.Card("custom card: " <> state) }}
-    exec tmux send-keys -t $pane "/preview pending" Enter
-    screen "custom card: pending"
+    proc commandReady {command expected} {
+        global pane
+        exec tmux send-keys -t $pane $command Enter
+        return [string first $expected [still]] >= 0
+    }
+    until {[commandReady "/preview pending" "custom card: pending"]} {Preview did not reload: [capture]}
     gleam commands [bundledView commands {{c.Send(draft)} {case draft {
-    "hello" -> c.Notice("custom response")
+    "hello" -> c.NoticeText("custom response")
     _ -> c.Send(draft)
   }} {"help" -> help_report()} {"help" -> "fixture commands ready"}}]
-    proc commandsReady {} {
-        global pane
-        exec tmux send-keys -t $pane /help Enter
-        return [string first "fixture commands ready" [still]] >= 0
-    }
-    until {[commandsReady]} {Commands did not reload: [capture]}
+    until {[commandReady /help "fixture commands ready"]} {Commands did not reload: [capture]}
     exec tmux send-keys -t $pane hello Enter
     screen "custom response"
     file delete $home/extensions/commands.gleam
