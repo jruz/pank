@@ -2159,7 +2159,10 @@ async fn local_action(
                 "stop-job"
             };
             let path = screen.views.handlers.with_file_name("agent.gleam");
-            let message = session::job_command(&state.execution, &path, route, arguments).await;
+            let registry = session::registry(&state.execution);
+            let file = Some(&*path);
+            let task = crate::jobs::dispatch(&registry, file, route, arguments);
+            let message = responsive(terminal, events, screen, &mut state.execution, task).await?;
             show_text(screen, &message);
         }
         ResolvedTarget::Cache
