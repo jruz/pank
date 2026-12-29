@@ -1,11 +1,8 @@
 use crate::{
     capabilities::{api, json},
     config::{self, Script},
-    diagnostics,
-    modules::{self, Extension},
-    watchdog,
+    diagnostics, modules, watchdog,
 };
-use std::path;
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 use tracing::Instrument as _;
 
@@ -103,32 +100,6 @@ fn stopped(error: &watchdog::Error) -> &'static str {
     "extension worker failed"
 }
 
-async fn sources(
-    path: Option<&path::Path>,
-    extension: Extension,
-    operation: &'static str,
-) -> Result<Vec<Script>, &'static str> {
-    modules::module(extension, path).await.map_err(|error| {
-        tracing::error!(%error);
-        let reason = "cannot read extension";
-        let name = modules::file(extension);
-        diagnostics::extension(name, operation, reason);
-        reason
-    })
-}
-
-pub async fn policy(
-    path: Option<&path::Path>,
-    extension: Extension,
-    function: &'static str,
-    args: &[&str],
-) -> Result<Option<String>, &'static str> {
-    let name = modules::file(extension);
-    let scripts = sources(path, extension, function).await?;
-    let span = tracing::error_span!("policy", extension = name);
-    invoke(scripts, function, args).instrument(span).await
-}
-
 pub async fn invoke(
     scripts: Vec<Script>,
     function: &'static str,
@@ -146,7 +117,14 @@ pub async fn invoke(
     execute(program, function, values).await
 }
 
-pub async fn code(source: String, files: Vec<Option<String>>) -> Result<String, &'static str> {
+pub fn code(
+    source: String,
+    files: Vec<Option<String>>,
+) -> futures_util::future::BoxFuture<'static, Result<String, &'static str>> {
+    let task = evaluate(source, files);
+    Box::pin(task)
+}
+async fn evaluate(source: String, files: Vec<Option<String>>) -> Result<String, &'static str> {
     let values = files
         .into_iter()
         .map(|file| match file {

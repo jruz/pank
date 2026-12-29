@@ -5,7 +5,7 @@ use crate::{
     lifecycle::{self, Tool},
     modules::Extension,
     operation::{self, Operation, Outcome},
-    shell,
+    shell, tool_policy,
 };
 use futures_util::StreamExt as _;
 use std::io::Write as _;
@@ -43,7 +43,7 @@ pub enum Error {
     Output(#[from] bounded::Error),
     #[error("Tool progress stopped: {0}")]
     Progress(#[from] mpsc::error::SendError<Step>),
-    #[error("Invalid tools.scm registry")]
+    #[error("Invalid tools.gleam registry")]
     Registry,
     #[error(transparent)]
     Shell(#[from] shell::Error),
@@ -108,11 +108,12 @@ pub enum Capability {
     Compact,
     Edit(#[serde(deserialize_with = "crate::edit::batch_limit")] crate::edit::BatchLimit),
     #[serde(skip)]
-    Extension,
+    Extension(crate::events::Registration),
     Jobs,
+    #[serde(skip)]
+    Listener,
     Preview,
     Read,
-    Scheme,
     Search(crate::search::Kind),
     Sessions(Query),
     Shell,
@@ -128,6 +129,7 @@ pub enum Query {
     Search,
 }
 
+#[derive(Clone)]
 pub struct Registry {
     pub actions: std::collections::BTreeMap<String, Capability>,
     pub definitions: serde_json::Value,
@@ -135,12 +137,35 @@ pub struct Registry {
     pub unavailable: std::collections::BTreeSet<String>,
 }
 
-pub async fn registry(path: Option<&std::path::Path>) -> Result<Registry, Error> {
-    let source = hooks::policy(path, Extension::Tools, "tool-registry", &[]).await;
-    let Ok(Some(json)) = source else {
-        return Err(Error::Registry);
+pub async fn registry(path: Option<&Path>) -> Result<Registry, Error> {
+    let (registry, _diagnostic) = catalog(path).await?;
+    Ok(registry)
+}
+pub async fn catalog(file: Option<&Path>) -> io::Result<(Registry, Option<String>)> {
+    use std::collections::BTreeMap;
+    use tokio::sync::Mutex;
+    static SLOTS: Mutex<BTreeMap<PathBuf, tool_policy::Revision<Registry>>> = {
+        const MAP: BTreeMap<PathBuf, tool_policy::Revision<Registry>> = BTreeMap::new();
+        Mutex::const_new(MAP)
     };
-    let entries: Vec<(Capability, serde_json::Value)> = serde_json::from_str(&json)?;
+    let path = tool_policy::location(Extension::Tools, file);
+    let key = path.clone();
+    let mut slots = SLOTS.lock().await;
+    let slot = slots.entry(key).or_insert_with(tool_policy::empty);
+    let result = tool_policy::refresh(slot, Extension::Tools, &path, prepare).await;
+    drop(slots);
+    result
+}
+async fn prepare(source: &str) -> io::Result<Registry> {
+    let mut policy = tool_policy::load(source).await?;
+    let json =
+        pank_gleam::contracts::request(&mut policy, pank_gleam::contracts::tools::Event::Registry)
+            .await
+            .map_err(io::Error::other)?;
+    decode(json).map_err(io::Error::other)
+}
+fn decode(json: serde_json::Value) -> Result<Registry, Error> {
+    let entries: Vec<(Capability, serde_json::Value)> = serde_json::from_value(json)?;
     let mut actions = std::collections::BTreeMap::new();
     let mut definitions = Vec::new();
     for (action, schema) in entries {
@@ -149,7 +174,13 @@ pub async fn registry(path: Option<&std::path::Path>) -> Result<Registry, Error>
             .and_then(serde_json::Value::as_str)
             .filter(|field| !field.is_empty())
             .ok_or(Error::Registry)?;
-        if actions.contains_key(name) {
+        if schema.get("type").and_then(serde_json::Value::as_str) != Some("function")
+            || schema
+                .pointer("/parameters/type")
+                .and_then(serde_json::Value::as_str)
+                != Some("object")
+            || actions.contains_key(name)
+        {
             return Err(Error::Registry);
         }
         let name = name.to_owned();

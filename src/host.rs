@@ -1,17 +1,17 @@
 use crate::{
     accounts,
     capabilities::{
-        api::{self, Behavior, Registrations, Server, Tool},
+        api::{self, Behavior, Registrations, Tool},
         render,
     },
     config::{self, Script},
     diagnostics, endpoint,
     events::{self, Action, Bus, Command, Delivery, Notice, Offer},
-    extensions, logs, mcp,
+    extensions, logs,
     modules::{self, Extension},
     peers::Status,
     pending::{self, Fetch, Pending, Route},
-    servers::{self, Connected, Servers},
+    servers::{self, Servers},
     settings_policy,
     transport::{self, Authentication, Transport},
     watch::{self as files, Changes},
@@ -28,7 +28,6 @@ use pank_gleam::{
             Decision as AccountDecision, Effect as AccountEffect, Event as AccountEvent, Observed,
             Request as AccountRequest,
         },
-        config::McpServer,
     },
 };
 use serde_json::{Value, json};
@@ -46,8 +45,7 @@ enum Error {
     Action,
     #[error("Invalid request: {0}")]
     Arguments(#[from] serde_json::Error),
-    #[error("Expected one definition per tool")]
-    Definitions,
+
     #[error(transparent)]
     Endpoint(#[from] endpoint::Error),
     #[error("Expected text")]
@@ -60,22 +58,20 @@ enum Error {
     Request,
     #[error("{0}")]
     Script(String),
-    #[error("{server}: {reason}")]
-    Server { reason: mcp::Error, server: String },
+
     #[error(transparent)]
     Watchdog(#[from] watchdog::Error),
 }
 
 struct Loaded {
     engine: Engine,
-    mcp_servers: Vec<McpServer>,
+    registration: events::Registration,
     registrations: Registrations,
     scripts: Vec<Script>,
 }
 
 struct Unit {
     loaded: Option<Loaded>,
-    mcp_servers: Vec<McpServer>,
     source: Result<Vec<Script>, String>,
 }
 
@@ -96,7 +92,11 @@ enum Request {
 
 enum Call {
     Finished(String),
-    Sent(BoxFuture<'static, Result<Value, Error>>),
+    Mcp(BoxFuture<'static, Result<String, String>>),
+    Sent(
+        events::Registration,
+        BoxFuture<'static, Result<Value, Error>>,
+    ),
 }
 
 struct Resources {
@@ -109,25 +109,25 @@ struct Host {
     bus: Bus,
     directory: path::PathBuf,
     handlers: Vec<crate::provider_handlers::Unit>,
-    mcp_servers: Vec<McpServer>,
     port: Option<u16>,
     resources: Resources,
     servers: Servers,
     session: GleamSession,
     units: BTreeMap<String, Unit>,
-    waiting: Vec<oneshot::Sender<Vec<Offer>>>,
+    waiting: Vec<(
+        oneshot::Sender<Vec<Offer>>,
+        std::collections::BTreeSet<String>,
+    )>,
 }
 
 const fn failure(error: &Error) -> &'static str {
     match error {
         Error::Action => "invalid action",
         Error::Arguments(_) | Error::Request => "invalid request",
-        Error::Definitions => "invalid tool definitions",
         Error::Endpoint(_) => "peer endpoint failed",
         Error::Output | Error::RemoteOutput => "invalid output",
         Error::Pending(_) => "request failed",
         Error::Script(_) => "script failed",
-        Error::Server { .. } => "MCP server failed",
         Error::Watchdog(watchdog::Error::Timeout) => "extension timed out",
         Error::Watchdog(_) => "extension task failed",
     }
@@ -137,12 +137,9 @@ fn text(result: io::Result<Vec<Script>>) -> Result<Vec<Script>, String> {
     result.map_err(|error| error.to_string())
 }
 
-async fn discover(directory: &path::Path, has_mcp: bool) -> io::Result<Sources> {
+async fn discover(directory: &path::Path) -> io::Result<Sources> {
     let mut sources = Sources::new();
     for extension in Extension::value_variants() {
-        if matches!(extension, Extension::Mcp) && (config::options().no_mcp || !has_mcp) {
-            continue;
-        }
         if matches!(
             extension,
             Extension::Accounts
@@ -179,36 +176,28 @@ async fn discover(directory: &path::Path, has_mcp: bool) -> io::Result<Sources> 
     Ok(sources)
 }
 
-fn evaluate(
-    mut engine: Engine,
-    scripts: Vec<Script>,
-    mcp_servers: Vec<McpServer>,
-) -> Result<Loaded, Error> {
+fn evaluate(mut engine: Engine, scripts: Vec<Script>) -> Result<Loaded, Error> {
     let failure = |error: io::Error| {
         let reason = error.to_string();
         Error::Script(reason)
     };
     let registered = api::prepare(&mut engine).map_err(failure)?;
-    if !mcp_servers.is_empty() {
-        let servers = api::mcp_servers_value(&mcp_servers);
-        engine.register_value("mcp-servers", servers);
-    }
     for script in scripts.clone() {
         config::evaluate(&mut engine, script).map_err(failure)?;
     }
     let registrations = registered.borrow().clone();
     Ok(Loaded {
         engine,
-        mcp_servers,
+        registration: events::registration(),
         registrations,
         scripts,
     })
 }
 
-async fn load(scripts: Vec<Script>, mcp_servers: Vec<McpServer>) -> Result<Loaded, Error> {
+async fn load(scripts: Vec<Script>) -> Result<Loaded, Error> {
     let engine = Engine::new();
     let control = engine.get_thread_state_controller();
-    watchdog::run(control, move || evaluate(engine, scripts, mcp_servers)).await?
+    watchdog::run(control, move || evaluate(engine, scripts)).await?
 }
 
 async fn refresh_accounts(host: &mut Host) {
@@ -257,34 +246,36 @@ async fn refresh_accounts(host: &mut Host) {
 }
 
 async fn refresh_mcp_config(host: &mut Host) {
+    servers::invalidate(&mut host.servers);
     if config::options().no_mcp {
-        host.mcp_servers.clear();
         return;
     }
-    match extensions::load_config(&host.session).await {
-        Ok(settings) => host.mcp_servers = settings.mcp_servers,
-        Err(error) => tracing::debug!(%error, "Keeping previous MCP server declarations"),
+    let settings = match extensions::load_config(&host.session).await {
+        Ok(settings) => settings,
+        Err(error) => {
+            let reason = error.to_string();
+            report(&host.bus, "config.gleam", &reason);
+            return;
+        }
+    };
+    match settings_policy::read_gleam(&host.directory, Extension::Mcp).await {
+        Ok(source) => servers::configure(&mut host.servers, settings.mcp_servers, source),
+        Err(error) => {
+            let reason = error.to_string();
+            report(&host.bus, "mcp.gleam", &reason);
+        }
     }
 }
-
 fn report(bus: &Bus, name: &str, reason: &str) {
     let notice = Notice::Feedback(format!("{name}: {reason}"));
     events::notify(bus, notice);
-}
-
-fn declared(host: &Host) -> impl Iterator<Item = &Server> {
-    host.units
-        .values()
-        .filter_map(|unit| unit.loaded.as_ref())
-        .flat_map(|loaded| &loaded.registrations.servers)
 }
 
 async fn refresh(host: &mut Host) {
     crate::provider_handlers::refresh(&mut host.handlers, &host.directory, &host.bus).await;
     refresh_mcp_config(host).await;
     refresh_accounts(host).await;
-    let has_mcp = !host.mcp_servers.is_empty();
-    let sources = match discover(&host.directory, has_mcp).await {
+    let sources = match discover(&host.directory).await {
         Ok(sources) => sources,
         Err(error) => {
             let directory = host.directory.display().to_string();
@@ -294,46 +285,29 @@ async fn refresh(host: &mut Host) {
         }
     };
     host.units.retain(|name, _| sources.contains_key(name));
-    let mcp_file = modules::file(Extension::Mcp);
-    let current_mcp = host.mcp_servers.clone();
     let changed = sources
         .into_iter()
         .filter(|(name, source)| {
-            let servers = if name == mcp_file {
-                current_mcp.as_slice()
-            } else {
-                &[]
-            };
             host.units
                 .get(name)
-                .is_none_or(|unit| unit.source != *source || unit.mcp_servers != servers)
+                .is_none_or(|unit| unit.source != *source)
         })
-        .map(|(name, source)| {
-            let servers = if name == mcp_file {
-                current_mcp.clone()
-            } else {
-                Vec::new()
+        .map(|(name, source)| async move {
+            let outcome = match source.clone() {
+                Ok(scripts) => load(scripts).await.map_err(|error| {
+                    let cause = failure(&error);
+                    diagnostics::extension(&name, "load", cause);
+                    error.to_string()
+                }),
+                Err(reason) => {
+                    diagnostics::extension(&name, "load", "cannot read extension");
+                    Err(reason)
+                }
             };
-            async move {
-                let outcome = match source.clone() {
-                    Ok(scripts) => {
-                        let declared = servers.clone();
-                        load(scripts, declared).await.map_err(|error| {
-                            let cause = failure(&error);
-                            diagnostics::extension(&name, "load", cause);
-                            error.to_string()
-                        })
-                    }
-                    Err(reason) => {
-                        diagnostics::extension(&name, "load", "cannot read extension");
-                        Err(reason)
-                    }
-                };
-                (name, source, servers, outcome)
-            }
+            (name, source, outcome)
         });
     let results = futures_util::future::join_all(changed).await;
-    for (name, source, servers, outcome) in results {
+    for (name, source, outcome) in results {
         let previous = host.units.remove(&name).and_then(|unit| unit.loaded);
         let loaded = match outcome {
             Ok(candidate) => Some(candidate),
@@ -342,19 +316,8 @@ async fn refresh(host: &mut Host) {
                 previous
             }
         };
-        host.units.insert(
-            name,
-            Unit {
-                loaded,
-                mcp_servers: servers,
-                source,
-            },
-        );
+        host.units.insert(name, Unit { loaded, source });
     }
-    let declared = declared(host)
-        .map(|server| server.declaration.clone())
-        .collect();
-    servers::reconcile(&mut host.servers, declared);
 }
 
 async fn invoke(
@@ -368,7 +331,7 @@ async fn invoke(
     };
     let Loaded {
         mut engine,
-        mcp_servers,
+        registration,
         registrations,
         scripts,
     } = unit.loaded.take().ok_or_else(stopped)?;
@@ -383,14 +346,14 @@ async fn invoke(
         Ok((settled, result)) => {
             unit.loaded = Some(Loaded {
                 engine: settled,
-                mcp_servers,
+                registration,
                 registrations,
                 scripts,
             });
             result.map_err(Error::Script)
         }
         Err(error) => {
-            let restarted = load(scripts, mcp_servers).await?;
+            let restarted = load(scripts).await?;
             unit.loaded = Some(restarted);
             let interrupted = Error::Watchdog(error);
             Err(interrupted)
@@ -764,7 +727,7 @@ fn registered(unit: &Unit) -> impl Iterator<Item = &Tool> {
         .flat_map(|loaded| &loaded.registrations.tools)
 }
 
-async fn offer(tool: &Tool) -> Result<Offer, transport::Error> {
+async fn offer(tool: &Tool, registration: events::Registration) -> Result<Offer, transport::Error> {
     let available = match &tool.behavior {
         Behavior::Local(_) => true,
         Behavior::Remote { authentication, .. } => transport::available(authentication).await?,
@@ -775,110 +738,29 @@ async fn offer(tool: &Tool) -> Result<Offer, transport::Error> {
         return Ok(hidden);
     }
     let definition = tool.definition.clone();
-    Ok(Offer::Tool { definition, name })
+    Ok(Offer::Tool {
+        definition,
+        name,
+        registration,
+    })
 }
 
-async fn offers(host: &Host) -> Vec<Offer> {
+async fn offers(units: &BTreeMap<String, Unit>, bus: &Bus) -> Vec<Offer> {
     let mut offers = Vec::new();
-    for (file, unit) in &host.units {
+    for (file, unit) in units {
+        let Some(active) = unit.loaded.as_ref() else {
+            continue;
+        };
         for tool in registered(unit) {
-            match offer(tool).await {
+            match offer(tool, active.registration).await {
                 Ok(offered) => offers.push(offered),
                 Err(error) => {
                     diagnostics::extension(file, "tool", "cannot read key");
                     let reason = error.to_string();
-                    report(&host.bus, file, &reason);
+                    report(bus, file, &reason);
                     let name = tool.name.clone();
                     let hidden = Offer::Hidden(name);
                     offers.push(hidden);
-                }
-            }
-        }
-    }
-    offers
-}
-
-fn json_text(value: &str) -> SteelVal {
-    let text = value.to_owned().into();
-    SteelVal::StringV(text)
-}
-
-fn named(definition: Value) -> Result<(String, Value), Error> {
-    let name = definition
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or(Error::Definitions)?
-        .to_owned();
-    Ok((name, definition))
-}
-
-async fn described(
-    unit: &mut Unit,
-    server: &Server,
-    tools: &[rmcp::model::Tool],
-) -> Result<Vec<(String, Value)>, Error> {
-    let raw = serde_json::to_string(tools)?;
-    let argument = json_text(&raw);
-    let describe = server.describe.clone();
-    let SteelVal::StringV(text) = invoke(unit, describe, argument).await? else {
-        return Err(Error::Definitions);
-    };
-    let definitions: Vec<Value> = serde_json::from_str(&text)?;
-    if definitions.len() != tools.len() {
-        return Err(Error::Definitions);
-    }
-    definitions.into_iter().map(named).collect()
-}
-
-async fn served(
-    unit: &mut Unit,
-    servers: &mut Servers,
-    server: &Server,
-) -> Result<Vec<Offer>, Error> {
-    let name = &server.declaration.name;
-    let Some(tools) = servers::tools(servers, name).map(<[_]>::to_vec) else {
-        let prefix = server.prefix.clone();
-        let missing = Offer::Missing { prefix };
-        return Ok(vec![missing]);
-    };
-    let definitions = described(unit, server, &tools).await?;
-    let offers = definitions
-        .into_iter()
-        .zip(tools)
-        .map(|((exposed, definition), tool)| {
-            let original = tool.name.into_owned();
-            let key = exposed.clone();
-            servers::offer(servers, name, original, key);
-            Offer::Tool {
-                definition,
-                name: exposed,
-            }
-        })
-        .collect();
-    Ok(offers)
-}
-
-async fn server_offers(host: &mut Host) -> Vec<Offer> {
-    let mut offers = Vec::new();
-    servers::withdraw(&mut host.servers);
-    for (file, unit) in &mut host.units {
-        let registered = unit
-            .loaded
-            .iter()
-            .flat_map(|loaded| loaded.registrations.servers.clone())
-            .collect::<Vec<_>>();
-        for server in registered {
-            match served(unit, &mut host.servers, &server).await {
-                Ok(tools) => offers.extend(tools),
-                Err(error) => {
-                    let cause = failure(&error);
-                    diagnostics::extension(file, "tool", cause);
-                    let reason = format!("{}: {error}", server.declaration.name);
-                    report(&host.bus, file, &reason);
-                    let missing = Offer::Missing {
-                        prefix: server.prefix,
-                    };
-                    offers.push(missing);
                 }
             }
         }
@@ -890,9 +772,24 @@ async fn answer_waiting(host: &mut Host) {
     if host.waiting.is_empty() || servers::connecting(&host.servers) {
         return;
     }
-    for reply in std::mem::take(&mut host.waiting) {
-        let mut tools = offers(host).await;
-        let served = server_offers(host).await;
+    for (reply, mut reserved) in std::mem::take(&mut host.waiting) {
+        if reply.is_closed() {
+            continue;
+        }
+        let mut tools = offers(&host.units, &host.bus).await;
+        for tool in &tools {
+            match tool {
+                Offer::Tool { name, .. } | Offer::Listener { name, .. } | Offer::Hidden(name) => {
+                    let key = name.clone();
+                    reserved.insert(key);
+                }
+                Offer::Missing { .. } => {}
+            }
+        }
+        if let Err(reason) = servers::publish(&mut host.servers, &reserved) {
+            report(&host.bus, "mcp.gleam", &reason);
+        }
+        let served = servers::offers(&host.servers);
         tools.extend(served);
         answer(reply, tools);
     }
@@ -938,39 +835,31 @@ fn post(name: &str, authentication: Authentication, value: &SteelVal) -> Result<
     })
 }
 
-fn served_call(host: &Host, name: &str, arguments: &Value) -> Result<Option<Call>, Error> {
-    let Some(server) = servers::provider(&host.servers, name) else {
-        return Ok(None);
-    };
-    let copy = arguments.clone();
-    let fields = serde_json::from_value(copy)?;
-    let stopped = || {
-        let reason = format!("{server}: server is not connected");
-        Error::Script(reason)
-    };
-    let request = servers::call(&host.servers, name, fields).ok_or_else(stopped)?;
-    let label = server.to_owned();
-    let response = Box::pin(async move {
-        request.await.map_err(|reason| Error::Server {
-            reason,
-            server: label,
-        })
-    });
-    let sent = Call::Sent(response);
-    let request_sent = Some(sent);
-    Ok(request_sent)
-}
-
-async fn call(host: &mut Host, name: &str, arguments: &str) -> Result<Call, Error> {
+async fn call(
+    host: &mut Host,
+    registration: events::Registration,
+    name: &str,
+    arguments: &str,
+) -> Result<Call, Error> {
     let parsed = serde_json::from_str(arguments).map_err(|error| {
         let reason = format!("Invalid arguments: {error}");
         Error::Script(reason)
     })?;
-    if let Some(sent) = served_call(host, name, &parsed)? {
-        return Ok(sent);
+    if let Some(sent) = servers::call(&host.servers, registration, name, &parsed) {
+        let call = Call::Mcp(sent);
+        return Ok(call);
     }
     let data = render::data(&parsed);
     let (unit, behavior) = provider(&mut host.units, name)?;
+    if !unit
+        .loaded
+        .as_ref()
+        .is_some_and(|active| active.registration == registration)
+    {
+        let reason = String::from("Tool registration replaced");
+        let error = Error::Script(reason);
+        return Err(error);
+    }
     match behavior {
         Behavior::Local(function) => {
             let value = invoke(unit, function, data).await?;
@@ -994,37 +883,30 @@ async fn call(host: &mut Host, name: &str, arguments: &str) -> Result<Call, Erro
                 let encoded = serde_json::to_value(event)?;
                 Ok(encoded)
             });
-            let sent = Call::Sent(pending);
+
+            let sent = Call::Sent(registration, pending);
             Ok(sent)
         }
     }
 }
 
-fn receiver<'host>(host: &'host mut Host, name: &str) -> Option<(&'host mut Unit, SteelVal)> {
-    let server = servers::provider(&host.servers, name)?;
-    host.units.values_mut().find_map(|unit| {
-        let function = unit
-            .loaded
-            .as_ref()?
-            .registrations
-            .servers
-            .iter()
-            .find(|known| known.declaration.name == server)?
-            .receive
-            .clone();
-        Some((unit, function))
-    })
-}
-
-async fn receive(host: &mut Host, name: &str, response: &Value) -> Result<String, Error> {
-    if let Some((unit, function)) = receiver(host, name) {
-        let raw = response.to_string();
-        let argument = json_text(&raw);
-        let value = invoke(unit, function, argument).await?;
-        return remote_output(value);
-    }
+async fn receive(
+    host: &mut Host,
+    name: &str,
+    registration: events::Registration,
+    response: &Value,
+) -> Result<String, Error> {
     let data = render::data(response);
     let (unit, behavior) = provider(&mut host.units, name)?;
+    if !unit
+        .loaded
+        .as_ref()
+        .is_some_and(|loaded| loaded.registration == registration)
+    {
+        let reason = String::from("Tool registration replaced");
+        let error = Error::Script(reason);
+        return Err(error);
+    }
     let Behavior::Remote { receive, .. } = behavior else {
         return Err(Error::Request);
     };
@@ -1058,6 +940,7 @@ fn explained(error: &Error) -> String {
 async fn relay(
     commands: mpsc::UnboundedSender<Command>,
     name: String,
+    registration: events::Registration,
     response: BoxFuture<'static, Result<Value, Error>>,
     mut reply: Reply,
 ) {
@@ -1075,6 +958,7 @@ async fn relay(
         }
     };
     let command = Command::Receive {
+        registration,
         name,
         reply,
         response: received,
@@ -1087,17 +971,23 @@ async fn relay(
 async fn execute(host: &mut Host, command: Command) {
     match command {
         Command::Call {
+            registration,
             arguments,
             name,
-            reply,
-        } => match call(host, &name, &arguments).await {
+            mut reply,
+        } => match call(host, registration, &name, &arguments).await {
             Ok(Call::Finished(text)) => {
                 let result = Ok(text);
                 answer(reply, result);
             }
-            Ok(Call::Sent(response)) => {
+            Ok(Call::Mcp(response)) => {
+                tokio::spawn(async move {
+                    tokio::select! {biased;()=reply.closed()=>(),result=response=>answer(reply,result)}
+                });
+            }
+            Ok(Call::Sent(registration, response)) => {
                 let commands = host.bus.commands.clone();
-                let delivery = relay(commands, name, response, reply);
+                let delivery = relay(commands, name, registration, response, reply);
                 tokio::spawn(delivery);
             }
             Err(error) => {
@@ -1108,11 +998,12 @@ async fn execute(host: &mut Host, command: Command) {
         },
         Command::Event(delivery) => deliver(host, &delivery).await,
         Command::Receive {
+            registration,
             name,
             reply,
             response,
         } => {
-            let outcome = receive(host, &name, &response).await;
+            let outcome = receive(host, &name, registration, &response).await;
             let result = outcome.map_err(|error| explained(&error));
             answer(reply, result);
         }
@@ -1120,16 +1011,7 @@ async fn execute(host: &mut Host, command: Command) {
             let settled = ();
             answer(reply, settled);
         }
-        Command::Tools(reply) => host.waiting.push(reply),
-    }
-}
-
-fn connected(host: &mut Host, settled: Connected) {
-    let label = format!("MCP server {}", settled.declaration.name);
-    if let Some(error) = servers::settle(&mut host.servers, settled) {
-        diagnostics::handler("mcp", "MCP server failed");
-        let reason = error.to_string();
-        report(&host.bus, &label, &reason);
+        Command::Tools { reply, reserved } => host.waiting.push((reply, reserved)),
     }
 }
 
@@ -1137,7 +1019,7 @@ async fn serve(
     mut host: Host,
     mut changes: Changes,
     mut commands: mpsc::UnboundedReceiver<Command>,
-    mut connections: mpsc::UnboundedReceiver<Connected>,
+
     stopped: mpsc::UnboundedSender<Notice>,
 ) {
     loop {
@@ -1145,7 +1027,7 @@ async fn serve(
             biased;
             () = files::changed(&mut changes) => refresh(&mut host).await,
             () = stopped.closed() => return,
-            Some(settled) = connections.recv() => connected(&mut host, settled),
+            settled=servers::settle(&mut host.servers)=>if let Err(error)=settled{let reason=error.to_string();report(&host.bus,"mcp.gleam",&reason);},
             received = commands.recv() => match received {
                 Some(command) => execute(&mut host, command).await,
                 None => return,
@@ -1174,7 +1056,7 @@ pub fn start(
     let bus = events::channel(directory, session, commands, notices);
     let mut updates = changes.clone();
     updates.mark_changed();
-    let (servers, connections) = servers::new();
+    let servers = Servers::default();
     let host = Host {
         handlers: Vec::new(),
         port: local_port,
@@ -1185,7 +1067,7 @@ pub fn start(
         },
         bus: bus.clone(),
         directory: directory.to_owned(),
-        mcp_servers: Vec::new(),
+
         resources: Resources {
             endpoint: None,
             pending: pending::new(local_port),
@@ -1198,7 +1080,7 @@ pub fn start(
     let reporter = bus.clone();
     let unavailable = report_logs(reporter);
     tokio::spawn(unavailable);
-    let service = serve(host, updates, received, connections, stopped);
+    let service = serve(host, updates, received, stopped);
     tokio::spawn(service);
     (bus, reports)
 }

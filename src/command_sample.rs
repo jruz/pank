@@ -71,7 +71,8 @@ fn collect(log: &Log, rules: &Rules) -> Result<String, Error> {
     })?;
     let end = tail.into_iter().collect::<String>();
     let gap = command_output::gap(log);
-    let data = serde_json::json!({"size":size,"head":head,"tail":end,"errors":errors,"passed":passed,"counts":counts,"gap":gap});
+    let preview: String = head.chars().take(300).collect();
+    let data = serde_json::json!({"preview":preview,"size":size,"head":head,"tail":end,"errors":errors,"passed":passed,"counts":counts,"gap":gap});
     let serialized = data.to_string();
     Ok(serialized)
 }

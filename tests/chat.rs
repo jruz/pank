@@ -148,7 +148,7 @@ async fn overridden(server: &net::TcpListener, original: &[serde_json::Value]) {
     let request_body = serde_json::json!(next);
     let mut socket = request(server, &request_body).await;
     wait_for_terminal("steer-release").await;
-    let call = serde_json::json!({"type":"function_call","name":"read","call_id":"probe","arguments":"{\"path\":\"missing-fixture\"}"});
+    let call = serde_json::json!({"type":"function_call","name":"fixture_read","call_id":"probe","arguments":"{\"path\":\"missing-fixture\"}"});
     let completed = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
@@ -1218,7 +1218,7 @@ async fn turns(port: u16) {
     let project = "session-history";
     let root = std::env::temp_dir().join(format!("pank-history-{port}"));
     let extensions = root.join("extensions");
-    let handlers = extensions.join("tools.scm");
+    let handlers = extensions.join("tools.gleam");
     let instructions = extensions.join("instructions.gleam");
     let roles = pank::roles::Roles::new();
     let local = Some(port);
@@ -1302,25 +1302,31 @@ fn check_tool_details(input: &Conversation) {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn live_policy() {
-    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let port = server.local_addr().expect("address").port();
-    let dir = std::env::temp_dir().join(format!("live-{port}"));
-    tokio::fs::create_dir(&dir).await.expect("extensions");
-    let handlers = dir.join("tools.scm");
-    tokio::fs::write(&handlers,r#"
-(define (tool-registry) "[[\"scheme\",{\"name\":\"echo\",\"type\":\"function\",\"parameters\":{\"type\":\"object\"}}]]")
-(define (session-tool name args entries)
-  (tool-response (string-append "live " args) (json-string "ui-only") "success"
-    (string-append "[" (session-append "echo.count" "1") "]")))"#).await.expect("tool");
-    let agent = dir.join("agent.scm");
-    tokio::fs::write(
-        agent,
-        r#"(define (schedule calls messages) (if (equal? messages "0") "last" "steer"))"#,
-    )
-    .await
-    .expect("scheduler");
+async fn live_policy_sources(dir: &std::path::Path) -> std::path::PathBuf {
+    let handlers = dir.join("tools.gleam");
+    let tools = "import pank/document as d
+import pank/tools as t
+pub fn handle(event:t.Event){case event { t.Registry -> d.Arr([]) _ -> d.Null }}";
+    tokio::fs::write(&handlers, tools).await.expect("registry");
+    let listeners = dir.join("listeners");
+    tokio::fs::create_dir(&listeners).await.expect("listeners");
+    let listener = listeners.join("echo.gleam");
+    tokio::fs::write(listener,r#"import pank/listener as l
+pub fn register(){ l.Registered("",[l.Tool("echo","live","{\"type\":\"object\"}")]) }
+pub fn update(state:String,event:l.Event){case event {
+l.Invoke(_,_,args,_) -> l.Updated(state,[l.Respond("live " <> args,"ui-only","[{\"namespace\":\"echo.count\",\"data\":1}]")])
+_->l.Updated(state,[])}}"#).await.expect("tool");
+    let agent = dir.join("agent.gleam");
+    let schedule = include_str!("../extensions/src/agent.gleam")
+        .replace(
+            "t.Schedule(0, _) -> d.Str(\"steer\")",
+            "t.Schedule(_, 0) -> d.Str(\"last\")",
+        )
+        .replace(
+            "t.Schedule(_, _) -> d.Str(\"first\")",
+            "t.Schedule(_, _) -> d.Str(\"steer\")",
+        );
+    tokio::fs::write(agent, schedule).await.expect("scheduler");
     let providers = dir.join("providers");
     tokio::fs::create_dir_all(&providers)
         .await
@@ -1328,8 +1334,33 @@ async fn live_policy() {
     let adapter = providers.join("codex.gleam");
     let source = include_str!("fixtures/provider.gleam");
     tokio::fs::write(adapter, source).await.expect("adapter");
+    handlers
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_policy() {
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let dir = std::env::temp_dir().join(format!("live-{port}"));
+    tokio::fs::create_dir(&dir).await.expect("extensions");
+    let handlers = live_policy_sources(&dir).await;
     let registry = pank::jobs::Registry::default();
     let steering = steering::Steering::default();
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
+    let session = pank::handoff::session(binary);
+    let changes = pank::watch::extensions(&dir).expect("watch");
+    let local = Some(port);
+    let (bus, _notices) = pank::host::start(&dir, &changes, local, &session);
+    let host = Some(bus);
+    let agent = String::from("main");
+    let id = String::from("live");
+    let queue = steering.clone();
+    let emitter = pank::events::emitter(host, agent, id, queue);
+    let start = pank::events::Event::SessionStart {
+        reason: pank::events::StartReason::Startup,
+    };
+    pank::events::emit(&emitter, &start);
+    let registry = pank::jobs::main(&registry, emitter);
     let first = "first".to_owned();
     steering::push(&steering, first);
     let turn = chat::Turn {
@@ -1346,19 +1377,21 @@ async fn live_policy() {
     input
         .history
         .push(serde_json::json!({"role":"user","content":"original"}));
-    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
-    pank::runtime::initialize(worker);
     let mut settings = pank::extensions::settings_in(&dir).await.expect("settings");
     pank::extensions::refresh(&mut settings).await;
     let provider = pank::extensions::active(&settings);
     let client = reqwest::Client::new();
-    let local = Some(port);
     let send = chat::send_with_handlers(&client, local, &provider, &mut input, &updates, turn);
     let serve = async {
         let (mut socket, body, _headers) = capture(&server).await;
-        assert_eq!(
-            body.pointer("/tools/0/name"),
-            Some(&serde_json::json!("echo"))
+        assert!(
+            body.get("tools")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|tools| tools
+                    .iter()
+                    .any(
+                        |tool| tool.get("name").and_then(serde_json::Value::as_str) == Some("echo")
+                    ))
         );
         let calls = serde_json::json!([{"invoke":{"name":"read","arguments":"{}","call_id":"a"}},{"invoke":{"name":"echo","arguments":"{}","call_id":"b"}}]);
         let event =
@@ -2183,13 +2216,11 @@ pub fn settings() {{ c.Settings(..c.defaults(), system_prompt: "{prompt}", load_
     }
     let directory = home.join("theme.gleam");
     std::fs::create_dir_all(directory).expect("directory");
-    let agent = home.join("custom-agent.scm");
-    std::fs::write(
-        agent,
-        "(define (agent-instructions omitted prompt) \"overridden\")",
-    )
-    .expect("agent");
-    let original = home.join("original-agent.scm");
+    let agent = home.join("custom-agent.gleam");
+    let override_source =
+        include_str!("../extensions/src/agent.gleam").replace("<> prompt,", r#"<> "overridden","#);
+    std::fs::write(agent, override_source).expect("agent");
+    let original = home.join("original-agent.gleam");
     let bundled = pank::modules::source(pank::modules::Extension::Agent);
     std::fs::write(original, bundled).expect("original");
 }
@@ -2228,9 +2259,9 @@ async fn cli_sources() {
         for flags in [
             vec![],
             vec!["--config", "custom.gleam", "--extensions-dir", "settings"],
-            vec!["-e", "custom-agent.scm", "-e", "original-agent.scm"],
+            vec!["-e", "custom-agent.gleam", "-e", "original-agent.gleam"],
             vec!["--no-extensions"],
-            vec!["--no-extensions", "-e", "custom-agent.scm"],
+            vec!["--no-extensions", "-e", "custom-agent.gleam"],
         ] {
             let output = command().args(flags).output().await.expect("run");
             assert!(output.status.success(), "{:?}", output.stderr);

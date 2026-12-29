@@ -222,10 +222,8 @@ async fn shutdown_with_steering(server: &net::TcpListener, root: &std::path::Pat
     spawn_worker(server).await;
     let (initial, mut worker, _, spawned) = spawn_requests(server).await;
     let id = delegation::session(&spawned, "a");
-    let custom = r#"(define (worker-shutdown id messages role)
-        (define text (json-text (json-at messages "/0")))
-        (if (equal? (substring text 0 1) "a") (string-append "custom rejection: " text) 42))"#;
-    let shutdown = root.join("agent.scm");
+    let custom=include_str!("../extensions/src/agent.gleam").replace("t.WorkerShutdown(id, messages, role) -> {",r#"t.WorkerShutdown(_, d.Arr([d.Str(text), ..]), _) -> case text { "a" <> _ -> d.Str("custom rejection: " <> text) _ -> d.Num(42) } t.WorkerShutdown(id, messages, role) -> {"#);
+    let shutdown = root.join("agent.gleam");
     tokio::fs::write(shutdown, custom)
         .await
         .expect("shutdown policy");
@@ -266,7 +264,7 @@ async fn retry_notice(server: &net::TcpListener, scenario: &Scenario) {
         assert!(notices.contains(&expected));
         assert_eq!(notices.matches(&first).count(), 1);
         assert_eq!(notices.matches(&second).count(), 1);
-        assert_eq!(input.matches(": agent.scm: worker-shutdown").count(), 1);
+        assert_eq!(input.matches(": agent.gleam: worker-shutdown").count(), 1);
     } else {
         assert_eq!(input.matches("pending report").count(), 1);
         assert_eq!(input.matches("delegate").count(), 1, "{input}");
@@ -673,30 +671,28 @@ pub fn settings() {
     let config = match scenario {
         Scenario::Jobs => config.replace("\"read\"", "\"background\""),
         Scenario::Limit => {
-            let agent = root.join("agent.scm");
-            tokio::fs::write(
-                agent,
-                "(define (delegation-schema roles) (delegation-schema-with-limit roles 6))",
-            )
-            .await
-            .expect("limit override");
+            let agent = root.join("agent.gleam");
+            let override_source = include_str!("../extensions/src/agent.gleam")
+                .replace("delegation(roles, 16_000)", "delegation(roles, 6)");
+            tokio::fs::write(agent, override_source)
+                .await
+                .expect("limit override");
             config.to_owned()
         }
         Scenario::Invalid | Scenario::Policy | Scenario::Silent => {
             let policy = if matches!(scenario, Scenario::Invalid) {
-                "(define (worker-notice event) 42)"
+                "d.Num(42)"
             } else if matches!(scenario, Scenario::Silent) {
-                "(define (worker-notice event) #f)"
+                "d.Null"
             } else {
-                r#"(define (worker-notice event)
-                    (string-append (json-text (json-at event "/settlement/role")) " "
-                                   (json-text (json-at event "/settlement/outcome")) ": "
-                                   (json-text (json-at event "/output"))))"#
+                r#"{let row=d.get(data,"settlement") d.Str(d.field(row,"role") <> " " <> d.field(row,"outcome") <> ": " <> d.field(data,"output"))}"#
             };
-            let agent = root.join("agent.scm");
-            tokio::fs::write(agent, policy)
-                .await
-                .expect("worker policy");
+            let agent = root.join("agent.gleam");
+            let code = include_str!("../extensions/src/agent.gleam").replace(
+                "t.WorkerNotice(data) -> notice(data)",
+                &format!("t.WorkerNotice(data) -> {policy}"),
+            );
+            tokio::fs::write(agent, code).await.expect("worker policy");
             config.to_owned()
         }
         Scenario::Preparation => {
@@ -759,7 +755,7 @@ async fn run(scenario: Scenario) {
                     delegate(&server, None).await;
                     let (socket, body) = capture(&server).await;
                     let input = body.get("input").expect("parent input").to_string();
-                    assert_eq!(input.matches(": agent.scm: worker-notice").count(), 1);
+                    assert_eq!(input.matches(": agent.gleam: worker-notice").count(), 1);
                     answer(socket, "final answer").await;
                 }
                 Scenario::Silent => delegate(&server, None).await,

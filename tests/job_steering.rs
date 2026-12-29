@@ -28,16 +28,14 @@ async fn capture(server: &net::TcpListener) -> (net::TcpStream, serde_json::Valu
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn steering_reaches_provider_before_job_completion() {
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
     let root = std::env::temp_dir().join(format!("pank-job-steering-{port}"));
     tokio::fs::create_dir(&root).await.expect("directory");
-    let path = root.join("agent.scm");
-    let policy = r#"
-(define (job-command route args) (job-launch "[{\"command\":\"exec sleep 30\"}]" "custom"))
-(define (job-feedback event) "started")
-(define (job-complete row mode)
-  "{\"model\":\"worker report\"}")"#;
+    let path = root.join("agent.gleam");
+    let policy=include_str!("../extensions/src/agent.gleam").replace("command(route, args)",r#"d.Obj([d.Field("op",d.Str("launch")),d.Field("mode",d.Str("custom")),d.Field("interval_ms",d.Num(5000)),d.Field("request",d.Parsed("{\"commands\":[{\"command\":\"exec sleep 30\"}]}"))])"#).replace("d.Str(feedback(data))",r#"d.Str("started")"#).replace("t.JobComplete(row, _) -> {",r#"t.JobComplete(_, "custom") -> d.Obj([d.Field("model",d.Str("worker report"))]) t.JobComplete(row, _) -> {"#);
     tokio::fs::write(&path, policy).await.expect("policy");
     let registry = pank::jobs::Registry::default();
     let source = path.as_path();
@@ -63,8 +61,7 @@ async fn steering_reaches_provider_before_job_completion() {
     input
         .history
         .push(serde_json::json!({"role":"user","content":"original"}));
-    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
-    pank::runtime::initialize(worker);
+
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let client = reqwest::Client::new();
     let local = Some(port);

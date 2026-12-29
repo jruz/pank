@@ -1,6 +1,7 @@
-use crate::{command_output, hooks, jobs, modules::Extension, theme};
+use crate::{command_output, jobs, theme, tool_policy};
 use base64::Engine as _;
 use crossterm::event::{Event, KeyCode, KeyEventKind};
+use pank_gleam::contracts::tools::Event as Policy;
 use ratatui::{Frame, style::Stylize as _};
 use std::io::{self, Write as _};
 use std::path::PathBuf;
@@ -18,13 +19,12 @@ pub struct Viewer {
     text: String,
 }
 
-async fn policy(view: &Viewer, function: &'static str, args: &[&str]) -> Result<String, String> {
+async fn policy(view: &Viewer, event: Policy) -> Result<String, String> {
     let path = view.file.as_path();
     let file = Some(path);
-    hooks::policy(file, Extension::Agent, function, args)
+    tool_policy::request(file, event)
         .await
-        .map_err(str::to_owned)?
-        .ok_or_else(|| format!("Missing {function}"))
+        .map_err(|error| error.to_string())
 }
 
 pub async fn open(registry: jobs::Registry, file: PathBuf, args: &str) -> Result<Viewer, String> {
@@ -40,7 +40,9 @@ pub async fn open(registry: jobs::Registry, file: PathBuf, args: &str) -> Result
         message: String::new(),
         heading: String::new(),
     };
-    view.path = policy(&view, "log-reference", &[args]).await?;
+    let path = args.to_owned();
+    let event = Policy::LogReference(path);
+    view.path = policy(&view, event).await?;
     update(&mut view).await.map_err(|error| error.to_string())?;
     heading(&mut view).await?;
     Ok(view)
@@ -51,13 +53,14 @@ async fn heading(view: &mut Viewer) -> Result<(), String> {
         Some(index) => (index + 1).to_string(),
         None => String::new(),
     };
-    let mode = view.editing.to_string();
-    view.heading = policy(
-        view,
-        "log-heading",
-        &[&view.path, &position, &mode, &view.query, &view.message],
-    )
-    .await?;
+    let event = Policy::LogHeading {
+        path: view.path.clone(),
+        cursor: position,
+        editing: view.editing,
+        query: view.query.clone(),
+        message: view.message.clone(),
+    };
+    view.heading = policy(view, event).await?;
     Ok(())
 }
 
@@ -111,8 +114,11 @@ fn jump(view: &Viewer, pattern: &str, reverse: bool) -> Result<usize, String> {
 }
 
 async fn apply(view: &mut Viewer, key: &str) -> Result<bool, String> {
-    let editing = view.editing.to_string();
-    let action = policy(view, "log-key", &[key, &editing]).await?;
+    let event = Policy::LogKey {
+        key: key.to_owned(),
+        editing: view.editing,
+    };
+    let action = policy(view, event).await?;
     view.message.clear();
     let end = view.text.lines().count().saturating_sub(1);
     let current = match view.cursor {
@@ -136,7 +142,7 @@ async fn apply(view: &mut Viewer, key: &str) -> Result<bool, String> {
             view.cursor = Some(index);
         }
         "error" | "prior-error" => {
-            let pattern = policy(view, "log-errors", &[]).await?;
+            let pattern = policy(view, Policy::LogErrors).await?;
             let index = jump(view, &pattern, action == "prior-error")?;
             view.cursor = Some(index);
         }

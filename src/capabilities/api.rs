@@ -1,11 +1,5 @@
 use super::{json, render};
-use crate::{
-    catalogs, config,
-    connection::{Connection, Declaration},
-    events, peers, provider_endpoints,
-    transport::Authentication,
-};
-use pank_gleam::contracts::config::{McpAuth, McpConnection, McpServer};
+use crate::{catalogs, config, events, peers, provider_endpoints, transport::Authentication};
 use serde_json::Value;
 use std::{
     io,
@@ -13,7 +7,6 @@ use std::{
         self,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 use steel::{
     rvals::SteelVal,
@@ -51,18 +44,10 @@ pub struct Tool {
     pub name: String,
 }
 
-#[derive(Clone)]
-pub struct Server {
-    pub declaration: Declaration,
-    pub describe: SteelVal,
-    pub prefix: String,
-    pub receive: SteelVal,
-}
-
 #[derive(Clone, Default)]
 pub struct Registrations {
     pub handlers: Vec<Handler>,
-    pub servers: Vec<Server>,
+
     pub tools: Vec<Tool>,
 }
 
@@ -86,85 +71,6 @@ pub fn publish(facts: &Value) {
 #[must_use]
 pub fn can_continue() -> bool {
     CAN_CONTINUE.load(Ordering::Relaxed)
-}
-
-fn steel_text(value: &str) -> SteelVal {
-    let text = value.to_owned().into();
-    SteelVal::StringV(text)
-}
-
-fn steel_pair(key: &str, value: SteelVal) -> SteelVal {
-    let name = key.into();
-    let symbol = SteelVal::SymbolV(name);
-    let items = vec![symbol, value].into();
-    SteelVal::ListV(items)
-}
-
-fn steel_strings(items: &[String]) -> SteelVal {
-    let values = items.iter().map(|item| steel_text(item)).collect();
-    SteelVal::ListV(values)
-}
-
-fn steel_header(key: &str, value: &str) -> SteelVal {
-    let left = steel_text(key);
-    let right = steel_text(value);
-    let pair = vec![left, right].into();
-    SteelVal::ListV(pair)
-}
-
-fn steel_auth(authentication: &McpAuth) -> SteelVal {
-    let items = match authentication {
-        McpAuth::None => vec![steel_text("none")],
-        McpAuth::Bearer(env) => vec![steel_text("bearer"), steel_text(env)],
-        McpAuth::Header { name, env } => {
-            vec![steel_text("header"), steel_text(name), steel_text(env)]
-        }
-    };
-    let list = items.into();
-    SteelVal::ListV(list)
-}
-
-#[must_use]
-pub fn mcp_servers_value(servers: &[McpServer]) -> SteelVal {
-    let encoded = servers
-        .iter()
-        .map(|server| {
-            let server_name = steel_text(&server.name);
-            let mut fields = vec![steel_pair("name", server_name)];
-            match &server.connection {
-                McpConnection::Process { command, keys } => {
-                    let cmd = steel_strings(command);
-                    let env_keys = steel_strings(keys);
-                    let cmd_pair = steel_pair("command", cmd);
-                    let keys_pair = steel_pair("keys", env_keys);
-                    fields.push(cmd_pair);
-                    fields.push(keys_pair);
-                }
-                McpConnection::Remote {
-                    url,
-                    authentication,
-                    headers,
-                } => {
-                    let endpoint = steel_text(url);
-                    let auth = steel_auth(authentication);
-                    let pairs = headers
-                        .iter()
-                        .map(|(key, value)| steel_header(key, value))
-                        .collect();
-                    let header_list = SteelVal::ListV(pairs);
-                    let url_pair = steel_pair("url", endpoint);
-                    let auth_pair = steel_pair("authentication", auth);
-                    let headers_pair = steel_pair("headers", header_list);
-                    fields.push(url_pair);
-                    fields.push(auth_pair);
-                    fields.push(headers_pair);
-                }
-            }
-            let list = fields.into();
-            SteelVal::ListV(list)
-        })
-        .collect();
-    SteelVal::ListV(encoded)
 }
 
 pub fn facts() -> SteelVal {
@@ -226,58 +132,6 @@ fn register_tools(engine: &mut Engine, registrations: &watch::Sender<Registratio
             };
             let definition = tool(name, &raw, behavior)?;
             add_tool(&remote, definition);
-            Ok::<bool, String>(true)
-        },
-    );
-}
-
-fn declaration(name: String, milliseconds: &str, raw: &str) -> Result<Declaration, String> {
-    let connection: Connection = serde_json::from_str(raw)
-        .map_err(|error| format!("Invalid connection for MCP server {name}: {error}"))?;
-    let startup = milliseconds
-        .parse()
-        .map_err(|error| format!("Invalid startup time for MCP server {name}: {error}"))?;
-    Ok(Declaration {
-        connection,
-        name,
-        startup: Duration::from_millis(startup),
-    })
-}
-
-fn add_server(registrations: &watch::Sender<Registrations>, server: Server) -> Result<(), String> {
-    let name = &server.declaration.name;
-    let repeated = registrations
-        .borrow()
-        .servers
-        .iter()
-        .any(|known| known.declaration.name == *name);
-    if repeated {
-        return Err(format!("Duplicate MCP server: {name}"));
-    }
-    registrations.send_modify(|current| current.servers.push(server));
-    Ok(())
-}
-
-fn register_servers(engine: &mut Engine, registrations: &watch::Sender<Registrations>) {
-    let servers = registrations.clone();
-    engine.register_fn(
-        "register-mcp-server-definition",
-        move |name: String,
-              prefix: String,
-              startup: String,
-              connection: String,
-              describe: SteelVal,
-              receive: SteelVal| {
-            if crate::config::options().no_mcp {
-                return Ok(false);
-            }
-            let server = Server {
-                declaration: declaration(name, &startup, &connection)?,
-                describe,
-                prefix,
-                receive,
-            };
-            add_server(&servers, server)?;
             Ok::<bool, String>(true)
         },
     );
@@ -356,11 +210,7 @@ fn register_catalogs(engine: &mut Engine) {
 
 pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>> {
     json::register(engine);
-    engine.register_fn("plan-phase", |value: String| {
-        crate::phase::parse(&value)
-            .map(crate::phase::label)
-            .map_err(|error| error.to_string())
-    });
+
     render::register(engine);
     register_catalogs(engine);
     register_endpoints(engine);
@@ -370,7 +220,7 @@ pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>
     let empty = Registrations::default();
     let (handlers, registrations) = watch::channel(empty);
     register_tools(engine, &handlers);
-    register_servers(engine, &handlers);
+
     engine.register_fn("on", move |event: String, function: SteelVal| {
         let subscription = handler(event, function)?;
         handlers.send_modify(|current| current.handlers.push(subscription));

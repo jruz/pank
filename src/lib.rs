@@ -97,6 +97,7 @@ mod stop;
 pub mod terminal;
 mod theme;
 pub mod tool_log;
+mod tool_policy;
 pub mod tools;
 mod transcript;
 pub mod transport;

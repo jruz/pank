@@ -140,6 +140,8 @@ async fn cancellation() {
 #[tokio::test]
 async fn tools_contract() {
     if env::var_os("PANK_TOOLS_FIXTURE").is_some() {
+        let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+        pank::runtime::initialize(binary);
         assert_eq!(
             tools::registry(None)
                 .await
@@ -148,7 +150,7 @@ async fn tools_contract() {
                 .as_array()
                 .expect("definitions")
                 .len(),
-            15
+            18
         );
         files().await;
         edits().await;

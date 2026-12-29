@@ -13,6 +13,7 @@ pub enum Case {
 }
 
 struct Core {
+    _notices: pank::host::Notices,
     parent: orchestration::Parent,
     provider: provider::Provider,
     state: session::Session,
@@ -28,7 +29,7 @@ enum Outcome {
 async fn setup(port: u16, case: Case) -> Core {
     let binary = env!("CARGO_BIN_EXE_pank").as_ref();
     let session = pank::handoff::session(binary);
-    drop(session);
+    pank::runtime::initialize(binary);
     let directory = std::env::current_dir()
         .expect("workspace")
         .join("extensions");
@@ -39,7 +40,7 @@ async fn setup(port: u16, case: Case) -> Core {
     let models = directory.join("models.gleam");
     fs::write(models, catalog).await.expect("test catalog");
     let config = directory.join("config.gleam");
-    let handlers = directory.join("tools.scm");
+    let handlers = directory.join("tools.gleam");
     let instructions = directory.join("instructions.gleam");
     let roles = match case {
         Case::Workers => {
@@ -50,12 +51,14 @@ async fn setup(port: u16, case: Case) -> Core {
             fs::write("AGENTS.md", "fixture-resumed")
                 .await
                 .expect("project");
-            fs::write(
-                &handlers,
-                r#"(define (handle-tool name args) (if (equal? name "read") "custom read" #f))"#,
-            )
-            .await
-            .expect("custom read");
+            let registry = include_str!("../../extensions/src/tools.gleam").replace("read(),", "");
+            fs::write(&handlers, registry).await.expect("registry");
+            let directory = directory.join("listeners");
+            fs::create_dir(&directory).await.expect("listeners");
+            let path = directory.join("reader.gleam");
+            fs::write(path, include_str!("../fixtures/read_override.gleam"))
+                .await
+                .expect("custom read");
             include_str!("../fixtures/roles.gleam")
         }
         Case::Jobs | Case::JobsRetirement => {
@@ -93,7 +96,11 @@ async fn setup(port: u16, case: Case) -> Core {
     };
     let mut state = session::new(root, project, history).expect("new");
     session::activate(&mut state).await.expect("activate");
+    let changes = pank::watch::extensions(&directory).expect("watch");
+    let (bus, notices) = pank::host::start(&directory, &changes, local, &session);
+    session::connect(&mut state, bus, None, pank::events::StartReason::Startup);
     Core {
+        _notices: notices,
         parent,
         provider,
         state,
@@ -631,7 +638,7 @@ async fn count_worker_server(core: &mut Core, retire_completed: bool) {
 
 async fn job_commands(core: &mut Core) {
     let execution = &mut core.state.execution;
-    let agent = path::Path::new("extensions/agent.scm");
+    let agent = path::Path::new("extensions/agent.gleam");
     let stopped = session::job_command(
         execution,
         agent,
@@ -643,12 +650,10 @@ async fn job_commands(core: &mut Core) {
     assert!(stopped.contains("Background job 1\n1. Exited (0)"));
     let inspect = session::job_command(execution, agent, "job", "1").await;
     assert!(inspect.contains("\njob-output"));
-    fs::write(
-        agent,
-        r#"(define (job-command route args) (job-launch "[{\"command\":\"sleep 60\"}]" "single"))"#,
-    )
-    .await
-    .expect("launch policy");
+    let override_source=include_str!("../../extensions/src/agent.gleam").replace("command(route, args)",r#"d.Parsed("{\"op\":\"launch\",\"mode\":\"single\",\"interval_ms\":5000,\"request\":{\"commands\":[{\"command\":\"sleep 60\"}]}}")"#);
+    fs::write(agent, override_source)
+        .await
+        .expect("launch policy");
     session::job_command(execution, agent, "jobs", "").await;
     assert_eq!(session::activity(execution, false).await.processes, 1);
     fs::remove_file(agent).await.expect("remove policy");

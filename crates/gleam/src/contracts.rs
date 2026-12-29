@@ -18,6 +18,7 @@ pub mod sources;
 pub mod status;
 pub mod stop;
 pub mod theme;
+pub mod tools;
 use crate::{Call, Error, Module, Program, Session, boundary, run, schema, worker};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::marker::PhantomData;
@@ -38,6 +39,7 @@ pub(crate) enum Request {
     Panel(Box<panel::Snapshot>),
     Sources(Vec<sources::File>),
     Stop(stop::Request),
+    Tools(Box<tools::Event>),
     Theme,
     Keys,
     Mouse,
@@ -104,6 +106,10 @@ pub(super) fn answer(
             let result = stop::answer(program, modules, request);
             worker::answer(result)
         }
+        Request::Tools(event) => {
+            let result = tools::answer(program, modules, *event);
+            worker::answer(result)
+        }
         Request::Theme => {
             let result = theme::render(program, modules);
             worker::answer(result)
@@ -156,6 +162,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "pank/provider" => provider::validate(module),
         "pank/status" => status::validate(module),
         "pank/stop" => stop::validate(module),
+        "pank/tools" => tools::validate(module),
         "pank/theme" => theme::validate(module),
         "pank/commands" => commands::validate(module),
         "pank/help" => commands::validate_help(module),

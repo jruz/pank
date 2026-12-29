@@ -25,6 +25,7 @@ async fn copies_bundled_sources_without_overwriting_edits() {
         "config",
         "models",
         "accounts",
+        "agent",
         "tools",
         "statusline",
         "layout",
@@ -40,7 +41,13 @@ async fn copies_bundled_sources_without_overwriting_edits() {
         assert!(output.status.success(), "{output:?}");
         let (directory, file) = if matches!(
             name,
-            "statusline"
+            "tools"
+                | "agent"
+                | "mcp"
+                | "activityline"
+                | "conversation"
+                | "messages"
+                | "statusline"
                 | "input"
                 | "keybindings"
                 | "mouse"

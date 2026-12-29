@@ -82,12 +82,11 @@ async fn command_loop(resume: bool) {
     fs::write("extensions/context.gleam", source)
         .await
         .expect("invalid handoff");
-    fs::write(
-        "extensions/agent.scm",
-        r#"(define (job-command route args) (job-message "live jobs"))"#,
-    )
-    .await
-    .expect("job command");
+    let override_source = include_str!("../../extensions/src/agent.gleam")
+        .replace("command(route, args)", r#"message("live jobs")"#);
+    fs::write("extensions/agent.gleam", override_source)
+        .await
+        .expect("job command");
     let commands = [
         ("/instructions", "fixture/.codex/AGENTS.md"),
         ("/help", "Sessions: /new"),
@@ -246,7 +245,7 @@ fn worker(id: u8, role: &str, assignment: &str, output: &str, state: &str) -> to
         for index in range {
             let path = format!("review-probe-{index:02}");
             let arguments = serde_json::json!({"path":path}).to_string();
-            let label = "read: tools.scm".to_owned();
+            let label = "read: tools.gleam".to_owned();
             let call = index.to_string();
             let started = call.clone();
             tool_log::start(&mut history, started, label, arguments);

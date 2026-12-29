@@ -2060,7 +2060,7 @@ async fn local_action(
         }
         ResolvedTarget::Log => {
             let registry = session::registry(&state.execution);
-            let file = screen.views.handlers.with_file_name("agent.scm");
+            let file = screen.views.handlers.with_file_name("agent.gleam");
             match log_view::open(registry, file, arguments).await {
                 Ok(view) => screen.log = Some(view),
                 Err(error) => show_text(screen, &error),
@@ -2074,7 +2074,7 @@ async fn local_action(
             } else {
                 "stop-job"
             };
-            let path = screen.views.handlers.with_file_name("agent.scm");
+            let path = screen.views.handlers.with_file_name("agent.gleam");
             let message = session::job_command(&state.execution, &path, route, arguments).await;
             show_text(screen, &message);
         }

@@ -1,19 +1,20 @@
 use super::{execution, model};
-use crate::{chat, events, hooks, modules::Extension, outcome, steering, tool_log};
+use crate::{chat, events, outcome, steering, tool_log, tool_policy};
+use pank_gleam::contracts::tools::Event;
 use std::{collections, path, sync};
 
 #[derive(serde::Serialize)]
 #[serde(tag = "kind", content = "reason", rename_all = "snake_case")]
 enum Failure {
-    Notice(&'static str),
-    Shutdown(&'static str),
+    Notice(String),
+    Shutdown(String),
     Task(String),
 }
 
 async fn failure(id: &str, failure: Failure) -> Result<Option<String>, model::Error> {
     let event = serde_json::json!({"id":id,"failure":failure});
-    let raw = serde_json::to_string(&event)?;
-    hooks::policy(None, Extension::Agent, "worker-failure", &[&raw])
+    let input = Event::WorkerFailure(event);
+    tool_policy::request(None, input)
         .await
         .map_err(model::Error::Notification)
 }
@@ -38,11 +39,16 @@ pub async fn reject(
             .max(1);
         let messages = pending.range(..count).collect::<Vec<_>>();
         let raw = serde_json::to_string(&messages)?;
-        let args = [id, raw.as_str(), retired.role.as_str()];
-        match hooks::policy(file, Extension::Agent, "worker-shutdown", &args).await {
+        let input = Event::WorkerShutdown {
+            id: id.to_owned(),
+            role: retired.role.clone(),
+            messages: serde_json::to_value(messages)?,
+        };
+        match tool_policy::request::<Option<String>>(file, input).await {
             Ok(notice) => notices.extend(notice),
             Err(reason) => {
-                let error = Failure::Shutdown(reason);
+                let message = reason.to_string();
+                let error = Failure::Shutdown(message);
                 let diagnostic = failure(id, error).await;
                 notices.extend(diagnostic?);
                 notices.push_back(raw);
@@ -147,12 +153,13 @@ async fn notify(
     output: String,
 ) -> Result<Option<String>, model::Error> {
     let event = serde_json::json!({"settlement":settlement.as_ref(),"output":output});
-    let raw = serde_json::to_string(&event)?;
+    let input = Event::WorkerNotice(event);
     let source: Option<&path::Path> = Some(&file);
-    let notice = match hooks::policy(source, Extension::Agent, "worker-notice", &[&raw]).await {
+    let notice = match tool_policy::request(source, input).await {
         Ok(notice) => notice,
         Err(reason) => {
-            let error = Failure::Notice(reason);
+            let message = reason.to_string();
+            let error = Failure::Notice(message);
             return failure(&settlement.id, error).await;
         }
     };

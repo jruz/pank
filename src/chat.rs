@@ -4,8 +4,7 @@ use crate::{
     delay::Delay,
     diagnostics::{self, Diagnosis, Failure, Stage},
     events::{self, Emitter},
-    handoff, hooks, javascript, jobs,
-    modules::Extension,
+    handoff, javascript, jobs,
     operation::{Calls, Change, Operations, Status},
     pause,
     process::{self, Guard},
@@ -1038,10 +1037,14 @@ fn tool_update(call: String, result: &Outcome) -> Update {
     }
 }
 
-async fn extension_tool(emitter: &Emitter, call: &Invocation) -> Outcome {
+async fn extension_tool(
+    emitter: &Emitter,
+    registration: events::Registration,
+    call: &Invocation,
+) -> Outcome {
     let name = call.name.clone();
     let arguments = call.arguments.clone();
-    match events::invoke(emitter, name, arguments).await {
+    match events::invoke(emitter, registration, name, arguments).await {
         Ok(text) => outcome(text, true),
         Err(reason) => outcome(format!("Tool failed: {reason}"), false),
     }
@@ -1086,7 +1089,7 @@ async fn nested(
     let checked = authorize(turn, &call, action).await?;
     let mut session = dispatch.session.lock().await;
     let Session { input, runtime } = &mut *session;
-    let replacement = override_tool(runtime, turn.handlers, &call, input)
+    let replacement = override_tool(runtime, &call, input)
         .await
         .map_err(|error| error.to_string())?;
     if let Some(result) = replacement {
@@ -1123,7 +1126,7 @@ async fn nested(
         }
         Some(Capability::Search(kind)) => {
             drop(session);
-            let file = turn.handlers.map(|path| path.with_file_name("agent.scm"));
+            let file = turn.handlers.map(|path| path.with_file_name("agent.gleam"));
             let path = file.as_deref();
             return jobs::search(registry, path, checked, kind)
                 .await
@@ -1132,7 +1135,7 @@ async fn nested(
         }
         Some(Capability::Shell) => {
             drop(session);
-            let file = turn.handlers.map(|path| path.with_file_name("agent.scm"));
+            let file = turn.handlers.map(|path| path.with_file_name("agent.gleam"));
             let path = file.as_deref();
             return jobs::shell_result(registry, path, checked)
                 .await
@@ -1264,7 +1267,7 @@ async fn job_request(
     arguments: String,
 ) -> Result<String, Error> {
     let running = jobs::running(registry).await;
-    let request = runtime::job_request(runtime, arguments, running)?;
+    let request = runtime::job_request(runtime, &arguments, running)?;
     Ok(request)
 }
 
@@ -1304,7 +1307,7 @@ async fn native_tool(
         Some(Capability::Edit(limit)) => tools::edit_checked(checked, limit).await,
         Some(Capability::Write) => tools::write_checked(checked).await,
         Some(Capability::Search(kind)) => {
-            let file = handlers.map(|path| path.with_file_name("agent.scm"));
+            let file = handlers.map(|path| path.with_file_name("agent.gleam"));
             let path = file.as_deref();
             jobs::search(registry, path, checked, kind)
                 .await
@@ -1312,7 +1315,7 @@ async fn native_tool(
                 .map_err(tools::Error::Job)
         }
         Some(Capability::Shell) => {
-            let file = handlers.map(|path| path.with_file_name("agent.scm"));
+            let file = handlers.map(|path| path.with_file_name("agent.gleam"));
             let path = file.as_deref();
             match jobs::run_checked(registry, path, checked).await {
                 Ok((text, success)) => {
@@ -1325,9 +1328,9 @@ async fn native_tool(
                 }
             }
         }
-        Some(Capability::Extension) => {
+        Some(Capability::Extension(registration)) => {
             let emitter = jobs::emitter(registry);
-            let finished = extension_tool(emitter, call).await;
+            let finished = extension_tool(emitter, registration, call).await;
             return finished;
         }
         _ => Err(tools::Error::Registry),
@@ -1362,7 +1365,6 @@ fn tool_failure(error: &tools::Error) -> Outcome {
 
 async fn override_tool(
     runtime: &mut Runtime,
-    handlers: Option<&std::path::Path>,
     call: &Invocation,
     input: &mut Conversation,
 ) -> Result<Option<Outcome>, Error> {
@@ -1394,17 +1396,20 @@ async fn override_tool(
         let response = Some(failure);
         return Ok(response);
     }
-    if handlers.is_none() {
+    let Some(endpoint) = runtime::listener(runtime, &call.name) else {
         return Ok(None);
-    }
+    };
     let entries = crate::sessions::namespaces(input)?;
-    let args = [call.name.as_str(), call.arguments.as_str(), &entries];
-    let mut result: Outcome =
-        match hooks::policy(handlers, Extension::Tools, "invoke-session-tool", &args).await {
-            Ok(None) => return Ok(None),
-            Ok(Some(raw)) => serde_json::from_str(&raw)?,
-            Err(error) => outcome(format!("Tool failed: tools.scm: {error}"), false),
-        };
+    let event = pank_gleam::contracts::listener::Event::Invoke {
+        call: call.call_id.clone(),
+        name: call.name.clone(),
+        arguments: call.arguments.clone(),
+        entries,
+    };
+    let mut result: Outcome = match crate::listeners::registry::invoke(endpoint, event).await {
+        Ok(value) => serde_json::from_value(value)?,
+        Err(reason) => outcome(reason, false),
+    };
     for entry in result.entries.drain(..) {
         crate::sessions::extension(input, &entry.namespace, &entry.data)?;
     }
@@ -1431,7 +1436,7 @@ async fn prepare_job(
     approval: crate::lifecycle::Approved,
 ) -> Result<Option<jobs::Task>, String> {
     let action = runtime::capability(session.runtime, &call.name).copied();
-    let replacement = override_tool(session.runtime, turn.handlers, &call, session.input)
+    let replacement = override_tool(session.runtime, &call, session.input)
         .await
         .map_err(|error| error.to_string())?;
     if let Some(result) = replacement {
@@ -1508,7 +1513,7 @@ async fn job_outcome(
             prepare_job(&mut active, turn, metrics, call, approval).await
         }
     };
-    let file = turn.handlers.map(|root| root.with_file_name("agent.scm"));
+    let file = turn.handlers.map(|root| root.with_file_name("agent.gleam"));
     let policy = file.as_deref();
     match jobs::workflow(&registry, policy, &parent.name, request, prepare).await {
         Ok(text) => outcome(text, true),
@@ -1581,9 +1586,9 @@ async fn run(
             return finish_tool(runtime, call.call_id, denied, output).await;
         }
     };
-    let replacement = override_tool(runtime, handlers, &call, input).await?;
+    let replacement = override_tool(runtime, &call, input).await?;
     let result = if let Some(text) = replacement {
-        let event = labelled(format!("{}: tools.scm", call.name));
+        let event = labelled(format!("{}: tools.gleam", call.name));
         output.send(event).await?;
         text
     } else if matches!(action, Some(Capability::Preview)) {
@@ -1695,8 +1700,7 @@ async fn assemble(
 ) -> Result<Assembled, Error> {
     let restriction = handoff::restriction(directory, provider, false).await?;
     let mut runtime = runtime::runtime(provider, directory, strategy).await?;
-    let extensions = events::tools(emitter).await?;
-    runtime::extend(&mut runtime, extensions)?;
+
     let recall = input.compaction.is_some() || !input.omitted.is_empty();
     let (names, options) = match &turn.agent {
         Agent::Standalone(names) => (Some(*names), crate::config::options()),
@@ -1709,6 +1713,26 @@ async fn assemble(
             (None, crate::config::options())
         }
     };
+    let reserved = runtime::reserved(&runtime);
+    let names_taken = reserved.clone();
+    let extensions = events::tools(emitter, names_taken).await?;
+    let mut diagnostics = runtime::diagnostics(&mut runtime);
+    let candidate = extensions.clone();
+    match runtime::extend(&mut runtime, candidate) {
+        Ok(()) => events::publish(emitter, extensions, reserved),
+        Err(error) => {
+            let reason = error.to_string();
+            diagnostics.push(reason);
+            let previous = events::accepted(emitter);
+            runtime::extend(&mut runtime, previous)?;
+        }
+    }
+    if let Some(bus) = events::bus(emitter) {
+        for reason in diagnostics {
+            let message = events::Notice::Feedback(reason);
+            events::notify(&bus, message);
+        }
+    }
     let fresh = restriction.is_none();
     runtime::select_tools(&mut runtime, names, recall, fresh, options)?;
     let assembled = Assembled {
@@ -1998,7 +2022,8 @@ pub async fn send_with_handlers(
         retries: 0,
         strategy: crate::edit::Strategy::Exact,
     };
-    let reply = run_turn(client, local_port, provider, input, output, turn, policy).await?;
+    let task = run_turn(client, local_port, provider, input, output, turn, policy);
+    let reply = Box::pin(task).await?;
     Ok(reply.metrics)
 }
 
@@ -2093,8 +2118,21 @@ async fn execute(
         tool: tool.clone(),
     };
     events::emit(emitter, &started);
+    let interrupted = events::Event::ToolEnd {
+        call: id.clone(),
+        tool: tool.clone(),
+        output: String::from("Interrupted"),
+        status: serde_json::to_value(Status::Cancelled)?,
+    };
+    let mut settlement = scopeguard::guard(interrupted, |event| events::emit(emitter, &event));
     let clock = std::time::Instant::now();
     let (result, content) = run(runtime, call, turn, metrics, input, output).await?;
+    *settlement = events::Event::ToolEnd {
+        call: id.clone(),
+        tool: tool.clone(),
+        output: content.content.clone(),
+        status: serde_json::to_value(content.status)?,
+    };
     let duration = clock.elapsed().as_millis();
     if let Some(observer) = &input.experiment {
         crate::experiment::tool(observer, &id, &tool, content.status, duration);
@@ -2116,13 +2154,7 @@ async fn execute(
     input.history.push(result);
     record_jobs(registry, input).await?;
     crate::sessions::flush(input, false).await?;
-    let ended = events::Event::ToolEnd {
-        call: id,
-        output: content.content,
-        status: serde_json::to_value(content.status)?,
-        tool,
-    };
-    events::emit(emitter, &ended);
+    drop(settlement);
     Ok(())
 }
 

@@ -12,7 +12,7 @@ use pank_gleam::{
 };
 use std::{collections::BTreeMap, future, pin::Pin, time::Duration};
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     time::{self, Sleep},
 };
 
@@ -27,7 +27,16 @@ pub struct Setup {
     pub subscriptions: Vec<Subscription>,
 }
 
+type Response = Result<serde_json::Value, String>;
+struct Invocation {
+    event: Event,
+    reply: oneshot::Sender<Response>,
+}
+#[derive(Clone)]
+pub struct Endpoint(mpsc::Sender<Invocation>);
+
 pub struct Actor {
+    endpoint: Endpoint,
     events: mpsc::Sender<Lifecycle>,
     stop: watch::Sender<bool>,
 }
@@ -45,6 +54,11 @@ pub enum Lifecycle {
     PromptOpened(PromptKind),
     Settled(TurnOrigin, Outcome),
     Started(TurnOrigin, Turn),
+    ToolSettled {
+        call: String,
+        name: String,
+        outcome: Outcome,
+    },
     WorkerTransition {
         active: u32,
         id: String,
@@ -76,8 +90,34 @@ struct Changes {
     pending: Timers,
 }
 
+pub fn endpoint(actor: &Actor) -> Endpoint {
+    actor.endpoint.clone()
+}
+pub async fn invoke(endpoint: &Endpoint, event: Event) -> Response {
+    let (reply, response) = oneshot::channel();
+    let invocation = Invocation { event, reply };
+    endpoint
+        .0
+        .try_send(invocation)
+        .map_err(|error| format!("Tool queue: {error}"))?;
+    response
+        .await
+        .map_err(|error| format!("Tool registration retired: {error}"))?
+}
 fn delivery(lifecycle: Lifecycle) -> Delivery {
     let (event, turn) = match lifecycle {
+        Lifecycle::ToolSettled {
+            call,
+            name,
+            outcome,
+        } => (
+            Event::ToolSettled {
+                call,
+                name,
+                outcome,
+            },
+            None,
+        ),
         Lifecycle::Opened(reason) => (Event::Opened(reason), None),
         Lifecycle::Attached(turn) => {
             let active = turn.is_some();
@@ -121,12 +161,18 @@ pub async fn prepare(mut setup: Setup, initial: Lifecycle) -> Result<Prepared, E
 pub fn start(prepared: Prepared, backlog: &[Lifecycle]) -> Result<Actor, String> {
     let (events, inbox) = mpsc::channel(CAPACITY);
     let (stop, cancellation) = watch::channel(false);
-    let actor = Actor { events, stop };
+    let (sender, calls) = mpsc::channel(CAPACITY);
+    let endpoint = Endpoint(sender);
+    let actor = Actor {
+        endpoint,
+        events,
+        stop,
+    };
     for event in backlog {
         let pending = event.clone();
         send(&actor, pending)?;
     }
-    let task = listen(prepared, inbox, cancellation);
+    let task = listen(prepared, inbox, calls, cancellation);
     tokio::spawn(task);
     Ok(actor)
 }
@@ -213,16 +259,19 @@ fn subscribed(subscriptions: &[Subscription], event: &Event) -> bool {
             .iter()
             .any(|item| matches!(item, Subscription::Prompts)),
         Event::Elapsed(_) | Event::Denied(_) => true,
+        Event::ToolSettled { .. } => subscriptions.contains(&Subscription::ToolOutcomes),
+        Event::Invoke { .. } => false,
     }
 }
 
 async fn listen(
     prepared: Prepared,
     inbox: mpsc::Receiver<Lifecycle>,
+    calls: mpsc::Receiver<Invocation>,
     mut stop: watch::Receiver<bool>,
 ) {
     let cancellation = stop.clone();
-    let task = process(prepared, inbox, cancellation);
+    let task = process(prepared, inbox, calls, cancellation);
     tokio::select! {
         biased;
         Err(_) = stop.wait_for(|closing| *closing) => (),
@@ -233,13 +282,18 @@ async fn listen(
 async fn process(
     prepared: Prepared,
     mut inbox: mpsc::Receiver<Lifecycle>,
+    mut calls: mpsc::Receiver<Invocation>,
     mut stop: watch::Receiver<bool>,
 ) {
     let Prepared {
         mut setup,
         mut timers,
     } = prepared;
-    while let Some(input) = next(&mut inbox, &mut stop, &mut timers).await {
+    loop {
+        let input = tokio::select! {biased;
+        event=next(&mut inbox,&mut stop,&mut timers)=>{let Some(input)=event else {break;};input},
+        Some(call)=calls.recv()=>{respond(&mut setup,call,&mut timers,&stop).await;continue;}
+        };
         let owner = input.turn.as_ref();
         if matches!(input.event, Event::Elapsed(_)) && expired(owner) {
             continue;
@@ -260,6 +314,50 @@ async fn process(
     }
 }
 
+async fn respond(
+    setup: &mut Setup,
+    call: Invocation,
+    timers: &mut Timers,
+    stop: &watch::Receiver<bool>,
+) {
+    let Invocation { event, mut reply } = call;
+    let task = answer(setup, event, timers, stop);
+    let result = tokio::select! {biased;()=reply.closed()=>return,result=task=>result};
+    if let Err(_abandoned) = reply.send(result) {
+        tracing::debug!("Tool invocation abandoned");
+    }
+}
+async fn answer(
+    setup: &mut Setup,
+    event: Event,
+    timers: &mut Timers,
+    stop: &watch::Receiver<bool>,
+) -> Response {
+    let request = Request::Update {
+        state: setup.state.clone(),
+        event,
+    };
+    let reply = contracts::request(&mut setup.feature, request)
+        .await
+        .map_err(|error| error.to_string())?;
+    let Reply::Updated { state, mut effects } = reply else {
+        let reason = "Expected tool update".into();
+        return Err(reason);
+    };
+    let Some(Effect::Respond(response)) = effects.pop() else {
+        let reason = "Tool update must end with one Respond or Reject".into();
+        return Err(reason);
+    };
+    let changes = stage(setup, None, effects, timers, stop)
+        .await
+        .map_err(|error| error.to_string())?;
+    if *stop.borrow() {
+        let reason = "Tool registration closed".into();
+        return Err(reason);
+    }
+    commit(setup, state, timers, changes);
+    response
+}
 fn expired(turn: Option<&Turn>) -> bool {
     turn.is_some_and(|generation| !matches!(generation.has_changed(), Ok(false)))
 }
@@ -342,6 +440,11 @@ fn commit(setup: &mut Setup, state: String, timers: &mut Timers, changes: Change
 }
 
 async fn permit(_: &domain::ExtensionId, request: &Action) -> Result<(), Error> {
+    if matches!(request.1, Effect::Respond(_)) {
+        let reason = "A reply requires a pending tool invocation".into();
+        let error = Error::Effect(reason);
+        return Err(error);
+    }
     if let (
         None,
         Effect::Timer {
@@ -368,6 +471,7 @@ where
 
 fn apply((turn, effect): Action, timers: &mut Timers, facts: &mut CustomFacts) {
     match effect {
+        Effect::Respond(_) => tracing::error!("Unexpected tool response"),
         Effect::Timer {
             key,
             milliseconds,

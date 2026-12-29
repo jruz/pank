@@ -26,13 +26,18 @@ pub enum Reply {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Subscription {
     Sessions,
     Turns,
     Settlement,
     Workers,
     Prompts,
+    ToolOutcomes,
+    Tool {
+        name: String,
+        definition: serde_json::Value,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +101,17 @@ pub enum Event {
     PromptClosed(PromptKind),
     Elapsed(String),
     Denied(String),
+    Invoke {
+        call: String,
+        name: String,
+        arguments: String,
+        entries: String,
+    },
+    ToolSettled {
+        call: String,
+        name: String,
+        outcome: Outcome,
+    },
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +126,7 @@ pub enum Effect {
         value: sources::Fact,
     },
     Withdraw(String),
+    Respond(Result<serde_json::Value, String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +168,11 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Settlement", &[]),
             ("Workers", &[]),
             ("Prompts", &[]),
+            ("ToolOutcomes", &[]),
+            (
+                "Tool",
+                &["name: String", "description: String", "parameters: String"],
+            ),
         ],
     )?;
     schema::variants(
@@ -233,6 +255,19 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("PromptClosed", &["PromptKind"]),
             ("Elapsed", &["String"]),
             ("Denied", &["String"]),
+            (
+                "Invoke",
+                &[
+                    "call: String",
+                    "name: String",
+                    "arguments: String",
+                    "entries: String",
+                ],
+            ),
+            (
+                "ToolSettled",
+                &["call: String", "name: String", "outcome: Outcome"],
+            ),
         ],
     )?;
     schema::variants(module, "Scope", &[("Session", &[]), ("Turn", &[])])?;
@@ -246,6 +281,11 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ),
             ("Publish", &["name: String", "value: pank/sources.Fact"]),
             ("Withdraw", &["String"]),
+            (
+                "Respond",
+                &["content: String", "details: String", "entries: String"],
+            ),
+            ("Reject", &["String"]),
         ],
     )?;
     schema::variants(
@@ -334,6 +374,17 @@ fn encode(event: &Event) -> Value {
         Event::PromptClosed(kind) => variant(9, [encode_prompt(*kind)]),
         Event::Elapsed(key) => variant(10, [text(key)]),
         Event::Denied(reason) => variant(11, [text(reason)]),
+        Event::Invoke {
+            call,
+            name,
+            arguments,
+            entries,
+        } => variant(12, [text(call), text(name), text(arguments), text(entries)]),
+        Event::ToolSettled {
+            call,
+            name,
+            outcome,
+        } => variant(13, [text(call), text(name), encode_outcome(*outcome)]),
     }
 }
 
@@ -352,6 +403,24 @@ fn subscription(item: &Value) -> Result<Subscription, String> {
         (2, []) => Ok(Subscription::Settlement),
         (3, []) => Ok(Subscription::Workers),
         (4, []) => Ok(Subscription::Prompts),
+        (5, []) => Ok(Subscription::ToolOutcomes),
+        (
+            6,
+            [
+                Value::Text(name),
+                Value::Text(description),
+                Value::Text(raw),
+            ],
+        ) => {
+            let name = fact_name(name)?;
+            let parameters: serde_json::Value =
+                serde_json::from_str(raw).map_err(|error| error.to_string())?;
+            if parameters["type"] != "object" {
+                return Err(format!("Expected object parameters for {name}"));
+            }
+            let definition = serde_json::json!({"type":"function","name":name,"description":description.to_string(),"parameters":parameters,"strict":false});
+            Ok(Subscription::Tool { name, definition })
+        }
         _ => {
             let reason = "Invalid listener subscription".into();
             Err(reason)
@@ -424,6 +493,32 @@ fn effect(item: &Value) -> Result<Effect, String> {
             value: fact(value)?,
         }),
         (2, [Value::Text(name)]) => fact_name(name).map(Effect::Withdraw),
+        (3, [Value::Text(content), Value::Text(details), Value::Text(raw)]) => {
+            let entries: Vec<serde_json::Value> =
+                serde_json::from_str(raw).map_err(|error| error.to_string())?;
+            for entry in &entries {
+                if entry["namespace"].as_str().is_none_or(str::is_empty)
+                    || entry.get("data").is_none()
+                {
+                    let reason = "Expected namespace and data in tool entry".into();
+                    return Err(reason);
+                }
+            }
+            let value = serde_json::json!({"content":content.to_string(),"details":details.to_string(),"entries":entries,"status":"success"});
+            let reply = Ok(value);
+            {
+                let effect = Effect::Respond(reply);
+                Ok(effect)
+            }
+        }
+        (4, [Value::Text(reason)]) => {
+            let message = reason.to_string();
+            let reply = Err(message);
+            {
+                let effect = Effect::Respond(reply);
+                Ok(effect)
+            }
+        }
         _ => {
             let reason = "Invalid listener effect".into();
             Err(reason)

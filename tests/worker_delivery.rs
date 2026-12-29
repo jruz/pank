@@ -120,20 +120,15 @@ async fn failed_completion_policy_fails_only_the_owning_turn() {
     let pid = std::process::id();
     let root = std::env::temp_dir().join(format!("pank-worker-delivery-{pid}"));
     tokio::fs::create_dir(&root).await.expect("directory");
-    let path = root.join("agent.scm");
+    let path = root.join("agent.gleam");
     let registry = jobs::Registry::default();
     let file = path.as_path();
     let source = Some(file);
     for (response, reason) in [
-        ("(error! \"broken\")", "extension call failed"),
-        (r#""{\"bad\":true}""#, "bad"),
+        ("d.Num(42)", "invalid type"),
+        (r#"d.Obj([d.Field("bad",d.Flag(True))])"#, "bad"),
     ] {
-        let policy = format!(
-            r#"
-(define (job-command route args) (job-launch "[{{\"command\":\"true\"}}]" "single"))
-(define (job-feedback event) "started")
-(define (job-complete row mode) {response})"#
-        );
+        let policy=include_str!("../extensions/src/agent.gleam").replace("command(route, args)",r#"d.Parsed("{\"op\":\"launch\",\"mode\":\"single\",\"interval_ms\":5000,\"request\":{\"commands\":[{\"command\":\"true\"}]}}")"#).replace("d.Str(feedback(data))",r#"d.Str("started")"#).replace("t.JobComplete(row, _) -> {",&format!("t.JobComplete(_, \"single\") -> {response} t.JobComplete(row, _) -> {{"));
         tokio::fs::write(&path, policy).await.expect("policy");
         let (result, _) = worker(&registry, source, None).await;
         jobs::shutdown(&registry).await.expect("job shutdown");

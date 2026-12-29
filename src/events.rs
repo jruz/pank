@@ -226,26 +226,45 @@ pub struct Delivery {
     pub turn: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Registration(u64);
+#[derive(Clone)]
 pub enum Offer {
     Hidden(String),
-    Missing { prefix: String },
-    Tool { definition: Value, name: String },
+    Listener {
+        definition: Value,
+        name: String,
+        endpoint: crate::listeners::registry::Endpoint,
+    },
+    Missing {
+        prefix: String,
+    },
+    Tool {
+        definition: Value,
+        name: String,
+        registration: Registration,
+    },
 }
 
 pub enum Command {
     Call {
         arguments: String,
         name: String,
+        registration: Registration,
         reply: oneshot::Sender<Result<String, String>>,
     },
     Event(Box<Delivery>),
     Receive {
+        registration: Registration,
         name: String,
         reply: oneshot::Sender<Result<String, String>>,
         response: Value,
     },
     Settle(oneshot::Sender<()>),
-    Tools(oneshot::Sender<Vec<Offer>>),
+    Tools {
+        reply: oneshot::Sender<Vec<Offer>>,
+        reserved: std::collections::BTreeSet<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -267,6 +286,7 @@ pub struct Emitter {
     agent: String,
     bus: Option<Bus>,
     cancelled: watch::Sender<Option<u64>>,
+    catalog: watch::Sender<Vec<Offer>>,
     listeners: Option<crate::listeners::registry::Link>,
     model: watch::Sender<Option<Choice>>,
     session: String,
@@ -447,6 +467,20 @@ fn lifecycle(link: &crate::listeners::registry::Link, event: &Event) {
             let mapped = listener_prompt(*kind);
             registry::Signal::PromptClosed(mapped)
         }
+        Event::ToolEnd {
+            call, tool, status, ..
+        } => {
+            let outcome = match status.as_str() {
+                Some("success") => Outcome::Done,
+                Some("cancelled") => Outcome::Cancelled,
+                _ => Outcome::Error,
+            };
+            registry::Signal::ToolSettled {
+                call: call.clone(),
+                name: tool.clone(),
+                outcome: listener_outcome(outcome),
+            }
+        }
         Event::SessionEnd => registry::Signal::Close,
         Event::SessionCompact { .. }
         | Event::SessionCompactFailed { .. }
@@ -460,7 +494,6 @@ fn lifecycle(link: &crate::listeners::registry::Link, event: &Event) {
         | Event::RequestAccepted
         | Event::Response { .. }
         | Event::Timer { .. }
-        | Event::ToolEnd { .. }
         | Event::ToolStart { .. }
         | Event::ToolProgress { .. } => return,
     };
@@ -713,24 +746,88 @@ pub async fn settle(emitter: &Emitter) -> Result<(), Error> {
     Ok(())
 }
 
-pub async fn tools(emitter: &Emitter) -> Result<Vec<Offer>, Error> {
-    let registered = ask(emitter, Command::Tools).await?;
-    let definitions = registered.into_iter().flatten().collect();
+pub fn registration() -> Registration {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    Registration(number)
+}
+#[must_use]
+pub fn accepted(emitter: &Emitter) -> Vec<Offer> {
+    emitter.catalog.borrow().clone()
+}
+fn reserve(
+    link: &crate::listeners::registry::Link,
+    mut names: std::collections::BTreeSet<String>,
+    offers: &[Offer],
+) {
+    for offer in offers {
+        if let Offer::Tool { name, .. } | Offer::Hidden(name) = offer {
+            let key = name.clone();
+            names.insert(key);
+        }
+    }
+    crate::listeners::registry::reserve(link, names);
+}
+pub fn publish(
+    emitter: &Emitter,
+    offers: Vec<Offer>,
+    reserved: std::collections::BTreeSet<String>,
+) {
+    if let Some(link) = &emitter.listeners {
+        reserve(link, reserved, &offers);
+    }
+    emitter.catalog.send_replace(offers);
+}
+pub async fn tools(
+    emitter: &Emitter,
+    mut reserved: std::collections::BTreeSet<String>,
+) -> Result<Vec<Offer>, Error> {
+    let mut definitions = Vec::new();
+    if let Some(link) = &emitter.listeners {
+        let initial = reserved.clone();
+        let previous = accepted(emitter);
+        reserve(link, initial, &previous);
+        for (name, definition, endpoint) in crate::listeners::registry::tools(link)
+            .await
+            .map_err(Error)?
+        {
+            let key = name.clone();
+            reserved.insert(key);
+            let offer = Offer::Listener {
+                name,
+                definition,
+                endpoint,
+            };
+            definitions.push(offer);
+        }
+    }
+    let registered = ask(emitter, |reply| Command::Tools { reply, reserved }).await?;
+    if let Some(offers) = registered {
+        definitions.extend(offers);
+    }
     Ok(definitions)
 }
 
-pub async fn invoke(emitter: &Emitter, name: String, arguments: String) -> Result<String, String> {
-    call(emitter, name, arguments)
+pub async fn invoke(
+    emitter: &Emitter,
+    registration: Registration,
+    name: String,
+    arguments: String,
+) -> Result<String, String> {
+    call(emitter, registration, name, arguments)
         .await
         .map_err(|error| error.to_string())?
 }
 
-pub async fn call(
+async fn call(
     emitter: &Emitter,
+    registration: Registration,
     name: String,
     arguments: String,
 ) -> Result<Result<String, String>, Error> {
     let answer = ask(emitter, |reply| Command::Call {
+        registration,
         arguments,
         name,
         reply,

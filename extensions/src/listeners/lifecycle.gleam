@@ -99,6 +99,9 @@ pub fn update(state: String, event: l.Event) -> l.Update {
       l.Updated(state, [publish("prompt", label)])
     }
     l.PromptClosed(_) -> l.Updated(state, [l.Withdraw("prompt")])
-    l.Elapsed(_) | l.Denied(_) -> l.Updated(state, [])
+    l.Invoke(_, _, _, _)
+    | l.ToolSettled(_, _, _)
+    | l.Elapsed(_)
+    | l.Denied(_) -> l.Updated(state, [])
   }
 }

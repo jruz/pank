@@ -1,4 +1,4 @@
-use crate::{bounded, hooks, modules::Extension};
+use crate::bounded;
 use rmcp::transport::TokioChildProcess;
 use std::{io, path, process};
 use tokio::{io::AsyncReadExt as _, sync::oneshot};
@@ -23,8 +23,6 @@ pub enum Error {
     Task(#[from] tokio::task::JoinError),
     #[error("Command timed out after {0}s")]
     Timeout(u64),
-    #[error("Invalid agent.scm command-timeout")]
-    TimeoutPolicy,
 }
 
 #[derive(serde::Deserialize)]
@@ -165,12 +163,9 @@ pub async fn command_timeout(
     if let Some(timeout) = seconds {
         return Ok(timeout);
     }
-    let Ok(Some(value)) = hooks::policy(file, Extension::Agent, "command-timeout", &[]).await
-    else {
-        return Err(Error::TimeoutPolicy);
-    };
-    let configured = serde_json::from_str(&value)?;
-    Ok(configured)
+    crate::tool_policy::request(file, pank_gleam::contracts::tools::Event::Timeout)
+        .await
+        .map_err(Error::Io)
 }
 
 pub async fn text(file: Option<&path::Path>, raw: &str) -> Result<String, Error> {

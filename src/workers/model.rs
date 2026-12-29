@@ -29,8 +29,8 @@ pub enum Error {
     Multiple(Box<Self>, Box<Self>),
     #[error("Worker request not started")]
     NotStarted,
-    #[error("agent.scm: worker-failure: {0}")]
-    Notification(&'static str),
+    #[error("agent.gleam: worker-failure: {0}")]
+    Notification(std::io::Error),
     #[error("A worker requires a selected session")]
     Owner,
     #[error(transparent)]

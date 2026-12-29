@@ -373,7 +373,12 @@ pub fn check_migration(name: &str) -> io::Result<()> {
     if let Some(stem) = name.strip_suffix(".scm")
         && matches!(
             stem,
-            "statusline"
+            "tools"
+                | "agent"
+                | "mcp"
+                | "tool-dispatch"
+                | "mcp-dispatch"
+                | "statusline"
                 | "layout"
                 | "theme"
                 | "facts"
@@ -481,12 +486,7 @@ fn calls_host(source: &str) -> bool {
     source
         .split('(')
         .filter_map(|form| form.split_whitespace().next())
-        .any(|name| {
-            matches!(
-                name,
-                "on" | "register-mcp-server" | "register-request-tool" | "register-tool"
-            )
-        })
+        .any(|name| matches!(name, "on" | "register-request-tool" | "register-tool"))
 }
 
 #[must_use]

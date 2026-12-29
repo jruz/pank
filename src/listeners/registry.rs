@@ -14,7 +14,7 @@ use pank_gleam::{
     domain,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
 };
@@ -46,7 +46,9 @@ pub struct Factory {
 #[derive(Clone)]
 pub struct Link {
     boundary: channel::Sender<()>,
+    catalog: channel::Receiver<Option<Catalog>>,
     events: mpsc::Sender<Lifecycle>,
+    reserved: channel::Sender<Option<BTreeSet<String>>>,
     view: View,
 }
 
@@ -75,6 +77,11 @@ pub enum Signal {
     PromptOpened(PromptKind),
     Settled(TurnOrigin, Outcome),
     Start(TurnOrigin),
+    ToolSettled {
+        call: String,
+        name: String,
+        outcome: Outcome,
+    },
     Worker {
         active: u32,
         id: String,
@@ -83,10 +90,15 @@ pub enum Signal {
     },
 }
 
+pub type Endpoint = actor::Endpoint;
+
+type Definitions = BTreeMap<String, serde_json::Value>;
+type Catalog = Vec<(String, serde_json::Value, Endpoint)>;
 struct Active {
     actor: actor::Actor,
     errors: mpsc::Receiver<String>,
     facts: channel::Receiver<CustomFacts>,
+    tools: Definitions,
 }
 
 #[derive(Default)]
@@ -102,6 +114,7 @@ struct Candidate {
     facts: channel::Receiver<CustomFacts>,
     prepared: actor::Prepared,
     source: String,
+    tools: Definitions,
 }
 
 enum Change {
@@ -111,6 +124,32 @@ enum Change {
 
 type Pending = FuturesUnordered<BoxFuture<'static, Change>>;
 
+pub fn reserve(link: &Link, names: BTreeSet<String>) {
+    let reserved = Some(names);
+    link.reserved.send_if_modified(|current| {
+        if *current == reserved {
+            return false;
+        }
+        *current = reserved;
+        true
+    });
+}
+pub async fn tools(link: &Link) -> Result<Catalog, String> {
+    let mut current = link.catalog.clone();
+    let result = current
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|error| error.to_string())?;
+    result
+        .clone()
+        .ok_or_else(|| String::from("Listener registry closed"))
+}
+pub async fn invoke(
+    endpoint: &Endpoint,
+    event: pank_gleam::contracts::listener::Event,
+) -> Result<serde_json::Value, String> {
+    actor::invoke(endpoint, event).await
+}
 pub fn factory(directory: &Path, session: &gleam::Session) -> Factory {
     Factory {
         directory: directory.to_owned(),
@@ -123,12 +162,16 @@ pub fn connect(factory: &Factory) -> Link {
     let initial = Snapshot::default();
     let (updates, receiver) = channel::channel(initial);
     let runtime = factory.clone();
-    let task = follow(runtime, incoming, updates);
+    let (offers, catalog) = channel::channel(None);
+    let (reserved, names) = channel::channel(None);
+    let task = follow(runtime, incoming, updates, offers, names);
     tokio::spawn(task);
     let current = Some(receiver);
     let view = View(current);
     Link {
         events,
+        catalog,
+        reserved,
         view,
         boundary: channel::Sender::new(()),
     }
@@ -174,6 +217,15 @@ pub fn emit(link: &Link, signal: Signal) {
         link.boundary.send_replace(());
     }
     let event = match signal {
+        Signal::ToolSettled {
+            call,
+            name,
+            outcome,
+        } => Lifecycle::ToolSettled {
+            call,
+            name,
+            outcome,
+        },
         Signal::Open(reason) => Lifecycle::Opened(reason),
         Signal::Close => Lifecycle::Closing,
         Signal::Start(origin) => {
@@ -229,6 +281,20 @@ async fn prepare(
     let (errors, reports) = mpsc::channel(1);
     let empty = CustomFacts::new();
     let (facts, values) = channel::channel(empty);
+    let mut tools = Definitions::new();
+    for subscription in &subscriptions {
+        if let pank_gleam::contracts::listener::Subscription::Tool {
+            name: tool,
+            definition,
+        } = subscription
+        {
+            let key = tool.clone();
+            let schema = definition.clone();
+            if tools.insert(key, schema).is_some() {
+                return Err(Error::Registration);
+            }
+        }
+    }
     let setup = actor::Setup {
         caller,
         errors,
@@ -239,6 +305,7 @@ async fn prepare(
     };
     let prepared = actor::prepare(setup, event).await?;
     let candidate = Candidate {
+        tools,
         errors: reports,
         facts: values,
         prepared,
@@ -266,6 +333,7 @@ fn schedule(
     session: &gleam::Session,
     initial: &Lifecycle,
     pending: &Pending,
+    reserved: &channel::Receiver<Option<BTreeSet<String>>>,
 ) {
     let mut sources: BTreeMap<String, Source> = BUNDLED
         .iter()
@@ -285,12 +353,21 @@ fn schedule(
         .failures
         .retain(|name, _| sources.contains_key(name));
     for (name, source_input) in sources {
+        let mut names = reserved.clone();
         let mut runtime = session.clone();
         let event = initial.clone();
         let previous = registry.sources.get(&name).cloned();
         let task = async move {
             let known = previous.as_ref();
             let result = prepare(&mut runtime, &name, source_input, known, event).await;
+            if matches!(&result,Ok(Some(candidate)) if !candidate.tools.is_empty())
+                && let Err(error) = names.wait_for(Option::is_some).await
+            {
+                tracing::debug!(%error);
+                let failed = Err(Error::Registration);
+                let rejection = Box::new(failed);
+                return Change::Prepared(name, rejection);
+            }
             let change = Box::new(result);
             Change::Prepared(name, change)
         };
@@ -304,6 +381,7 @@ fn activate(
     name: String,
     result: Result<Option<Candidate>, Error>,
     backlog: &[Lifecycle],
+    reserved: Option<&BTreeSet<String>>,
 ) {
     registry.failures.remove(&name);
     let candidate = match result {
@@ -315,6 +393,18 @@ fn activate(
             return;
         }
     };
+    for key in candidate.tools.keys() {
+        if reserved.is_some_and(|names| names.contains(key))
+            || registry
+                .entries
+                .iter()
+                .any(|(owner, active)| owner != &name && active.tools.contains_key(key))
+        {
+            let reason = format!("Tool already registered: {key}");
+            registry.failures.insert(name, reason);
+            return;
+        }
+    }
     let actor = match actor::start(candidate.prepared, backlog) {
         Ok(actor) => actor,
         Err(reason) => {
@@ -323,6 +413,7 @@ fn activate(
         }
     };
     let active = Active {
+        tools: candidate.tools,
         actor,
         errors: candidate.errors,
         facts: candidate.facts,
@@ -398,7 +489,8 @@ fn broadcast(registry: &mut Registry, signal: &Lifecycle) {
         | Lifecycle::Closing => {
             registry.turn = None;
         }
-        Lifecycle::AttemptFinished(_)
+        Lifecycle::ToolSettled { .. }
+        | Lifecycle::AttemptFinished(_)
         | Lifecycle::Settled(_, _)
         | Lifecycle::WorkerTransition { .. }
         | Lifecycle::PromptOpened(_)
@@ -422,6 +514,8 @@ async fn follow(
     factory: Factory,
     mut incoming: mpsc::Receiver<Lifecycle>,
     updates: channel::Sender<Snapshot>,
+    offers: channel::Sender<Option<Catalog>>,
+    reserved: channel::Receiver<Option<BTreeSet<String>>>,
 ) {
     let Some(Lifecycle::Opened(open_reason)) = incoming.recv().await else {
         return;
@@ -469,14 +563,19 @@ async fn follow(
                         } else {
                             Lifecycle::Attached(registry.turn.clone())
                         };
-                        schedule(&mut registry, paths, &factory.session, &initial, &pending);
+                        schedule(&mut registry,paths,&factory.session,&initial,&pending,&reserved);
                     }
                     Change::Discovered(Err(error)) => {
                         let name = String::new();
                         let message = error.to_string();
                         registry.failures.insert(name, message);
                     }
-                    Change::Prepared(name, result) => activate(&mut registry, name, *result, &backlog),
+                    Change::Prepared(name, result) => {
+                        let names = reserved.borrow();
+                        let taken = names.as_ref();
+                        activate(&mut registry, name, *result, &backlog, taken);
+                        drop(names);
+                    }
                 }
                 if pending.is_empty() {
                     opening = false;
@@ -484,6 +583,19 @@ async fn follow(
                 }
             }
             () = output(&mut registry) => {}
+        }
+        if pending.is_empty() && !opening {
+            let catalog = registry
+                .entries
+                .values()
+                .flat_map(|active| {
+                    active.tools.iter().map(|(name, schema)| {
+                        (name.clone(), schema.clone(), actor::endpoint(&active.actor))
+                    })
+                })
+                .collect();
+            let ready = Some(catalog);
+            offers.send_replace(ready);
         }
         publish(&registry, &updates);
     }

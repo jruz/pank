@@ -12,6 +12,8 @@ async fn read(owner: &jobs::Registry, request: serde_json::Value) -> String {
 
 #[tokio::test]
 async fn investigate() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let main = jobs::Registry::default();
     let events = events::Emitter::default();
     let worker = jobs::worker(&main, "test", events);
@@ -65,6 +67,8 @@ async fn investigate() {
 
 #[tokio::test]
 async fn long_unicode_line_resumes_across_handoff() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let owner = jobs::Registry::default();
     let script = "printf 'before\\n'; printf '%016382d' 0; printf 'needle'; printf '\u{20ac}%.0s' {1..50000}; printf '\\nafter'";
     let args = json!({"command":script}).to_string();
@@ -102,6 +106,8 @@ async fn long_unicode_line_resumes_across_handoff() {
 
 #[tokio::test]
 async fn report_preserves_diagnostics_among_passing_tests() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let owner = jobs::Registry::default();
     let script = "for i in {1..300}; do echo test case$i ... ok; done; printf 'thread panicked at src/lib.rs:42:7\\nassertion failed\\nerror TS2304\\nFAIL src/sample.test.ts:31\\n1) tests/home.spec.ts:7\\nfatal: rejected\\nerror: builder for fixture failed\\n'; seq 20000; exit 1";
     let args = json!({"command":script}).to_string();
@@ -125,6 +131,8 @@ async fn report_preserves_diagnostics_among_passing_tests() {
 
 #[tokio::test]
 async fn wake_and_continue() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let owner = jobs::Registry::default();
     let request=json!({"commands":[{"command":"echo ready; sleep 1; echo ready; yes noisy | head -1000; printf last","ready":"ready","alert":"noisy"}]}).to_string();
     let launch = jobs::dispatch(&owner, None, "background_start", &request).await;

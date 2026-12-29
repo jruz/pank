@@ -1,30 +1,24 @@
 use crate::providers;
 use crate::providers::Adapter;
 use crate::{
-    acp,
-    capabilities::api,
-    config, delegation, diagnostics,
+    acp, delegation,
     events::Offer,
-    modules::{self, Extension},
     process,
     provider::{self, Provider},
-    tools,
+    tool_policy, tools,
     transport::Transport,
-    watchdog,
 };
 use pank_gleam::contracts::provider::{
     Build, Event as Input, Interface, Reply, Stream, WindowSlot,
 };
+use pank_gleam::contracts::tools::Event as Policy;
 use serde_json::Value;
 use std::{borrow::Cow, collections::BTreeSet};
-use steel::{rvals::SteelVal, steel_vm::engine::Engine};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("Invalid action from {0}")]
     Action(&'static str),
-    #[error("Cannot load {name}: {reason}")]
-    Compile { name: &'static str, reason: String },
     #[error(transparent)]
     Delegation(#[from] delegation::Invalid),
     #[error(transparent)]
@@ -33,13 +27,7 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error("{name}: {reason}")]
-    Script { name: String, reason: String },
-    #[error("{name}: {reason}")]
-    Stopped {
-        name: &'static str,
-        reason: watchdog::Error,
-    },
+
     #[error("Invalid {kind} event: expected {expected} at {field}, got {actual}")]
     StreamField {
         kind: &'static str,
@@ -181,15 +169,17 @@ pub struct Delegation {
 
 pub struct Runtime {
     adapter: Adapter,
-    agent: Engine,
+    agent: tool_policy::Agent,
     delegation: Option<Requests>,
+    diagnostics: Vec<String>,
+    listeners: std::collections::BTreeMap<String, crate::listeners::registry::Endpoint>,
     tools: tools::Registry,
 }
 
 struct DelegationTool(String);
 
 pub struct Route<'runtime> {
-    agent: &'runtime mut Engine,
+    agent: &'runtime mut tool_policy::Agent,
     arguments: &'runtime str,
     name: DelegationTool,
     requests: &'runtime Requests,
@@ -228,16 +218,19 @@ pub async fn phase(
     directory: &std::path::Path,
     number: crate::phase::Phase,
 ) -> Result<String, Error> {
-    let path = Some(directory);
-    let mut engine = load(path, Extension::Agent).await?;
+    let file = directory.join("agent.gleam");
+    let source = file.as_path();
+    let path = Some(source);
     let label = crate::phase::label(number);
-    call(&mut engine, "phase-assignment", vec![label])
+    let event = Policy::Phase(label);
+    tool_policy::request(path, event).await.map_err(Error::Io)
 }
 
-fn expand(runtime: &mut Runtime, names: &BTreeSet<String>) -> Result<BTreeSet<String>, Error> {
-    let encoded = serde_json::to_string(names)?;
-    let expanded = call(&mut runtime.agent, "role-tools", vec![encoded])?;
-    let values: BTreeSet<String> = serde_json::from_str(&expanded)?;
+fn expand(runtime: &Runtime, names: &BTreeSet<String>) -> Result<BTreeSet<String>, Error> {
+    let data = serde_json::to_value(names)?;
+    let event = Policy::Roles(data);
+    let expanded = tool_policy::invoke(&runtime.agent, event)?;
+    let values: BTreeSet<String> = serde_json::from_value(expanded)?;
     for name in &values {
         let delegated = runtime
             .delegation
@@ -273,6 +266,10 @@ pub fn select_tools(
         }
         available
     };
+    if exact && let Some(role) = names {
+        let permitted = expand(runtime, role)?;
+        allowed.retain(|name| permitted.contains(name));
+    }
     if recall && !exact {
         for (name, capability) in &runtime.tools.actions {
             if matches!(capability, tools::Capability::Sessions(tools::Query::Read)) {
@@ -313,12 +310,64 @@ pub fn select_tools(
     Ok(())
 }
 
+#[must_use]
+pub fn listener<'runtime>(
+    runtime: &'runtime Runtime,
+    name: &str,
+) -> Option<&'runtime crate::listeners::registry::Endpoint> {
+    if runtime.tools.actions.contains_key(name) {
+        runtime.listeners.get(name)
+    } else {
+        None
+    }
+}
+
+#[must_use]
+pub fn reserved(runtime: &Runtime) -> BTreeSet<String> {
+    let mut names: BTreeSet<_> = runtime.tools.actions.keys().cloned().collect();
+    if let Some(requests) = &runtime.delegation {
+        let delegated = requests.names.iter().cloned();
+        names.extend(delegated);
+    }
+    names
+}
+pub fn diagnostics(runtime: &mut Runtime) -> Vec<String> {
+    std::mem::take(&mut runtime.diagnostics)
+}
 pub fn extend(runtime: &mut Runtime, offers: Vec<Offer>) -> Result<(), Error> {
     let invalid = Error::Action("tool-registry");
+    let mut pending = BTreeSet::new();
+    for offer in &offers {
+        let name = match offer {
+            Offer::Hidden(name) | Offer::Tool { name, .. } | Offer::Listener { name, .. } => name,
+            Offer::Missing { .. } => continue,
+        };
+        if known(&runtime.tools, name)
+            || runtime
+                .delegation
+                .as_ref()
+                .is_some_and(|requests| requests.names.contains(name))
+            || !pending.insert(name)
+        {
+            let message = format!("Tool already registered: {name}");
+            let error = std::io::Error::other(message);
+            let rejection = Error::Io(error);
+            return Err(rejection);
+        }
+    }
     let registry = &mut runtime.tools;
     let definitions = registry.definitions.as_array_mut().ok_or(invalid)?;
     for offer in offers {
-        let (name, definition) = match offer {
+        let (name, definition, action) = match offer {
+            Offer::Listener {
+                definition,
+                name,
+                endpoint,
+            } => {
+                let key = name.clone();
+                runtime.listeners.insert(key, endpoint);
+                (name, definition, tools::Capability::Listener)
+            }
             Offer::Hidden(name) => {
                 registry.unavailable.insert(name);
                 continue;
@@ -327,22 +376,24 @@ pub fn extend(runtime: &mut Runtime, offers: Vec<Offer>) -> Result<(), Error> {
                 registry.missing.push(prefix);
                 continue;
             }
-            Offer::Tool { definition, name } => (name, definition),
+            Offer::Tool {
+                definition,
+                name,
+                registration,
+            } => (name, definition, tools::Capability::Extension(registration)),
         };
-        definitions.retain(|schema| {
-            let existing = schema.get("name").and_then(Value::as_str);
-            existing.is_none_or(|known| known != name)
-        });
+
         definitions.push(definition);
-        registry.actions.insert(name, tools::Capability::Extension);
+        registry.actions.insert(name, action);
     }
     Ok(())
 }
 
 pub fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Error> {
-    let roles = serde_json::to_string(&delegation.roles)?;
-    let text = call(&mut runtime.agent, "delegation-schema", vec![roles])?;
-    let schema: DelegationSchema = serde_json::from_str(&text)?;
+    let data = serde_json::to_value(&delegation.roles)?;
+    let event = Policy::Delegation(data);
+    let reply = tool_policy::invoke(&runtime.agent, event)?;
+    let schema: DelegationSchema = serde_json::from_value(reply)?;
     let mut names = BTreeSet::new();
     for tool in &schema.tools {
         let invalid = Error::Action("delegation-schema");
@@ -386,12 +437,12 @@ pub fn nested_tools(runtime: &Runtime) -> impl Iterator<Item = (&str, tools::Cap
             Capability::Read
             | Capability::Search(_)
             | Capability::Shell
-            | Capability::Scheme
             | Capability::Edit(_)
             | Capability::Write
             | Capability::Preview
             | Capability::Usage
-            | Capability::Extension
+            | Capability::Extension(_)
+            | Capability::Listener
             | Capability::Jobs
             | Capability::Sessions(_) => Some((name, *action, schema)),
         }
@@ -404,33 +455,6 @@ pub fn capability<'runtime>(
     name: &str,
 ) -> Option<&'runtime tools::Capability> {
     runtime.tools.actions.get(name)
-}
-
-async fn compile(name: &'static str, scripts: Vec<config::Script>) -> Result<Engine, Error> {
-    let mut engine = Engine::new();
-    let control = engine.get_thread_state_controller();
-    let work = move || {
-        api::prepare(&mut engine)?;
-        for script in scripts {
-            config::evaluate(&mut engine, script).map_err(|error| {
-                let reason = error.to_string();
-                Error::Compile { name, reason }
-            })?;
-        }
-        Ok(engine)
-    };
-    watchdog::run(control, work)
-        .await
-        .map_err(|reason| Error::Stopped { name, reason })?
-}
-
-async fn load(directory: Option<&std::path::Path>, extension: Extension) -> Result<Engine, Error> {
-    let name = modules::file(extension);
-    let scripts = match directory {
-        Some(root) => modules::scripts(extension, root).await?,
-        None => modules::bundled(extension),
-    };
-    compile(name, scripts).await
 }
 
 pub fn initialize(worker: &std::path::Path) {
@@ -448,47 +472,22 @@ pub async fn runtime(
 ) -> Result<Runtime, Error> {
     let selected = Some(provider);
     let adapter = adapter_policy(selected).await?;
-    let agent = load(directory, Extension::Agent).await?;
-    let path = directory.map(|root| root.join("tools.scm"));
+    let path = directory.map(|root| root.join("tools.gleam"));
     let file = path.as_deref();
+    let (agent, agent_error) = tool_policy::agent(file).await?;
     let registry = match strategy {
-        crate::edit::Strategy::Exact => tools::registry(file).await,
+        crate::edit::Strategy::Exact => tools::catalog(file).await,
     };
-    let tools = registry.map_err(|error| {
-        tracing::error!(%error);
-        Error::Action("tool-registry")
-    })?;
+    let (tools, tool_error) = registry?;
+    let diagnostics = agent_error.into_iter().chain(tool_error).collect();
     Ok(Runtime {
         delegation: None,
+        diagnostics,
+        listeners: std::collections::BTreeMap::new(),
         adapter,
         agent,
         tools,
     })
-}
-
-fn call(engine: &mut Engine, name: &'static str, args: Vec<String>) -> Result<String, Error> {
-    let values = args
-        .into_iter()
-        .map(|text| {
-            let value = text.into();
-            SteelVal::StringV(value)
-        })
-        .collect();
-    let result = engine
-        .call_function_by_name_with_args(name, values)
-        .map_err(|error| {
-            diagnostics::script(name, None, &error);
-            Error::Script {
-                name: name.to_owned(),
-                reason: error.to_string(),
-            }
-        })?;
-    let SteelVal::StringV(text) = result else {
-        let failure = Error::Action(name);
-        return Err(failure);
-    };
-    let output = text.to_string();
-    Ok(output)
 }
 
 #[must_use]
@@ -620,7 +619,8 @@ pub fn launch(
 }
 pub fn activity(runtime: &mut Runtime, provider: &Provider, line: &str) -> Result<Activity, Error> {
     let raw = serde_json::from_str(line)?;
-    let state = providers::state(&runtime.adapter).ok_or_else(|| Error::Action("launch"))?;
+    let missing = Error::Action("launch");
+    let state = providers::state(&runtime.adapter).ok_or(missing)?;
     let Reply::Activity(data, next) =
         request(&mut runtime.adapter, provider, Input::Line { raw, state })?
     else {
@@ -639,7 +639,8 @@ pub fn process_input(
     note: Value,
     completion: Value,
 ) -> Result<Vec<String>, Error> {
-    let state = providers::state(&runtime.adapter).ok_or_else(|| Error::Action("launch"))?;
+    let missing = Error::Action("launch");
+    let state = providers::state(&runtime.adapter).ok_or(missing)?;
     let event = Input::Input {
         restore,
         history,
@@ -806,19 +807,52 @@ pub fn slot(adapter: &mut Adapter, provider: &Provider, minutes: u32) -> Result<
     }
 }
 pub fn instructions(runtime: &mut Runtime, omitted: String, prompt: &str) -> Result<String, Error> {
-    let args = vec![omitted, prompt.to_owned()];
-    call(&mut runtime.agent, "agent-instructions", args)
+    let event = Policy::Instructions {
+        omitted,
+        prompt: prompt.to_owned(),
+    };
+    agent_text(&runtime.agent, event)
+}
+fn agent_text(policy: &tool_policy::Agent, event: Policy) -> Result<String, Error> {
+    let value = tool_policy::invoke(policy, event)?;
+    serde_json::from_value(value).map_err(Error::Json)
 }
 
 pub async fn delegation_request(route: &mut Route<'_>) -> Result<delegation::Request, Error> {
-    let args = vec![route.name.0.clone(), route.arguments.to_owned()];
-    let raw = call(route.agent, "delegation-request", args)?;
-    if raw.is_empty() {
+    let arguments = serde_json::from_str(route.arguments)?;
+    let event = Policy::Delegate {
+        name: route.name.0.clone(),
+        arguments,
+    };
+    let mut request = tool_policy::invoke(route.agent, event)?;
+    if request.is_null() {
         let invalid = Error::Action("delegation-request");
         return Err(invalid);
     }
-    let request = delegation::request(&raw, route.requests.limit).await?;
-    Ok(request)
+    if request.get("action").and_then(Value::as_str) == Some("spawn") {
+        let raw_phase = match request.get("phase") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Number(number)) if number.is_u64() => number.to_string(),
+            _ => {
+                let error = Error::Action("PLAN.md phase");
+                return Err(error);
+            }
+        };
+        let phase = crate::phase::parse(&raw_phase).map_err(std::io::Error::other)?;
+        let label = crate::phase::label(phase);
+        let phase_event = Policy::Phase(label);
+        let message = agent_text(route.agent, phase_event)?;
+        let invalid = Error::Action("delegation-request");
+        let fields = request.as_object_mut().ok_or(invalid)?;
+        fields.remove("phase");
+        let key = String::from("message");
+        let value = Value::String(message);
+        fields.insert(key, value);
+    }
+    let raw = serde_json::to_string(&request)?;
+    delegation::request(&raw, route.requests.limit)
+        .await
+        .map_err(Error::Delegation)
 }
 
 pub async fn send(
@@ -829,27 +863,44 @@ pub async fn send(
 }
 
 pub fn delegation_result(route: Route<'_>, response: String) -> Result<String, Error> {
-    let args = vec![route.name.0, response, route.arguments.to_owned()];
-    call(route.agent, "delegation-result", args)
+    let response = if response.starts_with('[') {
+        serde_json::from_str(&response)?
+    } else {
+        Value::String(response)
+    };
+    let event = Policy::ResultOf {
+        name: route.name.0,
+        arguments: serde_json::from_str(route.arguments)?,
+        response,
+    };
+    agent_text(route.agent, event)
 }
 
 pub fn job_request(
     runtime: &mut Runtime,
-    arguments: String,
+    arguments: &str,
     running: usize,
 ) -> Result<String, Error> {
-    let args = vec![arguments, running.to_string()];
-    call(&mut runtime.agent, "job-request", args)
+    let event = Policy::JobRequest {
+        arguments: serde_json::from_str(arguments)?,
+        running: u32::try_from(running).map_err(std::io::Error::other)?,
+    };
+    let result = tool_policy::invoke(&runtime.agent, event)?;
+    serde_json::to_string(&result).map_err(Error::Json)
 }
 
 pub fn job_notice(runtime: &mut Runtime, report: &str) -> Result<String, Error> {
-    let args = vec![report.to_owned()];
-    call(&mut runtime.agent, "job-notice", args)
+    let text = report.to_owned();
+    let event = Policy::JobNotice(text);
+    agent_text(&runtime.agent, event)
 }
 
 pub fn schedule(runtime: &mut Runtime, calls: usize, messages: usize) -> Result<Schedule, Error> {
-    let args = vec![calls.to_string(), messages.to_string()];
-    let action = call(&mut runtime.agent, "schedule", args)?;
+    let event = Policy::Schedule {
+        calls: u32::try_from(calls).map_err(std::io::Error::other)?,
+        messages: u32::try_from(messages).map_err(std::io::Error::other)?,
+    };
+    let action = agent_text(&runtime.agent, event)?;
     clap::ValueEnum::from_str(&action, false).map_err(|reason| {
         tracing::error!(%reason);
         Error::Action("schedule")
@@ -857,8 +908,11 @@ pub fn schedule(runtime: &mut Runtime, calls: usize, messages: usize) -> Result<
 }
 
 pub fn round_action(runtime: &mut Runtime, calls: usize, messages: usize) -> Result<Round, Error> {
-    let args = vec![calls.to_string(), messages.to_string()];
-    let action = call(&mut runtime.agent, "after-round", args)?;
+    let event = Policy::Round {
+        calls: u32::try_from(calls).map_err(std::io::Error::other)?,
+        messages: u32::try_from(messages).map_err(std::io::Error::other)?,
+    };
+    let action = agent_text(&runtime.agent, event)?;
     clap::ValueEnum::from_str(&action, false).map_err(|reason| {
         tracing::error!(%reason);
         Error::Action("after-round")

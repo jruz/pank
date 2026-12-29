@@ -2,22 +2,14 @@ use crate::config::{self, Script, embedded};
 use clap::ValueEnum as _;
 use std::{ffi, io, path};
 
-const DISPATCHERS: [(Extension, &str); 5] = [
+const DISPATCHERS: [(Extension, &str); 3] = [
     (
         Extension::Exa,
         include_str!("../extensions/exa-dispatch.scm"),
     ),
     (
-        Extension::Mcp,
-        include_str!("../extensions/mcp-dispatch.scm"),
-    ),
-    (
         Extension::Messenger,
         include_str!("../extensions/messenger-dispatch.scm"),
-    ),
-    (
-        Extension::Tools,
-        include_str!("../extensions/tool-dispatch.scm"),
     ),
     (
         Extension::Woodpecker,
@@ -62,7 +54,7 @@ pub fn file(extension: Extension) -> &'static str {
     match extension {
         Extension::Activityline => "activityline.gleam",
         Extension::Accounts => "accounts.gleam",
-        Extension::Agent => "agent.scm",
+        Extension::Agent => "agent.gleam",
         Extension::Block => "block.gleam",
         Extension::Commands => "commands.gleam",
         Extension::Conversation => "conversation.gleam",
@@ -76,7 +68,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Keybindings => "keybindings.gleam",
         Extension::Lifecycle => "lifecycle.gleam",
         Extension::Layout => "layout.gleam",
-        Extension::Mcp => "mcp.scm",
+        Extension::Mcp => "mcp.gleam",
         Extension::Messages => "messages.gleam",
         Extension::Messenger => "messenger.scm",
         Extension::Models => "models.gleam",
@@ -86,7 +78,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Stop => "stop.gleam",
         Extension::Theme => "theme.gleam",
         Extension::ToolView => "tool_view.gleam",
-        Extension::Tools => "tools.scm",
+        Extension::Tools => "tools.gleam",
         Extension::Woodpecker => "woodpecker.scm",
     }
 }
@@ -96,7 +88,7 @@ pub fn source(extension: Extension) -> &'static str {
     match extension {
         Extension::Activityline => include_str!("../extensions/src/activityline.gleam"),
         Extension::Accounts => include_str!("../extensions/src/accounts.gleam"),
-        Extension::Agent => include_str!("../extensions/agent.scm"),
+        Extension::Agent => include_str!("../extensions/src/agent.gleam"),
         Extension::Block => include_str!("../extensions/src/block.gleam"),
         Extension::Commands => include_str!("../extensions/src/commands.gleam"),
         Extension::Conversation => include_str!("../extensions/src/conversation.gleam"),
@@ -110,7 +102,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Keybindings => include_str!("../extensions/src/keybindings.gleam"),
         Extension::Lifecycle => include_str!("../extensions/src/lifecycle.gleam"),
         Extension::Layout => include_str!("../extensions/src/layout.gleam"),
-        Extension::Mcp => include_str!("../extensions/mcp.scm"),
+        Extension::Mcp => include_str!("../extensions/src/mcp.gleam"),
         Extension::Messages => include_str!("../extensions/src/messages.gleam"),
         Extension::Messenger => include_str!("../extensions/messenger.scm"),
         Extension::Models => include_str!("../extensions/src/models.gleam"),
@@ -120,7 +112,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Stop => include_str!("../extensions/src/stop.gleam"),
         Extension::Theme => include_str!("../extensions/src/theme.gleam"),
         Extension::ToolView => include_str!("../extensions/src/tool_view.gleam"),
-        Extension::Tools => include_str!("../extensions/tools.scm"),
+        Extension::Tools => include_str!("../extensions/src/tools.gleam"),
         Extension::Woodpecker => include_str!("../extensions/woodpecker.scm"),
     }
 }
@@ -134,9 +126,6 @@ fn chain(extension: Extension) -> Vec<Extension> {
         return Vec::new();
     }
 
-    if matches!(extension, Extension::Mcp) {
-        return vec![Extension::Mcp];
-    }
     vec![extension]
 }
 
@@ -293,7 +282,7 @@ pub async fn flags(
         let names = config::names(root).await?;
 
         for name in names {
-            if name != "config.scm" && !(no_mcp && name == "mcp.scm") {
+            if name != "config.scm" && !(no_mcp && name == "mcp.gleam") {
                 let file = root.join(name);
                 paths.push(file);
             }
@@ -304,7 +293,7 @@ pub async fn flags(
         if path::Path::new(&name)
             .extension()
             .is_none_or(|ext| ext != "gleam")
-            && (!no_mcp || name != "mcp.scm")
+            && (!no_mcp || name != "mcp.gleam")
         {
             let path = file.clone();
             paths.push(path);

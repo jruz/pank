@@ -23,9 +23,9 @@ const FLAG_AGENT: &str = r#"
 (define expanded (extension-flag "report-expanded" "boolean" #f "Expand the report"))
 (define rows (extension-flag "report-rows" "integer" 3 "Set the row count"))
 (define label (extension-flag "report-label" "string" "fixture-label" "Set the label"))
-(define (agent-instructions omitted prompt)
+(register-tool "report_flags" "Report flags" "{\"type\":\"object\"}" (lambda (_args)
   (string-append (if expanded "expanded" "compact") ":"
-                 (number->string (+ rows 1)) ":" label))"#;
+                 (number->string (+ rows 1)) ":" label)))"#;
 
 const GUIDANCE: &str = "Never display credentials.\nCompacting context or changing turn selection invalidates the cached prefix from the first change. Prefer appending normally; use compact_context when available and tool history consumes the budget.";
 
@@ -436,7 +436,7 @@ async fn cancelled_compaction_has_no_error() {
             events::Command::Call { .. }
             | events::Command::Receive { .. }
             | events::Command::Settle(_)
-            | events::Command::Tools(_) => None,
+            | events::Command::Tools { .. } => None,
         }
         .expect("compaction event");
         let field = |key: &str| event.payload.get(key).and_then(serde_json::Value::as_str);
@@ -468,6 +468,18 @@ async fn handlers_cancel_the_running_turn() {
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
 
+fn tool_names(body: &serde_json::Value) -> std::collections::BTreeSet<&str> {
+    body.get("tools")
+        .and_then(serde_json::Value::as_array)
+        .expect("tools")
+        .iter()
+        .map(|tool| {
+            tool.get("name")
+                .and_then(serde_json::Value::as_str)
+                .expect("tool name")
+        })
+        .collect()
+}
 async fn role_request(
     fixture: &Fixture,
     name: &str,
@@ -486,7 +498,7 @@ async fn role_request(
                 let input = body.get("input").expect("input").to_string();
                 assert_eq!(input.matches("Phase 5").count(), 1, "{input}");
                 assert!(!input.contains("function_call"), "{input}");
-                let tools = body.get("tools").expect("recall").to_string();
+                let tools = tool_names(&body);
                 assert!(tools.contains("sessions_read"));
                 assert!(!tools.contains("sessions_list"));
                 assert!(!tools.contains("sessions_search"));
@@ -561,9 +573,9 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         assert!(instructions.contains("role guidance"));
         assert!(!instructions.contains("personal/SKILL.md"));
         assert!(!instructions.contains("private global") && !instructions.contains("parent only"));
-        let tools = delegated.get("tools").expect("tools").to_string();
+        let tools = tool_names(&delegated);
         assert!(tools.contains("background_start"));
-        assert_eq!(tools.contains("\"edit\""), name == "worker");
+        assert_eq!(tools.contains("edit"), name == "worker");
         assert!(!tools.contains("sessions_read"));
         assert!(!tools.contains("subagents_spawn"));
         let flags = ["--role", name, "--phase", "5", "--print"];
@@ -822,9 +834,28 @@ pub fn settings() {{ c.Settings(..c.defaults(), models: [c.preset("{first}"), c.
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
 
+async fn flag_report(fixture: &Fixture, args: &[&str], expected: &str) {
+    let mut flags = args.to_vec();
+    flags.extend(["-p", "flags"]);
+    let server = async {
+        let (socket, _) = capture(&fixture.server).await;
+        let data = serde_json::json!({});
+        let request = call("report_flags", "flags", &data);
+        respond(socket, &[request], 100).await;
+        let (next, body) = capture(&fixture.server).await;
+        let message = last(&body);
+        assert!(message.contains(expected), "{message}");
+        let done = reply("finished");
+        respond(next, &[done], 100).await;
+        std::future::pending::<()>().await;
+    };
+    let task = cli(fixture, &flags);
+    let output = bounded(server, task).await;
+    success(&output);
+}
 #[tokio::test]
 async fn extension_flags_reach_scheme_and_redact_text() {
-    let fixture = fixture("flags", &[("agent.scm", FLAG_AGENT)]).await;
+    let fixture = fixture("flags", &[("flags.scm", FLAG_AGENT)]).await;
     let help = cli(&fixture, &["--help"]).await;
     success(&help);
     let text = String::from_utf8_lossy(&help.stdout);
@@ -837,25 +868,16 @@ async fn extension_flags_reach_scheme_and_redact_text() {
         assert!(text.contains(item), "{text}");
     }
     assert!(!text.contains("fixture-label"));
-    let defaults = cli(&fixture, &["--show-prompt"]).await;
-    success(&defaults);
-    let original = String::from_utf8_lossy(&defaults.stdout);
-    assert_eq!(original.trim(), "compact:4:fixture-label");
-    let overrides = |preview| {
-        [
-            "--report-expanded",
-            "--report-rows=7",
-            "--report-label",
-            "local-label",
-            preview,
-        ]
-    };
-    let prompt_args = overrides("--show-prompt");
-    let prompt = cli(&fixture, &prompt_args).await;
-    success(&prompt);
-    let changed = String::from_utf8_lossy(&prompt.stdout);
-    assert_eq!(changed.trim(), "expanded:8:local-label");
-    let config_args = overrides("--show-config");
+    flag_report(&fixture, &[], "compact:4:fixture-label").await;
+    let flags = [
+        "--report-expanded",
+        "--report-rows=7",
+        "--report-label",
+        "local-label",
+    ];
+    flag_report(&fixture, &flags, "expanded:8:local-label").await;
+    let mut config_args = flags.to_vec();
+    config_args.push("--show-config");
     let preview = cli(&fixture, &config_args).await;
     success(&preview);
     let report = String::from_utf8_lossy(&preview.stdout);
@@ -877,7 +899,7 @@ async fn extension_flags_ignore_quoted_data() {
         (define template `((extension-flag "template" "integer" 4 "Template")))
         (define syntax-example #'(extension-flag "syntax-data" "integer" 1 "Syntax data"))
         (define actual (extension-flag "actual" "boolean" #f "Real option"))"#;
-    let fixture = fixture("flag-data", &[("agent.scm", source)]).await;
+    let fixture = fixture("flag-data", &[("flags.scm", source)]).await;
     let output = cli(&fixture, &["--help"]).await;
     success(&output);
     let help = String::from_utf8_lossy(&output.stdout);
@@ -890,7 +912,7 @@ async fn extension_flags_ignore_quoted_data() {
 
 #[tokio::test]
 async fn extension_flags_follow_discovery_and_explicit_selection() {
-    let fixture = fixture("flag-discovery", &[("agent.scm", FLAG_AGENT)]).await;
+    let fixture = fixture("flag-discovery", &[("flags.scm", FLAG_AGENT)]).await;
     let help = cli(&fixture, &["--no-extensions", "--help"]).await;
     success(&help);
     let text = String::from_utf8_lossy(&help.stdout);
@@ -909,26 +931,14 @@ async fn extension_flags_follow_discovery_and_explicit_selection() {
     success(&disabled);
     let report = String::from_utf8_lossy(&disabled.stdout);
     assert!(!report.contains("report-expanded"));
-    let explicit = cli(
-        &fixture,
-        &[
-            "--no-extensions",
-            "--report-expanded",
-            "-e",
-            "agent.scm",
-            "--show-prompt",
-        ],
-    )
-    .await;
-    success(&explicit);
-    let prompt = String::from_utf8_lossy(&explicit.stdout);
-    assert_eq!(prompt.trim(), "expanded:4:fixture-label");
+    let flags = ["--no-extensions", "--report-expanded", "-e", "flags.scm"];
+    flag_report(&fixture, &flags, "expanded:4:fixture-label").await;
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
 
 #[tokio::test]
 async fn extension_flags_fail_before_provider_contact() {
-    let fixture = fixture("invalid-flags", &[("agent.scm", FLAG_AGENT)]).await;
+    let fixture = fixture("invalid-flags", &[("flags.scm", FLAG_AGENT)]).await;
     let file = fixture.root.join("extra.scm");
     for (name, kind, expected) in [
         ("model", "integer", "Duplicate flag --model"),
@@ -1081,7 +1091,15 @@ pub fn settings() { c.Settings(..c.defaults(), system_prompt: "private fixture",
         .get("tools")
         .and_then(serde_json::Value::as_array)
         .expect("names");
-    assert_eq!(names.len(), 3);
+    let offered: std::collections::BTreeSet<_> =
+        names.iter().filter_map(serde_json::Value::as_str).collect();
+    let expected = std::collections::BTreeSet::from([
+        "background_start",
+        "background_list",
+        "background_status",
+        "bash_input",
+    ]);
+    assert_eq!(offered, expected);
     assert!(!text.contains("background_stop"));
     let sessions = fixture.root.join("sessions");
     assert!(!sessions.exists());

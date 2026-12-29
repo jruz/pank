@@ -17,6 +17,8 @@ async fn notice(registry: &jobs::Registry) -> String {
 
 #[tokio::test]
 async fn ordered_report_for_different_directories_and_failed_launch() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let registry = jobs::Registry::default();
     let request = serde_json::json!({"commands":[{"command":"sleep 0.3; pwd; exit 7","cwd":"/tmp"},{"command":"pwd","cwd":"/missing-directory"},{"command":"pwd","cwd":"/"}]});
     let started = call(&registry, "background_start", request).await;
@@ -50,6 +52,8 @@ async fn ordered_report_for_different_directories_and_failed_launch() {
 
 #[tokio::test]
 async fn invalid_launch_is_not_executed() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let registry = jobs::Registry::default();
     for request in [
         r#"{"commands":[],"commands":[]}"#,
@@ -80,6 +84,8 @@ async fn invalid_launch_is_not_executed() {
 
 #[tokio::test]
 async fn bounded_output_and_deferred_delivery() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let registry = jobs::Registry::default();
     jobs::set_delivery(&registry, jobs::DeliveryMode::Handoff).await;
     let request =
@@ -114,6 +120,8 @@ async fn bounded_output_and_deferred_delivery() {
 
 #[tokio::test]
 async fn report_tails_count_characters_and_history_is_opt_in() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let registry = jobs::Registry::default();
     let letters = "\u{03bb}".repeat(1100);
     let command = format!("printf '{letters}'");
@@ -142,6 +150,8 @@ async fn report_tails_count_characters_and_history_is_opt_in() {
 
 #[tokio::test]
 async fn nine_commands_run_together_and_stop_silently() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let registry = jobs::Registry::default();
     let command = serde_json::json!({"command":"printf ready; sleep 60"});
     let request = serde_json::json!({"commands":vec![command;9]});
@@ -184,6 +194,8 @@ async fn nine_commands_run_together_and_stop_silently() {
 
 #[tokio::test]
 async fn forgetting_a_completed_job_preserves_other_notices() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let registry = jobs::Registry::default();
     jobs::set_delivery(&registry, jobs::DeliveryMode::Handoff).await;
     let mut changes = jobs::subscribe(&registry);
@@ -231,6 +243,8 @@ async fn forgetting_a_completed_job_preserves_other_notices() {
 
 #[tokio::test]
 async fn release_only_terminates_private_jobs() {
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let main = jobs::Registry::default();
     let worker_events = events::Emitter::default();
     let worker = jobs::worker(&main, "worker", worker_events);

@@ -4,6 +4,8 @@ use tokio::time;
 
 #[tokio::test]
 async fn shell_bounds_inherited_pipes_and_kills_the_group() {
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let marker = std::env::temp_dir().join(format!("pank-orphan-{}", std::process::id()));
     let command = format!("(sleep 3; touch '{}') & exit 0", marker.display());
     let timeout: u64 = 1;
@@ -22,10 +24,14 @@ async fn shell_bounds_inherited_pipes_and_kills_the_group() {
 
 #[tokio::test]
 async fn configured_deadline_and_overrides() {
-    let path = std::env::temp_dir().join(format!("pank-timeout-{}.scm", std::process::id()));
-    tokio::fs::write(&path, r#"(define (command-timeout) "1")"#)
-        .await
-        .expect("policy");
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
+    let root = std::env::temp_dir().join(format!("pank-timeout-{}", std::process::id()));
+    tokio::fs::create_dir(&root).await.expect("directory");
+    let path = root.join("agent.gleam");
+    let code = include_str!("../extensions/src/agent.gleam")
+        .replace("t.Timeout -> d.Num(60)", "t.Timeout -> d.Num(1)");
+    tokio::fs::write(&path, code).await.expect("policy");
     let policy = path.as_path();
     let file = Some(policy);
     let registry = jobs::Registry::default();
@@ -78,5 +84,5 @@ async fn configured_deadline_and_overrides() {
     };
     let limit = Duration::from_secs(60);
     time::timeout(limit, check).await.expect("commands settled");
-    tokio::fs::remove_file(path).await.expect("cleanup");
+    tokio::fs::remove_dir_all(root).await.expect("cleanup");
 }

@@ -6,6 +6,8 @@ pub type Subscription {
   Settlement
   Workers
   Prompts
+  ToolOutcomes
+  Tool(name: String, description: String, parameters: String)
 }
 
 pub type Registration {
@@ -62,6 +64,8 @@ pub type Event {
   PromptClosed(PromptKind)
   Elapsed(String)
   Denied(String)
+  Invoke(call: String, name: String, arguments: String, entries: String)
+  ToolSettled(call: String, name: String, outcome: Outcome)
 }
 
 pub type Scope {
@@ -73,6 +77,8 @@ pub type Effect {
   Timer(key: String, milliseconds: Int, scope: Scope)
   Publish(name: String, value: sources.Fact)
   Withdraw(String)
+  Respond(content: String, details: String, entries: String)
+  Reject(String)
 }
 
 pub type Update {

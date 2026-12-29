@@ -101,7 +101,7 @@ fn spawn(
         history: vec![model::user(&message)],
         ..context::Conversation::default()
     };
-    let policy = launch.handlers.with_file_name("agent.scm");
+    let policy = launch.handlers.with_file_name("agent.gleam");
     let session = Box::new(Session {
         id,
         history,

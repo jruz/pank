@@ -1,12 +1,12 @@
 //! A per-Pank registry, shared by the UI and all tool rounds, never serialized.
 use crate::{command_alerts as alerts, command_output as output};
+use pank_gleam::contracts::tools::Event as Policy;
 
 use crate::{
     events::{self, Emitter, Event},
     hooks, lifecycle,
-    modules::Extension,
     operation::{self, Calls, Change, Operation, Outcome},
-    shell,
+    shell, tool_policy,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -244,14 +244,14 @@ pub enum Error {
     Foreground { path: String, reason: String },
     #[error("Cannot send Bash input: {0}")]
     Input(#[from] nix::errno::Errno),
-    #[error("agent.scm: {0}")]
+    #[error("agent.gleam: {0}")]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Output(#[from] output::Error),
     #[error("Invalid prompt pattern: {0}")]
     Pattern(#[from] regex::Error),
-    #[error("agent.scm: {0}")]
-    Policy(&'static str),
+    #[error("agent.gleam: {0}")]
+    Policy(std::io::Error),
     #[error(transparent)]
     Search(#[from] crate::search::Error),
     #[error(transparent)]
@@ -348,18 +348,14 @@ pub fn emitter(registry: &Registry) -> &Emitter {
     &registry.events
 }
 
-async fn policy(
-    file: Option<&Path>,
-    function: &'static str,
-    args: &[&str],
-) -> Result<String, Error> {
-    let missing = Error::Policy(function);
-    hooks::policy(file, Extension::Agent, function, args)
+async fn policy<T>(file: Option<&Path>, event: Policy) -> Result<T, Error>
+where
+    T: serde::de::DeserializeOwned,
+{
+    tool_policy::request(file, event)
         .await
-        .map_err(Error::Policy)?
-        .ok_or(missing)
+        .map_err(Error::Policy)
 }
-
 fn active(process: &Process) -> bool {
     matches!(process.outcome, State::Running)
 }
@@ -796,16 +792,17 @@ fn background(
     let pipe = stdin.as_ref().map(|stream| pipe(stream, cwd));
     let registry = Arc::clone(registry);
     let worker = tokio::spawn(async move {
-        let result = shell::supervise(child, stdin, stopped, timeout, async |stdout, stderr| {
-            let (file, writer) = output::spool().await?;
-            let writer = Mutex::new(writer);
-            tokio::try_join!(
-                drain(&file, &writer, stdout, &registry, key),
-                drain(&file, &writer, stderr, &registry, key)
-            )?;
-            Ok(())
-        })
-        .await;
+        let supervision =
+            shell::supervise(child, stdin, stopped, timeout, async |stdout, stderr| {
+                let (file, writer) = output::spool().await?;
+                let writer = Mutex::new(writer);
+                tokio::try_join!(
+                    drain(&file, &writer, stdout, &registry, key),
+                    drain(&file, &writer, stderr, &registry, key)
+                )?;
+                Ok(())
+            });
+        let result = Box::pin(supervision).await;
         let (label, outcome) = match result {
             Ok(((), status)) => {
                 let outcome = if status.success() {
@@ -834,10 +831,11 @@ fn background(
 }
 
 async fn completion(file: Option<&Path>, event: &Value, mode: &str) -> Result<Delivery, Error> {
-    let data = event.to_string();
-    let response = policy(file, "job-complete", &[&data, mode]).await?;
-    let delivery = serde_json::from_str(&response)?;
-    Ok(delivery)
+    let request = Policy::JobComplete {
+        row: event.clone(),
+        mode: mode.to_owned(),
+    };
+    policy(file, request).await
 }
 
 fn track(registry: &Registry, jobs: &mut Jobs, tracking: &Tracking, operation: Operation) {
@@ -1292,14 +1290,25 @@ where
     P: Fn(String, lifecycle::Approved) -> F + Send + Sync,
     F: Future<Output = Result<Option<Task>, String>> + Send,
 {
-    let raw = policy(file, "job-command", &[route, args]).await?;
-    let action = serde_json::from_str(&raw)?;
+    let arguments = if args.starts_with('{') || args.starts_with('[') {
+        serde_json::from_str(args)?
+    } else if let Ok(number) = args.parse::<u64>() {
+        Value::from(number)
+    } else {
+        let raw = args.to_owned();
+        Value::String(raw)
+    };
+    let request = Policy::JobCommand {
+        route: route.to_owned(),
+        arguments,
+    };
+    let action = policy(file, request).await?;
     if let Action::Notice { text } = action {
         return Ok(text);
     }
     let event = apply(registry, file, action, prepare).await?;
-    let data = event.to_string();
-    policy(file, "job-feedback", &[&data]).await
+    let feedback = Policy::JobFeedback(event);
+    policy(file, feedback).await
 }
 
 async fn apply<P, F>(
@@ -1371,8 +1380,9 @@ where
         Action::Launch(spec) => {
             let check = preflight(prepare, registry, file, spec.request.commands);
             let batch = Box::pin(check).await?;
-            let declared = policy(file, "job-requires-delivery", &[&spec.mode]).await?;
-            let delivery = serde_json::from_str(&declared)?;
+            let mode = spec.mode.clone();
+            let request = Policy::Delivery(mode);
+            let delivery = policy(file, request).await?;
             let timeout = shell::command_timeout(file, spec.request.timeout).await?;
             let mut jobs = registry.shared.lock().await;
             let launch = Approved {
@@ -1535,7 +1545,12 @@ async fn deliver_alert(
     (kind, line): (&str, String),
 ) {
     let reference = format!("job://{id}/{}", index + 1);
-    let result = policy(file, "job-alert", &[kind, &reference, &line]).await;
+    let request = Policy::Alert {
+        kind: kind.to_owned(),
+        reference,
+        line,
+    };
+    let result = policy::<String>(file, request).await;
     let mut jobs = registry.shared.lock().await;
     if !jobs.running.iter().any(|job| job.id == id && !job.stopped) {
         return;
@@ -1624,8 +1639,8 @@ pub async fn run_checked(
         .all(|process| matches!(process.outcome, State::Exited { code: 0_i32, .. }));
     let mut event = row(&job, true);
     summarize(registry, file, &mut event).await;
-    let data = event.to_string();
-    let text = policy(file, "shell-result", &[&data]).await?;
+    let request = Policy::ShellResult(event);
+    let text = policy(file, request).await?;
     Ok((text, success))
 }
 
@@ -1790,10 +1805,11 @@ async fn report_output(
     path: &str,
 ) -> Result<String, Error> {
     let source = log(registry, path).await?;
-    let raw = policy(file, "job-summary-rules", &[]).await?;
-    let rules = serde_json::from_str(&raw)?;
+    let rules = policy(file, Policy::SummaryRules).await?;
     let sample = crate::command_sample::sample(source, rules).await?;
-    policy(file, "job-summary", &[&sample]).await
+    let data = serde_json::from_str(&sample)?;
+    let request = Policy::Summary(data);
+    policy(file, request).await
 }
 async fn summarize(
     registry: &Registry,
