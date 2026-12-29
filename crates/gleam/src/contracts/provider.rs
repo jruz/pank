@@ -192,6 +192,22 @@ pub const POLICY: Contract<Event, Reply> = Contract {
                 include_str!("../../../../extensions/src/pank/provider.gleam"),
             ),
             host::module(
+                "providers/responses/history",
+                include_str!("../../../../extensions/src/providers/responses/history.gleam"),
+            ),
+            host::module(
+                "providers/responses/request",
+                include_str!("../../../../extensions/src/providers/responses/request.gleam"),
+            ),
+            host::module(
+                "providers/responses/stream",
+                include_str!("../../../../extensions/src/providers/responses/stream.gleam"),
+            ),
+            host::module(
+                "providers/responses/rejection",
+                include_str!("../../../../extensions/src/providers/responses/rejection.gleam"),
+            ),
+            host::module(
                 "providers/responses",
                 include_str!("../../../../extensions/src/providers/responses.gleam"),
             ),

@@ -1,6 +1,9 @@
 import pank/document
 import pank/provider as p
 import providers/responses
+import providers/responses/history
+import providers/responses/rejection
+import providers/responses/request
 
 fn settle(
   ids: List(document.Json),
@@ -25,8 +28,8 @@ fn order(
 ) -> List(document.Json) {
   case xs {
     [] -> {
-      let tail = responses.reverse(held, [])
-      responses.reverse(acc, tail)
+      let tail = history.reverse(held, [])
+      history.reverse(acc, tail)
     }
     [x, ..rest] -> {
       let id = document.get(x, "call_id")
@@ -43,8 +46,8 @@ fn order(
         document.Str("function_call_output"), _, _ ->
           case settle(waiting, id, []) {
             [] -> {
-              let released = responses.reverse(held, [])
-              let next = responses.reverse(released, [x, ..acc])
+              let released = history.reverse(held, [])
+              let next = history.reverse(released, [x, ..acc])
               order(rest, [], [], next)
             }
             remaining -> order(rest, remaining, held, [x, ..acc])
@@ -104,15 +107,15 @@ pub fn handle(event: p.Event) -> p.Reply {
       )
     }
     p.Build(req) -> {
-      let history = order(req.history, [], [], [])
-      responses.body(p.Request(..req, cache: document.Null), history, [], [])
+      let input = order(req.history, [], [], [])
+      request.body(p.Request(..req, cache: document.Null), input, [], [])
     }
     p.Normalize(x) -> p.Item(normalize(x))
     p.Rejection(status, body, _) ->
       case status {
         "401" <> _ | "403" <> _ ->
           p.Rejected("HTTP " <> status <> ": Check DEEPSEEK_API_KEY")
-        _ -> responses.rejection(status, body)
+        _ -> rejection.decode(status, body)
       }
     _ -> responses.handle("deepseek", event)
   }

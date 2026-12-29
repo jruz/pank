@@ -1,6 +1,10 @@
 import pank/document
 import pank/provider as p
 import providers/responses
+import providers/responses/history
+import providers/responses/rejection
+import providers/responses/request
+import providers/responses/stream
 
 fn setting(req: p.Request, name: String) {
   document.child(req.settings, name, "value")
@@ -24,8 +28,8 @@ fn build(req: p.Request) {
     document.Null -> options
     tier -> [document.Field("service_tier", tier), ..options]
   }
-  let history = responses.portable(req.history, [])
-  responses.body(req, history, reasoning, options)
+  let input = history.portable(req.history, [])
+  request.body(req, input, reasoning, options)
 }
 
 fn pair(major: Int, unit: String, minor: Int, suffix: String) {
@@ -64,7 +68,7 @@ fn reject(status: String, body: document.Json, now: Int) {
         _ -> p.Limited("Codex usage limit reached", document.Null)
       }
     }
-    _ -> responses.rejection(status, body)
+    _ -> rejection.decode(status, body)
   }
 }
 
@@ -114,7 +118,7 @@ pub fn handle(event: p.Event) -> p.Reply {
       case document.get(raw, "type") {
         document.Str("codex.rate_limits") ->
           p.Limits(document.get(raw, "rate_limits"))
-        _ -> responses.stream(raw)
+        _ -> stream.decode(raw)
       }
     p.Status(raw) -> {
       let limits = document.get(raw, "rate_limit")
