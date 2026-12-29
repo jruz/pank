@@ -1022,12 +1022,14 @@ async fn reference_request(server: &net::TcpListener, jobs: &str) -> (net::TcpSt
         .expect("input");
     assert_eq!(items.len(), 1, "expected only a reference: {items:?}");
     let pointer = items.first().expect("reference");
-    assert_eq!(pointer.get("role"), Some(&serde_json::json!("developer")));
+    assert_eq!(pointer.get("role"), Some(&serde_json::json!("user")));
+    assert!(pointer.get("inline_context").is_none());
     let text = pointer
         .get("content")
         .and_then(serde_json::Value::as_str)
         .expect("reference");
-    assert!(text.contains(jobs), "{text}");
+    assert!(text.starts_with("Continue the previous conversation."));
+    assert!(text.lines().any(|line| line == jobs), "{text}");
     let id = handoff::session(text).to_owned();
     (socket, id)
 }

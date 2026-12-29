@@ -1235,7 +1235,8 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     if {[string first "notice steering" $restarted] < 0 || [string first "result-b" $restarted] >= 0} {error "Incorrect notice replay: $restarted"}
     set states {idle working idle clear idle working done clear}
     } elseif {$argv eq "subagents"} {
-    gleam models [bundledView models [list {codex_model("gpt-6.2-sol", 500_000, "low", ["ultra"], c.Absent)} {codex_model("review-model", 1_050_000, "low", [], c.Present("priority"))}]]
+    file mkdir $home/extensions/providers/codex
+    gleam providers/codex/catalog [bundledView providers/codex/catalog [list {codex_model("gpt-6.2-sol", 500_000, "low", ["ultra"], c.Absent)} {codex_model("review-model", 1_050_000, "low", [], c.Present("priority"))}]]
     configured {
       system_prompt: "Main fixture",
       load_agents_md: c.NoAgentsMd,
@@ -1270,8 +1271,11 @@ $script"
     screen "tool ✓"
     screen "both delegated"
     screen "Agents: 2"
+    exec tmux resize-window -t $pane -x 240 -y 40
     exec tmux send-keys -t $pane /subagents Enter
-    screen "reviewer  ·  ## Phase 1: Build  ·  running"
+    set roster [screen "reviewer  ·  running"]
+    if {![regexp {reviewer  ·  running\n +[^\n]+\n( +[^\n]+\n)? +## Phase 1: Build} $roster]} {error "Missing reviewer assignment: $roster"}
+    exec tmux resize-window -t $pane -x 240 -y 24
     statuses {idle working}
     touch first-release
     screen "one still running"
@@ -2699,7 +2703,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     settled "handled transferred job"
     puts [screen "manual handoff resumed"]
     if {[glob $savedDir/*.jsonl] ne $previous} {error "Manual handoff changed the session"}
-    if {[persisted {sessions_read.*Running job IDs: 1, 2}] != 1} {error "Missing saved continuation"}
+    set continuation [format {Session %s\\n[^\n]*Running job IDs: 1, 2\\n[^\n]*"inline_context":[^\n]*"role":"developer"} $original]
+    if {[persisted $continuation] != 1} {error "Missing saved continuation"}
     puts [screen "Feedback: context.gleam: expected Skip or Handoff"]
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
     set delivered [screen "Background job 2 finished"]
@@ -2711,7 +2716,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     file copy -force examples/plan/facts.gleam $home/extensions/facts.gleam
     file copy -force examples/plan/statusline.gleam $home/extensions/statusline.gleam
     screen "PLAN.md: ━━━━━━━━━━ 100% (0/0)"
-    file delete $home/fixture/PLAN.md
+    file rename $home/fixture/PLAN.md $home/worker-plan
     screen "PLAN.md: ────────── not-available"
     exec tmux send-keys -t $pane /help Enter
     screen "/continue"
@@ -2792,7 +2797,9 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
         screen "$legacy\n  Not delivered:"
     }
     exec tmux send-keys -t $pane C-u
-    workerModels
+    file rename -force $home/worker-plan $home/fixture/PLAN.md
+    file mkdir $home/extensions/providers/codex
+    gleam providers/codex/catalog [bundledView providers/codex/catalog {gpt-6.2-astra builder-model gpt-6.2-sol review-model}]
     set workerFields {
       system_prompt: "Main fixture", load_agents_md: c.NoAgentsMd,
       subagents: [
@@ -2823,7 +2830,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
     screen "Tools · Subagents"
     touch worker-release
-    screen "ready for review"
+    screen "reported (check /subagents)"
     exec tmux send-keys -t $pane Escape
     screen "│ draft "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /new Enter
