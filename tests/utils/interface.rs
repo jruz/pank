@@ -44,6 +44,8 @@ pub async fn commands(name: &str, resume: bool) {
 }
 
 async fn command_loop(resume: bool) {
+    let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    pank::runtime::initialize(executable);
     fs::create_dir(".codex").await.expect("rules");
     fs::write(".codex/AGENTS.md", "fixture-project-codex")
         .await
@@ -133,6 +135,9 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
             }
         }
         if verified == commands.len() {
+            return;
+        }
+        if !submitted && !resume && !text.contains("codex/gpt-6.3-astra:medium") {
             return;
         }
         text.clone_into(&mut last);

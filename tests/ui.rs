@@ -232,12 +232,12 @@ async fn renderer_error_causes() {
     Box::pin(causes).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_commands() {
     interface::commands("local_commands", false).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_commands() {
     interface::commands("session_commands", true).await;
 }
