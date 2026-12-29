@@ -85,8 +85,8 @@ async fn command_loop(resume: bool) {
         .await
         .expect("job command");
     let commands = [
-        ("/instructions", "fixture/.codex/AGENTS.md"),
         ("/help", "Sessions: /clear  /clw  /continue  /new"),
+        ("/instructions", "fixture/.codex/AGENTS.md"),
         ("/preview running", "step 2/4"),
         ("/new", "expected a workflow decision"),
         ("/jobs", "live jobs"),

@@ -913,6 +913,7 @@ async fn interrupted_history(server: &net::TcpListener) {
     );
     let bytes = response.as_bytes();
     socket.write_all(bytes).await.expect("read");
+    drop(socket);
     let (mut stream, round, _) = capture(server).await;
     let mut history = round
         .get("input")
@@ -2334,10 +2335,13 @@ async fn headless_chat() {
         assert!(String::from_utf8_lossy(&empty.stderr).contains("Provide a prompt"));
         let probe = home.join("probe");
         std::fs::write(probe, "hidden").expect("fixture");
-        let first = command()
-            .args(["-p", "first"])
-            .output()
+        let mut print = command();
+        print.args(["-p", "first"]);
+        let pending = print.output();
+        let limit = std::time::Duration::from_secs(30);
+        let first = tokio::time::timeout(limit, pending)
             .await
+            .expect("first print deadline")
             .expect("print");
         assert!(first.status.success(), "{:?}", first.stderr);
         let expected = "abcd".repeat(16);
