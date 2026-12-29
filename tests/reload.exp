@@ -1492,9 +1492,11 @@ pub fn render(data: s.Status) -> s.Rows {
 pub fn register() { l.Registered("", [l.Sessions, l.Turns]) }
 pub fn update(state: String, event: l.Event, _: l.Text) {
   case event {
-    l.Attached(_) -> l.Updated(state, [l.Notice("turn listener ready")])
+    l.Attached(_) -> l.Updated(state, [l.Timer("ready", 1, l.Session)])
+    l.Elapsed("ready") -> l.Updated(state, [l.Notice("turn listener ready")])
     l.TurnStarted(_) -> l.Updated(state, [l.Notice("turn_start: working")])
     l.TurnFinished(l.Cancelled) -> l.Updated(state, [l.Notice("turn_end: cancelled")])
+    l.TurnFinished(l.Failed) -> l.Updated(state, [l.Notice("turn_end: error")])
     _ -> l.Updated(state, [])
   }
 }}
@@ -2324,7 +2326,13 @@ pub fn render(data: s.Status) -> s.Rows {
     gleam commands [bundledView commands {{c.Send(draft)} {case draft {
     "slow" -> transform(draft)
     _ -> c.Send(draft)
-  }}}]
+  }} {"help" -> help_report()} {"help" -> "slow transform ready"}}]
+    proc slowTransformReady {} {
+        global pane
+        exec tmux send-keys -t $pane /help Enter
+        return [string first "slow transform ready" [still]] >= 0
+    }
+    until {[slowTransformReady]} {Commands did not reload: [capture]}
     exec tmux send-keys -t $pane slow Enter
     types next "commands.gleam:"
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace
