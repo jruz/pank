@@ -2260,6 +2260,43 @@ async fn cli_sources() {
     std::fs::remove_dir_all(home).expect("cleanup");
 }
 
+async fn headless_replies(server: &net::TcpListener) {
+    let user = serde_json::json!({"role":"user","content":"first"});
+    let first = serde_json::json!([user]);
+    let mut socket = request(server, &first).await;
+    let call = serde_json::json!({"type":"function_call","call_id":"check","name":"read","arguments":"{\"path\":\"probe\"}"});
+    let response = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+    let wire = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {response}\n\n"
+    );
+    let bytes = wire.as_bytes();
+    socket.write_all(bytes).await.expect("tool");
+    drop(socket);
+    let result =
+        serde_json::json!({"type":"function_call_output","call_id":"check","output":"hidden"});
+    let continuation = serde_json::json!([user, call, result]);
+    let mut reply = request(server, &continuation).await;
+    let mut stream = String::from(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+    );
+    let text = "abcd".repeat(16);
+    for delta in text.chars() {
+        let event = serde_json::json!({"type":"response.output_text.delta","delta":delta});
+        let frame = format!("data: {event}\n\n");
+        stream.push_str(&frame);
+    }
+    let assistant = serde_json::json!({"role":"assistant","content":text});
+    let completed =
+        serde_json::json!({"type":"response.completed","response":{"output":[assistant]}});
+    let frames = format!("{stream}data: {completed}\n\n");
+    let payload = frames.as_bytes();
+    reply.write_all(payload).await.expect("streaming reply");
+    drop(reply);
+    let second =
+        serde_json::json!([user,call,result,assistant,{"role":"user","content":"second\nline\n"}]);
+    answer(server, &second, "beta").await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn headless_chat() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -2278,42 +2315,7 @@ async fn headless_chat() {
             .kill_on_drop(true);
         cmd
     };
-    let mock = async {
-        let user = serde_json::json!({"role":"user","content":"first"});
-        let first = serde_json::json!([user]);
-        let mut socket = request(&server, &first).await;
-        let call = serde_json::json!({"type":"function_call","call_id":"check","name":"read","arguments":"{\"path\":\"probe\"}"});
-        let response =
-            serde_json::json!({"type":"response.completed","response":{"output":[call]}});
-        let wire = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {response}\n\n"
-        );
-        let bytes = wire.as_bytes();
-        socket.write_all(bytes).await.expect("tool");
-        drop(socket);
-        let result =
-            serde_json::json!({"type":"function_call_output","call_id":"check","output":"hidden"});
-        let continuation = serde_json::json!([user, call, result]);
-        let mut reply = request(&server, &continuation).await;
-        let mut stream = String::from(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
-        );
-        let text = "abcd".repeat(16);
-        for delta in text.chars() {
-            let event = serde_json::json!({"type":"response.output_text.delta","delta":delta});
-            let frame = format!("data: {event}\n\n");
-            stream.push_str(&frame);
-        }
-        let assistant = serde_json::json!({"role":"assistant","content":text});
-        let completed =
-            serde_json::json!({"type":"response.completed","response":{"output":[assistant]}});
-        let frames = format!("{stream}data: {completed}\n\n");
-        let payload = frames.as_bytes();
-        reply.write_all(payload).await.expect("streaming reply");
-        drop(reply);
-        let second = serde_json::json!([user,call,result,assistant,{"role":"user","content":"second\nline\n"}]);
-        answer(&server, &second, "beta").await;
-    };
+    let mock = headless_replies(&server);
     let run = async {
         let empty = command()
             .args(["-p", " "])
@@ -2368,5 +2370,5 @@ async fn headless_chat() {
     tokio::time::timeout_at(deadline, finish)
         .await
         .expect("headless exit after the resumed reply");
-    std::fs::remove_dir_all(home).expect("cleanup");
+    std::fs::remove_dir_all(&home).expect("cleanup");
 }
