@@ -54,6 +54,14 @@ fn row(frame: &str, marker: &str) -> usize {
         .expect(marker)
 }
 
+fn assistant(view: &mut super::View, body: &str) {
+    let text = body.to_owned();
+    super::update(view, pank::chat::Update::MessageStart);
+    let delta = pank::chat::Update::MessageUpdate(text);
+    super::update(view, delta);
+    super::update(view, pank::chat::Update::MessageEnd);
+}
+
 pub async fn compose() {
     let process = std::process::id();
     let name = format!("pank-blocks-{process}");
@@ -65,17 +73,16 @@ pub async fn compose() {
         .expect("screen");
     let display = super::display(100, 30);
     let mut view = super::View { display, screen };
-    let text = "transcript-marker".to_owned();
-    let transcript = pank::chat::Update::Text(text);
-    super::update(&mut view, transcript);
+    assistant(&mut view, "transcript-marker");
     let feedback = ui::Message::Feedback("feedback-marker");
     terminal::update(&mut view.screen, feedback);
     let paste = super::paste("draft-marker");
     super::input(&mut view, paste);
-    let activity = root.join("activityline.scm");
+    let activity = root.join("activityline.gleam");
     fs::write(
         activity,
-        "(define (render-activityline event) \"activity-marker\")",
+        r#"import pank/chat as c
+pub fn render(_data) { c.ActivityOutput(1, [c.Text("activity-marker")]) }"#,
     )
     .await
     .expect("activity renderer");
@@ -218,8 +225,10 @@ pub async fn reachable() {
     let question = ui::Message::User(&body);
     terminal::update(&mut view.screen, question);
     let answer = body.replace("line", "reply");
-    let reply = pank::chat::Update::Text(answer);
+    super::update(&mut view, pank::chat::Update::MessageStart);
+    let reply = pank::chat::Update::MessageUpdate(answer);
     super::update(&mut view, reply);
+    super::update(&mut view, pank::chat::Update::MessageEnd);
     let keys = [
         crossterm::event::KeyCode::PageUp,
         crossterm::event::KeyCode::PageDown,
@@ -356,16 +365,18 @@ pub async fn hidden() {
     let root = std::env::temp_dir().join(directory_name);
     fs::create_dir(&root).await.expect("extension directory");
     let cases = [
-        ("activityline", "render-activityline event", ""),
+        (
+            "activityline",
+            r#"pub fn render(_data) { c.ActivityOutput(1, [c.Text("fresh-activityline")]) }"#,
+        ),
         (
             "conversation",
-            "render-response message width",
-            "transparent 0 0 plain\\n",
+            r#"pub fn response(_width) { c.ResponseFrame(False,0,0,True) }
+pub fn markdown(_blocks) { c.Text("fresh-conversation") }"#,
         ),
         (
             "messages",
-            "render-messages feedback hints errors",
-            "yellow ",
+            r#"pub fn render(_data) { [c.MessageRow("messages.hint", "fresh-messages")] }"#,
         ),
     ];
     let input = root.join("input.gleam");
@@ -379,12 +390,12 @@ pub async fn hidden() {
     let hidden = "import pank/status as s
 pub fn render(data: s.Status) -> s.Rows { render(data) }";
     fs::write(&status, hidden).await.expect("hidden statusline");
-    for (name, _, _) in cases {
-        let file = format!("{name}.scm");
+    for (name, _) in cases {
+        let file = format!("{name}.gleam");
         let path = root.join(file);
         fs::write(
             path,
-            "(set-extension-state! \"hidden-executed\") (error \"hidden renderer executed\")",
+            r#"pub fn render(_data) { panic as "hidden renderer executed" }"#,
         )
         .await
         .expect("hidden renderer");
@@ -420,23 +431,16 @@ pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("fresh-statusline", "")
     let bundled_input = pank::modules::source(pank::modules::Extension::Input);
     let prompt = bundled_input.replace(r#"prefix: """#, r#"prefix: "fresh-input ""#);
     fs::write(input, prompt).await.expect("visible input");
-    for (name, signature, prefix) in cases {
-        let result = format!(r#""{prefix}fresh-{name}""#);
-        let code = format!(
-            "(define ({signature}) (if (extension-state) \"{prefix}unexpected-{name}\" {result}))"
-        );
-        let file = format!("{name}.scm");
+    for (name, body) in cases {
+        let code = format!("import pank/chat as c\n{body}");
+        let file = format!("{name}.gleam");
         let path = root.join(file);
         fs::write(path, code).await.expect("visible renderer");
     }
-    let body = "body".to_owned();
-    let delta = pank::chat::Update::Text(body);
-    let event = pank::session::Event::Update(delta);
-    let message = ui::Message::Agent(event);
-    terminal::update(&mut view.screen, message);
+    assistant(&mut view, "body");
     let bundled = pank::modules::source(pank::modules::Extension::Layout);
     fs::write(layout, bundled).await.expect("visible layout");
-    for (name, _, _) in cases {
+    for (name, _) in cases {
         let marker = format!("fresh-{name}");
         super::interface::reload(&mut view, &marker).await;
     }

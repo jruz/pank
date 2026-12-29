@@ -3,14 +3,18 @@ use crate::{
     context::Turn,
     editor::{Binding, Wheel},
     extensions::{self, Renderer},
-    operation, picker,
+    live, picker,
     sessions::Entry,
     theme::Palette,
     tool_log, turns,
 };
+use pank_gleam::contracts::chat;
+use pank_gleam::contracts::context as policy;
 use ratatui::{Frame, text::Line};
-use serde_json::Value;
-use std::io;
+use std::{collections::BTreeMap, io, num::NonZeroU32};
+
+pub type ToolsView = live::View<chat::ToolsSnapshot, Option<chat::ToolsOutput>>;
+pub type View = live::View<policy::Overlay, policy::Panel>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Item {
@@ -67,20 +71,10 @@ pub enum Mode {
 }
 
 pub struct Renderers<'views> {
-    pub context: &'views mut Renderer,
+    pub context: &'views View,
     pub help: &'views mut Renderer,
-    pub sessions: &'views mut Renderer,
-    pub tools: &'views mut Renderer,
+    pub tools: &'views ToolsView,
     pub worker_limit: usize,
-}
-
-#[derive(serde::Serialize)]
-struct ToolEvent<'entry> {
-    #[serde(flatten)]
-    details: tool_log::Details<'entry>,
-    mode: &'static str,
-    operations: Value,
-    width: usize,
 }
 
 fn show(history: &mut History, mode: Mode) {
@@ -329,121 +323,147 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
     true
 }
 
-fn tool_event(call: &tool_log::Call, expanded: bool, width: usize) -> io::Result<Value> {
-    let operations = tool_log::operations(call);
-    let tool = ToolEvent {
-        details: tool_log::details(call),
-        mode: detail(expanded),
-        operations: operation::view(operations)?,
-        width,
-    };
-    let event = serde_json::to_value(tool)?;
-    Ok(event)
-}
-
-pub fn last_call(
-    call: Option<&tool_log::Call>,
-    renderer: &mut Renderer,
-    colors: &Palette,
-    width: usize,
-) -> io::Result<Vec<Line<'static>>> {
-    let event = match call {
-        Some(call) => tool_event(call, false, width)?,
-        None => Value::Null,
-    };
-    extensions::activity(renderer, &event, colors, width)
-}
-
-fn detail(expanded: bool) -> &'static str {
-    if expanded { "full" } else { "compact" }
-}
-
-fn worker_card(
-    worker: &tool_log::Snapshot,
-    expanded: bool,
-    (renderer, colors): (&mut Renderer, &Palette),
-    width: usize,
-) -> io::Result<Vec<Line<'static>>> {
-    let row = serde_json::json!({
-        "label": "worker",
-        "mode": detail(expanded),
-        "arguments": worker.arguments,
-        "settlement": worker.settlement,
-        "result": worker.output,
-    });
-    extensions::tool_card(renderer, &row, colors, width)
-}
-
-fn entry_card(
-    history: &tool_log::History,
-    index: usize,
-    expanded: bool,
-    (renderer, colors): (&mut Renderer, &Palette),
-    width: usize,
-) -> io::Result<Vec<Line<'static>>> {
-    let call = match tool_log::card(history, index) {
-        None => {
-            let empty = Vec::new();
-            return Ok(empty);
+fn entry_item(history: &tool_log::History, index: usize) -> Option<chat::ToolCardItem> {
+    match tool_log::card(history, index)? {
+        tool_log::Card::Notice(label) => {
+            let label = label.to_owned();
+            let item = chat::ToolCardItem::Notice(label);
+            Some(item)
         }
-        Some(tool_log::Card::Notice(label)) => {
-            return Ok(vec![Line::from(label.to_owned()), Line::default()]);
-        }
-        Some(tool_log::Card::Tool(call)) => call,
-    };
-    let event = tool_event(&call, expanded, width)?;
-    extensions::tool_card(renderer, &event, colors, width)
-}
-
-fn choice_card(
-    history: &History,
-    index: usize,
-    (renderer, colors): (&mut Renderer, &Palette),
-    width: usize,
-) -> io::Result<Vec<Line<'static>>> {
-    let Some(selector) = &history.selector else {
-        let none = Vec::new();
-        return Ok(none);
-    };
-    match &selector.choices {
-        Choices::Sessions(picker) => {
-            let row = picker::row(picker, index, width);
-            let session = serde_json::to_value(row)?;
-            extensions::session_card(renderer, &session, colors, width)
-        }
-        Choices::Turns(manager) => {
-            let row = turns::row(manager, index, width);
-            let turn = serde_json::to_value(row)?;
-            extensions::context_card(renderer, &turn, colors, width)
+        tool_log::Card::Tool(call) => {
+            let label = tool_log::label_text(&call).to_owned();
+            let detail = tool_log::call_detail(&call);
+            let detail = Box::new(detail);
+            let status = tool_log::call_status(&call);
+            Some(chat::ToolCardItem::Call {
+                label,
+                detail,
+                status,
+            })
         }
     }
 }
 
-fn card(
+fn worker_item(worker: &tool_log::Snapshot, budget: NonZeroU32) -> chat::ToolCardItem {
+    let card = chat::WorkerCard {
+        id: worker.id.clone(),
+        session: worker.session.clone(),
+        cwd: worker.cwd.clone(),
+        role: worker.role.clone(),
+        model: worker.model.clone(),
+        state: worker.state,
+        message: worker.message.clone(),
+        output: worker.output.clone(),
+        tokens: worker.tokens,
+        budget,
+        settlement: worker.settlement.clone(),
+    };
+    let boxed = Box::new(card);
+    chat::ToolCardItem::Worker(boxed)
+}
+
+#[must_use]
+pub fn tools_snapshot(
     history: &History,
+    width: usize,
+    worker_limit: usize,
+    budgets: &BTreeMap<Option<u32>, NonZeroU32>,
+) -> Option<chat::ToolsSnapshot> {
+    if history.help.is_some() || history.selector.is_some() || history.mode == Mode::Chat {
+        return Some(chat::ToolsSnapshot {
+            mode: chat::ToolMode::Main,
+            expanded: false,
+            width,
+            items: Vec::new(),
+        });
+    }
+    if history.mode != Mode::Full {
+        let items = tool_log::recent(&history.log)
+            .filter_map(|index| entry_item(&history.log, index))
+            .collect();
+        return Some(chat::ToolsSnapshot {
+            mode: chat::ToolMode::Main,
+            expanded: history.expanded,
+            width,
+            items,
+        });
+    }
+    let mut items = Vec::new();
+    for worker in &history.workers {
+        let budget = *budgets.get(&worker.window)?;
+        let header = worker_item(worker, budget);
+        items.push(header);
+        for index in tool_log::recent(&worker.tools).take(worker_limit) {
+            if let Some(item) = entry_item(&worker.tools, index) {
+                items.push(item);
+            }
+        }
+    }
+    Some(chat::ToolsSnapshot {
+        mode: chat::ToolMode::Subagents,
+        expanded: history.worker_expanded,
+        width,
+        items,
+    })
+}
+
+pub fn update(
+    view: &View,
+    history: &History,
+    input: Option<u32>,
+    window: Option<u32>,
+    columns: u16,
+) -> io::Result<()> {
+    if let Some(selector) = &history.selector {
+        let width = usize::from(columns).saturating_sub(6);
+        let data = match &selector.choices {
+            Choices::Sessions(picker) => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(io::Error::other)?
+                    .as_secs();
+                picker::overlay(picker, width, now)
+            }
+            Choices::Turns(manager) => turns::overlay(manager, width, input, window),
+        };
+        live::update(view, data);
+    }
+    Ok(())
+}
+
+fn choice_card(
+    panel: &policy::Panel,
+    index: usize,
+    colors: &Palette,
+) -> io::Result<Vec<Line<'static>>> {
+    let Some(row) = panel.rows.get(index) else {
+        let empty = Vec::new();
+        return Ok(empty);
+    };
+    let spans = row
+        .iter()
+        .map(|span| {
+            let roles = render::roles(&span.style).map_err(io::Error::other)?;
+            let style = render::combined(&roles, colors);
+            let text = span.text.clone();
+            let segment = ratatui::text::Span::styled(text, style);
+            Ok(segment)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(vec![Line::from(spans)])
+}
+
+fn steel_card(
     item: Item,
-    drawing: (&mut Renderer, &Palette),
+    panel: &policy::Panel,
+    (renderer, palette): (&mut Renderer, &Palette),
     width: usize,
 ) -> io::Result<Vec<Line<'static>>> {
-    let (log, expanded, index) = match item {
-        Item::Help => return extensions::help_card(drawing.0, drawing.1, width),
-        Item::Session(index) | Item::Turn(index) => {
-            return choice_card(history, index, drawing, width);
-        }
-        Item::Call(index) => (&history.log, history.expanded, index),
-        Item::Worker(position, call) => {
-            let Some(worker) = history.workers.get(position) else {
-                let none = Vec::new();
-                return Ok(none);
-            };
-            let expanded = history.worker_expanded;
-            let Some(index) = call else {
-                return worker_card(worker, expanded, drawing, width);
-            };
-            (&*worker.tools, expanded, index)
-        }
-    };
-    entry_card(log, index, expanded, drawing, width)
+    match item {
+        Item::Help => extensions::help_card(renderer, palette, width),
+        Item::Session(index) | Item::Turn(index) => choice_card(panel, index, palette),
+        Item::Call(_) | Item::Worker(..) => Ok(vec![]),
+    }
 }
 
 fn items(history: &History, limit: usize) -> Vec<Item> {
@@ -524,45 +544,98 @@ fn anchored(items: &[Item], row: Row) -> Scroll {
     }
 }
 
-fn view<'views>(
+fn steel_view<'views>(
     history: &History,
-    renderers: &'views mut Renderers<'_>,
-) -> (&'views mut Renderer, Vec<String>) {
-    if history.help.is_some() {
-        return (renderers.help, Vec::new());
-    }
-    match history.selector.as_ref().map(|selector| &selector.choices) {
-        Some(Choices::Sessions(picker)) => (renderers.sessions, picker::summary(picker)),
-        Some(Choices::Turns(manager)) => (renderers.context, turns::summary(manager)),
-        None => {
-            let name = mode(history).to_owned();
-            (renderers.tools, vec![name])
+    renderers: Renderers<'views>,
+) -> (&'views mut Renderer, policy::Panel) {
+    if history.help.is_none() && history.selector.is_some() {
+        let mut panel = live::value(renderers.context);
+        if let Some(error) = live::error(renderers.context, crate::handoff::FILE) {
+            panel.help = error
+                .lines()
+                .take(2)
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .join(" ");
         }
+        return (renderers.help, panel);
     }
+    let renderer = renderers.help;
+    let args = Vec::new();
+    let layout = extensions::text(renderer, &args);
+    let fields = layout.lines().collect::<Vec<_>>();
+    let panel = match fields.as_slice() {
+        [title, help, empty, spacing] => policy::Panel {
+            title: (*title).to_owned(),
+            help: (*help).to_owned(),
+            empty: (*empty).to_owned(),
+            spacing: (*spacing).to_owned(),
+            rows: Vec::new(),
+        },
+        _ => policy::Panel::default(),
+    };
+    (renderer, panel)
+}
+
+fn render_tools(
+    frame: &mut Frame<'_>,
+    history: &History,
+    colors: &Palette,
+    view: &ToolsView,
+    limit: usize,
+    scroll: Scroll,
+) -> Scroll {
+    let Some(output) = live::value(view) else {
+        return scroll;
+    };
+    let spacing = format!("{} {}", output.panel.horizontal, output.panel.vertical);
+    let panel = Panel {
+        help: &output.panel.help,
+        spacing: &spacing,
+        title: &output.panel.title,
+    };
+    let items = items(history, limit);
+    let width = usize::from(frame.area().width).saturating_sub(6);
+    let start = opening(history, &items, scroll.place);
+    let moves = (scroll.up, scroll.down);
+    let count = items.len().max(1);
+    let row = render::overlay(frame, &panel, count, (start, moves), |index| {
+        if items.is_empty() {
+            return vec![Line::from(output.panel.empty.clone())];
+        }
+        let Some(node) = output.cards.get(index) else {
+            return Vec::new();
+        };
+        match render::node(node, colors, width) {
+            Ok(doc) => doc.lines,
+            Err(error) => {
+                let message = error.to_string();
+                vec![Line::from(message)]
+            }
+        }
+    });
+    row.map_or(scroll, |position| anchored(&items, position))
 }
 
 pub fn render(
     frame: &mut Frame<'_>,
     history: &History,
     colors: &Palette,
-    mut renderers: Renderers<'_>,
+    renderers: Renderers<'_>,
 ) -> Scroll {
     let scroll = placement(history);
     if !open(history) {
         return scroll;
     }
     let limit = renderers.worker_limit;
-    let (renderer, summary) = view(history, &mut renderers);
-    let args = summary.iter().map(String::as_str).collect::<Vec<_>>();
-    let layout = extensions::text(renderer, &args);
-    let fields = layout.lines().collect::<Vec<_>>();
-    let [title, help, empty, spacing] = fields.as_slice() else {
-        return scroll;
-    };
+    if history.help.is_none() && history.selector.is_none() {
+        return render_tools(frame, history, colors, renderers.tools, limit, scroll);
+    }
+    let (renderer, content) = steel_view(history, renderers);
     let panel = Panel {
-        help,
-        spacing,
-        title,
+        help: &content.help,
+        spacing: &content.spacing,
+        title: &content.title,
     };
     let items = items(history, limit);
     let width = usize::from(frame.area().width).saturating_sub(6);
@@ -571,10 +644,10 @@ pub fn render(
     let count = items.len().max(1);
     let row = render::overlay(frame, &panel, count, (start, moves), |index| {
         let Some(item) = items.get(index) else {
-            let label = (*empty).to_owned();
+            let label = content.empty.clone();
             return vec![Line::from(label)];
         };
-        match card(history, *item, (&mut *renderer, colors), width) {
+        match steel_card(*item, &content, (&mut *renderer, colors), width) {
             Ok(rows) => rows,
             Err(error) => {
                 let message = error.to_string();

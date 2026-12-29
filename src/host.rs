@@ -20,7 +20,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::{collections::BTreeMap, io, path, time::Duration};
 use steel::{rvals::SteelVal, steel_vm::engine::Engine};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 
 pub type Notices = mpsc::UnboundedReceiver<Notice>;
 type Reply = oneshot::Sender<Result<String, String>>;
@@ -898,12 +898,7 @@ pub fn start(
     let (commands, received) = mpsc::unbounded_channel();
     let (notices, reports) = mpsc::unbounded_channel();
     let stopped = notices.clone();
-    let bus = Bus {
-        commands,
-        listeners: crate::listeners::registry::factory(directory, session),
-        notices,
-        renewals: watch::Sender::default(),
-    };
+    let bus = events::channel(directory, session, commands, notices);
     let mut updates = changes.clone();
     updates.mark_changed();
     let (servers, connections) = servers::new();

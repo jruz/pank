@@ -1,5 +1,7 @@
 use crate::delay::Delay;
 use crate::operation::{self, Calls, Change, Operation, Operations, Outcome};
+use pank_gleam::contracts::chat;
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections,
@@ -8,10 +10,18 @@ use std::{
 };
 
 pub struct Snapshot {
-    pub arguments: Value,
+    pub cwd: Option<String>,
+    pub id: String,
+    pub message: String,
+    pub model: String,
     pub output: String,
-    pub settlement: Value,
+    pub role: String,
+    pub session: Option<String>,
+    pub settlement: Option<chat::WorkerSettlement>,
+    pub state: chat::WorkerState,
+    pub tokens: Option<u32>,
     pub tools: Arc<History>,
+    pub window: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -67,24 +77,37 @@ pub enum Card<'history> {
     Tool(Call),
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Status {
-    Error,
-    Running,
-    Success,
-    Unknown,
+#[derive(Deserialize)]
+struct LaunchItemArgs {
+    arguments: Option<Value>,
+    command: Option<String>,
+    tool: Option<String>,
 }
 
-#[derive(serde::Serialize)]
-pub struct Details<'call> {
-    agent: Option<&'call str>,
-    arguments: &'call Value,
-    elapsed: Option<f32>,
-    label: &'call str,
-    raw: &'call str,
-    result: Option<&'call str>,
-    state: Status,
+#[derive(Deserialize)]
+struct CallArgs {
+    action: Option<String>,
+    command: Option<String>,
+    commands: Option<Vec<LaunchItemArgs>>,
+    cwd: Option<String>,
+    edits: Option<Value>,
+    id: Option<String>,
+    message: Option<String>,
+    path: Option<String>,
+    paths: Option<Vec<String>>,
+    phase: Option<std::num::NonZeroU32>,
+    query: Option<String>,
+    role: Option<String>,
+    source: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ShellJson {
+    status: Option<Value>,
+    #[serde(default)]
+    stderr: String,
+    #[serde(default)]
+    stdout: String,
 }
 
 enum Activity {
@@ -108,6 +131,29 @@ pub struct Worker {
 pub struct History {
     entries: Vec<Entry>,
     jobs: Arc<Calls>,
+}
+
+#[must_use]
+pub fn worker_json(worker: &Snapshot) -> Value {
+    let state = match worker.state {
+        chat::WorkerState::Running => "running",
+        chat::WorkerState::Settling => "settling",
+        chat::WorkerState::Ready => "ready",
+        chat::WorkerState::Failed => "failed",
+        chat::WorkerState::SaveFailed => "save_failed",
+        chat::WorkerState::Closed => "closed",
+    };
+    serde_json::json!({
+        "id": worker.id,
+        "session": worker.session,
+        "cwd": worker.cwd,
+        "role": worker.role,
+        "model": worker.model,
+        "tokens": worker.tokens,
+        "window": worker.window,
+        "state": state,
+        "message": worker.message
+    })
 }
 
 pub fn refresh(history: &mut History, jobs: Arc<Calls>) {
@@ -158,23 +204,229 @@ fn parse_arguments(raw: &str) -> Value {
 }
 
 #[must_use]
-pub fn details(call: &Call) -> Details<'_> {
-    let state = match &call.entry.state {
-        State::Missing | State::Unreported { .. } => Status::Unknown,
-        State::Running(_) => Status::Running,
-        State::Settled { result, .. } | State::Restored { result, .. } => match result {
-            Completion::Success(_) => Status::Success,
-            Completion::Error(_) => Status::Error,
-        },
+pub fn snippet(text: &str) -> chat::Snippet {
+    if let Some((first, _)) = text.split_once('\n') {
+        chat::Snippet::MultiLine {
+            first: first.to_owned(),
+            full: text.to_owned(),
+        }
+    } else {
+        let line = text.to_owned();
+        chat::Snippet::SingleLine(line)
+    }
+}
+
+fn delegation_kind(label: &str) -> Option<chat::DelegationKind> {
+    let head = label.split([' ', ':']).next()?;
+    match head {
+        "subagents_spawn" => Some(chat::DelegationKind::Spawn),
+        "subagents_list" => Some(chat::DelegationKind::List),
+        "subagents_steer" => Some(chat::DelegationKind::Steer),
+        "subagents_terminate" => Some(chat::DelegationKind::Terminate),
+        _ => None,
+    }
+}
+
+fn parse_shell(label: &str, result: Option<&str>) -> Option<chat::ShellOutput> {
+    if label != "bash" {
+        return None;
+    }
+    let raw = result?;
+    let parsed: ShellJson = match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::debug!(%error);
+            return None;
+        }
     };
-    Details {
-        agent: call.agent.as_deref(),
-        elapsed: elapsed(call).map(|time| time.as_secs_f32()),
-        label: label_text(call),
-        arguments: &call.entry.arguments,
-        raw: &call.entry.raw,
-        result: output(call),
+    let status = parsed.status.and_then(|value| match value {
+        Value::Null => None,
+        Value::String(text) => Some(text),
+        other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) => {
+            let text = other.to_string();
+            Some(text)
+        }
+    });
+    Some(chat::ShellOutput {
+        status,
+        stdout: parsed.stdout,
+        stderr: parsed.stderr,
+    })
+}
+
+fn launch_command(item: LaunchItemArgs) -> Option<chat::LaunchCommand> {
+    match (item.tool, item.command) {
+        (Some(tool), None) => {
+            let args = item.arguments?;
+            let query = if let Some(text) = args.get("query").and_then(Value::as_str) {
+                snippet(text)
+            } else {
+                let json = args.to_string();
+                snippet(&json)
+            };
+            Some(chat::LaunchCommand::Tool { tool, query })
+        }
+        (None, Some(command)) => {
+            let cmd = snippet(&command);
+            let bash = chat::LaunchCommand::Bash(cmd);
+            Some(bash)
+        }
+        _ => None,
+    }
+}
+
+#[must_use]
+pub fn call_detail(call: &Call) -> chat::CallDetail {
+    let raw = snippet(&call.entry.raw);
+    let value = call.entry.arguments.clone();
+    let args: CallArgs = match serde_json::from_value(value) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            tracing::debug!(%error);
+            return chat::CallDetail::Generic(raw);
+        }
+    };
+    if let Some(kind) = delegation_kind(&call.entry.label) {
+        return chat::CallDetail::Delegation {
+            kind,
+            role: args.role,
+            phase: args.phase.map(|number| number.to_string()),
+            cwd: args.cwd,
+            id: args.id,
+            message: args.message.as_deref().map(snippet),
+            raw,
+        };
+    }
+    if let Some(commands) = args.commands {
+        let Some(items) = commands.into_iter().map(launch_command).collect() else {
+            return chat::CallDetail::Generic(raw);
+        };
+        return chat::CallDetail::Launch(items);
+    }
+    if let Some(command) = args.command {
+        let result = output(call);
+        let shell = parse_shell(&call.entry.label, result);
+        return chat::CallDetail::BashCommand {
+            command: snippet(&command),
+            shell,
+        };
+    }
+    if let Some(source) = args.source {
+        let paths = args
+            .paths
+            .into_iter()
+            .flatten()
+            .map(|item| snippet(&item))
+            .collect();
+        return chat::CallDetail::Script {
+            source: snippet(&source),
+            paths,
+        };
+    }
+    let summary = args
+        .action
+        .or(args.path)
+        .or(args.query)
+        .map_or(raw, |text| snippet(&text));
+    if args.edits.is_some() {
+        return chat::CallDetail::Edits {
+            summary,
+            raw: call.entry.raw.clone(),
+        };
+    }
+    chat::CallDetail::Generic(summary)
+}
+
+#[must_use]
+pub fn live_call(call: &Call) -> Option<chat::LiveCall> {
+    let chat::CallStatus::Live { state, operations } = call_status(call) else {
+        return None;
+    };
+    Some(chat::LiveCall {
+        agent: call.agent.clone(),
+        label: call.entry.label.clone(),
+        detail: call_detail(call),
         state,
+        operations,
+    })
+}
+
+#[must_use]
+pub fn call_status(call: &Call) -> chat::CallStatus {
+    match &call.entry.state {
+        State::Running(started) => {
+            let elapsed = started.elapsed();
+            let ms = operation::elapsed_ms(elapsed);
+            chat::CallStatus::Live {
+                state: chat::LiveCallState::Running(ms),
+                operations: call
+                    .operations
+                    .iter()
+                    .map(|(&index, op)| (index, operation::live(op)))
+                    .collect(),
+            }
+        }
+        State::Settled {
+            elapsed, result, ..
+        } => {
+            let state = match result {
+                Completion::Success(text) => chat::LiveCallState::Succeeded {
+                    elapsed_ms: operation::elapsed_ms(*elapsed),
+                    output: snippet(text),
+                },
+                Completion::Error(text) => chat::LiveCallState::Failed {
+                    elapsed_ms: operation::elapsed_ms(*elapsed),
+                    output: snippet(text),
+                },
+            };
+            chat::CallStatus::Live {
+                state,
+                operations: call
+                    .operations
+                    .iter()
+                    .map(|(&index, op)| (index, operation::live(op)))
+                    .collect(),
+            }
+        }
+        State::Missing => chat::CallStatus::Restored {
+            state: chat::RestoredCallState::Missing,
+            operations: call
+                .operations
+                .iter()
+                .filter_map(|(&index, op)| Some((index, operation::restored(op)?)))
+                .collect(),
+        },
+        State::Unreported { elapsed, output } => chat::CallStatus::Restored {
+            state: chat::RestoredCallState::Unreported {
+                elapsed_ms: elapsed.map(operation::elapsed_ms),
+                output: snippet(output),
+            },
+            operations: call
+                .operations
+                .iter()
+                .filter_map(|(&index, op)| Some((index, operation::restored(op)?)))
+                .collect(),
+        },
+        State::Restored { elapsed, result } => {
+            let state = match result {
+                Completion::Success(text) => chat::RestoredCallState::Succeeded {
+                    elapsed_ms: elapsed.map(operation::elapsed_ms),
+                    output: snippet(text),
+                },
+                Completion::Error(text) => chat::RestoredCallState::Failed {
+                    elapsed_ms: elapsed.map(operation::elapsed_ms),
+                    output: snippet(text),
+                },
+            };
+            chat::CallStatus::Restored {
+                state,
+                operations: call
+                    .operations
+                    .iter()
+                    .filter_map(|(&index, op)| Some((index, operation::restored(op)?)))
+                    .collect(),
+            }
+        }
     }
 }
 

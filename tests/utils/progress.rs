@@ -61,6 +61,7 @@ pub async fn fixture(server: &net::TcpListener) {
     request(&mut parent, &calls).await;
     let mut workers = Vec::new();
     let (mut worker, _, _) = super::capture(server).await;
+    super::wait_for_terminal("main-tools-visible").await;
     let tools = shared("worker");
     request(&mut worker, &tools).await;
     let (answered, body, _) = super::capture_parent(server, &mut workers).await;

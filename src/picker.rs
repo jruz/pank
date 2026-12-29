@@ -23,13 +23,7 @@ pub struct Picker {
     shown: Vec<usize>,
 }
 
-#[derive(serde::Serialize)]
-pub struct Row<'picker> {
-    #[serde(flatten)]
-    entry: &'picker Entry,
-    selected: bool,
-    width: usize,
-}
+use pank_gleam::contracts::context::{self, Card, Heading, Overlay};
 
 #[must_use]
 pub fn picker(command: String) -> Picker {
@@ -135,34 +129,47 @@ pub fn count(picker: &Picker) -> usize {
 }
 
 #[must_use]
-pub fn summary(picker: &Picker) -> Vec<String> {
-    let (state, detail) = match &picker.listing {
-        Listing::Failed(reason) => ("failed", reason.as_str()),
-        Listing::Loading => ("loading", ""),
-        Listing::Ready(_) => ("ready", ""),
-    };
-    vec![
-        picker.command.clone(),
-        state.to_owned(),
-        editor::draft(&picker.filter).to_owned(),
-        picker.shown.len().to_string(),
-        entries(picker).len().to_string(),
-        detail.to_owned(),
-    ]
-}
-
 fn selected(picker: &Picker, index: usize) -> Option<&Entry> {
     let position = picker.shown.get(index)?;
     entries(picker).get(*position)
 }
 
 #[must_use]
-pub fn row(picker: &Picker, index: usize, width: usize) -> Option<Row<'_>> {
-    let entry = selected(picker, index)?;
-    let row = Row {
-        entry,
-        selected: index == picker.cursor,
-        width,
+pub fn overlay(picker: &Picker, width: usize, now: u64) -> Overlay {
+    let listing = match &picker.listing {
+        Listing::Failed(reason) => {
+            let detail = reason.replace('\n', " ");
+            context::Listing::Failed(detail)
+        }
+        Listing::Loading => context::Listing::Loading,
+        Listing::Ready(_) => context::Listing::Ready,
     };
-    Some(row)
+    let heading = Heading::Sessions {
+        command: picker.command.trim_start_matches('/').to_owned(),
+        filter: editor::draft(&picker.filter).to_owned(),
+        shown: picker.shown.len(),
+        total: entries(picker).len(),
+        listing,
+    };
+    let cards = (0..count(picker))
+        .filter_map(|index| {
+            let entry = selected(picker, index)?;
+            let (damaged, text) = match &entry.preview {
+                Preview::Damaged(reason) => (true, reason),
+                Preview::Text(value) => (false, value),
+            };
+            Some(Card::Saved {
+                id: entry.id.clone(),
+                age: now.saturating_sub(entry.active),
+                selected: index == picker.cursor,
+                damaged,
+                text: text.clone(),
+            })
+        })
+        .collect();
+    Overlay {
+        heading,
+        width,
+        cards,
+    }
 }

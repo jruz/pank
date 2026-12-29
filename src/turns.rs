@@ -11,14 +11,7 @@ pub struct Manager {
     rows: Vec<Turn>,
 }
 
-#[derive(serde::Serialize)]
-pub struct Row<'manager> {
-    pending: bool,
-    selected: bool,
-    #[serde(flatten)]
-    turn: &'manager Turn,
-    width: usize,
-}
+use pank_gleam::contracts::context::{Card, Heading, Overlay};
 
 #[must_use]
 pub fn manager(rows: Vec<Turn>) -> Manager {
@@ -86,23 +79,36 @@ pub fn selections(manager: &Manager) -> &Selections {
 }
 
 #[must_use]
-pub fn summary(manager: &Manager) -> Vec<String> {
+pub fn overlay(
+    manager: &Manager,
+    width: usize,
+    input: Option<u32>,
+    window: Option<u32>,
+) -> Overlay {
     let active = manager.rows.iter().filter(|turn| turn.included).count();
-    vec![
-        active.to_string(),
-        manager.rows.len().to_string(),
-        manager.notice.clone(),
-    ]
-}
-
-#[must_use]
-pub fn row(manager: &Manager, index: usize, width: usize) -> Option<Row<'_>> {
-    let turn = manager.rows.get(index)?;
-    let row = Row {
-        pending: manager.pending.contains_key(&turn.number),
-        selected: index == manager.cursor,
-        turn,
-        width,
+    let heading = Heading::Context {
+        active,
+        total: manager.rows.len(),
+        notice: manager.notice.replace('\n', " "),
+        input,
+        window,
     };
-    Some(row)
+    let cards = manager
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, turn)| Card::Turn {
+            pending: manager.pending.contains_key(&turn.number),
+            selected: index == manager.cursor,
+            number: turn.number,
+            bytes: turn.bytes,
+            included: turn.included,
+            text: turn.text.clone(),
+        })
+        .collect();
+    Overlay {
+        heading,
+        width,
+        cards,
+    }
 }

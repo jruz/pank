@@ -128,7 +128,7 @@ pub async fn run(args: &Arguments) -> Result<String, Error> {
     let names = extensions::role(&settings).map(|named| &named.tools);
     let options = config::options();
     let provider = extensions::active(&settings);
-    let restriction = pank::handoff::restriction(directory, &provider, "fresh").await?;
+    let restriction = pank::handoff::restriction(directory, &provider, false).await?;
     let unrestricted = restriction.is_none();
     runtime::select_tools(&mut engine, names, false, unrestricted, options)?;
     if args.show_config {

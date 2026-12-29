@@ -57,13 +57,11 @@ pub enum Extension {
     CodexModels,
     Commands,
     Config,
-    Context,
     Conversation,
     Deepseek,
     DeepseekAccount,
     Exa,
     Facts,
-    Handoff,
     Help,
     Input,
     Instructions,
@@ -79,20 +77,18 @@ pub enum Extension {
     Openai,
     Preview,
     Providers,
-    Sessions,
     Statusline,
     Stop,
     Theme,
     ToolView,
     Tools,
-    Usage,
     Woodpecker,
 }
 
 #[must_use]
 pub fn file(extension: Extension) -> &'static str {
     match extension {
-        Extension::Activityline => "activityline.scm",
+        Extension::Activityline => "activityline.gleam",
         Extension::Accounts => "accounts.scm",
         Extension::Adapter => "adapter.scm",
         Extension::Agent => "agent.scm",
@@ -104,13 +100,11 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::CodexModels => "codex-models.scm",
         Extension::Commands => "commands.scm",
         Extension::Config => "config.scm",
-        Extension::Context => "context.scm",
-        Extension::Conversation => "conversation.scm",
+        Extension::Conversation => "conversation.gleam",
         Extension::DeepseekAccount => "deepseek-account.scm",
         Extension::Deepseek => "providers/deepseek.scm",
         Extension::Exa => "exa.scm",
         Extension::Facts => "facts.gleam",
-        Extension::Handoff => "handoff.scm",
         Extension::Help => "help.scm",
         Extension::Input => "input.gleam",
         Extension::Instructions => "instructions.scm",
@@ -119,20 +113,18 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Lifecycle => "lifecycle.scm",
         Extension::Layout => "layout.gleam",
         Extension::Mcp => "mcp.scm",
-        Extension::Messages => "messages.scm",
+        Extension::Messages => "messages.gleam",
         Extension::Messenger => "messenger.scm",
         Extension::Models => "models.scm",
         Extension::Mouse => "mouse.gleam",
         Extension::Openai => "providers/openai.scm",
         Extension::Preview => "preview.scm",
         Extension::Providers => "providers.scm",
-        Extension::Sessions => "sessions.scm",
         Extension::Statusline => "statusline.gleam",
         Extension::Stop => "stop.scm",
         Extension::Theme => "theme.gleam",
-        Extension::ToolView => "tool-view.scm",
+        Extension::ToolView => "tool_view.gleam",
         Extension::Tools => "tools.scm",
-        Extension::Usage => "usage.scm",
         Extension::Woodpecker => "woodpecker.scm",
     }
 }
@@ -140,7 +132,7 @@ pub fn file(extension: Extension) -> &'static str {
 #[must_use]
 pub fn source(extension: Extension) -> &'static str {
     match extension {
-        Extension::Activityline => include_str!("../extensions/activityline.scm"),
+        Extension::Activityline => include_str!("../extensions/src/activityline.gleam"),
         Extension::Accounts => include_str!("../extensions/accounts.scm"),
         Extension::Adapter => include_str!("../extensions/adapter.scm"),
         Extension::Agent => include_str!("../extensions/agent.scm"),
@@ -152,13 +144,11 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::CodexModels => include_str!("../extensions/codex-models.scm"),
         Extension::Commands => include_str!("../extensions/commands.scm"),
         Extension::Config => include_str!("../extensions/config.scm"),
-        Extension::Context => include_str!("../extensions/context.scm"),
-        Extension::Conversation => include_str!("../extensions/conversation.scm"),
+        Extension::Conversation => include_str!("../extensions/src/conversation.gleam"),
         Extension::DeepseekAccount => include_str!("../extensions/deepseek-account.scm"),
         Extension::Deepseek => include_str!("../extensions/providers/deepseek.scm"),
         Extension::Exa => include_str!("../extensions/exa.scm"),
         Extension::Facts => include_str!("../extensions/src/facts.gleam"),
-        Extension::Handoff => include_str!("../extensions/handoff.scm"),
         Extension::Help => include_str!("../extensions/help.scm"),
         Extension::Input => include_str!("../extensions/src/input.gleam"),
         Extension::Instructions => include_str!("../extensions/instructions.scm"),
@@ -167,20 +157,18 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Lifecycle => include_str!("../extensions/lifecycle.scm"),
         Extension::Layout => include_str!("../extensions/src/layout.gleam"),
         Extension::Mcp => include_str!("../extensions/mcp.scm"),
-        Extension::Messages => include_str!("../extensions/messages.scm"),
+        Extension::Messages => include_str!("../extensions/src/messages.gleam"),
         Extension::Messenger => include_str!("../extensions/messenger.scm"),
         Extension::Models => include_str!("../extensions/models.scm"),
         Extension::Mouse => include_str!("../extensions/src/mouse.gleam"),
         Extension::Openai => include_str!("../extensions/providers/openai.scm"),
         Extension::Preview => include_str!("../extensions/preview.scm"),
         Extension::Providers => include_str!("../extensions/providers.scm"),
-        Extension::Sessions => include_str!("../extensions/sessions.scm"),
         Extension::Statusline => include_str!("../extensions/src/statusline.gleam"),
         Extension::Stop => include_str!("../extensions/stop.scm"),
         Extension::Theme => include_str!("../extensions/src/theme.gleam"),
-        Extension::ToolView => include_str!("../extensions/tool-view.scm"),
+        Extension::ToolView => include_str!("../extensions/src/tool_view.gleam"),
         Extension::Tools => include_str!("../extensions/tools.scm"),
-        Extension::Usage => include_str!("../extensions/usage.scm"),
         Extension::Woodpecker => include_str!("../extensions/woodpecker.scm"),
     }
 }
@@ -210,19 +198,6 @@ fn chain(extension: Extension) -> Vec<Extension> {
     if matches!(extension, Extension::Mcp) {
         let settings = [Extension::Models, Extension::Config, Extension::Mcp];
         return [PROVIDERS, &settings].concat();
-    }
-    if matches!(extension, Extension::Activityline) {
-        return vec![
-            Extension::Usage,
-            Extension::ToolView,
-            Extension::Activityline,
-        ];
-    }
-    if matches!(extension, Extension::ToolView) {
-        return vec![Extension::Usage, Extension::ToolView];
-    }
-    if matches!(extension, Extension::Context) {
-        return vec![Extension::Usage, Extension::Context];
     }
     vec![extension]
 }

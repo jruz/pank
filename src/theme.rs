@@ -2,14 +2,6 @@ use pank_gleam::contracts::theme::{Attribute, Theme};
 use ratatui::style::{Color, Style};
 use std::{collections::BTreeMap, sync::Arc};
 
-pub struct Layout<'source> {
-    pub body: &'source str,
-    pub highlight: bool,
-    pub horizontal: u16,
-    pub panel: bool,
-    pub vertical: u16,
-}
-
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Palette {
     pub accent: Color,
@@ -54,13 +46,8 @@ pub struct Spacing {
 pub enum Error {
     #[error("invalid theme color: {0}")]
     Color(#[from] ratatui::style::ParseColorError),
-
-    #[error("Invalid response layout")]
-    Layout,
     #[error("missing theme key: {0}")]
     Missing(String),
-    #[error(transparent)]
-    Padding(#[from] std::num::ParseIntError),
 }
 
 type Colors<'source> = BTreeMap<&'source str, Color>;
@@ -164,32 +151,5 @@ fn palette(colors: &Colors<'_>, styles: BTreeMap<String, Style>) -> Result<Palet
         user,
         syntax,
         targets: Arc::new(styles),
-    })
-}
-
-pub fn layout(value: &str) -> Result<Layout<'_>, Error> {
-    let (header, body) = value.split_once('\n').ok_or(Error::Layout)?;
-    let fields = header.split_whitespace().collect::<Vec<_>>();
-    let [surface, x, y, format] = fields.as_slice() else {
-        return Err(Error::Layout);
-    };
-    let panel = match *surface {
-        "panel" => true,
-        "transparent" => false,
-        _ => return Err(Error::Layout),
-    };
-    let highlight = match *format {
-        "highlight" => true,
-        "plain" => false,
-        _ => return Err(Error::Layout),
-    };
-    let horizontal = x.parse::<u16>()?;
-    let vertical = y.parse::<u16>()?;
-    Ok(Layout {
-        body,
-        highlight,
-        horizontal,
-        panel,
-        vertical,
     })
 }

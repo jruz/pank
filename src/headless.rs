@@ -100,7 +100,7 @@ async fn opened(
     if id.is_empty() {
         return Err(Error::Identity);
     }
-    let name = modules::file(Extension::Handoff);
+    let name = pank::handoff::FILE;
     let handoff = dir.join(name);
     let request = reference::prompt(location, &handoff, id, &message).await?;
     Ok(request)

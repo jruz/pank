@@ -7,9 +7,11 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const NAMES: [&str; 16] = [
+const NAMES: [&str; 18] = [
     "command",
     "session_start",
+    "session_compact",
+    "session_compact_failed",
     "session_end",
     "turn_start",
     "turn_end",
@@ -36,6 +38,21 @@ pub enum Outcome {
     Cancelled,
     Done,
     Error,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    Agent,
+    Budget,
+    Manual,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "reason", content = "error", rename_all = "snake_case")]
+pub enum CompactFailure {
+    Cancelled,
+    Error(String),
 }
 
 #[derive(serde::Serialize)]
@@ -73,6 +90,15 @@ pub enum Event {
         key: String,
         retry_after: Option<u64>,
         status: Option<u16>,
+    },
+    SessionCompact {
+        trigger: Trigger,
+        tokens: Option<u32>,
+    },
+    SessionCompactFailed {
+        trigger: Trigger,
+        #[serde(flatten)]
+        failure: CompactFailure,
     },
     SessionEnd,
     SessionStart,
@@ -187,6 +213,21 @@ pub fn known(name: &str) -> bool {
 }
 
 #[must_use]
+pub fn channel(
+    directory: &std::path::Path,
+    session: &pank_gleam::Session,
+    commands: mpsc::UnboundedSender<Command>,
+    notices: mpsc::UnboundedSender<Notice>,
+) -> Bus {
+    Bus {
+        commands,
+        listeners: crate::listeners::registry::factory(directory, session),
+        notices,
+        renewals: watch::Sender::default(),
+    }
+}
+
+#[must_use]
 pub fn emitter(bus: Option<Bus>, agent: String, session: String, steering: Steering) -> Emitter {
     let listeners = bus
         .as_ref()
@@ -253,7 +294,9 @@ fn lifecycle(link: &crate::listeners::registry::Link, event: &Event) {
             registry::Signal::Finish(result)
         }
         Event::SessionEnd => registry::Signal::Close,
-        Event::Command { .. }
+        Event::SessionCompact { .. }
+        | Event::SessionCompactFailed { .. }
+        | Event::Command { .. }
         | Event::JobEnd { .. }
         | Event::JobStart { .. }
         | Event::Message { .. }
@@ -293,6 +336,31 @@ pub fn emit(emitter: &Emitter, event: &Event) {
     if let Err(error) = bus.commands.send(command) {
         tracing::error!(%error);
     }
+}
+
+pub async fn compaction<E, Attempt>(
+    emitter: &Emitter,
+    trigger: Trigger,
+    tokens: Option<u32>,
+    attempt: Attempt,
+) -> Result<(), E>
+where
+    E: std::fmt::Display,
+    Attempt: Future<Output = Result<(), E>>,
+{
+    let mut outcome = scopeguard::guard(CompactFailure::Cancelled, |failure| {
+        let event = Event::SessionCompactFailed { trigger, failure };
+        emit(emitter, &event);
+    });
+    if let Err(error) = attempt.await {
+        let message = error.to_string();
+        *outcome = CompactFailure::Error(message);
+        return Err(error);
+    }
+    scopeguard::ScopeGuard::into_inner(outcome);
+    let event = Event::SessionCompact { trigger, tokens };
+    emit(emitter, &event);
+    Ok(())
 }
 
 pub fn progress(emitter: &Emitter, tool: &str, change: &Change) {

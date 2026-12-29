@@ -45,11 +45,28 @@ async fn result(
 
 #[tokio::test]
 async fn constants_reach_bundled_functions() {
-    let code = "(define context-budget 1000)";
-    let args = ["summary", "400", ""];
-    let report = result("constant", Extension::Usage, code, "usage-report", &args).await;
-    let text = report.expect("report");
-    assert!(text.contains("600 input tokens left"), "{text}");
+    let worker = path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    let mut session = pank::handoff::session(worker);
+    let source = pank_gleam::contracts::context::SOURCE.replace("400_000", "1000");
+    let contract = &pank_gleam::contracts::context::POLICY;
+    let mut feature = pank_gleam::contracts::load(&mut session, contract, &source)
+        .await
+        .expect("load");
+    for (input, expected) in [(Some(400), "600"), (Some(0), "1000"), (None, "--")] {
+        let event = pank_gleam::contracts::context::Event::Usage {
+            summary: String::new(),
+            input,
+            window: None,
+            requests: Vec::new(),
+        };
+        let reply = pank_gleam::contracts::request(&mut feature, event)
+            .await
+            .expect("usage");
+        let remaining = format!("{expected} input tokens left");
+        assert!(
+            matches!(reply,pank_gleam::contracts::context::Decision::Text(text) if text.contains(&remaining))
+        );
+    }
 }
 
 #[tokio::test]

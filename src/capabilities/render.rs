@@ -1,4 +1,5 @@
 use crate::{highlight, theme::Palette};
+use pank_gleam::contracts::chat;
 use ratatui::{
     layout::{Margin, Rect},
     style::Style,
@@ -122,63 +123,66 @@ pub fn data(value: &Value) -> SteelVal {
     }
 }
 
-fn markdown(source: &str) -> SteelVal {
+pub fn markdown_blocks(source: &str) -> Vec<chat::MarkdownBlock> {
     let mut language = None;
-    let mut nodes = Vec::new();
+    let mut blocks = Vec::new();
     let mut rows = source.lines().peekable();
     while let Some(row) = rows.next() {
         let trimmed = row.trim_start();
-        let mut fields = Vec::new();
-        if language.is_none()
+        let block = if language.is_none()
             && row.contains('|')
             && rows.peek().is_some_and(|next| highlight::separator(next))
         {
             rows.next();
-            let cells = |line: &str| {
-                let parts = highlight::cells(line).map(string);
-                list(parts)
-            };
+            let cells = |line: &str| highlight::cells(line).map(parse_inline).collect::<Vec<_>>();
             let mut grid = vec![cells(row)];
             while let Some(next) =
                 rows.next_if(|next| next.contains('|') && !next.trim().starts_with("```"))
             {
-                let record = cells(next);
-                grid.push(record);
+                let row_cells = cells(next);
+                grid.push(row_cells);
             }
-            let items = grid.into_iter();
-            fields.extend([string("table"), list(items)]);
+            chat::MarkdownBlock::Table(grid)
         } else if let Some(tag) = trimmed.strip_prefix("```")
             && language.is_none()
         {
             let name = tag.trim().to_ascii_lowercase();
-            fields.extend([string("open"), string(tag)]);
             language = Some(name);
+            let opening = tag.to_owned();
+            chat::MarkdownBlock::CodeOpen(opening)
         } else if trimmed.trim_end() == "```" {
             language = None;
-            fields.extend([string("close"), string("")]);
+            chat::MarkdownBlock::CodeClose
         } else if let Some(name) = &language {
-            fields.extend([string("code"), string(row), string(name)]);
+            chat::MarkdownBlock::CodeLine {
+                language: name.clone(),
+                code: row.to_owned(),
+            }
         } else if let Some(title) = trimmed.trim_start_matches('#').strip_prefix(' ') {
             let level = trimmed.len() - title.len() - 1;
-            let depth = level.to_string();
-            fields.extend([string("heading"), string(title), string(&depth)]);
+            chat::MarkdownBlock::Heading {
+                level,
+                content: parse_inline(title),
+            }
         } else if let Some(quote) = trimmed.strip_prefix("> ") {
-            fields.extend([string("quote"), string(quote)]);
+            let content = parse_inline(quote);
+            chat::MarkdownBlock::Quote(content)
         } else if let Some(item) = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
         {
             let (indent, _) = row.split_at(row.len() - trimmed.len());
-            fields.extend([string("item"), string(item), string(indent)]);
+            chat::MarkdownBlock::Item {
+                indent: indent.to_owned(),
+                content: parse_inline(item),
+            }
         } else {
-            fields.extend([string("text"), string(row)]);
-        }
-        let children = fields.into_iter();
-        let node = list(children);
-        nodes.push(node);
+            let content = parse_inline(row);
+            chat::MarkdownBlock::Paragraph(content)
+        };
+        blocks.push(block);
     }
-    let items = nodes.into_iter();
-    list(items)
+    blocks
 }
 
 fn destination(source: &str) -> Option<(&str, &str)> {
@@ -236,18 +240,22 @@ fn next_inline(source: &str) -> Option<usize> {
     })
 }
 
-fn inline(mut rest: &str) -> SteelVal {
+fn parse_inline(mut rest: &str) -> Vec<chat::Inline> {
     let mut nodes = Vec::new();
     while let Some(index) = next_inline(rest) {
         let (before, suffix) = rest.split_at(index);
         if !before.is_empty() {
-            nodes.push(vec!["text", before]);
+            let plain_text = before.to_owned();
+            let item = chat::Inline::Plain(plain_text);
+            nodes.push(item);
         }
         if web(suffix) {
             let url = plain_url(suffix);
             let length = url.len();
             let (_, tail) = suffix.split_at(length);
-            nodes.push(vec!["url", url]);
+            let owned_url = url.to_owned();
+            let item = chat::Inline::Url(owned_url);
+            nodes.push(item);
             rest = tail;
             continue;
         }
@@ -256,7 +264,10 @@ fn inline(mut rest: &str) -> SteelVal {
             && !label.contains(['[', ']'])
             && let Some((url, tail)) = destination(target)
         {
-            nodes.push(vec!["link", label, url]);
+            nodes.push(chat::Inline::Link {
+                label: label.to_owned(),
+                url: url.to_owned(),
+            });
             rest = tail;
             continue;
         }
@@ -266,20 +277,38 @@ fn inline(mut rest: &str) -> SteelVal {
             && let Some(body) = suffix.strip_prefix(marker)
             && let Some((value, tail)) = body.split_once(marker)
         {
-            nodes.push(vec![marker, value]);
+            let node = match marker {
+                "**" => {
+                    let inner = parse_inline(value);
+                    chat::Inline::Bold(inner)
+                }
+                "*" => {
+                    let inner = parse_inline(value);
+                    chat::Inline::Italic(inner)
+                }
+                "~~" => {
+                    let text = value.to_owned();
+                    chat::Inline::Strike(text)
+                }
+                _ => {
+                    let text = value.to_owned();
+                    chat::Inline::InlineCode(text)
+                }
+            };
+            nodes.push(node);
             rest = tail;
             continue;
         }
         let (literal, tail) = suffix.split_at(1);
-        nodes.push(vec!["text", literal]);
+        let text = literal.to_owned();
+        let item = chat::Inline::Plain(text);
+        nodes.push(item);
         rest = tail;
     }
-    nodes.push(vec!["text", rest]);
-    let values = nodes.into_iter().map(|node| {
-        let fields = node.into_iter().map(string);
-        list(fields)
-    });
-    list(values)
+    let final_text = rest.to_owned();
+    let tail_item = chat::Inline::Plain(final_text);
+    nodes.push(tail_item);
+    nodes
 }
 
 fn measured<Card>(list: &mut List<Card>, item: usize) -> usize
@@ -500,7 +529,6 @@ pub fn register(engine: &mut Engine) {
     });
     engine.register_fn("ui-take-columns", take_columns);
     engine.register_fn("ui-trim", |text: String| text.trim().to_owned());
-    engine.register_fn("ui-inline", |source: String| inline(&source));
     engine.register_fn("ui-split", |source: String, delimiter: String| {
         let pieces = source.split(&delimiter).map(string);
         list(pieces)
@@ -517,7 +545,6 @@ pub fn register(engine: &mut Engine) {
             }
         }
     });
-    engine.register_fn("ui-markdown-nodes", |source: String| markdown(&source));
 }
 
 pub fn roles(value: &str) -> Result<Vec<Role>, Error> {
@@ -745,6 +772,264 @@ fn draw(
             let error = Error::Action(name);
             return Err(error);
         }
+    }
+    Ok(lines)
+}
+
+fn contains_fit(node: &chat::Node) -> bool {
+    match node {
+        chat::Node::Fit { .. } => true,
+        chat::Node::Row(children) | chat::Node::Column(children) => {
+            children.iter().any(contains_fit)
+        }
+        chat::Node::Target { child, .. }
+        | chat::Node::Style { child, .. }
+        | chat::Node::Hyperlink { child, .. }
+        | chat::Node::Fill(child) => contains_fit(child),
+        chat::Node::Empty
+        | chat::Node::Text(_)
+        | chat::Node::Highlight { .. }
+        | chat::Node::Grid { .. } => false,
+    }
+}
+
+fn fit_line(line: Line<'static>, columns: usize, marker: &str) -> Line<'static> {
+    use unicode_width::UnicodeWidthStr as _;
+    if columns == 0 {
+        return Line::default();
+    }
+    if line.width() <= columns {
+        return line;
+    }
+    let text_marker = marker.to_owned();
+    let suffix = take_columns(text_marker, columns);
+    let suffix_width = suffix.width();
+    let mut remaining = columns.saturating_sub(suffix_width);
+    let mut spans = Vec::new();
+    let mut last_style = line.style;
+    for span in line.spans {
+        let span_style = line.style.patch(span.style);
+        last_style = span_style;
+        let width = span.content.as_ref().width();
+        if width <= remaining {
+            remaining -= width;
+            let styled = Span::styled(span.content, span_style);
+            spans.push(styled);
+        } else {
+            if remaining > 0 {
+                let raw = span.content.into_owned();
+                let truncated = take_columns(raw, remaining);
+                let styled = Span::styled(truncated, span_style);
+                spans.push(styled);
+            }
+            break;
+        }
+    }
+    let ellipsis = Span::styled(suffix, last_style);
+    spans.push(ellipsis);
+    Line::from(spans)
+}
+
+fn draw_row(
+    destinations: &mut Destinations,
+    children: &[chat::Node],
+    colors: &Palette,
+    width: usize,
+    fit_budget: Option<usize>,
+) -> Result<Line<'static>, Error> {
+    let has_fit = children.iter().any(contains_fit);
+    if !has_fit {
+        let mut line = Line::default();
+        for child in children {
+            let block = draw_node(destinations, child, colors, width, fit_budget)?;
+            if block.is_empty() {
+                continue;
+            }
+            if block.len() != 1 {
+                return Err(Error::Shape);
+            }
+            if let Some(piece) = block.into_iter().next() {
+                append(&mut line, piece);
+            }
+        }
+        return Ok(line);
+    }
+    let mut rendered: Vec<Option<Line<'static>>> = vec![None; children.len()];
+    let mut fixed_width = 0_usize;
+    for (index, child) in children.iter().enumerate() {
+        if contains_fit(child) {
+            continue;
+        }
+        let block = draw_node(destinations, child, colors, width, None)?;
+        if block.is_empty() {
+            continue;
+        }
+        if block.len() != 1 {
+            return Err(Error::Shape);
+        }
+        if let Some(piece) = block.into_iter().next() {
+            fixed_width += piece.width();
+            if let Some(slot) = rendered.get_mut(index) {
+                *slot = Some(piece);
+            }
+        }
+    }
+    let budget = match fit_budget {
+        Some(limit) => limit,
+        None => width,
+    };
+    let available = budget.saturating_sub(fixed_width);
+    for (index, child) in children.iter().enumerate() {
+        if !contains_fit(child) {
+            continue;
+        }
+        let limit = Some(available);
+        let block = draw_node(destinations, child, colors, width, limit)?;
+        if block.is_empty() {
+            continue;
+        }
+        if block.len() != 1 {
+            return Err(Error::Shape);
+        }
+        if let Some(slot) = rendered.get_mut(index) {
+            *slot = block.into_iter().next();
+        }
+    }
+    let mut line = Line::default();
+    for piece in rendered.into_iter().flatten() {
+        append(&mut line, piece);
+    }
+    Ok(line)
+}
+
+fn draw_node(
+    destinations: &mut Destinations,
+    node: &chat::Node,
+    colors: &Palette,
+    width: usize,
+    fit_budget: Option<usize>,
+) -> Result<Vec<Line<'static>>, Error> {
+    match node {
+        chat::Node::Empty => Ok(vec![]),
+        chat::Node::Text(content) => {
+            let lines = content
+                .split('\n')
+                .map(|row| {
+                    let owned_row = row.to_owned();
+                    Line::from(owned_row)
+                })
+                .collect();
+            Ok(lines)
+        }
+        chat::Node::Column(children) => {
+            let mut lines = Vec::new();
+            for child in children {
+                let block = draw_node(destinations, child, colors, width, fit_budget)?;
+                lines.extend(block);
+            }
+            Ok(lines)
+        }
+        chat::Node::Row(children) => {
+            let line = draw_row(destinations, children, colors, width, fit_budget)?;
+            Ok(vec![line])
+        }
+        chat::Node::Hyperlink { url, child } => {
+            let mut lines = draw_node(destinations, child, colors, width, fit_budget)?;
+            hyperlink(destinations, url, &mut lines)?;
+            Ok(lines)
+        }
+        chat::Node::Target { name, child } => {
+            let mut lines = draw_node(destinations, child, colors, width, fit_budget)?;
+            let Some(decoration) = crate::theme::named(colors, name) else {
+                let message = format!("Unknown theme target: {name}");
+                return Ok(vec![Line::from(message)]);
+            };
+            for line in &mut lines {
+                line.style = line.style.patch(decoration);
+            }
+            Ok(lines)
+        }
+        chat::Node::Style { role: name, child } => {
+            let mut lines = draw_node(destinations, child, colors, width, fit_budget)?;
+            let parsed_role = role(name)?;
+            let decoration = style(parsed_role, colors);
+            for line in &mut lines {
+                line.style = line.style.patch(decoration);
+            }
+            Ok(lines)
+        }
+        chat::Node::Highlight { language, code } => {
+            let mut lines = Vec::new();
+            for row in code.split('\n') {
+                let highlighted = highlight::syntax(row, language, colors);
+                let line = owned(highlighted);
+                lines.push(line);
+            }
+            Ok(lines)
+        }
+        chat::Node::Fill(child) => {
+            let rows = draw_node(destinations, child, colors, width, fit_budget)?;
+            let mut lines = Vec::new();
+            for line in rows {
+                highlight::fill(&mut lines, line, width);
+            }
+            Ok(lines)
+        }
+        chat::Node::Fit { marker, child } => {
+            let mut rows = draw_node(destinations, child, colors, width, fit_budget)?;
+            let limit = match fit_budget {
+                Some(budget) => budget,
+                None => width,
+            };
+            for line in &mut rows {
+                let owned_line = std::mem::take(line);
+                *line = fit_line(owned_line, limit, marker);
+            }
+            Ok(rows)
+        }
+        chat::Node::Grid {
+            minimum,
+            bar,
+            rule,
+            cross,
+            end,
+            rows,
+        } => {
+            let mut grid = Vec::new();
+            for row in rows {
+                let mut columns = Vec::new();
+                for cell in row {
+                    let pieces = draw_node(destinations, cell, colors, width, None)?;
+                    columns.extend(pieces);
+                }
+                grid.push(columns);
+            }
+            let markers = [bar.as_str(), rule.as_str(), cross.as_str(), end.as_str()];
+            let table = highlight::table(grid, colors, width, *minimum, markers);
+            Ok(table)
+        }
+    }
+}
+
+pub fn node(node: &chat::Node, colors: &Palette, width: usize) -> Result<Document, Error> {
+    let mut destinations = Destinations::new();
+    let lines = draw_node(&mut destinations, node, colors, width, None)?;
+    Ok(Document {
+        destinations,
+        lines,
+    })
+}
+
+pub fn nodes(
+    nodes: &[chat::Node],
+    colors: &Palette,
+    width: usize,
+) -> Result<Vec<Line<'static>>, Error> {
+    let mut destinations = Destinations::new();
+    let mut lines = Vec::new();
+    for node in nodes {
+        let block = draw_node(&mut destinations, node, colors, width, None)?;
+        lines.extend(block);
     }
     Ok(lines)
 }

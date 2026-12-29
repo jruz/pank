@@ -377,10 +377,16 @@ pub fn check_migration(name: &str) -> io::Result<()> {
                 | "input"
                 | "mouse"
                 | "keybindings"
+                | "conversation"
+                | "messages"
+                | "activityline"
+                | "tool-view"
         )
     {
         let reason = if stem == "measurements" {
             "Remove measurements.scm; ui-snapshot is provided by Pank".to_owned()
+        } else if stem == "tool-view" {
+            format!("Replace {name} with tool_view.gleam")
         } else {
             format!("Replace {name} with {stem}.gleam")
         };

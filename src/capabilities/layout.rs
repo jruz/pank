@@ -1,9 +1,9 @@
 use super::render;
 use crate::{
-    extensions::{self, Renderer},
-    theme::{Palette, Spacing, layout},
+    theme::{Palette, Spacing},
     transcript::{Delivery, Row, Transcript},
 };
+use pank_gleam::contracts::chat;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -18,8 +18,8 @@ const SECTION_LINES: usize = 64;
 #[derive(PartialEq, Eq)]
 struct Stamp {
     colors: Palette,
-    inputs: extensions::Inputs,
     labels: Labels,
+    output: Option<chat::ConversationOutput>,
     size: ratatui::layout::Size,
 }
 
@@ -67,9 +67,8 @@ fn plain(text: &str) -> Vec<Line<'static>> {
     Text::from(owned).lines
 }
 
-fn markdown(
-    renderer: &mut Renderer,
-    source: &str,
+fn render_content(
+    node: &chat::Node,
     colors: &Palette,
     width: u16,
     padding: u16,
@@ -77,8 +76,8 @@ fn markdown(
     let margin = padding.saturating_mul(2);
     let inner = width.saturating_sub(margin);
     let available = usize::from(inner);
-    match extensions::markdown(renderer, source, colors, available) {
-        Ok(lines) => lines,
+    match render::node(node, colors, available) {
+        Ok(document) => document,
         Err(error) => {
             let notice = error.to_string();
             render::Document {
@@ -90,7 +89,7 @@ fn markdown(
 }
 
 fn user(
-    renderer: &mut Renderer,
+    rendered: Option<&chat::Node>,
     value: &str,
     delivery: &Delivery,
     labels: &Labels,
@@ -112,7 +111,13 @@ fn user(
     let render::Document {
         mut lines,
         destinations,
-    } = markdown(renderer, value, colors, area.width, padding);
+    } = match rendered {
+        Some(node) => render_content(node, colors, area.width, padding),
+        None => render::Document {
+            lines: plain(value),
+            destinations: render::Destinations::new(),
+        },
+    };
     for span in lines.iter_mut().flat_map(|line| &mut line.spans) {
         span.style = span.style.patch(decoration);
     }
@@ -132,22 +137,28 @@ fn user(
     }
 }
 
-fn formatted(value: &str, colors: &Palette, area: Rect, renderer: &mut Renderer) -> Message {
-    let spec = match layout(value) {
-        Ok(spec) => spec,
-        Err(error) => {
-            let reason = error.to_string();
-            return notice(&reason);
-        }
+fn assistant(
+    rendered: Option<(chat::ResponseFrame, &chat::Node)>,
+    value: &str,
+    colors: &Palette,
+    area: Rect,
+) -> Message {
+    let Some((spec, node)) = rendered else {
+        return Message {
+            destinations: render::Destinations::new(),
+            inset: surface_padding(area, 2, 1),
+            lines: plain(value),
+            style: colors.assistant,
+        };
     };
     let render::Document {
         lines,
         destinations,
     } = if spec.highlight {
-        markdown(renderer, spec.body, colors, area.width, spec.horizontal)
+        render_content(node, colors, area.width, spec.horizontal)
     } else {
         render::Document {
-            lines: plain(spec.body),
+            lines: plain(value),
             destinations: render::Destinations::new(),
         }
     };
@@ -202,11 +213,12 @@ fn prepare(message: Message, width: u16) -> Prepared {
 }
 
 fn widget(
+    id: usize,
     row: &Row,
     labels: &Labels,
     colors: &Palette,
     area: Rect,
-    renderer: &mut Renderer,
+    output: Option<&chat::ConversationOutput>,
 ) -> Prepared {
     let message = match row {
         Row::Compaction(value) => {
@@ -221,11 +233,30 @@ fn widget(
             }
         }
         Row::Notice(value) => notice(value),
-        Row::User(value, delivery) => user(renderer, value, delivery, labels, colors, area),
+        Row::User(value, delivery) => {
+            let rendered = output.and_then(|data| {
+                data.items.iter().find_map(|item| match item {
+                    chat::RenderedItem::User {
+                        id: item_id,
+                        content,
+                    } if *item_id == id => Some(content),
+                    chat::RenderedItem::User { .. } | chat::RenderedItem::Assistant { .. } => None,
+                })
+            });
+            user(rendered, value, delivery, labels, colors, area)
+        }
         Row::Assistant(value) => {
-            let width = area.width.to_string();
-            let response = extensions::text(renderer, &[value, &width]);
-            formatted(&response, colors, area, renderer)
+            let rendered = output.and_then(|data| {
+                data.items.iter().find_map(|item| match item {
+                    chat::RenderedItem::Assistant {
+                        id: item_id,
+                        frame,
+                        content,
+                    } if *item_id == id => Some((*frame, content)),
+                    chat::RenderedItem::User { .. } | chat::RenderedItem::Assistant { .. } => None,
+                })
+            });
+            assistant(rendered, value, colors, area)
         }
     };
     prepare(message, area.width)
@@ -265,11 +296,17 @@ fn paint_messages(
     }
 }
 
-fn refresh(cache: &mut Cache, renderer: &Renderer, labels: &Labels, colors: &Palette, area: Rect) {
+fn refresh(
+    cache: &mut Cache,
+    output: Option<&chat::ConversationOutput>,
+    labels: &Labels,
+    colors: &Palette,
+    area: Rect,
+) {
     let stamp = Stamp {
         colors: colors.clone(),
-        inputs: extensions::inputs(renderer),
         labels: labels.clone(),
+        output: output.cloned(),
         size: area.as_size(),
     };
     if cache.stamp.as_ref() != Some(&stamp) {
@@ -278,13 +315,63 @@ fn refresh(cache: &mut Cache, renderer: &Renderer, labels: &Labels, colors: &Pal
     }
 }
 
+fn visible_window(view: &Transcript, page: usize) -> (usize, usize) {
+    let scroll = &view.scroll;
+    let end = view.rows.len() + view.queued.len();
+    let (anchor, limit) = match scroll.position {
+        Some(offset) => (scroll.anchor, page + offset + scroll.down + 1),
+        None => (end, 0),
+    };
+    let start = anchor.saturating_sub(page + scroll.up);
+    let count = anchor - start + limit;
+    (start, count)
+}
+
+#[must_use]
+pub fn conversation_snapshot(
+    view: &Transcript,
+    area: ratatui::layout::Size,
+    spacing: &Spacing,
+) -> chat::ConversationSnapshot {
+    let limit_x = area.width.saturating_sub(1).midpoint(0);
+    let horizontal = spacing.margin.min(limit_x);
+    let padding = horizontal.saturating_mul(2);
+    let width = area.width.saturating_sub(padding);
+    if width == 0 {
+        return chat::ConversationSnapshot { items: Vec::new() };
+    }
+    let height = usize::from(area.height);
+    let page = view.scroll.page.max(height);
+    let (start, count) = visible_window(view, page);
+    let items = view
+        .rows
+        .iter()
+        .chain(&view.queued)
+        .enumerate()
+        .skip(start)
+        .take(count)
+        .filter_map(|(id, row)| match row {
+            Row::User(value, _) => {
+                let blocks = render::markdown_blocks(value);
+                Some(chat::ConversationItem::User { id, blocks })
+            }
+            Row::Assistant(value) => {
+                let blocks = render::markdown_blocks(value);
+                Some(chat::ConversationItem::Assistant { id, width, blocks })
+            }
+            Row::Compaction(_) | Row::Notice(_) => None,
+        })
+        .collect();
+    chat::ConversationSnapshot { items }
+}
+
 pub fn render(
     frame: &mut Frame<'_>,
     area: Rect,
     view: &Transcript,
     scroll: &mut crate::transcript::Scroll,
     colors: &Palette,
-    (renderer, cache, labels): (&mut Renderer, &mut Cache, &Labels),
+    (output, cache, labels): (Option<&chat::ConversationOutput>, &mut Cache, &Labels),
     spacing: &Spacing,
 ) {
     let limit_x = area.width.saturating_sub(1).midpoint(0);
@@ -296,21 +383,21 @@ pub fn render(
     if area.width == 0 {
         return;
     }
-    refresh(cache, renderer, labels, colors, area);
+    refresh(cache, output, labels, colors, area);
     let page = usize::from(area.height);
     scroll.page = page;
+    let (window_start, count) = visible_window(view, page);
     let end = view.rows.len() + view.queued.len();
-    let (anchor, limit) = match scroll.position {
-        Some(offset) => (scroll.anchor, page + offset + scroll.down + 1),
-        None => (end, 0),
+    let anchor = match scroll.position {
+        Some(_) => scroll.anchor,
+        None => end,
     };
-    let window_start = anchor.saturating_sub(page + scroll.up);
     let rows = view
         .rows
         .iter()
         .chain(&view.queued)
         .skip(window_start)
-        .take(anchor - window_start + limit)
+        .take(count)
         .collect::<Vec<_>>();
     let current = rows.iter().copied().collect::<HashSet<_>>();
     cache.rows.retain(|row, _| current.contains(row));
@@ -319,7 +406,8 @@ pub fn render(
     let mut previous = false;
     let mut origin = 0;
     for (index, row) in rows.iter().copied().enumerate() {
-        if window_start + index == anchor {
+        let id = window_start + index;
+        if id == anchor {
             origin = total;
         }
         let panel = !matches!(row, Row::Notice(_) | Row::Compaction(_));
@@ -330,7 +418,7 @@ pub fn render(
         let prepared = if let Some(prepared) = cache.rows.get(row) {
             prepared.clone()
         } else {
-            let prepared = widget(row, labels, colors, area, renderer);
+            let prepared = widget(id, row, labels, colors, area, output);
             let key = row.clone();
             let stored = prepared.clone();
             cache.rows.insert(key, stored);

@@ -180,7 +180,7 @@ async fn chat_table(server: &net::TcpListener) {
             .len()
             > 1
     );
-    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"chat feedback\\n| Task | State |\\n\"}\n\ndata: {\"type\":\"fixture.text\",\"fragment\":\"| :- | -: |\\n| live | ok |\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("chat feedback");
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"chat feedback\\n| Task | State |\\n\"}\n\ndata: {\"type\":\"fixture.text\",\"fragment\":\"| :- | -: |\\n| live | ok |\n\n**[Pank](https://pank.jruz.mini)** *[Docs](https://example.org/a(b))* http://example.org/plain.\n`https://example.org/literal`\n```\nhttps://example.org/fenced\n```\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("chat feedback");
 }
 
 fn child_call(name: &str, id: &str, arguments: &serde_json::Value) -> serde_json::Value {
@@ -1295,8 +1295,16 @@ async fn tool_continuation() {
         Some(chat::Update::Finished { .. })
     ));
     assert_eq!(
+        receiver.recv().await.expect("start"),
+        chat::Update::MessageStart
+    );
+    assert_eq!(
         receiver.recv().await.expect("answer"),
-        chat::Update::Text("done".to_owned())
+        chat::Update::MessageUpdate("done".to_owned())
+    );
+    assert_eq!(
+        receiver.recv().await.expect("end"),
+        chat::Update::MessageEnd
     );
 }
 
@@ -1765,7 +1773,14 @@ async fn malformed_quota_reset_preserves_reply_and_usage() {
     let window = result.expect("reply").five_hour.expect("quota");
     assert_eq!(window.reset_at, None);
     assert_eq!(window.used_percent.to_string(), "25");
-    assert!(matches!(receiver.try_recv(), Ok(chat::Update::Text(text)) if text == "hello"));
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(chat::Update::MessageStart)
+    ));
+    assert!(
+        matches!(receiver.try_recv(), Ok(chat::Update::MessageUpdate(text)) if text == "hello")
+    );
+    assert!(matches!(receiver.try_recv(), Ok(chat::Update::MessageEnd)));
 }
 
 #[tokio::test]
@@ -1889,7 +1904,14 @@ async fn replay_fixture(fixture: &serde_json::Value) -> chat::Metrics {
     let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
     let ((), result) = tokio::join!(mock, turn);
     let metrics = result.expect("valid reply survives optional metadata");
-    assert!(matches!(receiver.try_recv(),Ok(chat::Update::Text(text)) if text=="sentinel-body"));
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(chat::Update::MessageStart)
+    ));
+    assert!(
+        matches!(receiver.try_recv(), Ok(chat::Update::MessageUpdate(text)) if text == "sentinel-body")
+    );
+    assert!(matches!(receiver.try_recv(), Ok(chat::Update::MessageEnd)));
     assert_eq!(conversation.history.len(), 1);
     metrics
 }

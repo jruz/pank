@@ -146,7 +146,7 @@ async fn events(
                     released = true;
                 }
             }
-            session::Event::Update(chat::Update::Text(delta)) => {
+            session::Event::Update(chat::Update::MessageUpdate(delta)) => {
                 text.push_str(&delta);
                 match text.as_str() {
                     "notice ready" => {
@@ -508,18 +508,9 @@ async fn retire_during_worker_checkpoint(core: &mut Core) {
         let activity = session::activity(execution, true).await;
         if let Some(settling) = activity.workers.iter().find(|worker| {
             worker.output.contains("worker server ready")
-                && worker
-                    .arguments
-                    .get("state")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("settling")
+                && worker.state == pank_gleam::contracts::chat::WorkerState::Settling
         }) {
-            break settling
-                .arguments
-                .get("session")
-                .and_then(serde_json::Value::as_str)
-                .expect("session")
-                .to_owned();
+            break settling.session.clone().expect("session");
         }
         tokio::task::yield_now().await;
     };

@@ -221,7 +221,8 @@ pub fn apply(
             }
         }
         chat::Update::Waiting(waiting) => *delay = Some(waiting),
-        chat::Update::Message
+        chat::Update::MessageEnd
+        | chat::Update::MessageStart
         | chat::Update::Notice(_)
         | chat::Update::Reasoning(_)
         | chat::Update::Switched(_) => {}
@@ -230,7 +231,7 @@ pub fn apply(
         | chat::Update::Progress(_)
         | chat::Update::Started { .. }
         | chat::Update::Tool { .. } => transcript::tool(tools, update),
-        chat::Update::Text(value) => output.push_str(&value),
+        chat::Update::MessageUpdate(value) => output.push_str(&value),
         chat::Update::Steered(_) => {
             output.clear();
         }

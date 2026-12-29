@@ -20,6 +20,7 @@ use crate::{
 };
 use eventsource_stream::Eventsource as _;
 use futures_util::{StreamExt as _, TryStreamExt as _};
+use pank_gleam::contracts::context::Event as ContextEvent;
 use serde::Deserialize as _;
 use std::time;
 use tokio::sync::mpsc;
@@ -104,7 +105,9 @@ pub enum Update {
         call: String,
         output: String,
     },
-    Message,
+    MessageEnd,
+    MessageStart,
+    MessageUpdate(String),
     Notice(String),
     Progress(Change),
     Reasoning(bool),
@@ -116,7 +119,6 @@ pub enum Update {
     },
     Steered(String),
     Switched(Box<Provider>),
-    Text(String),
     Tool {
         call: String,
         label: String,
@@ -266,13 +268,16 @@ pub async fn cache_report(
     restored: usize,
     handlers: Option<&std::path::Path>,
 ) -> String {
-    let rows = requests::view(records, restored).to_string();
-    let args = [rows.as_str()];
-    let file = handlers.map(|path| path.with_file_name("usage.scm"));
+    let rows = requests::view(records, restored);
+    let event = ContextEvent::Cache(rows);
+    report(handlers, event).await
+}
+async fn report(handlers: Option<&std::path::Path>, event: ContextEvent) -> String {
+    let file = handlers.map(|path| path.with_file_name(handoff::FILE));
     let path = file.as_deref();
-    match hooks::policy(path, Extension::Usage, "cache-report", &args).await {
-        Ok(Some(report)) => report,
-        other => format!("usage.scm: {other:?}"),
+    match handoff::prompt(path, event).await {
+        Ok(text) => text,
+        Err(error) => error.to_string(),
     }
 }
 
@@ -651,6 +656,7 @@ async fn speak(
     if !delta.is_empty() {
         if history.len() == start {
             history.push(serde_json::json!({"role":"assistant","content":""}));
+            output.send(Update::MessageStart).await?;
         }
         let Some(serde_json::Value::String(text)) =
             history.last_mut().and_then(|item| item.get_mut("content"))
@@ -658,9 +664,9 @@ async fn speak(
             return Err(Error::Interrupted);
         };
         text.push_str(&delta);
+        let update = Update::MessageUpdate(delta);
+        output.send(update).await?;
     }
-    let text = Update::Text(delta);
-    output.send(text).await?;
     Ok(())
 }
 
@@ -684,7 +690,7 @@ async fn separate(
 ) -> Result<usize, Error> {
     let end = history.len();
     if end > start {
-        output.send(Update::Message).await?;
+        output.send(Update::MessageEnd).await?;
     }
     Ok(end)
 }
@@ -730,6 +736,7 @@ async fn follow(
                 output: items,
                 usage,
             } => {
+                separate(&input.history, start, output).await?;
                 account(metrics, usage);
                 let session = None;
                 return Ok(Round { items, session });
@@ -763,6 +770,7 @@ async fn follow(
                 session: identity,
                 usage,
             } => {
+                separate(&input.history, start, output).await?;
                 if let Some(attached) = input.attachment.as_mut() {
                     while let Some(call) = agent::drain_open_tool(attached) {
                         let update = Update::Finished {
@@ -911,6 +919,7 @@ async fn stream(
             }
             Event::Message => start = separate(history, start, output).await?,
             Event::Completed { response } => {
+                separate(history, start, output).await?;
                 if let Some((path, observed)) = capture {
                     let counts = response.usage.as_ref();
                     if let Err(error) = crate::fixture::save(&path, observed, windows, counts).await
@@ -974,22 +983,18 @@ async fn usage_snapshot(
     window: Option<u32>,
     handlers: Option<&std::path::Path>,
 ) -> String {
-    let count = match metrics.usage.as_ref().and_then(requests::input) {
-        None => String::new(),
-        Some(input) => input.to_string(),
-    };
-    let requests = cache_report(&metrics.cache, 0, handlers).await;
-    let size = window.map(|tokens| tokens.to_string());
-    let mut args = vec![summary.as_str(), &count, &requests];
-    if let Some(size) = &size {
-        args.push(size);
-    }
-    let file = handlers.map(|path| path.with_file_name("usage.scm"));
-    let path = file.as_deref();
-    match hooks::policy(path, Extension::Usage, "usage-report", &args).await {
-        Ok(Some(report)) => report,
-        other => format!("usage.scm: {other:?}"),
-    }
+    let input = metrics.usage.as_ref().and_then(requests::input);
+    let requests = requests::view(&metrics.cache, 0);
+    report(
+        handlers,
+        ContextEvent::Usage {
+            summary,
+            input,
+            window,
+            requests,
+        },
+    )
+    .await
 }
 
 pub async fn preview(directory: Option<&std::path::Path>, state: &str) -> String {
@@ -1206,7 +1211,7 @@ async fn transcript_tool(
     handlers: Option<&std::path::Path>,
     arguments: &str,
 ) -> Outcome {
-    let file = handlers.map(|path| path.with_file_name("sessions.scm"));
+    let file = handlers.map(|path| path.with_file_name(handoff::FILE));
     let path = file.as_deref();
     match archive::execute(query, target, path, arguments).await {
         Ok(text) => outcome(text, true),
@@ -1686,7 +1691,7 @@ async fn assemble(
     provider: &Provider,
     strategy: crate::edit::Strategy,
 ) -> Result<Assembled, Error> {
-    let restriction = handoff::restriction(directory, provider, "fresh").await?;
+    let restriction = handoff::restriction(directory, provider, false).await?;
     let mut runtime = runtime::runtime(directory, strategy).await?;
     let extensions = events::tools(emitter).await?;
     runtime::extend(&mut runtime, extensions)?;
@@ -1738,10 +1743,45 @@ async fn hand_off(
         };
         let unanswered = input.history.get(answered..).ok_or(Error::Interrupted)?;
         let added = handoff::size(unanswered);
-        if !handoff::due(directory, tokens, added, turn.context).await? {
+        if !handoff::due(
+            directory,
+            ContextEvent::Limit {
+                input: tokens,
+                added,
+                window: turn.context,
+            },
+        )
+        .await?
+        {
             return Ok(false);
         }
     }
+    let (trigger, note) = match request {
+        Some(context::Compact::Manual) => (events::Trigger::Manual, None),
+        Some(context::Compact::Agent(args)) => (events::Trigger::Agent, args.note),
+        None => (events::Trigger::Budget, None),
+    };
+    let emitter = jobs::emitter(turn.registry);
+    let tokens = input.last_input_tokens;
+    let note = note.as_deref();
+    let attempt = compact(active, directory, input, answered, turn, note);
+    let pending = Box::pin(attempt);
+    events::compaction(emitter, trigger, tokens, pending).await?;
+    if let Some(notice) = handoff::notice(directory, trigger, tokens).await? {
+        let update = Update::Notice(notice);
+        output.send(update).await?;
+    }
+    Ok(true)
+}
+
+async fn compact(
+    active: &Assembled,
+    directory: Option<&std::path::Path>,
+    input: &mut Conversation,
+    answered: usize,
+    turn: &Turn<'_>,
+    note: Option<&str>,
+) -> Result<(), Error> {
     if let Some(reason) = active.restriction.clone() {
         let error = Error::Context(reason);
         return Err(error);
@@ -1752,32 +1792,32 @@ async fn hand_off(
         .as_ref()
         .map(|target| target.id.clone());
     let facts = handoff::Facts {
-        note: match &request {
-            Some(context::Compact::Agent(args)) => args.note.as_deref(),
-            _ => None,
-        },
+        note,
         jobs: jobs::running_ids(turn.registry).await,
         session: session.as_deref(),
         subagents: subagents(&active.runtime).await?,
     };
-    let projection = handoff::projection(directory, &facts).await?;
+    let projection = handoff::projection(directory, facts).await?;
     let message = serde_json::json!({"role":"developer","content":projection.message});
     let cut = context::projection(input, answered, projection.roles);
     let visible = context::projected(input, &cut).chain([&message]);
     let restored = handoff::size(visible);
-    if handoff::due(directory, 0, restored, turn.context).await? {
+    if handoff::due(
+        directory,
+        ContextEvent::Projected {
+            bytes: restored,
+            window: turn.context,
+        },
+    )
+    .await?
+    {
         let reason = handoff::oversized(directory).await?;
         let error = Error::Context(reason);
         return Err(error);
     }
-    let tokens = input.last_input_tokens;
     context::hand_off(input, cut, message);
     crate::sessions::flush(input, false).await?;
-    if let Some(notice) = handoff::notice(directory, request, tokens).await? {
-        let update = Update::Notice(notice);
-        output.send(update).await?;
-    }
-    Ok(true)
+    Ok(())
 }
 
 async fn report_accepted(
@@ -1836,12 +1876,11 @@ async fn deliver_messages(
         .iter()
         .filter_map(assistant_text)
         .filter(|text| !text.is_empty());
-    for (index, text) in messages.enumerate() {
-        if index > 0 {
-            output.send(Update::Message).await?;
-        }
-        let update = Update::Text(text);
+    for text in messages {
+        output.send(Update::MessageStart).await?;
+        let update = Update::MessageUpdate(text);
         output.send(update).await?;
+        output.send(Update::MessageEnd).await?;
     }
     Ok(())
 }
@@ -1994,9 +2033,7 @@ fn record_round(
     input.journal.requests.push(request);
     metrics.missed = requests::missed(&input.journal.requests);
     metrics.cache.push(record);
-    if let Some(tokens) = metrics.usage.as_ref().and_then(requests::input) {
-        input.last_input_tokens = Some(tokens);
-    }
+    input.last_input_tokens = metrics.usage.as_ref().and_then(requests::input);
     Ok(calls)
 }
 

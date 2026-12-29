@@ -1,3 +1,4 @@
+use pank_gleam::contracts::chat;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -67,14 +68,6 @@ enum Tag {
     Operation,
 }
 
-#[derive(serde::Serialize)]
-struct View<'operation> {
-    elapsed: f32,
-    launch_failed: Option<&'operation str>,
-    rejected: Option<&'operation str>,
-    state: &'static str,
-}
-
 #[must_use]
 pub fn start() -> Operation {
     let now = Instant::now();
@@ -127,30 +120,57 @@ pub fn finished(operation: &Operation) -> Option<Instant> {
     }
 }
 
-pub fn view(operations: &Operations) -> serde_json::Result<Value> {
-    let rows = operations
-        .iter()
-        .map(|(index, operation)| {
-            let outcome = match operation {
-                Operation::Running(_) => None,
-                Operation::Settled { outcome, .. } => Some(outcome),
-            };
-            let row = View {
-                rejected: match outcome {
-                    Some(Outcome::Rejected(reason)) => Some(reason),
-                    _ => None,
-                },
-                launch_failed: match outcome {
-                    Some(Outcome::LaunchFailed(reason)) => Some(reason),
-                    _ => None,
-                },
-                elapsed: elapsed(operation).as_secs_f32(),
-                state: state(operation),
-            };
-            (index, row)
-        })
-        .collect::<BTreeMap<_, _>>();
-    serde_json::to_value(rows)
+fn settled_outcome(outcome: &Outcome) -> chat::SettledOutcome {
+    match outcome {
+        Outcome::Success => chat::SettledOutcome::Success,
+        Outcome::Error => chat::SettledOutcome::Error,
+        Outcome::Rejected(reason) => {
+            let text = reason.clone();
+            chat::SettledOutcome::Rejected(text)
+        }
+        Outcome::LaunchFailed(reason) => {
+            let text = reason.clone();
+            chat::SettledOutcome::LaunchFailed(text)
+        }
+    }
+}
+
+#[must_use]
+pub fn elapsed_ms(duration: Duration) -> u64 {
+    let seconds = duration.as_secs().saturating_mul(1000);
+    let millis = duration.subsec_millis();
+    let fraction = u64::from(millis);
+    seconds.saturating_add(fraction)
+}
+
+#[must_use]
+pub fn live(operation: &Operation) -> chat::LiveOperation {
+    match operation {
+        Operation::Running(started) => {
+            let elapsed = started.elapsed();
+            let ms = elapsed_ms(elapsed);
+            chat::LiveOperation::Running(ms)
+        }
+        Operation::Settled {
+            elapsed, outcome, ..
+        } => chat::LiveOperation::Settled {
+            elapsed_ms: elapsed_ms(*elapsed),
+            outcome: settled_outcome(outcome),
+        },
+    }
+}
+
+#[must_use]
+pub fn restored(operation: &Operation) -> Option<chat::RestoredOperation> {
+    match operation {
+        Operation::Running(_) => None,
+        Operation::Settled {
+            elapsed, outcome, ..
+        } => Some(chat::RestoredOperation {
+            elapsed_ms: elapsed_ms(*elapsed),
+            outcome: settled_outcome(outcome),
+        }),
+    }
 }
 
 pub fn encode(change: &Change) -> Result<Option<Value>, Error> {

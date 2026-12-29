@@ -1,31 +1,39 @@
-use crate::{config, live, modules};
-use crate::{hooks, modules::Extension};
+use crate::{config, events::Trigger, live, modules, modules::Extension};
 use pank_gleam::{
-    Session,
+    self as gleam,
     contracts::{
         self,
-        interface::{self, Event},
+        context::{self, Decision, Event},
+        interface::{self, Event as Feedback},
     },
 };
 use serde_json::Value;
 use std::path::Path;
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
 
-static SESSION: std::sync::OnceLock<Session> = std::sync::OnceLock::new();
+pub const FILE: &str = "context.gleam";
+static SESSION: OnceLock<gleam::Session> = OnceLock::new();
+static POLICY: Mutex<Option<Loaded>> = Mutex::const_new(None);
+struct Loaded {
+    feature: contracts::Feature<Event, Decision>,
+    source: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("interface.gleam: {0}")]
-    Feedback(#[from] pank_gleam::Error),
-    #[error(transparent)]
+    Feedback(pank_gleam::Error),
+    #[error("context.gleam: {0}")]
+    Gleam(#[from] gleam::Error),
+    #[error("context.gleam: {0}")]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error("usage.scm: {0}")]
-    Limit(&'static str),
-    #[error("handoff.scm: {0}")]
+    #[error("context.gleam: {0}")]
     Policy(&'static str),
 }
 
-#[derive(serde::Serialize)]
 pub struct Facts<'facts> {
     pub jobs: Vec<u64>,
     pub note: Option<&'facts str>,
@@ -33,23 +41,84 @@ pub struct Facts<'facts> {
     pub subagents: Value,
 }
 
-#[derive(serde::Deserialize)]
 pub struct Projection {
     pub message: String,
     pub roles: std::collections::BTreeSet<String>,
 }
 
+pub fn session(worker: &Path) -> gleam::Session {
+    SESSION.get_or_init(|| live::session(worker)).clone()
+}
+
+pub fn decide(
+    path: Option<&Path>,
+    event: Event,
+) -> futures_util::future::BoxFuture<'_, Result<Decision, Error>> {
+    let request = request(path, event);
+    Box::pin(request)
+}
+
+async fn request(path: Option<&Path>, event: Event) -> Result<Decision, Error> {
+    let mut current = POLICY.lock().await;
+    let source = match config::gleam(FILE).or_else(|| path.filter(|_| config::discover())) {
+        Some(file) => config::optional(file).await?,
+        None => None,
+    };
+    let code = match source.as_deref() {
+        Some(code) => code,
+        None => context::SOURCE,
+    };
+    if let Some(active) = current.as_mut()
+        && active.source == code
+    {
+        let result = contracts::request(&mut active.feature, event).await?;
+        return Ok(result);
+    }
+    let worker = std::env::current_exe()?;
+    let mut session = session(&worker);
+    let mut feature = contracts::load(&mut session, &context::POLICY, code).await?;
+    let result = contracts::request(&mut feature, event).await?;
+    *current = Some(Loaded {
+        source: code.to_owned(),
+        feature,
+    });
+    drop(current);
+    Ok(result)
+}
+pub async fn optional(path: Option<&Path>, event: Event) -> Result<Option<String>, Error> {
+    match decide(path, event).await? {
+        Decision::Text(value) => {
+            let text = Some(value);
+            Ok(text)
+        }
+        Decision::Skip => Ok(None),
+        Decision::Step(_) | Decision::Projection(..) | Decision::Sizes(..) => {
+            let error = Error::Policy("expected text or Skip");
+            Err(error)
+        }
+    }
+}
+pub async fn prompt(path: Option<&Path>, event: Event) -> Result<String, Error> {
+    let missing = Error::Policy("expected non-empty text");
+    optional(path, event)
+        .await?
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(missing)
+}
+
 pub async fn restriction(
     directory: Option<&Path>,
     provider: &crate::provider::Provider,
-    action: &str,
+    editing: bool,
 ) -> Result<Option<String>, Error> {
-    let file = directory.map(|root| root.join("handoff.scm"));
-    let path = file.as_deref();
-    let args = [provider.name.as_str(), provider.model.as_str(), action];
-    hooks::policy(path, Extension::Handoff, "context-support", &args)
-        .await
-        .map_err(Error::Policy)
+    let source = directory.map(|root| root.join(FILE));
+    let path = source.as_deref();
+    let event = Event::Support {
+        provider: provider.name.clone(),
+        model: provider.model.clone(),
+        editing,
+    };
+    optional(path, event).await
 }
 
 pub fn size<'item, Items>(items: Items) -> usize
@@ -59,62 +128,51 @@ where
     items.into_iter().map(crate::images::text_size).sum()
 }
 
-pub async fn due(
-    directory: Option<&Path>,
-    tokens: u32,
-    added: usize,
-    window: Option<u32>,
-) -> Result<bool, Error> {
-    let file = directory.map(|root| root.join("usage.scm"));
-    let path = file.as_deref();
-    let count = tokens.to_string();
-    let bytes = added.to_string();
-    let limit = window
-        .map(|budget| budget.to_string())
-        .into_iter()
-        .collect::<String>();
-    let args = [count.as_str(), &bytes, &limit];
-    let action = hooks::policy(path, Extension::Usage, "context-limit", &args)
-        .await
-        .map_err(Error::Limit)?;
-    Ok(action.as_deref() == Some("handoff"))
+pub async fn due(directory: Option<&Path>, event: Event) -> Result<bool, Error> {
+    let source = directory.map(|root| root.join(FILE));
+    let path = source.as_deref();
+    let reply = decide(path, event).await?;
+    if matches!(reply, Decision::Skip) {
+        return Ok(false);
+    }
+    let Decision::Step(context::Step::Compact) = reply else {
+        let error = Error::Policy("expected Compact or Skip");
+        return Err(error);
+    };
+    Ok(true)
 }
 
-pub async fn projection(directory: Option<&Path>, facts: &Facts<'_>) -> Result<Projection, Error> {
-    let file = directory.map(|root| root.join("handoff.scm"));
-    let path = file.as_deref();
-    let raw = serde_json::to_string(facts)?;
-    let missing = Error::Policy("missing context handoff");
-    let result = hooks::policy(path, Extension::Handoff, "context-projection", &[&raw])
-        .await
-        .map_err(Error::Policy)?
-        .ok_or(missing)?;
-    let projection: Projection = serde_json::from_str(&result)?;
-    if projection.message.trim().is_empty() || projection.roles.is_empty() {
-        let error = Error::Policy("empty context projection");
+pub async fn projection(directory: Option<&Path>, facts: Facts<'_>) -> Result<Projection, Error> {
+    let source = directory.map(|root| root.join(FILE));
+    let path = source.as_deref();
+    let workers = serde_json::from_value(facts.subagents)?;
+    let event = Event::Project {
+        session: facts.session.map(str::to_owned),
+        note: facts.note.map(str::to_owned),
+        workers,
+        jobs: facts.jobs,
+    };
+    let Decision::Projection(message, roles) = decide(path, event).await? else {
+        let error = Error::Policy("expected projection");
         return Err(error);
-    }
-    Ok(projection)
+    };
+    Ok(Projection { message, roles })
 }
 
 pub async fn notice(
     directory: Option<&Path>,
-    request: Option<crate::context::Compact>,
+    trigger: Trigger,
     tokens: Option<u32>,
 ) -> Result<Option<String>, Error> {
-    let event = match request {
-        Some(crate::context::Compact::Manual) => Event::Manual(tokens),
-        Some(crate::context::Compact::Agent(_)) => Event::Agent(tokens),
-        None => Event::Budget(tokens),
+    let event = match trigger {
+        Trigger::Manual => Feedback::Manual(tokens),
+        Trigger::Agent => Feedback::Agent(tokens),
+        Trigger::Budget => Feedback::Budget(tokens),
     };
     feedback(directory, event).await.map(Some)
 }
 pub async fn oversized(directory: Option<&Path>) -> Result<String, Error> {
-    feedback(directory, Event::Oversized).await
-}
-
-pub fn session(worker: &Path) -> Session {
-    SESSION.get_or_init(|| live::session(worker)).clone()
+    feedback(directory, Feedback::Oversized).await
 }
 
 async fn source(directory: Option<&Path>) -> Result<String, Error> {
@@ -134,11 +192,15 @@ async fn source(directory: Option<&Path>) -> Result<String, Error> {
     let bundled = modules::source(Extension::Interface).to_owned();
     Ok(bundled)
 }
-pub async fn feedback(directory: Option<&Path>, event: Event) -> Result<String, Error> {
+pub async fn feedback(directory: Option<&Path>, event: Feedback) -> Result<String, Error> {
     let worker = std::env::current_exe()?;
     let mut session = session(&worker);
     let code = source(directory).await?;
-    let mut feature = contracts::load(&mut session, &interface::FEEDBACK, &code).await?;
-    let message = contracts::request(&mut feature, event).await?;
+    let mut feature = contracts::load(&mut session, &interface::FEEDBACK, &code)
+        .await
+        .map_err(Error::Feedback)?;
+    let message = contracts::request(&mut feature, event)
+        .await
+        .map_err(Error::Feedback)?;
     Ok(message)
 }

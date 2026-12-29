@@ -1,10 +1,10 @@
-use crate::{hooks, modules::Extension, sessions};
+use crate::{handoff, sessions};
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("handoff.scm: {0}")]
-    Policy(&'static str),
+    #[error(transparent)]
+    Policy(#[from] handoff::Error),
     #[error(transparent)]
     Sessions(#[from] sessions::Error),
 }
@@ -16,12 +16,11 @@ pub async fn prompt(
     message: &str,
 ) -> Result<String, Error> {
     sessions::find(root, project, id).await?;
-    let file = Some(handoff);
-    let args = [id, message];
-    let missing = Error::Policy("missing reference prompt");
-    hooks::policy(file, Extension::Handoff, "reference-prompt", &args)
-        .await
-        .map_err(Error::Policy)?
-        .filter(|text| !text.trim().is_empty())
-        .ok_or(missing)
+    let event = pank_gleam::contracts::context::Event::ReferencePrompt {
+        id: id.to_owned(),
+        message: message.to_owned(),
+    };
+    let path = Some(handoff);
+    let prompt = handoff::prompt(path, event).await?;
+    Ok(prompt)
 }

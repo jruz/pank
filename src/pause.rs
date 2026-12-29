@@ -72,3 +72,27 @@ pub fn fact(agent: Option<&str>, pause: &Pause) -> serde_json::Value {
         "until": resume
     })
 }
+
+fn typed_moment(local: &ZonedDateTime) -> pank_gleam::contracts::chat::Moment {
+    pank_gleam::contracts::chat::Moment {
+        date: local.strftime("%Y-%m-%d").to_string(),
+        day: local.strftime("%-d").to_string(),
+        month: local.strftime("%B").to_string(),
+        time: local.strftime("%H:%M").to_string(),
+        weekday: local.strftime("%A").to_string(),
+    }
+}
+
+#[must_use]
+pub fn entry(agent: Option<&str>, pause: &Pause) -> pank_gleam::contracts::chat::Pause {
+    let zone = TimeZone::system();
+    let resume_zone = zone.clone();
+    let until = pause.until.to_zoned_datetime(resume_zone);
+    let now = Timestamp::now().to_zoned_datetime(zone);
+    pank_gleam::contracts::chat::Pause {
+        agent: agent.map(str::to_owned),
+        provider: pause.provider.clone(),
+        now: typed_moment(&now),
+        until: typed_moment(&until),
+    }
+}

@@ -370,6 +370,77 @@ async fn handlers_run_independently_and_steer_the_session() {
 }
 
 #[tokio::test]
+async fn compaction_reports_the_trigger_before_continuation() {
+    let source = r#"(on "session_compact" (lambda (event)
+        (action-notice (string-append "compacted: " (ui-field event "trigger")))))"#;
+    let fixture = fixture("compaction", &[("observe.scm", source)]).await;
+    let provider = async {
+        let (first, _) = capture(&fixture.server).await;
+        let args = serde_json::json!({"note":"preserve this fact"});
+        let request = call("compact_context", "compact", &args);
+        respond(first, &[request], 100).await;
+        let (second, body) = capture(&fixture.server).await;
+        assert!(body.to_string().contains("preserve this fact"));
+        respond(second, &[reply("continued")], 100).await;
+        std::future::pending::<()>().await;
+    };
+    let process = headless(&fixture, "hello");
+    let output = bounded(provider, process).await;
+    success(&output);
+    let notices = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(notices.matches("compacted: agent").count(), 1, "{notices}");
+    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+}
+
+#[tokio::test]
+async fn cancelled_compaction_has_no_error() {
+    use pank::events;
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (notices, _) = tokio::sync::mpsc::unbounded_channel();
+    let directory = std::path::Path::new("missing-listeners");
+    let evaluator = pank_gleam::session(directory, |_| {
+        let error = std::io::Error::other("unexpected listener");
+        Err(error)
+    });
+    let bus = events::channel(directory, &evaluator, commands, notices);
+    let queue = pank::steering::Steering::default();
+    let agent = "main".to_owned();
+    let session = "test".to_owned();
+    let connected = Some(bus);
+    let emitter = events::emitter(connected, agent, session, queue);
+    let attempt = std::future::pending::<Result<(), &str>>();
+    let cancelled = tokio::select! {
+        biased;
+        _ = events::compaction(&emitter, events::Trigger::Manual, None, attempt) => false,
+        () = std::future::ready(()) => true,
+    };
+    assert!(cancelled);
+    let rejected = async { Err("oversized") };
+    let tokens = Some(100);
+    let result = events::compaction(&emitter, events::Trigger::Budget, tokens, rejected).await;
+    assert_eq!(result, Err("oversized"));
+    for (trigger, reason, error) in [
+        ("manual", "cancelled", None),
+        ("budget", "error", Some("oversized")),
+    ] {
+        let event = match receiver.try_recv().expect("outcome") {
+            events::Command::Event(event) => Some(event),
+            events::Command::Call { .. }
+            | events::Command::Receive { .. }
+            | events::Command::Settle(_)
+            | events::Command::Tools(_) => None,
+        }
+        .expect("compaction event");
+        let field = |key: &str| event.payload.get(key).and_then(serde_json::Value::as_str);
+        assert_eq!(event.name, "session_compact_failed");
+        assert_eq!(field("trigger"), Some(trigger));
+        assert_eq!(field("reason"), Some(reason));
+        assert_eq!(field("error"), error);
+    }
+    assert!(receiver.is_empty());
+}
+
+#[tokio::test]
 async fn handlers_cancel_the_running_turn() {
     let source = r#"(on "tool_start" (lambda (event) (action-cancel)))
       (on "turn_end" (lambda (event) (action-notice (string-append "ended " (ui-field event "outcome")))))"#;

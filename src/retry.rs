@@ -81,3 +81,15 @@ pub fn fact(agent: Option<&str>, retry: &Retry) -> serde_json::Value {
         "status": retry.cause.status
     })
 }
+
+#[must_use]
+pub fn entry(agent: Option<&str>, retry: &Retry) -> pank_gleam::contracts::chat::Retry {
+    pank_gleam::contracts::chat::Retry {
+        agent: agent.map(str::to_owned),
+        attempt: retry.attempt,
+        limit: retry.limit,
+        seconds: seconds(retry),
+        status: retry.cause.status,
+        failure: diagnostics::failure_name(retry.cause.failure).to_owned(),
+    }
+}

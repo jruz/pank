@@ -1,3 +1,5 @@
+pub mod chat;
+pub mod context;
 pub mod editor;
 pub mod input;
 pub mod interface;
@@ -13,6 +15,8 @@ use std::marker::PhantomData;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
+    Chat(Box<chat::Input>),
+    Context(Box<context::Input>),
     Feedback(interface::Event),
     Interface(interface::Prompt),
     Layout(layout::Viewport),
@@ -32,6 +36,8 @@ pub(super) fn answer(
     request: Request,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match request {
+        Request::Chat(input) => chat::answer(program, modules, *input),
+        Request::Context(input) => context::answer(program, modules, *input),
         Request::Feedback(event) => {
             let result = interface::feedback(program, modules, event);
             worker::answer(result)
@@ -81,6 +87,8 @@ pub(super) fn answer(
 
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
     match module.name.as_str() {
+        "pank/chat" => chat::validate(module),
+        "pank/context" => context::validate(module),
         "pank/editor" => editor::validate(module),
         "pank/input" => input::validate(module),
         "pank/interface" => interface::validate(module),

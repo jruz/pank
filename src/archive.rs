@@ -1,10 +1,9 @@
 use crate::{
     context::{self, Conversation},
-    hooks,
-    modules::Extension,
-    sessions, tool_log,
+    handoff, sessions, tool_log,
     tools::Query,
 };
+use pank_gleam::contracts::context::{Decision, Entry, Event, Match, Session, Speaker};
 use serde_json::Value;
 use std::{num::NonZeroUsize, path::Path};
 
@@ -20,8 +19,8 @@ pub enum Error {
     Page { page: NonZeroUsize, pages: usize },
     #[error("Provide a non-empty project path")]
     Path,
-    #[error("sessions.scm: {0}")]
-    Policy(&'static str),
+    #[error(transparent)]
+    Policy(#[from] handoff::Error),
     #[error("Provide a non-empty search query")]
     Query,
     #[error("Choose a project path or all, not both")]
@@ -35,8 +34,10 @@ pub enum Error {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Browse {
+    #[serde(default)]
     all: bool,
-    limit: usize,
+    limit: Option<NonZeroUsize>,
+    #[serde(default)]
     offset: usize,
     path: Option<String>,
     query: Option<String>,
@@ -46,50 +47,10 @@ struct Browse {
 #[serde(deny_unknown_fields)]
 struct Request {
     id: String,
-    limit: NonZeroUsize,
-    page: NonZeroUsize,
+    page: Option<NonZeroUsize>,
     path: Option<String>,
+    #[serde(default)]
     tools: bool,
-    turn: Option<usize>,
-}
-
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "lowercase", tag = "kind")]
-enum Speaker {
-    Assistant,
-    Call {
-        call: String,
-        name: String,
-    },
-    Result {
-        call: String,
-        status: Option<String>,
-    },
-    User,
-}
-
-#[derive(Clone, serde::Serialize)]
-struct Entry {
-    #[serde(flatten)]
-    speaker: Speaker,
-    text: String,
-    turn: usize,
-}
-
-#[derive(serde::Serialize)]
-struct Piece {
-    continued: bool,
-    #[serde(flatten)]
-    entry: Entry,
-}
-
-#[derive(serde::Serialize)]
-struct Page<'pages> {
-    entries: &'pages [Piece],
-    id: &'pages str,
-    #[serde(rename = "page")]
-    number: NonZeroUsize,
-    pages: usize,
     turn: Option<usize>,
 }
 
@@ -132,6 +93,7 @@ fn entries(saved: &Conversation, selected: Option<usize>, tools: bool) -> Vec<En
         };
         let entry = spoken.map(|(speaker, text)| Entry {
             speaker,
+            continued: false,
             text,
             turn,
         });
@@ -157,26 +119,24 @@ fn split(text: &str, limit: usize) -> Vec<String> {
     parts
 }
 
-fn pieces(entry: &Entry, limit: usize) -> Vec<Piece> {
+fn pieces(entry: &Entry, limit: usize) -> Vec<Entry> {
     split(&entry.text, limit)
         .into_iter()
         .enumerate()
-        .map(|(index, text)| Piece {
+        .map(|(index, text)| Entry {
             continued: index > 0,
-            entry: Entry {
-                text,
-                ..entry.clone()
-            },
+            text,
+            ..entry.clone()
         })
         .collect()
 }
 
-fn paginate(entries: &[Entry], limit: NonZeroUsize) -> Vec<Vec<Piece>> {
+fn paginate(entries: &[Entry], limit: NonZeroUsize) -> Vec<Vec<Entry>> {
     let room = limit.get().saturating_sub(LABEL_BYTES);
     let mut pages = vec![Vec::new()];
     let mut used = 0;
     for piece in entries.iter().flat_map(|entry| pieces(entry, room)) {
-        let size = piece.entry.text.len() + LABEL_BYTES;
+        let size = piece.text.len() + LABEL_BYTES;
         if used > 0 && used + size > limit.get() {
             let next = Vec::new();
             pages.push(next);
@@ -190,42 +150,32 @@ fn paginate(entries: &[Entry], limit: NonZeroUsize) -> Vec<Vec<Piece>> {
     pages
 }
 
-fn select(saved: &Conversation, request: &Request) -> Result<Value, Error> {
+fn select(saved: &Conversation, request: Request, limit: NonZeroUsize) -> Result<Event, Error> {
     let turns = context::turns(saved);
     if let Some(turn) = request.turn
         && !(1..=turns).contains(&turn)
     {
         return Err(Error::Turn { turn, turns });
     }
-    let entries = entries(saved, request.turn, request.tools);
-    let pages = paginate(&entries, request.limit);
-    let page = request.page;
+    let conversation = entries(saved, request.turn, request.tools);
+    let pages = paginate(&conversation, limit);
+    let page = match request.page {
+        Some(page) => page,
+        None => NonZeroUsize::MIN,
+    };
     let missing = Error::Page {
         page,
         pages: pages.len(),
     };
-    let selected = pages.get(page.get() - 1).ok_or(missing)?;
-    let result = Page {
-        entries: selected,
-        id: &request.id,
+    let total = pages.len();
+    let entries = pages.into_iter().nth(page.get() - 1).ok_or(missing)?;
+    Ok(Event::Page {
+        entries,
+        id: request.id,
         number: page,
-        pages: pages.len(),
+        pages: total,
         turn: request.turn,
-    };
-    let value = serde_json::to_value(result)?;
-    Ok(value)
-}
-
-async fn policy(
-    file: Option<&Path>,
-    function: &'static str,
-    argument: &str,
-) -> Result<String, Error> {
-    let missing = Error::Policy("expected text");
-    hooks::policy(file, Extension::Sessions, function, &[argument])
-        .await
-        .map_err(Error::Policy)?
-        .ok_or(missing)
+    })
 }
 
 fn project(path: Option<String>, current: &str) -> Result<Option<String>, Error> {
@@ -270,13 +220,13 @@ fn excerpt(text: &str, query: &str) -> Option<String> {
     Some(snippet)
 }
 
-fn rows(saved: &Conversation, query: Option<&str>) -> Vec<Value> {
+fn rows(saved: &Conversation, query: Option<&str>) -> Vec<Match> {
     if let Some(term) = query {
         return entries(saved, None, false)
             .into_iter()
             .filter_map(|entry| {
                 let text = excerpt(&entry.text, term)?;
-                let hit = serde_json::json!(Entry { text, ..entry });
+                let hit = Match::Hit(Entry { text, ..entry });
                 Some(hit)
             })
             .collect();
@@ -289,14 +239,24 @@ fn rows(saved: &Conversation, query: Option<&str>) -> Vec<Value> {
         .into_iter()
         .collect();
     let text: String = text.chars().take(160).collect();
-    vec![serde_json::json!({"text":text,"turns":context::turns(saved)})]
+    vec![Match::Headline(context::turns(saved), text)]
 }
 
 async fn browse(
     location: &crate::journal::Target,
     request: Browse,
     search: bool,
-) -> Result<String, Error> {
+    default_limit: NonZeroUsize,
+) -> Result<Event, Error> {
+    let limit = match request.limit {
+        Some(limit) => limit,
+        None => default_limit,
+    }
+    .get();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(sessions::Error::Time)?
+        .as_secs();
     let selected = scope(&request, &location.project)?;
     let query = match (search, request.query) {
         (true, Some(term)) if !term.trim().is_empty() => Some(term),
@@ -312,17 +272,22 @@ async fn browse(
                 skip -= 1;
                 continue;
             }
-            page.push(serde_json::json!({"project":record.project,"id":record.id,"active":record.active,"current":record.current,"message":row}));
-            if page.len() == request.limit { return false; }
+            page.push(Session {
+                project: record.project.clone(),
+                id: record.id.clone(),
+                age: now.saturating_sub(record.active),
+                current: record.current,
+                message: row,
+            });
+            if page.len() == limit {
+                return false;
+            }
         }
         true
-    }).await?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(sessions::Error::Time)?
-        .as_secs();
-    let page = serde_json::json!({"now":now,"rows":results}).to_string();
-    Ok(page)
+    })
+    .await?;
+    let event = Event::Index(results);
+    Ok(event)
 }
 
 pub async fn execute(
@@ -332,18 +297,22 @@ pub async fn execute(
     arguments: &str,
 ) -> Result<String, Error> {
     let location = target.ok_or(Error::Detached)?;
-    if !matches!(query, Query::Read) {
-        let requested = policy(file, "session-index-request", arguments).await?;
-        let request = serde_json::from_str::<Browse>(&requested)?;
-        let page = browse(location, request, matches!(query, Query::Search)).await?;
-        return policy(file, "session-index-page", &page).await;
-    }
-    let requested = policy(file, "read-session-request", arguments).await?;
-    let mut request = serde_json::from_str::<Request>(&requested)?;
-    let requested_path = request.path.take();
-    let path = project(requested_path, &location.project)?;
-    let (id, saved) = sessions::resolve(location, path, &request.id).await?;
-    request.id = id;
-    let page = select(&saved, &request)?.to_string();
-    policy(file, "read-session-page", &page).await
+    let Decision::Sizes(rows, bytes) = handoff::decide(file, Event::PageSize).await? else {
+        let reason = handoff::Error::Policy("expected page sizes");
+        let error = Error::Policy(reason);
+        return Err(error);
+    };
+    let event = if matches!(query, Query::Read) {
+        let mut request = serde_json::from_str::<Request>(arguments)?;
+        let requested = request.path.take();
+        let path = project(requested, &location.project)?;
+        let (id, saved) = sessions::resolve(location, path, &request.id).await?;
+        request.id = id;
+        select(&saved, request, bytes)?
+    } else {
+        let request = serde_json::from_str::<Browse>(arguments)?;
+        browse(location, request, matches!(query, Query::Search), rows).await?
+    };
+    let page = handoff::prompt(file, event).await?;
+    Ok(page)
 }

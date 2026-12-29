@@ -90,10 +90,21 @@ async fn worker_emits_completed_assistant_text_once_with_or_without_deltas() {
     let registry = jobs::Registry::default();
     let text = |value: &str| {
         let content = value.to_owned();
-        chat::Update::Text(content)
+        chat::Update::MessageUpdate(content)
     };
-    let whole = vec![text("worker reply.")];
-    let separate = vec![text("worker "), chat::Update::Message, text("reply.")];
+    let whole = vec![
+        chat::Update::MessageStart,
+        text("worker reply."),
+        chat::Update::MessageEnd,
+    ];
+    let separate = vec![
+        chat::Update::MessageStart,
+        text("worker "),
+        chat::Update::MessageEnd,
+        chat::Update::MessageStart,
+        text("reply."),
+        chat::Update::MessageEnd,
+    ];
     for (delta, expected) in [(None, separate), (Some("worker reply."), whole)] {
         let (result, updates) = worker(&registry, None, delta).await;
         result.expect("completed worker");

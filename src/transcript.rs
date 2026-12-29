@@ -24,6 +24,14 @@ pub enum Delivery {
     Sent,
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum StreamState {
+    #[default]
+    Idle,
+    Started,
+    Streaming,
+}
+
 #[derive(Default)]
 pub struct Transcript {
     pub delay: Option<Delay>,
@@ -31,7 +39,7 @@ pub struct Transcript {
     pub reasoning: bool,
     pub rows: Vec<Row>,
     pub scroll: Scroll,
-    pub speaking: bool,
+    pub stream: StreamState,
     pub tools: crate::modal::History,
 }
 
@@ -57,12 +65,13 @@ pub fn tool(log: &mut tool_log::History, update: Update) {
         Update::Reasoning(_)
         | Update::Accepted
         | Update::Discarded(_)
-        | Update::Message
+        | Update::MessageEnd
+        | Update::MessageStart
+        | Update::MessageUpdate(_)
         | Update::Notice(_)
         | Update::Resumed
         | Update::Steered(_)
         | Update::Switched(_)
-        | Update::Text(_)
         | Update::Waiting(_) => {}
     }
 }
@@ -72,20 +81,22 @@ pub fn append(view: &mut Transcript, row: Update) {
         Update::Accepted => {
             accept(view);
             view.delay = None;
-            view.speaking = false;
+            view.stream = StreamState::Idle;
         }
         Update::Discarded(messages) => {
             for text in messages.iter().rev() {
                 discard(view, text);
             }
-            view.speaking = false;
+            view.stream = StreamState::Idle;
         }
         Update::Reasoning(active) => view.reasoning = active,
-        Update::Message => view.speaking = false,
+        Update::MessageStart => view.stream = StreamState::Started,
+        Update::MessageUpdate(value) => speak(view, value),
+        Update::MessageEnd => view.stream = StreamState::Idle,
         Update::Notice(text) => {
             let notice = Row::Compaction(text);
             view.rows.push(notice);
-            view.speaking = false;
+            view.stream = StreamState::Idle;
         }
         Update::Resumed => view.delay = None,
         Update::Steered(message) => {
@@ -93,7 +104,6 @@ pub fn append(view: &mut Transcript, row: Update) {
             user(view, message, Delivery::Sending);
         }
         Update::Switched(_) => {}
-        Update::Text(value) => speak(view, value),
         Update::Waiting(delay) => {
             view.reasoning = false;
             view.delay = Some(delay);
@@ -110,15 +120,19 @@ fn speak(view: &mut Transcript, value: String) {
     if value.is_empty() {
         return;
     }
-    if view.speaking
-        && let Some(Row::Assistant(last)) = view.rows.last_mut()
-    {
-        last.push_str(&value);
-        return;
+    match view.stream {
+        StreamState::Idle => {}
+        StreamState::Started => {
+            let assistant = Row::Assistant(value);
+            view.rows.push(assistant);
+            view.stream = StreamState::Streaming;
+        }
+        StreamState::Streaming => {
+            if let Some(Row::Assistant(last)) = view.rows.last_mut() {
+                last.push_str(&value);
+            }
+        }
     }
-    let assistant = Row::Assistant(value);
-    view.rows.push(assistant);
-    view.speaking = true;
 }
 
 fn discard(view: &mut Transcript, message: &str) {

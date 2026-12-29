@@ -563,16 +563,7 @@ fn strings(values: &[&str]) -> Vec<SteelVal> {
         .collect()
 }
 
-fn probe_view(engine: &mut Engine, function: &str, args: Vec<SteelVal>) -> io::Result<()> {
-    let colors = crate::theme::Palette::default();
-    drawn(engine, function, args, &colors, 80).map(drop)
-}
-
 fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result<()> {
-    if matches!(extension, Extension::Activityline) {
-        linger_value(engine)?;
-        return probe_view(engine, "render-activityline", vec![SteelVal::BoolV(false)]);
-    }
     render(extension, engine, args)?;
     if matches!(extension, Extension::Config)
         && let Err(error) = declared_roles(engine, None)
@@ -609,7 +600,6 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::DeepseekAccount
         | Extension::Exa
         | Extension::Facts
-        | Extension::Handoff
         | Extension::Instructions
         | Extension::Mcp
         | Extension::Messenger
@@ -620,7 +610,6 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::Lifecycle
         | Extension::Stop
         | Extension::Tools
-        | Extension::Usage
         | Extension::Block
         | Extension::Layout
         | Extension::Theme
@@ -629,18 +618,16 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::Keybindings
         | Extension::Input
         | Extension::Statusline
+        | Extension::Conversation
+        | Extension::Messages
+        | Extension::ToolView
         | Extension::Woodpecker => {
             let reason = format!("{} does not render", modules::file(extension));
             let error = io::Error::other(reason);
             return Err(error);
         }
-        Extension::Messages => ("render-messages", args),
         Extension::Builtins => ("route-command", args),
-        Extension::Conversation => ("render-response", args),
-        Extension::ToolView => ("tool-view", args),
-        Extension::Context => ("context-view", args),
         Extension::Help => ("help-view", args),
-        Extension::Sessions => ("sessions-view", args),
     };
     let values = strings(args);
     let result = engine
@@ -658,11 +645,10 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
 
 fn validate(extension: Extension, input: &str) -> io::Result<()> {
     match extension {
-        Extension::Conversation => {
-            crate::theme::layout(input).map_err(io::Error::other)?;
-        }
         Extension::Activityline
+        | Extension::Conversation
         | Extension::Messages
+        | Extension::ToolView
         | Extension::Block
         | Extension::Mouse
         | Extension::Keybindings
@@ -684,12 +670,10 @@ fn validate(extension: Extension, input: &str) -> io::Result<()> {
         | Extension::CodexModels
         | Extension::Commands
         | Extension::Config
-        | Extension::Context
         | Extension::Deepseek
         | Extension::DeepseekAccount
         | Extension::Exa
         | Extension::Facts
-        | Extension::Handoff
         | Extension::Help
         | Extension::Instructions
         | Extension::Interface
@@ -700,12 +684,9 @@ fn validate(extension: Extension, input: &str) -> io::Result<()> {
         | Extension::Preview
         | Extension::Providers
         | Extension::Input
-        | Extension::Sessions
         | Extension::Lifecycle
         | Extension::Stop
-        | Extension::ToolView
         | Extension::Tools
-        | Extension::Usage
         | Extension::Woodpecker => {}
     }
     Ok(())
@@ -876,10 +857,7 @@ pub fn connected(
     changes: &Changes,
 ) -> io::Result<Renderer> {
     let scripts = modules::bundled(extension);
-    let deferred = matches!(
-        extension,
-        Extension::Context | Extension::Help | Extension::Sessions | Extension::Builtins
-    );
+    let deferred = matches!(extension, Extension::Help | Extension::Builtins);
     let active = if deferred {
         None
     } else {
@@ -1009,87 +987,6 @@ pub fn help_card(
     let args = Vec::new();
     let card = drawing("help-card", args, colors, width);
     attempt(renderer, &card)
-}
-
-pub fn markdown(
-    renderer: &mut Renderer,
-    source: &str,
-    colors: &crate::theme::Palette,
-    width: usize,
-) -> std::io::Result<crate::capabilities::render::Document> {
-    let content = source.to_owned();
-    let value = content.into();
-    let args = vec![SteelVal::StringV(value)];
-    let palette = colors.clone();
-    let body = move |engine: &mut Engine| {
-        let values = args.clone();
-        drawn(engine, "render-markdown", values, &palette, width)
-    };
-    attempt(renderer, &body)
-}
-
-pub fn tool_card(
-    renderer: &mut Renderer,
-    event: &serde_json::Value,
-    colors: &crate::theme::Palette,
-    width: usize,
-) -> Result<Vec<ratatui::text::Line<'static>>, io::Error> {
-    let value = crate::capabilities::render::data(event);
-    let card = drawing("tool-card", vec![value], colors, width);
-    attempt(renderer, &card)
-}
-
-pub fn context_card(
-    renderer: &mut Renderer,
-    turn: &serde_json::Value,
-    colors: &crate::theme::Palette,
-    width: usize,
-) -> io::Result<Vec<ratatui::text::Line<'static>>> {
-    let value = crate::capabilities::render::data(turn);
-    let card = drawing("context-card", vec![value], colors, width);
-    attempt(renderer, &card)
-}
-
-pub fn session_card(
-    renderer: &mut Renderer,
-    session: &serde_json::Value,
-    colors: &crate::theme::Palette,
-    width: usize,
-) -> io::Result<Vec<ratatui::text::Line<'static>>> {
-    let value = crate::capabilities::render::data(session);
-    let card = drawing("session-card", vec![value], colors, width);
-    attempt(renderer, &card)
-}
-
-pub fn activity(
-    renderer: &mut Renderer,
-    event: &serde_json::Value,
-    colors: &crate::theme::Palette,
-    width: usize,
-) -> io::Result<Vec<ratatui::text::Line<'static>>> {
-    let value = crate::capabilities::render::data(event);
-    let rows = drawing("render-activityline", vec![value], colors, width);
-    recover(renderer, &rows)
-}
-
-fn linger_value(engine: &mut Engine) -> io::Result<Duration> {
-    let args = Vec::new();
-    let Ok(SteelVal::IntV(value)) = engine.call_function_by_name_with_args("activity-linger", args)
-    else {
-        let error = io::Error::other("activityline.scm: expected whole activityline-seconds");
-        return Err(error);
-    };
-    let whole = u32::try_from(value).map_err(|error| {
-        let reason = format!("activityline.scm: invalid activityline-seconds {value}: {error}");
-        io::Error::other(reason)
-    })?;
-    let seconds = u64::from(whole);
-    let linger = Duration::from_secs(seconds);
-    Ok(linger)
-}
-
-pub fn linger(renderer: &mut Renderer) -> io::Result<Duration> {
-    recover(renderer, &linger_value)
 }
 
 fn original(extension: Extension) -> io::Result<Version> {

@@ -18,7 +18,7 @@ use std::{collections, io, mem, path, sync};
 
 pub fn roster(pool: &Pool) -> Vec<serde_json::Value> {
     snapshot::view(pool)
-        .map(|worker| worker.arguments)
+        .map(|worker| crate::tool_log::worker_json(&worker))
         .collect()
 }
 

@@ -1,6 +1,7 @@
 use super::model;
 use crate::jobs;
 use crate::tool_log;
+use pank_gleam::contracts::chat;
 use std::sync;
 pub fn running_tools(pool: &model::Pool) -> usize {
     pool.entries
@@ -44,22 +45,61 @@ fn input(worker: &model::Worker) -> Option<u32> {
     progress.usage.as_ref().and_then(crate::requests::input)
 }
 
+fn report_error(report: &model::Report) -> Option<String> {
+    match report {
+        model::Report::Failed(reason) => {
+            let text = reason.clone();
+            Some(text)
+        }
+        model::Report::Succeeded(()) => None,
+    }
+}
+
 pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
     pool.entries.iter().map(|(id, worker)| {
-        let model = &worker.model;
         let tokens = input(worker);
         let (state, settlement) = match &worker.state {
-            model::State::Running(running) if running.updates.is_closed() => (serde_json::json!("settling"), None),
-            model::State::Running(_) => (serde_json::json!("running"), None),
-            model::State::Settled(finished) => (serde_json::json!(finished.destination), Some(&*finished.settlement)),
+            model::State::Running(running) if running.updates.is_closed() => {
+                (chat::WorkerState::Settling, None)
+            }
+            model::State::Running(_) => (chat::WorkerState::Running, None),
+            model::State::Settled(finished) => {
+                let state = match finished.destination {
+                    model::Destination::Failed(_) => chat::WorkerState::Failed,
+                    model::Destination::Ready(_) => chat::WorkerState::Ready,
+                    model::Destination::SaveFailed(_) => chat::WorkerState::SaveFailed,
+                };
+                let error = match &finished.settlement.outcome {
+                    model::Outcome::Completed => None,
+                    model::Outcome::Failed(reason) => {
+                        let text = reason.clone();
+                        Some(text)
+                    }
+                };
+                let info = chat::WorkerSettlement {
+                    error,
+                    save_error: report_error(&finished.settlement.save),
+                    cleanup_error: report_error(&finished.settlement.cleanup),
+                    rejected: Vec::new(),
+                };
+                (state, Some(info))
+            }
         };
-        let cwd = jobs::workspace(&worker.registry);
-        let arguments = serde_json::json!({"id":id,"session":worker.session,"cwd":cwd,"role":worker.name,"model":model,"tokens":tokens,"window":worker.window,"state":state,"message":worker.assignment});
+        let cwd = jobs::workspace(&worker.registry).map(|path| path.display().to_string());
+        let session = worker.session.clone();
         tool_log::Snapshot {
-            arguments,
+            cwd,
+            id: id.to_string(),
+            message: worker.assignment.clone(),
+            model: worker.model.clone(),
             output: worker.output.clone(),
-            settlement: serde_json::json!(settlement),
+            role: worker.name.clone(),
+            session: Some(session),
+            settlement,
+            state,
+            tokens,
             tools: sync::Arc::clone(&worker.tools),
+            window: worker.window,
         }
     })
 }

@@ -82,7 +82,7 @@ fn streamed(updates: &[chat::Update]) -> Vec<&str> {
     updates
         .iter()
         .filter_map(|update| {
-            if let chat::Update::Text(text) = update {
+            if let chat::Update::MessageUpdate(text) = update {
                 let delta = text.as_str();
                 return Some(delta);
             }

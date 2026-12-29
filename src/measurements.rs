@@ -275,6 +275,11 @@ pub fn usage(data: &Measurements, provider: &Provider) -> Option<display::Usage>
     })
 }
 
+#[must_use]
+pub fn last_sent(data: &Measurements, provider: &Provider) -> Option<u64> {
+    request(data, provider)?.sent
+}
+
 pub fn steel_usage(data: &Measurements, provider: &Provider) -> serde_json::Value {
     let entry = request(data, provider);
     let (cached, total, missed) = match entry.map(|value| value.cache) {

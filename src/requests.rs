@@ -6,11 +6,9 @@ use serde::Deserialize as _;
 use serde_json::Value;
 use std::{borrow::Cow, collections::BTreeMap};
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
-pub struct Occupancy {
-    size: u64,
-    used: u64,
-}
+pub type Change = pank_gleam::contracts::context::Change;
+pub type Occupancy = pank_gleam::contracts::context::Occupancy;
+use pank_gleam::contracts::context::{Counts, Report};
 
 pub type Files = BTreeMap<String, String>;
 
@@ -53,19 +51,6 @@ pub struct Fingerprint {
     instructions: String,
     settings: String,
     tools: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "component", rename_all = "snake_case")]
-pub enum Change {
-    CacheKey,
-    History,
-    Instructions { files: Vec<String> },
-    Model { from: String, to: String },
-    Provider { from: String, to: String },
-    Reasoning { from: String, to: String },
-    Settings,
-    Tools,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -271,16 +256,28 @@ pub fn missed(conversation: &[Record]) -> bool {
 }
 
 #[must_use]
-pub fn view(records: &[Record], restored: usize) -> Value {
+pub fn view(records: &[Record], restored: usize) -> Vec<Report> {
     records
         .iter()
         .enumerate()
+        .rev()
         .map(|(index, record)| {
-            serde_json::json!({
-                "changed": record.changed,
-                "restored": index < restored,
-                "usage": usage(record),
-            })
+            let usage = usage(record).map(|counts| Counts {
+                input: input(&counts),
+                cached: cached(&counts),
+                written: counts
+                    .turn
+                    .input_tokens_details
+                    .and_then(|details| details.cache_write_tokens),
+                output: counts.turn.output_tokens,
+                occupancy: counts.context,
+            });
+            Report {
+                number: index + 1,
+                usage,
+                changed: record.changed.clone(),
+                restored: index < restored,
+            }
         })
         .collect()
 }

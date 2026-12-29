@@ -75,12 +75,13 @@ async fn command_loop(resume: bool) {
         run_commands(&commands, true).await;
         return;
     }
-    fs::write(
-        "extensions/handoff.scm",
-        r#"(define (session-workflow route pending facts empty) "bad-session")"#,
-    )
-    .await
-    .expect("invalid handoff");
+    let source = pank_gleam::contracts::context::SOURCE.replace(
+        "workflow(command, empty)\n    c.Answer",
+        "c.Skip\n    c.Answer",
+    );
+    fs::write("extensions/context.gleam", source)
+        .await
+        .expect("invalid handoff");
     fs::write(
         "extensions/agent.scm",
         r#"(define (job-command route args) (job-message "live jobs"))"#,
@@ -91,7 +92,7 @@ async fn command_loop(resume: bool) {
         ("/instructions", "fixture/.codex/AGENTS.md"),
         ("/help", "Sessions: /new"),
         ("/preview running", "step 2/4"),
-        ("/new", "invalid action bad-session"),
+        ("/new", "expected a workflow decision"),
         ("/jobs", "live jobs"),
         ("/context", "0 of 0 turns active"),
     ];
@@ -100,10 +101,15 @@ async fn command_loop(resume: bool) {
 
 fn append_response(screen: &mut terminal::Screen, text: &str) {
     let value = text.to_owned();
-    let update = chat::Update::Text(value);
-    let event = session::Event::Update(update);
-    let message = ui::Message::Agent(event);
-    terminal::update(screen, message);
+    for update in [
+        chat::Update::MessageStart,
+        chat::Update::MessageUpdate(value),
+        chat::Update::MessageEnd,
+    ] {
+        let event = session::Event::Update(update);
+        let message = ui::Message::Agent(event);
+        terminal::update(screen, message);
+    }
 }
 
 async fn run_commands(commands: &[(&str, &str)], resume: bool) {
@@ -248,11 +254,27 @@ fn worker(id: u8, role: &str, assignment: &str, output: &str, state: &str) -> to
             tool_log::finish(&mut history, &call, result);
         }
     }
+    let worker_state = match state {
+        "running" => pank_gleam::contracts::chat::WorkerState::Running,
+        "settling" => pank_gleam::contracts::chat::WorkerState::Settling,
+        "ready" => pank_gleam::contracts::chat::WorkerState::Ready,
+        "failed" => pank_gleam::contracts::chat::WorkerState::Failed,
+        "save_failed" => pank_gleam::contracts::chat::WorkerState::SaveFailed,
+        _ => pank_gleam::contracts::chat::WorkerState::Closed,
+    };
     tool_log::Snapshot {
-        arguments: serde_json::json!({"id":id,"role":role,"model":format!("{role}-model"),"message":assignment,"state":state,"tokens":tokens}),
+        cwd: None,
+        id: id.to_string(),
+        message: assignment.to_owned(),
+        model: format!("{role}-model"),
         output: output.to_owned(),
-        settlement: serde_json::Value::Null,
+        role: role.to_owned(),
+        session: None,
+        settlement: None,
+        state: worker_state,
+        tokens,
         tools: sync::Arc::new(history),
+        window: None,
     }
 }
 
@@ -386,8 +408,8 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
         assert_eq!(tools.matches("background_start").count(), 3, "{tools}");
         assert!(!tools.contains("1. Started"), "{tools}");
     }
-    let layout = root.join("tool-view.scm");
-    fs::write(&layout, include_str!("../fixtures/tool-view.scm"))
+    let layout = root.join("tool_view.gleam");
+    fs::write(&layout, include_str!("../fixtures/tool_view.gleam"))
         .await
         .expect("tool layout");
     let custom = reload(view, "Live layout / background").await;

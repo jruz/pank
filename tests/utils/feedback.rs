@@ -28,8 +28,10 @@ pub async fn oversized() {
     let mut view = super::view().await;
     view.display = super::display(100, 24);
     let text = "transcript-marker".to_owned();
-    let answer = pank::chat::Update::Text(text);
+    super::update(&mut view, pank::chat::Update::MessageStart);
+    let answer = pank::chat::Update::MessageUpdate(text);
     super::update(&mut view, answer);
+    super::update(&mut view, pank::chat::Update::MessageEnd);
     let draft = super::paste("oversized-draft");
     super::input(&mut view, draft);
     let rows: std::ops::Range<usize> = 0..40;

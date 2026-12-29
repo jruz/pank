@@ -26,12 +26,14 @@ use crate::{
     herdr::{self, Reporter, State},
     theme,
 };
-use crate::{live, statusline};
-use pank_gleam::contracts::{editor as bindings, input as entry};
+use crate::{handoff, live, statusline};
+use pank_gleam::contracts::chat as chat_view;
 use pank_gleam::contracts::{
+    context::{self as policy, Decision, Event as Policy, Step as SessionStep},
     interface::{self, Destination, Event as Feedback},
     layout as composition, panel,
 };
+use pank_gleam::contracts::{editor as bindings, input as entry};
 
 use crossterm::event;
 use futures_util::{FutureExt as _, StreamExt as _};
@@ -85,8 +87,8 @@ pub enum Error {
     Multiple(Box<Self>, Box<Self>),
     #[error(transparent)]
     Orchestration(#[from] orchestration::Error),
-    #[error("handoff.scm: {0}")]
-    Policy(&'static str),
+    #[error(transparent)]
+    Policy(#[from] handoff::Error),
     #[error(transparent)]
     Render(#[from] render::Error),
     #[error(transparent)]
@@ -99,17 +101,6 @@ pub enum Error {
     Size(#[from] std::num::TryFromIntError),
     #[error(transparent)]
     Theme(#[from] theme::Error),
-}
-
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum SessionStep {
-    Compact,
-    Handoff,
-    List,
-    Pick,
-    Reference,
-    Reset,
-    Resume,
 }
 
 #[derive(Debug)]
@@ -171,11 +162,19 @@ pub struct Screen {
     views: Views,
 }
 
+type BudgetView = live::View<
+    Vec<Option<u32>>,
+    Option<std::collections::BTreeMap<Option<u32>, std::num::NonZeroU32>>,
+>;
+type ConversationView =
+    live::View<chat_view::ConversationSnapshot, Option<chat_view::ConversationOutput>>;
+type MessagesView = live::View<chat_view::MessagesSnapshot, Option<Vec<chat_view::MessageRow>>>;
+type ActivityView = live::View<chat_view::ActivitySnapshot, Option<chat_view::ActivityOutput>>;
+
 struct Overlays {
-    context: Renderer,
+    context: modal::View,
     help: Renderer,
-    sessions: Renderer,
-    tools: Renderer,
+    tools: modal::ToolsView,
 }
 
 struct LoadedInstructions {
@@ -185,10 +184,11 @@ struct LoadedInstructions {
 
 struct Views {
     accepted: composition::Layout,
-    activity: Renderer,
+    activity: ActivityView,
     activity_until: Option<tokio::time::Instant>,
     bindings: prompt::Keys,
     blocks: Vec<(String, appearance::Panel)>,
+    budget: BudgetView,
     builtins: Renderer,
     bus: Bus,
     colors: theme::Palette,
@@ -205,7 +205,7 @@ struct Views {
     layout: appearance::Layout,
     layout_error: Option<String>,
     listeners: crate::listeners::registry::View,
-    messages: Renderer,
+    messages: MessagesView,
     mouse: prompt::Mouse,
     notices: Notices,
     overlays: Box<Overlays>,
@@ -213,7 +213,7 @@ struct Views {
     prompt: prompt::Prompt,
     refresh: tokio::time::Interval,
     reporter: Reporter,
-    responses: Renderer,
+    responses: ConversationView,
     root: std::path::PathBuf,
     session: pank_gleam::Session,
     settings: Settings,
@@ -309,21 +309,125 @@ fn is_visible(views: &Views, extension: Extension) -> bool {
     views.visible.contains(&extension)
 }
 
+fn budget_source(root: &std::path::Path) -> live::Source {
+    const BUNDLED: &str = policy::SOURCE;
+    match config::gleam(handoff::FILE) {
+        Some(path) => {
+            let selected = path.to_owned();
+            live::Source::Selected(selected)
+        }
+        None if config::discover() => {
+            let discovered = root.join(handoff::FILE);
+            live::Source::Discovered(discovered, BUNDLED)
+        }
+        None => live::Source::Bundled(BUNDLED),
+    }
+}
+
+async fn start_budget(
+    session: &pank_gleam::Session,
+    root: &std::path::Path,
+) -> io::Result<BudgetView> {
+    let source = budget_source(root);
+    let mut view = live::start(session, source, &chat_view::EFFECTIVE_BUDGET)?;
+    live::update(&view, vec![None]);
+    live::changed(&mut view).await?;
+    Ok(view)
+}
+
+async fn start_conversation(
+    session: &pank_gleam::Session,
+    root: &std::path::Path,
+) -> io::Result<ConversationView> {
+    let source = appearance::source(root, Extension::Conversation);
+    let mut view = live::start(session, source, &chat_view::CONVERSATION)?;
+    live::update(&view, chat_view::ConversationSnapshot { items: Vec::new() });
+    live::changed(&mut view).await?;
+    Ok(view)
+}
+
+async fn start_messages(
+    session: &pank_gleam::Session,
+    root: &std::path::Path,
+) -> io::Result<MessagesView> {
+    let source = appearance::source(root, Extension::Messages);
+    let mut view = live::start(session, source, &chat_view::MESSAGES)?;
+    live::update(
+        &view,
+        chat_view::MessagesSnapshot {
+            feedback: Vec::new(),
+            hints: Vec::new(),
+            errors: Vec::new(),
+            cache: None,
+        },
+    );
+    live::changed(&mut view).await?;
+    Ok(view)
+}
+
+async fn start_activity(
+    session: &pank_gleam::Session,
+    root: &std::path::Path,
+) -> io::Result<ActivityView> {
+    let source = appearance::source(root, Extension::Activityline);
+    let mut view = live::start(session, source, &chat_view::ACTIVITY)?;
+    live::update(
+        &view,
+        chat_view::ActivitySnapshot {
+            session: chat_view::SessionActivity::Idle,
+            pauses: Vec::new(),
+            retries: Vec::new(),
+            call: None,
+            width: 80,
+        },
+    );
+    live::changed(&mut view).await?;
+    Ok(view)
+}
+
+async fn start_tools(
+    session: &pank_gleam::Session,
+    root: &std::path::Path,
+) -> io::Result<modal::ToolsView> {
+    let source = appearance::source(root, Extension::ToolView);
+    let mut view = live::start(session, source, &chat_view::TOOLS)?;
+    live::update(
+        &view,
+        chat_view::ToolsSnapshot {
+            mode: chat_view::ToolMode::Main,
+            expanded: false,
+            width: 80,
+            items: Vec::new(),
+        },
+    );
+    live::changed(&mut view).await?;
+    Ok(view)
+}
+
+async fn start_chat_views(
+    session: &pank_gleam::Session,
+    root: &std::path::Path,
+) -> io::Result<(ActivityView, BudgetView, MessagesView, ConversationView)> {
+    tokio::try_join!(
+        start_activity(session, root),
+        start_budget(session, root),
+        start_messages(session, root),
+        start_conversation(session, root),
+    )
+}
+
 async fn load_overlays(
+    session: &pank_gleam::Session,
     directory: &std::path::Path,
     changes: &Changes,
 ) -> io::Result<Box<Overlays>> {
     let load = |extension| extensions::bundled(directory, extension, changes);
-    let (context, help, sessions, tools) = tokio::try_join!(
-        load(Extension::Context),
-        load(Extension::Help),
-        load(Extension::Sessions),
-        load(Extension::ToolView),
-    )?;
+    let source = budget_source(directory);
+    let context = live::start(session, source, &policy::VIEW)?;
+    let (help, tools) = tokio::try_join!(load(Extension::Help), start_tools(session, directory))?;
     let overlays = Overlays {
         context,
         help,
-        sessions,
         tools,
     };
     let boxed = Box::new(overlays);
@@ -378,26 +482,22 @@ pub async fn new_screen(
     let (bus, notices) = host::start(extensions, &changes, port, &session);
     let status = statusline::start(extensions, &session)?;
     let prompt_state = prompt_input(&model);
-    let overlays = load_overlays(extensions, &changes);
+    let overlays = load_overlays(&session, extensions, &changes);
     let load = |extension| extensions::bundled(extensions, extension, &changes);
     let (
-        activity,
-        messages,
+        (activity, budget, messages, responses),
         (bindings, mouse, mut prompt),
         (wording, interface),
         builtins,
         overlays,
-        responses,
         layout,
         (theme, colors),
     ) = tokio::try_join!(
-        load(Extension::Activityline),
-        load(Extension::Messages),
+        start_chat_views(&session, extensions),
         Box::pin(prompt::start(extensions, &session)),
         appearance::interface(&session, extensions, prompt_state),
         load(Extension::Builtins),
         Box::pin(overlays),
-        load(Extension::Conversation),
         appearance::layout(&session, extensions),
         appearance::theme(&session, extensions),
     )?;
@@ -425,6 +525,7 @@ pub async fn new_screen(
         notices,
         refresh: tokio::time::interval(REFRESH),
         activity,
+        budget,
         completion: completion::Menu::default(),
         activity_until: None,
         messages,
@@ -433,8 +534,7 @@ pub async fn new_screen(
         instructions: path(Extension::Instructions),
         interface,
         handlers: path(Extension::Tools),
-        handoff: path(Extension::Handoff),
-
+        handoff: extensions.join(handoff::FILE),
         input_hook: None,
         stop_hook: None,
         builtins,
@@ -497,30 +597,60 @@ fn replace_quotas(screen: &mut Screen, provider: &str) {
     }
 }
 
-fn visible_call(views: &mut Views, model: &ui::Model) -> io::Result<Option<tool_log::Call>> {
+fn visible_call(views: &mut Views, model: &ui::Model) -> Option<tool_log::Call> {
     let calls = ui::newest_calls(model);
-    let linger = extensions::linger(&mut views.activity)?;
+    let seconds = live::value(&views.activity)?.linger_seconds;
+    let linger = Duration::from_secs(seconds);
     let now = std::time::Instant::now();
-    let Some(shown) = tool_log::shown(calls, linger, now) else {
-        return Ok(None);
-    };
+    let shown = tool_log::shown(calls, linger, now)?;
     views.activity_until = shown.until.map(tokio::time::Instant::from_std);
-    let call = Some(shown.call);
-    Ok(call)
+    Some(shown.call)
+}
+
+fn activity_snapshot(
+    views: &mut Views,
+    model: &ui::Model,
+    width: u16,
+) -> chat_view::ActivitySnapshot {
+    let session = if model.state == State::Working {
+        chat_view::SessionActivity::Streaming {
+            reasoning: model.transcript.reasoning,
+            frame: model.spinner_enabled.then_some(model.spinner),
+        }
+    } else {
+        chat_view::SessionActivity::Idle
+    };
+    let pauses = ui::delays(model)
+        .filter_map(|(agent, waiting)| {
+            crate::delay::pause(waiting).map(|pause| crate::pause::entry(agent, pause))
+        })
+        .collect();
+    let retries = ui::delays(model)
+        .filter_map(|(agent, waiting)| {
+            crate::delay::retry(waiting).map(|retry| crate::retry::entry(agent, retry))
+        })
+        .collect();
+    let call = visible_call(views, model).and_then(|visible| tool_log::live_call(&visible));
+    let width = width.saturating_sub(2);
+    chat_view::ActivitySnapshot {
+        session,
+        pauses,
+        retries,
+        call,
+        width: usize::from(width),
+    }
 }
 
 fn activity(
-    views: &mut Views,
-    model: &ui::Model,
+    views: &Views,
     colors: &theme::Palette,
     width: u16,
 ) -> Vec<ratatui::text::Line<'static>> {
     let columns = usize::from(width);
-    let rows = visible_call(views, model).and_then(|visible| {
-        let call = visible.as_ref();
-        modal::last_call(call, &mut views.activity, colors, columns)
-    });
-    match rows {
+    let Some(output) = live::value(&views.activity) else {
+        return Vec::new();
+    };
+    match render::nodes(&output.rows, colors, columns) {
         Ok(rows) => rows,
         Err(error) => {
             let message = error.to_string();
@@ -529,23 +659,23 @@ fn activity(
     }
 }
 
-fn colored_rows(rows: &str, colors: &theme::Palette) -> Vec<ratatui::text::Line<'static>> {
-    rows.lines()
+fn message_rows(
+    rows: &[chat_view::MessageRow],
+    colors: &theme::Palette,
+) -> Vec<ratatui::text::Line<'static>> {
+    rows.iter()
         .map(|row| {
-            if let Some((name, text)) = row.split_once(' ') {
-                if let Some(style) = theme::named(colors, name) {
-                    let padded = format!(" {text}");
-                    return ratatui::text::Line::styled(padded, style);
-                }
-                let Ok(color) = name.parse::<ratatui::style::Color>() else {
-                    let value = row.to_owned();
-                    return ratatui::text::Line::from(value);
-                };
-                let padded = format!(" {text}");
-                return ratatui::text::Line::from(padded).fg(color);
+            let padded = format!(" {}", row.text);
+            if let Some(style) = theme::named(colors, &row.target) {
+                return ratatui::text::Line::styled(padded, style);
             }
-            let value = row.to_owned();
-            ratatui::text::Line::from(value)
+            match row.target.parse::<ratatui::style::Color>() {
+                Ok(color) => ratatui::text::Line::from(padded).fg(color),
+                Err(error) => {
+                    let text = format!("Messages error: {}: {error}", row.target);
+                    ratatui::text::Line::from(text)
+                }
+            }
         })
         .collect()
 }
@@ -565,14 +695,7 @@ fn load_instructions(
         }
         let file = handoff.as_path();
         let path = Some(file);
-        let policy = hooks::policy(path, Extension::Handoff, "handoff", &["instructions"]).await;
-        let prompt = match policy {
-            Ok(value) => value,
-            Err(reason) => {
-                let error = Error::Policy(reason);
-                return Err(error);
-            }
-        };
+        let prompt = handoff::optional(path, Policy::Instructions).await?;
         if let Some(text) = prompt {
             snapshot.prompt = format!("{text}\n\n{}", snapshot.prompt);
         }
@@ -771,33 +894,12 @@ async fn context_command(
 }
 
 fn renderer_errors(views: &Views) -> Vec<String> {
-    let blocks = [
-        (
-            Extension::Activityline,
-            &views.activity,
-            "Activityline error",
-        ),
-        (
-            Extension::Conversation,
-            &views.responses,
-            "Conversation error",
-        ),
-        (Extension::Messages, &views.messages, "Messages error"),
-    ];
-    let visible = blocks
-        .into_iter()
-        .filter(|(extension, _, _)| is_visible(views, *extension))
-        .map(|(_, renderer, label)| (renderer, label));
     let handlers = [
         (&views.builtins, "Builtins error"),
-        (&views.overlays.context, "Context error"),
         (&views.overlays.help, "Help error"),
-        (&views.overlays.sessions, "Sessions error"),
-        (&views.overlays.tools, "Tool view error"),
     ];
     handlers
         .into_iter()
-        .chain(visible)
         .filter_map(|(renderer, label)| {
             let reason = extensions::failure(renderer)?;
             let diagnostic = format!("{label}: {reason}");
@@ -806,11 +908,35 @@ fn renderer_errors(views: &Views) -> Vec<String> {
         .collect()
 }
 
-fn system_line(
-    views: &mut Views,
+fn split_nonempty(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.split('\n').map(str::to_owned).collect()
+}
+
+fn cache_window(
+    views: &Views,
     model: &ui::Model,
-    colors: &theme::Palette,
-) -> Vec<ratatui::text::Line<'static>> {
+    provider: &crate::provider::Provider,
+) -> Option<chat_view::CacheWindow> {
+    if model.state != State::Idle {
+        return None;
+    }
+    let details = extensions::model_details(&views.settings);
+    let lifetime = details.cache_seconds?;
+    Some(chat_view::CacheWindow {
+        lifetime: u64::from(lifetime),
+        sent: measurements::last_sent(&model.measurements, provider)?,
+        now: crate::facts::clock()?,
+    })
+}
+
+fn messages_snapshot(
+    views: &Views,
+    model: &ui::Model,
+    provider: &crate::provider::Provider,
+) -> chat_view::MessagesSnapshot {
     let mut hints = Vec::new();
     if model.exit_until.is_some() {
         let hint = views.interface.exit.clone();
@@ -821,6 +947,8 @@ fn system_line(
         views.layout_error.clone(),
         live::error(&views.theme, "Theme"),
         live::error(&views.wording, "Interface"),
+        live::error(&views.budget, "Budget"),
+        live::error(&views.overlays.tools, "Tool view"),
         crate::facts::error(&views.facts),
         views.theme_error.clone(),
         views.wording_error.clone(),
@@ -832,8 +960,7 @@ fn system_line(
         errors.push(format!("Status error: {reason}"));
     }
     if let Some(reason) = extensions::error(&views.settings) {
-        let error = format!("Provider error: {reason}");
-        errors.push(error);
+        errors.push(format!("Provider error: {reason}"));
     }
     let listeners = crate::listeners::registry::errors(&views.listeners);
     errors.extend(listeners);
@@ -847,9 +974,23 @@ fn system_line(
         let input = live::error(&views.prompt, "Input");
         errors.extend(input);
     }
+    let context_error = live::error(&views.overlays.context, "context.gleam");
+    errors.extend(context_error);
     if is_visible(views, Extension::Statusline) {
-        let failure = live::error(&views.status, "Statusline");
-        errors.extend(failure);
+        let status = live::error(&views.status, "Statusline");
+        errors.extend(status);
+    }
+    if is_visible(views, Extension::Activityline) {
+        let activity = live::error(&views.activity, "Activityline");
+        errors.extend(activity);
+    }
+    if is_visible(views, Extension::Conversation) {
+        let conversation = live::error(&views.responses, "Conversation");
+        errors.extend(conversation);
+    }
+    if is_visible(views, Extension::Messages) {
+        let messages = live::error(&views.messages, "Messages");
+        errors.extend(messages);
     }
     if model.stop_until.is_some() && model.stop_workers {
         let active = model.agents;
@@ -874,17 +1015,25 @@ fn system_line(
     }
     for (name, renderer) in views.blocks.iter().chain(&views.pending) {
         if let Some(reason) = live::error(renderer, "Panel") {
-            let error = format!("Block error: {name}: {reason}");
-            errors.push(error);
+            errors.push(format!("Block error: {name}: {reason}"));
         }
     }
+    let cache = cache_window(views, model, provider);
     let hints = hints.join(" | ");
     let errors = errors.join(" | ");
-    let rendered = extensions::text(
-        &mut views.messages,
-        &[&model.feedback.text, &hints, &errors],
-    );
-    colored_rows(&rendered, colors)
+    chat_view::MessagesSnapshot {
+        feedback: split_nonempty(&model.feedback.text),
+        hints: split_nonempty(&hints),
+        errors: split_nonempty(&errors),
+        cache,
+    }
+}
+
+fn system_line(views: &Views, colors: &theme::Palette) -> Vec<ratatui::text::Line<'static>> {
+    let Some(rows) = live::value(&views.messages) else {
+        return Vec::new();
+    };
+    message_rows(&rows, colors)
 }
 
 fn selection_style(views: &Views) -> Result<ratatui::style::Modifier, Error> {
@@ -971,7 +1120,6 @@ where
 
 fn component_content(
     views: &mut Views,
-    model: &ui::Model,
     component: blocks::Component,
     name: &str,
     (colors, width): (&theme::Palette, u16),
@@ -985,7 +1133,7 @@ fn component_content(
             text_content(text, 1)
         }
         blocks::Component::Messages => {
-            let rows = system_line(views, model, colors);
+            let rows = system_line(views, colors);
             let body = layout::wrapped(rows);
             let widget = Box::new(body);
             Content::Messages(widget)
@@ -993,7 +1141,7 @@ fn component_content(
         blocks::Component::Activityline => {
             let inset = 1;
             let columns = width.saturating_sub(inset * 2);
-            let rows = activity(views, model, colors, columns);
+            let rows = activity(views, colors, columns);
             let body = layout::clipped(rows);
             let widget = Box::new(body);
             Content::Text { inset, widget }
@@ -1013,7 +1161,6 @@ fn component_content(
 
 fn prepare_block(
     views: &mut Views,
-    model: &ui::Model,
     area: ratatui::layout::Size,
     draft: &Draft,
     colors: &theme::Palette,
@@ -1022,7 +1169,7 @@ fn prepare_block(
     let content = match spec.body {
         blocks::Body::Conversation => Content::Conversation,
         blocks::Body::Sized(component, _) => {
-            component_content(views, model, component, &spec.name, (colors, area.width))?
+            component_content(views, component, &spec.name, (colors, area.width))?
         }
     };
     let height = match &content {
@@ -1047,7 +1194,6 @@ fn prepare_block(
 
 fn prepare_blocks(
     views: &mut Views,
-    model: &ui::Model,
     area: ratatui::layout::Size,
     draft: &Draft,
     colors: &theme::Palette,
@@ -1056,7 +1202,7 @@ fn prepare_blocks(
     specs
         .into_iter()
         .filter(|block| block.visible)
-        .map(|spec| prepare_block(views, model, area, draft, colors, spec))
+        .map(|spec| prepare_block(views, area, draft, colors, spec))
         .collect()
 }
 
@@ -1218,11 +1364,10 @@ fn paint_text(
 
 fn modal_renderers(views: &mut Views) -> modal::Renderers<'_> {
     modal::Renderers {
-        context: &mut views.overlays.context,
+        context: &views.overlays.context,
         help: &mut views.overlays.help,
         worker_limit: views.interface.worker_limit,
-        sessions: &mut views.overlays.sessions,
-        tools: &mut views.overlays.tools,
+        tools: &views.overlays.tools,
     }
 }
 
@@ -1297,6 +1442,47 @@ fn update_views(
     if is_visible(views, Extension::Statusline) {
         statusline::update(&views.status, model, &views.settings, &provider, area.width)?;
     }
+    let input = measurements::usage(&model.measurements, &provider).and_then(|usage| usage.input);
+    let window = extensions::model_details(&views.settings).context;
+    modal::update(
+        &views.overlays.context,
+        &model.transcript.tools,
+        input,
+        window,
+        area.width,
+    )?;
+    let mut windows = std::collections::BTreeSet::from([None]);
+    windows.insert(extensions::model_details(&views.settings).context);
+    for worker in &model.transcript.tools.workers {
+        windows.insert(worker.window);
+    }
+    let window_list = windows.into_iter().collect::<Vec<_>>();
+    live::update(&views.budget, window_list);
+    if is_visible(views, Extension::Conversation) {
+        let snapshot = layout::conversation_snapshot(&model.transcript, area, &prepared.spacing);
+        live::update(&views.responses, snapshot);
+    }
+    if is_visible(views, Extension::Messages) {
+        let snapshot = messages_snapshot(views, model, &provider);
+        live::update(&views.messages, snapshot);
+    }
+    if is_visible(views, Extension::Activityline) {
+        let snapshot = activity_snapshot(views, model, area.width);
+        live::update(&views.activity, snapshot);
+    }
+    let Some(budgets) = live::value(&views.budget) else {
+        return Ok(prepared);
+    };
+    let modal_width = usize::from(area.width).saturating_sub(6);
+    let tools_data = modal::tools_snapshot(
+        &model.transcript.tools,
+        modal_width,
+        views.interface.worker_limit,
+        &budgets,
+    );
+    if let Some(snapshot) = tools_data {
+        live::update(&views.overlays.tools, snapshot);
+    }
     Ok(prepared)
 }
 fn view(
@@ -1311,7 +1497,7 @@ fn view(
     let colors = views.colors.clone();
     let draft = draft(views, model, area, &spacing, &colors)?;
     let menu = completion_menu(views, model, loading, &colors)?;
-    let blocks = prepare_blocks(views, model, area, &draft, &colors, prepared.blocks)?;
+    let blocks = prepare_blocks(views, area, &draft, &colors, prepared.blocks)?;
     let composition = position_blocks(area, blocks);
     let selectable = selection_area(&composition);
     let modifier = selection_style(views)?;
@@ -1337,13 +1523,14 @@ fn view(
                         if loading {
                             paint_loading(frame, region, &views.interface, &colors);
                         } else {
+                            let rendered = live::value(&views.responses);
                             layout::render(
                                 frame,
                                 region,
                                 &model.transcript,
                                 &mut scroll,
                                 &colors,
-                                (&mut views.responses, &mut views.conversation, &labels),
+                                (rendered.as_ref(), &mut views.conversation, &labels),
                                 &spacing,
                             );
                         }
@@ -1474,10 +1661,13 @@ async fn requested<T>(request: Option<&mut futures_util::future::BoxFuture<'stat
 async fn overlays_changed(overlays: &mut Overlays, keys: &mut Option<api_keys::Dialog>) {
     tokio::select! {
         () = api_keys::settle(keys) => {},
-        () = extensions::changed(&mut overlays.context, &["0", "0", ""]) => {},
+        result = live::changed(&mut overlays.context) => if let Err(error)=result {tracing::error!(%error);},
         () = extensions::changed(&mut overlays.help, &[]) => {},
-        () = extensions::changed(&mut overlays.sessions, &["", "ready", "", "0", "0", ""]) => {},
-        () = extensions::changed(&mut overlays.tools, &["compact"]) => {},
+        result = live::changed(&mut overlays.tools) => {
+            if let Err(error) = result {
+                tracing::warn!(%error);
+            }
+        },
     }
 }
 
@@ -1528,6 +1718,23 @@ fn settings_event(
     ui::Message::Spinner(enabled)
 }
 
+async fn chat_views_changed(
+    (messages, activity, responses, budget): (
+        &mut MessagesView,
+        &mut ActivityView,
+        &mut ConversationView,
+        &mut BudgetView,
+    ),
+    (show_messages, show_activity, show_conversation): (bool, bool, bool),
+) -> io::Result<()> {
+    tokio::select! {
+        result = live::changed(messages), if show_messages => result,
+        result = live::changed(activity), if show_activity => result,
+        result = live::changed(responses), if show_conversation => result,
+        result = live::changed(budget) => result,
+    }
+}
+
 async fn background(
     screen: &mut Screen,
     execution: &mut session::Execution,
@@ -1539,6 +1746,11 @@ async fn background(
     let registry = session::registry(execution);
     let reserve = crate::jobs::reserve(&registry);
     let activity = hooks::activity(reserve);
+    let show_chat = (
+        is_visible(&screen.views, Extension::Messages),
+        is_visible(&screen.views, Extension::Activityline),
+        is_visible(&screen.views, Extension::Conversation),
+    );
     tokio::select! {
         notice = hook_update(activity, screen.model.hook, &mut screen.views.input_hook, &mut screen.views.stop_hook) => {
             hook_feedback(screen, notice);
@@ -1562,7 +1774,18 @@ async fn background(
             report_notice(screen, notice);
             Ok(refresh)
         },
-        () = extensions::changed(&mut screen.views.messages,&["", "", ""]), if is_visible(&screen.views, Extension::Messages) => Ok(refresh),
+        result = chat_views_changed(
+            (
+                &mut screen.views.messages,
+                &mut screen.views.activity,
+                &mut screen.views.responses,
+                &mut screen.views.budget,
+            ),
+            show_chat,
+        ) => {
+            result?;
+            Ok(refresh)
+        },
         result = appearance::changed_blocks(&mut screen.views.pending) => {
             result?;
             Ok(refresh)
@@ -1571,13 +1794,11 @@ async fn background(
             result?;
             Ok(refresh)
         },
-        () = extensions::changed(&mut screen.views.activity,&[]), if is_visible(&screen.views, Extension::Activityline) => Ok(refresh),
         () = extensions::changed(&mut screen.views.builtins,&["probe", ""]) => Ok(refresh),
         result=prompt::bindings_changed(&mut screen.views.bindings, &mut screen.views.mouse)=>{result?;Ok(refresh)},
         result=live::changed(&mut screen.views.wording)=>{result?;apply_labels(&mut screen.views);Ok(refresh)},
         result=live::changed(&mut screen.views.theme)=>{result?;apply_colors(&mut screen.views);Ok(refresh)},
         result=live::changed(&mut screen.views.layout)=>{result?;Ok(refresh)},
-        () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => Ok(refresh),
         () = overlays_changed(&mut screen.views.overlays, &mut screen.api_keys) => Ok(refresh),
         result = live::changed(&mut screen.views.status), if is_visible(&screen.views, Extension::Statusline) => {
             result?;
@@ -1694,10 +1915,6 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> ui::Message<'static
         shortcut,
     };
     ui::Message::Key(pressed)
-}
-fn invalid_action(screen: &mut Screen, file: &str, action: &str) {
-    let notice = format!("{file}: invalid action {action}\n");
-    show_text(screen, &notice);
 }
 
 async fn local_action(
@@ -1891,41 +2108,35 @@ async fn workflow(
     state: &mut session::Session,
     action_name: &str,
 ) -> Result<Option<SessionStep>, Error> {
-    let pending = (!editor::draft(&screen.model.editor).is_empty()).to_string();
-    let facts = serde_json::to_string(&screen.model.facts).map_err(io::Error::other)?;
-    let empty = state.conversation.history.is_empty().to_string();
-    let args = [action_name, &pending, &facts, &empty];
+    let event = Policy::Workflow {
+        command: action_name.to_owned(),
+        pending: !editor::draft(&screen.model.editor).is_empty(),
+        empty: state.conversation.history.is_empty(),
+    };
     let file = screen.views.handoff.clone();
     let file = file.as_path();
     let path = Some(file);
-    let policy = hooks::policy(path, Extension::Handoff, "session-workflow", &args);
+    let policy = handoff::decide(path, event);
     let result = responsive(terminal, events, screen, &mut state.execution, policy).await?;
     if matches!(screen.flow, Flow::Exit) {
         return Ok(None);
     }
-    let action = match result {
-        Ok(Some(value)) => value,
-        other => {
-            let error = match other {
-                Err(reason) => Error::Policy(reason),
-                Ok(_) => Error::Policy("missing workflow"),
-            };
-            let detail = error.to_string();
-            let event = Feedback::Handoff(detail);
-            report_feedback(terminal, events, screen, &mut state.execution, event).await?;
-            return Ok(None);
+    match result {
+        Ok(Decision::Step(step)) => {
+            let selected = Some(step);
+            Ok(selected)
         }
-    };
-    if let Some(notice) = action.strip_prefix("notice ") {
-        show_text(screen, notice);
-        return Ok(None);
+        Ok(Decision::Skip | Decision::Text(_) | Decision::Projection(..) | Decision::Sizes(..)) => {
+            show_text(screen, "context.gleam: expected a workflow decision");
+            Ok(None)
+        }
+        Err(error) => {
+            let detail = error.to_string();
+            let feedback = Feedback::Handoff(detail);
+            report_feedback(terminal, events, screen, &mut state.execution, feedback).await?;
+            Ok(None)
+        }
     }
-    let Ok(step) = <SessionStep as clap::ValueEnum>::from_str(&action, false) else {
-        invalid_action(screen, "handoff.scm", &action);
-        return Ok(None);
-    };
-    let selected = Some(step);
-    Ok(selected)
 }
 
 async fn session_action(
@@ -1970,7 +2181,8 @@ async fn session_action(
             )
             .await?;
         }
-        SessionStep::List => {
+        SessionStep::Notice(notice) => show_text(screen, &notice),
+        SessionStep::ListSessions => {
             let listing = sessions::list(&state.root, &state.project);
             let result =
                 responsive(terminal, events, screen, &mut state.execution, listing).await?;
@@ -2241,16 +2453,14 @@ async fn prepare_summary(
         return Err(notice);
     }
     let ids = session::running_jobs(&state.execution).await;
-    let jobs = format!("{ids:?}");
     let path = Some(file);
-    let result = hooks::policy(path, Extension::Handoff, "summary-prompt", &[&jobs]).await;
-    let error = match result {
-        Ok(Some(prompt)) if !prompt.trim().is_empty() => {
+    let event = Policy::Summary(ids);
+    let error = match handoff::prompt(path, event).await {
+        Ok(prompt) => {
             let request = Request::Summarize(prompt);
             return Ok(request);
         }
-        Ok(_) => Error::Policy("missing summary prompt"),
-        Err(reason) => Error::Policy(reason),
+        Err(error) => error,
     };
     let notice = failure_notice(handlers, Feedback::Handoff, &error).await;
     Err(notice)
@@ -2481,7 +2691,7 @@ async fn save_selection(
 async fn edits_restricted(screen: &mut Screen) -> bool {
     let provider = extensions::active(&screen.views.settings);
     let directory = screen.views.handlers.parent();
-    let notice = match crate::handoff::restriction(directory, &provider, "edit").await {
+    let notice = match crate::handoff::restriction(directory, &provider, true).await {
         Ok(None) => return false,
         Ok(Some(reason)) => reason,
         Err(error) => error.to_string(),
@@ -2824,7 +3034,7 @@ async fn show_roster(screen: &mut Screen, execution: &mut session::Execution) {
     let entries = activity
         .workers
         .into_iter()
-        .map(|worker| worker.arguments)
+        .map(|worker| tool_log::worker_json(&worker))
         .collect();
     let roster = serde_json::Value::Array(entries).to_string();
     let commands = screen.views.commands.as_path();
@@ -3206,20 +3416,23 @@ async fn recover_summary(
     };
     let file = screen.views.handoff.clone();
     let ids = session::running_jobs(&state.execution).await;
-    let jobs = format!("{ids:?}");
-    let category = crate::diagnostics::failure_name(failure);
-    let args = [category, id, reader, &jobs];
+    let event = Policy::Recovery {
+        failure: crate::diagnostics::failure_name(failure).to_owned(),
+        id: id.to_owned(),
+        reader: reader.to_owned(),
+        jobs: ids,
+    };
     let file = file.as_path();
     let path = Some(file);
-    let policy = hooks::policy(path, Extension::Handoff, "recover-summary", &args);
+    let policy = handoff::optional(path, event);
     let execution = &mut state.execution;
     match responsive(terminal, events, screen, execution, policy).await? {
         Ok(prompt) => Ok(prompt),
         Err(reason) => {
             let error = Error::Policy(reason);
             let detail = error.to_string();
-            let event = Feedback::Handoff(detail);
-            report_feedback(terminal, events, screen, execution, event).await?;
+            let feedback = Feedback::Handoff(detail);
+            report_feedback(terminal, events, screen, execution, feedback).await?;
             Ok(None)
         }
     }
@@ -3233,9 +3446,8 @@ async fn after_reply(
     request: Request,
     outcome: ui::TurnOutcome,
 ) -> Result<Option<String>, Error> {
-    let kind = match request {
-        Request::Compact => "compact",
-        Request::Continue(_) => "continuation",
+    let continuation = match request {
+        Request::Continue(_) => true,
         Request::Summarize(_) if matches!(screen.flow, Flow::Steered) => {
             report_feedback(
                 terminal,
@@ -3251,8 +3463,7 @@ async fn after_reply(
             let handoff = transfer(terminal, events, screen, state, outcome);
             return Box::pin(handoff).await;
         }
-        Request::Message(_) => "message",
-        Request::WorkerNotice => "notice",
+        Request::Message(_) | Request::WorkerNotice | Request::Compact => false,
     };
     let ui::TurnOutcome::Completed(text) = outcome else {
         return Ok(None);
@@ -3261,10 +3472,21 @@ async fn after_reply(
     let task: AgentAction = Box::pin(async move {
         let file = file.as_path();
         let path = Some(file);
-        let content = text.trim();
-        let result =
-            hooks::policy(path, Extension::Handoff, "agent-action", &[kind, content]).await;
-        agent_action(result)
+        let event = Policy::Answer {
+            continuation,
+            text: text.trim().to_owned(),
+        };
+        let decision = handoff::decide(path, event).await?;
+        if matches!(decision, Decision::Skip) {
+            return Ok(None);
+        }
+        let Decision::Step(SessionStep::Handoff) = decision else {
+            let reason = handoff::Error::Policy("expected Skip or Handoff");
+            let error = Error::Policy(reason);
+            return Err(error);
+        };
+        let submission = Some(Submission::Handoff);
+        Ok(submission)
     });
     screen.flow = Flow::Deciding(task);
     Ok(None)
@@ -3338,24 +3560,6 @@ async fn transfer(
     let message = summary.to_owned();
     let continuation = Some(message);
     Ok(continuation)
-}
-
-fn agent_action(result: Result<Option<String>, &'static str>) -> Result<Option<Submission>, Error> {
-    let action = match result {
-        Ok(None) => return Ok(None),
-        Ok(Some(action)) => action,
-        Err(reason) => {
-            let error = Error::Policy(reason);
-            return Err(error);
-        }
-    };
-    let step = <SessionStep as clap::ValueEnum>::from_str(&action, false);
-    if !matches!(step, Ok(SessionStep::Handoff)) {
-        let error = Error::Policy("invalid agent action");
-        return Err(error);
-    }
-    let submission = Some(Submission::Handoff);
-    Ok(submission)
 }
 
 async fn select_request(
