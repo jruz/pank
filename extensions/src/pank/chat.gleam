@@ -48,7 +48,12 @@ pub type ResponseFrame {
 
 pub type ConversationItem {
   UserMessage(id: Int, blocks: List(MarkdownBlock))
-  AssistantMessage(id: Int, width: Int, blocks: List(MarkdownBlock))
+  AssistantMessage(
+    id: Int,
+    width: Int,
+    blocks: List(MarkdownBlock),
+    elapsed_minutes: s.Optional(Int),
+  )
 }
 
 pub type ConversationSnapshot {

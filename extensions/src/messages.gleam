@@ -7,23 +7,6 @@ fn rows(target: String, lines: List(String)) -> List(c.MessageRow) {
   c.map(lines, fn(line) { c.MessageRow(target: target, text: line) })
 }
 
-fn duration(value: Int, unit: String, rest: Int, smaller: String) -> String {
-  let main = s.number(value) <> unit
-  case rest {
-    0 -> main
-    _ -> main <> " " <> s.number(rest) <> smaller
-  }
-}
-
-fn cache_age(minutes: Int) -> String {
-  case minutes {
-    0 -> "just now"
-    n if n < 60 -> s.number(n) <> "m ago"
-    n if n < 1440 -> duration(n / 60, "h", n % 60, "m") <> " ago"
-    n -> duration(n / 1440, "d", n / 60 % 24, "h") <> " ago"
-  }
-}
-
 fn countdown(left: Int) -> List(c.MessageRow) {
   case left {
     n if n > cache_warning_seconds -> []
@@ -38,7 +21,7 @@ fn countdown(left: Int) -> List(c.MessageRow) {
     n -> [
       c.MessageRow(
         target: "messages.error",
-        text: "Prompt cache expired! (" <> cache_age({ 0 - n } / 60) <> ")",
+        text: "Prompt cache expired! (" <> s.elapsed_age({ 0 - n } / 60) <> ")",
       ),
       c.MessageRow(
         target: "messages.reference",

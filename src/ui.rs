@@ -382,6 +382,11 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
             };
         }
         session::Event::Finished(Ok(reply)) => {
+            model.transcript.received = reply
+                .metrics
+                .cache
+                .last()
+                .and_then(|record| record.received);
             measurements::answered(&mut model.measurements, reply.metrics);
             model.state = herdr::State::Done;
             transcript::accept(&mut model.transcript);
@@ -417,6 +422,7 @@ fn select(
 
 fn begin(model: &mut Model, provider: &crate::provider::Provider) {
     measurements::begin(&mut model.measurements, provider);
+    model.transcript.received = None;
     model.transcript.reasoning = false;
     model.transcript.delay = None;
     model.state = herdr::State::Working;
@@ -534,7 +540,10 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Published(name, fact) => {
             model.published.insert(name, fact);
         }
-        Message::RestoredUsage(records) => measurements::restore(&mut model.measurements, records),
+        Message::RestoredUsage(records) => {
+            model.transcript.received = records.last().and_then(|record| record.received);
+            measurements::restore(&mut model.measurements, records);
+        }
         Message::Status(result) => measurements::receive(&mut model.measurements, result),
         Message::Refresh => {}
         Message::Replay(history, internal) => {

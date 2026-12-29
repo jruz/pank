@@ -193,6 +193,23 @@ pub fn fast(letters: List(String)) -> String {
   gradient(letters, colors, 0, size(letters) - 1)
 }
 
+fn duration(value: Int, unit: String, rest: Int, smaller: String) -> String {
+  let main = number(value) <> unit
+  case rest {
+    0 -> main
+    _ -> main <> " " <> number(rest) <> smaller
+  }
+}
+
+pub fn elapsed_age(minutes: Int) -> String {
+  case minutes {
+    0 -> "just now"
+    n if n < 60 -> number(n) <> "m ago"
+    n if n < 1440 -> duration(n / 60, "h", n % 60, "m") <> " ago"
+    n -> duration(n / 1440, "d", n / 60 % 24, "h") <> " ago"
+  }
+}
+
 pub fn thinking(data: Status) -> String {
   case contains(data.modes, "fast"), data.effort {
     True, _ -> fast(data.letters)

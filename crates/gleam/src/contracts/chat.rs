@@ -40,10 +40,10 @@ import pank/chat as c
 fn render_item(item: c.ConversationItem) -> c.RenderedItem {
   case item {
     c.UserMessage(id, blocks) -> c.RenderedUser(id, conversation.markdown(blocks))
-    c.AssistantMessage(id, width, blocks) -> {
+    c.AssistantMessage(id, width, blocks, elapsed_minutes) -> {
       let frame = conversation.response(width)
       let content = case frame.highlight {
-        True -> conversation.markdown(blocks)
+        True -> conversation.reply(blocks, elapsed_minutes)
         False -> c.Empty
       }
       c.RenderedAssistant(id, frame, content)
@@ -242,6 +242,7 @@ pub enum ConversationItem {
         id: usize,
         width: u16,
         blocks: Vec<MarkdownBlock>,
+        elapsed_minutes: Option<u64>,
     },
 }
 
@@ -614,9 +615,19 @@ fn encode_conversation_item(item: &ConversationItem) -> Value {
         ConversationItem::User { id, blocks } => {
             variant(0, [size_val(*id), list_val(blocks, encode_block)])
         }
-        ConversationItem::Assistant { id, width, blocks } => variant(
+        ConversationItem::Assistant {
+            id,
+            width,
+            blocks,
+            elapsed_minutes,
+        } => variant(
             1,
-            [size_val(*id), count(*width), list_val(blocks, encode_block)],
+            [
+                size_val(*id),
+                count(*width),
+                list_val(blocks, encode_block),
+                optional(*elapsed_minutes, natural),
+            ],
         ),
     }
 }
@@ -1354,7 +1365,12 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("UserMessage", &["id: Int", "blocks: List(MarkdownBlock)"]),
             (
                 "AssistantMessage",
-                &["id: Int", "width: Int", "blocks: List(MarkdownBlock)"],
+                &[
+                    "id: Int",
+                    "width: Int",
+                    "blocks: List(MarkdownBlock)",
+                    "elapsed_minutes: pank/status.Optional(Int)",
+                ],
             ),
         ],
     )?;

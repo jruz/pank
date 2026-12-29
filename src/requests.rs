@@ -60,6 +60,8 @@ pub struct Record {
     pub fingerprint: Option<Fingerprint>,
     pub model: String,
     pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received: Option<u64>,
     pub sent: Option<u64>,
     pub thinking_level: String,
     pub usage: Option<Value>,
@@ -206,6 +208,7 @@ pub fn record(previous: Option<&Record>, provider: &Provider, prompt: &Prompt<'_
         fingerprint: Some(current),
         model: provider.model.clone(),
         provider: provider.name.clone(),
+        received: None,
         sent: Some(prompt.sent),
         thinking_level: provider::thinking_text(&provider.effort).to_owned(),
         usage: None,

@@ -37,6 +37,7 @@ pub struct Transcript {
     pub delay: Option<Delay>,
     pub queued: Vec<Row>,
     pub reasoning: bool,
+    pub received: Option<u64>,
     pub rows: Vec<Row>,
     pub scroll: Scroll,
     pub stream: StreamState,

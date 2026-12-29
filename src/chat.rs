@@ -2555,7 +2555,7 @@ async fn converse(
         let state = (&mut guard, &mut metrics);
         let revision = crate::review::capture(workspace).await;
         let completing = complete_round(&link, &turn, runtime, input, state, notes);
-        let (Round { items, session }, record) = match completing.await? {
+        let (Round { items, session }, mut record) = match completing.await? {
             Completion::Finished(round, record) => (round, record),
             Completion::Switched(choice) => {
                 turn.context = choice.context;
@@ -2571,7 +2571,10 @@ async fn converse(
         answered = start;
         let end = input.history.len();
         let streamed = input.history.get(start..end).ok_or(Error::Interrupted)?;
+        let received = time::SystemTime::now().duration_since(time::UNIX_EPOCH)?;
         let reply_text = round_text(&items, streamed, output).await?;
+        let seconds = received.as_secs();
+        record.received = (!reply_text.trim().is_empty()).then_some(seconds);
         let calls = record_round(runtime, input, record, &mut metrics, start, items)?;
         if let Some(identity) = session {
             agent::finish(input, &selected, identity)?;

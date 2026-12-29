@@ -1,4 +1,19 @@
 import pank/chat as c
+import pank/status as s
+
+pub fn reply(
+  blocks: List(c.MarkdownBlock),
+  elapsed_minutes: s.Optional(Int),
+) -> c.Node {
+  let content = markdown(blocks)
+  case elapsed_minutes {
+    s.Present(minutes) if minutes >= 5 -> {
+      let age = c.Text("Last reply " <> s.elapsed_age(minutes))
+      c.Column([content, c.Target("chat.quote", age)])
+    }
+    _ -> content
+  }
+}
 
 pub fn response(_width: Int) -> c.ResponseFrame {
   c.ResponseFrame(panel: True, horizontal: 2, vertical: 1, highlight: True)

@@ -357,7 +357,20 @@ pub fn conversation_snapshot(
             }
             Row::Assistant(value) => {
                 let blocks = render::markdown_blocks(value);
-                Some(chat::ConversationItem::Assistant { id, width, blocks })
+                let elapsed_minutes = if id + 1 == view.rows.len() && view.queued.is_empty() {
+                    view.received.and_then(|received| {
+                        let elapsed = crate::facts::clock()?.checked_sub(received)?;
+                        elapsed.checked_div(60)
+                    })
+                } else {
+                    None
+                };
+                Some(chat::ConversationItem::Assistant {
+                    id,
+                    width,
+                    blocks,
+                    elapsed_minutes,
+                })
             }
             Row::Compaction(_) | Row::Notice(_) => None,
         })
