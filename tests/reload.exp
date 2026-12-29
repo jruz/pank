@@ -246,6 +246,7 @@ proc types {text slow} {
 }
 proc quit {} {
     global pane
+    still
     exec tmux send-keys -t $pane C-c C-c
 }
 proc managed {turns} {
@@ -540,7 +541,7 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
             print ($record | merge {provider: $value, id: $id, parentId: $parent} | to json --raw)
             $parent = $id
         }
-        {type: request, id: usage, parentId: $parent, model: "gpt-6.3-astra", provider: codex, thinking_level: medium, usage: {input_tokens: 136000}} | to json --raw
+        print ({type: request, id: usage, parentId: $parent, model: "gpt-6.3-astra", provider: codex, thinkingLevel: medium, usage: {input_tokens: 136000}} | to json --raw)
         {type: checkpoint, id: end, parentId: usage, state: {history: [], last_input_tokens: 136000, omitted: [1]}} | to json --raw
     }]
     close $checkpoint
@@ -1120,6 +1121,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     after 300
     if {[llength [glob -nocomplain $home/status-*-started]] != $quotaRequests} {error "Custom effort change fetched quota"}
     file delete $home/extensions/keybindings.gleam $home/extensions/models.gleam
+    still
     binding BTab "codex/gpt-6.3-astra:low"
     foreach level {medium high xhigh max ultra persistent experimental} {
         binding BTab "codex/gpt-6.3-astra:$level"
@@ -1135,6 +1137,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     set terra [list {"gpt-6.1-terra", 500_000} {"gpt-6.1-terra", 68_000}]
     file mkdir $home/extensions/providers/codex
     gleam providers/codex/catalog [bundledView providers/codex/catalog $terra]
+    still
     exec tmux send-keys -t $pane responsive
     screen "│ responsive "
     binding C-p "codex/gpt-6.1-terra:high"
@@ -1274,7 +1277,9 @@ $script"
     screen "Agents: 2"
     exec tmux resize-window -t $pane -x 240 -y 60
     exec tmux send-keys -t $pane /subagents Enter
-    set roster [screen "reviewer  ·  running"]
+    screen "reviewer  ·  running"
+    exec tmux send-keys -t $pane M-PageDown
+    set roster [still]
     if {![regexp {reviewer  ·  running\n +[^\n]+\n( +[^\n]+\n)? +## Phase 1: Build} $roster]} {error "Missing reviewer assignment: $roster"}
     exec tmux resize-window -t $pane -x 240 -y 24
     statuses {idle working}
@@ -2291,7 +2296,7 @@ pub fn render(data: s.Status) -> s.Rows {
     settled "picked answered"
     exec tmux resize-window -t $pane -x 240 -y 60
     quit
-    screen "Session ID: $alpha"
+    until {[string first "Session ID: $alpha" [capture -S -]] >= 0} {Expected picker session $alpha}
     puts [screen "Sessions · 2"]
     screen "› just now  alpha prompt"
     exec tmux send-keys -t $pane Enter
@@ -2841,6 +2846,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     touch worker-release
     screen "reported (check /subagents)"
     exec tmux send-keys -t $pane Escape
+    screen "changed: idle"
     screen "│ draft "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /new Enter
     until {[persisted {"pending_notices":\["[^\]]*smoke result}] == 1} {Expected the worker result before the next turn}
