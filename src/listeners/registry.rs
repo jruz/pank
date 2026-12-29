@@ -697,6 +697,10 @@ async fn follow(
         }
         publish(&registry, &updates);
     }
-    let empty = Snapshot::default();
-    updates.send_replace(empty);
+    updates.send_modify(clear_live_state);
+}
+
+fn clear_live_state(current: &mut Snapshot) {
+    current.mailboxes.clear();
+    current.values.clear();
 }
