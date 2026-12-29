@@ -12,7 +12,7 @@ pub struct Handler {
     program: Program,
 }
 
-const FACTS: &str = include_str!("../../../extensions/src/pank/facts.gleam");
+pub(crate) const FACTS: &str = include_str!("../../../extensions/src/pank/facts.gleam");
 const ACTIONS: &str = include_str!("../../../extensions/src/pank/actions.gleam");
 const RENDER: &str = "import extension
 import pank/facts
@@ -21,7 +21,7 @@ const UPDATE: &str = "import extension
 import pank/actions
 pub fn update(event: actions.Event) -> actions.Effect { extension.update(event) }";
 
-fn module(name: &str, source: &str) -> Module {
+pub fn module(name: &str, source: &str) -> Module {
     Module {
         name: name.into(),
         source: source.into(),
@@ -55,7 +55,7 @@ pub async fn handler(
 
 pub async fn render(view: &mut View, facts: Facts) -> Result<String, Error> {
     let call = crate::Call::Render(facts);
-    invoke(&mut view.0, &call, 0).await
+    invoke(&mut view.0, call, 0).await
 }
 
 pub struct Scope<'a, Permission> {
@@ -101,34 +101,6 @@ where
         cancellation,
     };
     let call = crate::Call::Update(event);
-    let effect = invoke(&mut handler.program, &call, 0).await?;
+    let effect = invoke(&mut handler.program, call, 0).await?;
     dispatch(&scope, effect, execute).await
-}
-
-const STATUS: &str = include_str!("../../../extensions/src/pank/status.gleam");
-const STATUS_ENTRY: &str = "import statusline
-import pank/status
-pub fn render(data:status.Status) -> status.Rows {statusline.render(data)}";
-
-pub struct Statusline(Program);
-
-pub async fn statusline(session: &mut Session, source: &str) -> Result<Statusline, Error> {
-    let modules = vec![
-        module("pank/facts", FACTS),
-        module("pank/status", STATUS),
-        module("statusline", source),
-        module("pank_entry", STATUS_ENTRY),
-    ];
-    let (program, _) = compile(session, modules).await?;
-    let statusline = Statusline(program);
-    Ok(statusline)
-}
-
-pub async fn rows(
-    view: &mut Statusline,
-    data: crate::domain::Status,
-) -> Result<crate::domain::Rows, Error> {
-    let data = Box::new(data);
-    let call = crate::Call::Status(data);
-    invoke(&mut view.0, &call, 0).await
 }

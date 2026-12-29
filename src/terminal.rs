@@ -10,7 +10,6 @@ use crate::modules::{self, Extension};
 use crate::orchestration;
 use crate::outcome;
 use crate::session;
-use crate::statusline;
 use crate::ui;
 use crate::watch::{self, Changes};
 use crate::{
@@ -25,6 +24,7 @@ use crate::{
     herdr::{self, Reporter, State},
     theme,
 };
+use crate::{live, statusline};
 
 use crossterm::event;
 use futures_util::{FutureExt as _, StreamExt as _};
@@ -351,7 +351,8 @@ pub async fn new_screen(
     let initial_facts = crate::facts::snapshot(&model, &provider, &settings, None);
     api::publish(&initial_facts);
     let (bus, notices) = host::start(extensions, &changes, port);
-    let status = statusline::start(extensions, worker)?;
+    let session = live::session(worker);
+    let status = statusline::start(extensions, &session)?;
     let overlays = load_overlays(extensions, &changes);
     let load = |extension| extensions::bundled(extensions, extension, &changes);
     let (
@@ -816,7 +817,7 @@ fn system_line(
     let diagnostics = renderer_errors(views);
     errors.extend(diagnostics);
     if is_visible(views, Extension::Statusline) {
-        let failure = statusline::error(&views.status);
+        let failure = live::error(&views.status, "Statusline");
         errors.extend(failure);
     }
     if model.stop_until.is_some() && model.stop_workers {
@@ -943,7 +944,7 @@ fn component_content(
     let content = match component {
         blocks::Component::Input => Content::Input,
         blocks::Component::Statusline => {
-            let rows = statusline::rows(&views.status);
+            let rows = live::value(&views.status);
             let columns = width.saturating_sub(2);
             let text = footer::styled(rows, colors, columns);
             text_content(text, 1)
@@ -1452,7 +1453,7 @@ async fn background(
         () = appearance_changed(&mut screen.views.layout, &mut screen.views.theme) => Ok(refresh),
         () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => Ok(refresh),
         () = overlays_changed(&mut screen.views.overlays, &mut screen.api_keys) => Ok(refresh),
-        result = statusline::changed(&mut screen.views.status), if is_visible(&screen.views, Extension::Statusline) => {
+        result = live::changed(&mut screen.views.status), if is_visible(&screen.views, Extension::Statusline) => {
             result?;
             Ok(refresh)
         },

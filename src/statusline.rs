@@ -1,35 +1,14 @@
 use crate::{
-    config, extensions, hook_activity, measurements,
+    config, extensions, hook_activity, live, measurements,
     modules::{self, Extension},
-    provider, shell, transcript, ui, watch,
+    provider, transcript, ui,
 };
-use pank_gleam::{self as gleam, domain, host};
+use pank_gleam::{self as gleam, contracts::status, domain};
 use std::{io, path, time::SystemTime};
-use tokio::sync::watch as channel;
 
-#[derive(Debug, thiserror::Error)]
-enum Error {
-    #[error(transparent)]
-    Source(#[from] io::Error),
-    #[error(transparent)]
-    View(#[from] gleam::Error),
-}
+pub type View = live::View<status::Status, domain::Rows>;
 
-#[derive(Default)]
-struct Frame {
-    error: Option<String>,
-    rejection: Option<String>,
-    rows: domain::Rows,
-}
-
-pub struct View {
-    input: channel::Sender<Option<domain::Status>>,
-    output: channel::Receiver<Frame>,
-}
-
-struct Working(host::Statusline);
-
-fn window(value: &crate::chat::Window) -> domain::Window {
+fn window(value: &crate::chat::Window) -> status::Window {
     let minutes = value.reset_at.and_then(|reset| {
         let now = match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
             Ok(now) => now.as_secs(),
@@ -47,15 +26,15 @@ fn window(value: &crate::chat::Window) -> domain::Window {
             }
         }
     });
-    domain::Window {
+    status::Window {
         used: value.used_percent,
         minutes,
     }
 }
 
-fn plan(model: &ui::Model) -> Option<domain::Plan> {
+fn plan(model: &ui::Model) -> Option<status::Plan> {
     let value = model.facts.get("plan")?;
-    Some(domain::Plan {
+    Some(status::Plan {
         state: value.get("state")?.as_str()?.to_owned(),
         completed: value.get("completed").and_then(serde_json::Value::as_i64),
         total: value.get("total").and_then(serde_json::Value::as_i64),
@@ -76,7 +55,7 @@ fn snapshot(
     settings: &extensions::Settings,
     provider: &provider::Provider,
     width: u16,
-) -> Result<domain::Status, domain::Error> {
+) -> Result<status::Status, io::Error> {
     let details = extensions::model_details(settings);
     let (short, long) = measurements::windows(&model.measurements, provider);
     let published = &model.published;
@@ -99,11 +78,11 @@ fn snapshot(
     let name = provider.name.clone();
     let model_id = provider.model.clone();
     let facts = domain::Facts {
-        provider: domain::provider(name)?,
-        model: domain::model(model_id)?,
-        width: domain::columns(width)?,
+        provider: domain::provider(name).map_err(io::Error::other)?,
+        model: domain::model(model_id).map_err(io::Error::other)?,
+        width: domain::columns(width).map_err(io::Error::other)?,
     };
-    Ok(domain::Status {
+    Ok(status::Status {
         facts,
         label: details.label.clone(),
         effort: provider::thinking_text(&provider.effort).to_owned(),
@@ -124,9 +103,9 @@ fn snapshot(
             .rows
             .iter()
             .any(|row| matches!(row, transcript::Row::User(..))),
-        processes: model.processes,
-        worker_jobs: model.worker_jobs,
-        agents: model.agents,
+        processes: i64::try_from(model.processes).map_err(io::Error::other)?,
+        worker_jobs: i64::try_from(model.worker_jobs).map_err(io::Error::other)?,
+        agents: i64::try_from(model.agents).map_err(io::Error::other)?,
         hook: model.hook.map(hook_activity::fact),
         account: account(model, provider),
         unread,
@@ -135,117 +114,21 @@ fn snapshot(
     })
 }
 
-fn launch(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
-    command.arg0("pank-gleam");
-    shell::spawn(command)
-}
-
-async fn compile(
-    session: &mut gleam::Session,
-    file: Option<&path::Path>,
-) -> Result<host::Statusline, Error> {
-    let source = match file {
-        Some(path) if config::statusline().is_some() => {
-            let source = tokio::fs::read_to_string(path).await?;
-            Some(source)
+pub fn start(directory: &path::Path, session: &gleam::Session) -> io::Result<View> {
+    let bundled = modules::source(Extension::Statusline);
+    let source = match config::statusline() {
+        Some(path) => {
+            let file = path.to_owned();
+            live::Source::Selected(file)
         }
-        Some(path) => config::optional(path).await?,
-        None => None,
+        None if config::discover() => {
+            let name = modules::file(Extension::Statusline);
+            let path = directory.join(name);
+            live::Source::Discovered(path, bundled)
+        }
+        None => live::Source::Bundled(bundled),
     };
-    let source = match source.as_deref() {
-        Some(local) => local,
-        None => modules::source(Extension::Statusline),
-    };
-    let view = host::statusline(session, source).await?;
-    Ok(view)
-}
-
-async fn probe(
-    session: &mut gleam::Session,
-    file: Option<&path::Path>,
-    input: &mut channel::Receiver<Option<domain::Status>>,
-) -> Result<(Working, domain::Rows), Error> {
-    let mut candidate = compile(session, file).await?;
-    loop {
-        let data = input
-            .borrow_and_update()
-            .clone()
-            .ok_or(gleam::Error::Stopped)?;
-        let rows = host::rows(&mut candidate, data).await?;
-        if !input.has_changed().is_ok_and(|changed| changed) {
-            return Ok((Working(candidate), rows));
-        }
-    }
-}
-
-async fn follow(
-    mut session: gleam::Session,
-    file: Option<path::PathBuf>,
-    mut edits: watch::Changes,
-    mut input: channel::Receiver<Option<domain::Status>>,
-    output: channel::Sender<Frame>,
-) {
-    let mut view: Option<Working> = None;
-    if let Err(_closed) = input.wait_for(Option::is_some).await {
-        return;
-    }
-    loop {
-        tokio::select! {
-            biased;
-            () = output.closed() => return,
-            () = watch::changed(&mut edits) => {
-                let result = probe(&mut session, file.as_deref(), &mut input).await;
-                if edits.has_changed().is_ok_and(|changed| changed) {
-                    continue;
-                }
-                match result {
-                    Ok((working, rows)) => {
-                        view = Some(working);
-                        output.send_replace(Frame { rows, rejection: None, error: None });
-                        continue;
-                    }
-                    Err(error) => {
-                        let reason = error.to_string();
-                        output.send_modify(|frame| frame.rejection = Some(reason));
-                    }
-                }
-            },
-            change = input.changed() => if change.is_err() {return;},
-        }
-        let Some(Working(active)) = view.as_mut() else {
-            continue;
-        };
-        let Some(data) = input.borrow_and_update().clone() else {
-            continue;
-        };
-        let render = host::rows(active, data).await;
-        output.send_modify(|frame| match render {
-            Ok(rows) => {
-                frame.rows = rows;
-                frame.error = None;
-            }
-            Err(error) => {
-                let cause = error.to_string();
-                frame.error = Some(cause);
-            }
-        });
-    }
-}
-
-pub fn start(directory: &path::Path, worker: &path::Path) -> io::Result<View> {
-    let session = gleam::session(worker, launch);
-    let name = modules::file(Extension::Statusline);
-    let file = config::statusline()
-        .map(path::Path::to_path_buf)
-        .or_else(|| config::discover().then(|| directory.join(name)));
-    let paths = file.as_slice();
-    let edits = watch::files(paths).map_err(io::Error::other)?;
-    let (input, requests) = channel::channel(None);
-    let initial = Frame::default();
-    let (frames, output) = channel::channel(initial);
-    let task = follow(session, file, edits, requests, frames);
-    tokio::spawn(task);
-    Ok(View { input, output })
+    live::start(session, source, &status::VIEW)
 }
 
 pub fn update(
@@ -256,30 +139,8 @@ pub fn update(
     width: u16,
 ) -> io::Result<()> {
     if width > 0 && extensions::generation(settings).is_some() {
-        let facts = snapshot(model, settings, provider, width).map_err(io::Error::other)?;
-        view.input.send_if_modified(|previous| {
-            if previous.as_ref() == Some(&facts) {
-                return false;
-            }
-            *previous = Some(facts);
-            true
-        });
+        let facts = snapshot(model, settings, provider, width)?;
+        live::update(view, facts);
     }
     Ok(())
-}
-
-pub fn error(view: &View) -> Option<String> {
-    let frame = view.output.borrow();
-    let render = frame.error.as_ref();
-    let cause = frame.rejection.as_ref().or(render)?.clone();
-    drop(frame);
-    Some(format!("Statusline error: {cause}"))
-}
-
-pub fn rows(view: &View) -> domain::Rows {
-    view.output.borrow().rows.clone()
-}
-
-pub async fn changed(view: &mut View) -> io::Result<()> {
-    view.output.changed().await.map_err(io::Error::other)
 }

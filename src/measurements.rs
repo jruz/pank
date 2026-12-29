@@ -235,12 +235,15 @@ fn limits(data: &mut Measurements, provider: &ProviderId, metrics: &chat::Metric
     });
 }
 
-pub fn usage(data: &Measurements, provider: &Provider) -> Option<pank_gleam::domain::Usage> {
+pub fn usage(
+    data: &Measurements,
+    provider: &Provider,
+) -> Option<pank_gleam::contracts::status::Usage> {
     let entry = data
         .requests
         .iter()
         .find(|entry| matches(&entry.owner, provider))?;
-    Some(pank_gleam::domain::Usage {
+    Some(pank_gleam::contracts::status::Usage {
         input: entry.input,
         cached: entry.cached,
         missed: entry.missed,

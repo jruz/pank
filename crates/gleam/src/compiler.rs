@@ -63,6 +63,7 @@ fn compile_module(
     profile.imports += start.elapsed();
     let start = Instant::now();
     let typed = check::infer(checker, parsed, &module.source)?;
+    crate::contracts::validate(&typed)?;
     profile.check += start.elapsed();
     let start = Instant::now();
     let imports = dependencies

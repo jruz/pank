@@ -1,8 +1,10 @@
 mod boundary;
 mod check;
 mod compiler;
+pub mod contracts;
 mod lower;
 mod run;
+mod schema;
 mod worker;
 pub use worker::worker;
 pub mod domain;
@@ -10,14 +12,20 @@ pub mod host;
 
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdout, Command},
+    sync::{Mutex, oneshot},
     time::timeout,
 };
 
@@ -28,10 +36,17 @@ pub struct Module {
 }
 
 #[derive(Serialize, Deserialize)]
-pub enum Call {
+enum Message {
+    Load(ImageId),
+    Release(ImageId),
+    Invoke(ImageId, Call),
+}
+
+#[derive(Serialize, Deserialize)]
+enum Call {
     Evaluate(Entry),
     Render(domain::Facts),
-    Status(Box<domain::Status>),
+    Request(contracts::Request),
     Update(domain::Event),
 }
 
@@ -85,10 +100,28 @@ struct Worker {
     output: BufReader<ChildStdout>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct ImageId(u64);
+
 pub struct Program {
-    executable: Executable,
+    pool: Arc<Pool>,
+    id: ImageId,
     image: Vec<u8>,
-    worker: Option<Worker>,
+    _lease: oneshot::Receiver<()>,
+}
+
+struct Evaluator {
+    worker: Worker,
+    loaded: HashSet<ImageId>,
+}
+
+type Slot = Mutex<Option<Evaluator>>;
+
+struct Pool {
+    next_id: AtomicU64,
+    executable: Executable,
+    primary: Slot,
+    spare: Slot,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -127,18 +160,27 @@ fn revision(path: &Path) -> std::io::Result<Revision> {
     })
 }
 
+#[derive(Clone)]
 pub struct Session {
-    executable: Executable,
-    compiler: Option<(Revision, Worker)>,
+    pool: Arc<Pool>,
+    compiler: Arc<Mutex<Option<(Revision, Worker)>>>,
 }
 
 pub fn session(worker: &Path, launch: Launch) -> Session {
+    let executable = Executable {
+        path: worker.to_owned(),
+        launch,
+    };
+    let pool = Pool {
+        next_id: AtomicU64::new(0),
+        executable,
+        primary: Mutex::new(None),
+        spare: Mutex::new(None),
+    };
+    let compiler = Mutex::new(None);
     Session {
-        executable: Executable {
-            path: worker.to_owned(),
-            launch,
-        },
-        compiler: None,
+        pool: Arc::new(pool),
+        compiler: Arc::new(compiler),
     }
 }
 
@@ -174,40 +216,35 @@ pub async fn compile(
     session: &mut Session,
     modules: Vec<Module>,
 ) -> Result<(Program, Profile), Error> {
+    let mut compiler = session.compiler.lock().await;
     let limit = Duration::from_secs(5);
-    let build = candidate(session, modules);
-    timeout(limit, build).await?
-}
-
-async fn candidate(
-    session: &mut Session,
-    modules: Vec<Module>,
-) -> Result<(Program, Profile), Error> {
-    let (profile, image) = build_image(session, modules).await?;
-    let executable = session.executable.clone();
-    let ready = evaluator(&executable, &image).await?;
-    let worker = Some(ready);
+    let build = build_image(&session.pool.executable, &mut compiler, modules);
+    let (profile, image) = timeout(limit, build).await??;
+    let next = session.pool.next_id.fetch_add(1, Ordering::Relaxed);
+    let id = ImageId(next);
+    let (mut owner, lease) = oneshot::channel();
+    let pool = Arc::downgrade(&session.pool);
+    tokio::spawn(async move {
+        owner.closed().await;
+        if let Some(pool) = pool.upgrade() {
+            tokio::join!(release(&pool.primary, id), release(&pool.spare, id));
+        }
+    });
     let program = Program {
-        executable,
+        pool: session.pool.clone(),
+        id,
         image,
-        worker,
+        _lease: lease,
     };
     Ok((program, profile))
 }
 
-async fn evaluator(executable: &Executable, image: &[u8]) -> Result<Worker, Error> {
-    let mut evaluator = start(executable, Role::Evaluator).await?;
-    exchange::<()>(&mut evaluator, image)
-        .await?
-        .map_err(Error::Diagnostic)?;
-    Ok(evaluator)
-}
-
 async fn build_image(
-    session: &mut Session,
+    executable: &Executable,
+    cached: &mut Option<(Revision, Worker)>,
     modules: Vec<Module>,
 ) -> Result<(Profile, Vec<u8>), Error> {
-    let path = session.executable.path.clone();
+    let path = executable.path.clone();
     let (version, request) = tokio::task::spawn_blocking(move || -> Result<_, Error> {
         let version = revision(&path)?;
         let size = modules
@@ -218,16 +255,16 @@ async fn build_image(
         Ok((version, bytes))
     })
     .await??;
-    let mut compiler = match session.compiler.take() {
+    let mut compiler = match cached.take() {
         Some((cached, worker)) if version == cached => worker,
-        _ => start(&session.executable, Role::Compiler).await?,
+        _ => start(executable, Role::Compiler).await?,
     };
     let result = exchange(&mut compiler, &request).await?;
     let result = match result {
         Ok(profile) => Ok((profile, receive(&mut compiler).await?)),
         Err(error) => Err(error),
     };
-    session.compiler = Some((version, compiler));
+    *cached = Some((version, compiler));
     result.map_err(Error::Diagnostic)
 }
 
@@ -235,30 +272,75 @@ pub async fn evaluate(program: &mut Program, entry: &Entry) -> Result<(Output, D
     let entry = entry.clone();
     let size = entry.module.len() + entry.function.len();
     let call = Call::Evaluate(entry);
-    invoke(program, &call, size).await
+    invoke(program, call, size).await
+}
+
+async fn send(worker: &mut Worker, message: Message) -> Result<(), Error> {
+    let bytes = rmp_serde::to_vec(&message)?;
+    let input = worker.child.stdin.as_mut().ok_or(Error::Stopped)?;
+    input.write_all(&bytes).await?;
+    Ok(())
+}
+
+async fn release(slot: &Slot, id: ImageId) {
+    let mut slot = slot.lock().await;
+    let Some(evaluator) = slot.as_mut() else {
+        return;
+    };
+    if !evaluator.loaded.remove(&id) {
+        return;
+    }
+    let deadline = Duration::from_secs(1);
+    let release = Message::Release(id);
+    let unload = send(&mut evaluator.worker, release);
+    if !matches!(timeout(deadline, unload).await, Ok(Ok(()))) {
+        *slot = None;
+    }
+}
+
+async fn prepare(cached: Option<Evaluator>, program: &Program) -> Result<Evaluator, Error> {
+    let mut evaluator = match cached {
+        Some(existing) => existing,
+        None => Evaluator {
+            worker: start(&program.pool.executable, Role::Evaluator).await?,
+            loaded: HashSet::new(),
+        },
+    };
+    if evaluator.loaded.insert(program.id) {
+        let load = Message::Load(program.id);
+        send(&mut evaluator.worker, load).await?;
+        exchange::<()>(&mut evaluator.worker, &program.image)
+            .await?
+            .map_err(Error::Diagnostic)?;
+    }
+    Ok(evaluator)
 }
 
 async fn invoke<T: serde::de::DeserializeOwned>(
     program: &mut Program,
-    call: &Call,
+    call: Call,
     size: usize,
 ) -> Result<T, Error> {
     if size as u64 > MAX_FRAME {
         return Err(Error::TooLarge);
     }
-    let request = rmp_serde::to_vec(call)?;
+    let message = Message::Invoke(program.id, call);
+    let request = rmp_serde::to_vec(&message)?;
     if request.len() as u64 > MAX_FRAME {
         return Err(Error::TooLarge);
     }
-    let mut worker = match program.worker.take() {
-        Some(worker) => worker,
-        None => {
-            let restart = evaluator(&program.executable, &program.image);
-            let limit = Duration::from_secs(5);
-            timeout(limit, restart).await??
-        }
+    let pool = &program.pool;
+    let mut slot = tokio::select! {
+        biased;
+        slot = pool.primary.lock() => slot,
+        slot = pool.spare.lock() => slot,
     };
+    let cached = slot.take();
+    let acquire = prepare(cached, program);
+    let limit = Duration::from_secs(5);
+    let mut evaluator = timeout(limit, acquire).await??;
     let call = async {
+        let worker = &mut evaluator.worker;
         let input = worker.child.stdin.as_mut().ok_or(Error::Stopped)?;
         input.write_all(&request).await?;
         let size = worker.output.read_u32().await?;
@@ -272,7 +354,7 @@ async fn invoke<T: serde::de::DeserializeOwned>(
     };
     let limit = Duration::from_secs(1);
     let result = timeout(limit, call).await??;
-    program.worker = Some(worker);
+    *slot = Some(evaluator);
     result.map_err(Error::Diagnostic)
 }
 

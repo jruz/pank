@@ -1,0 +1,197 @@
+use crate::{config, shell, watch};
+use pank_gleam::{
+    self as gleam,
+    contracts::{self, Contract, Feature},
+};
+use serde::de::DeserializeOwned;
+use std::{io, path};
+use tokio::sync::watch as channel;
+#[derive(Default)]
+struct Frame<O> {
+    error: Option<String>,
+    rejection: Option<String>,
+    value: O,
+}
+
+pub struct View<I, O> {
+    input: channel::Sender<Option<I>>,
+    output: channel::Receiver<Frame<O>>,
+}
+
+pub enum Source {
+    Bundled(&'static str),
+    Discovered(path::PathBuf, &'static str),
+    Selected(path::PathBuf),
+}
+
+fn launch(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+    command.arg0("pank-gleam");
+    shell::spawn(command)
+}
+
+pub fn session(worker: &path::Path) -> gleam::Session {
+    gleam::session(worker, launch)
+}
+
+async fn compile<I, O>(
+    session: &mut gleam::Session,
+    source: &Source,
+    contract: &'static Contract<I, O>,
+) -> Result<Feature<I, O>, gleam::Error> {
+    let local;
+    let code = match source {
+        Source::Selected(path) => {
+            local = tokio::fs::read_to_string(path).await?;
+            local.as_str()
+        }
+        Source::Discovered(path, bundled) => match config::optional(path).await? {
+            Some(text) => {
+                local = text;
+                local.as_str()
+            }
+            None => bundled,
+        },
+        Source::Bundled(code) => code,
+    };
+    contracts::load(session, contract, code).await
+}
+
+async fn probe<I, O>(
+    session: &mut gleam::Session,
+    source: &Source,
+    contract: &'static Contract<I, O>,
+    input: &mut channel::Receiver<Option<I>>,
+) -> Result<(Feature<I, O>, O), gleam::Error>
+where
+    I: Clone + Send + Sync,
+    O: DeserializeOwned + Send + Sync,
+{
+    let mut candidate = compile(session, source, contract).await?;
+    loop {
+        let data = input
+            .borrow_and_update()
+            .clone()
+            .ok_or(gleam::Error::Stopped)?;
+        let value = contracts::request(&mut candidate, data).await?;
+        if !input.has_changed().is_ok_and(|changed| changed) {
+            return Ok((candidate, value));
+        }
+    }
+}
+
+async fn follow<I, O>(
+    mut session: gleam::Session,
+    source: Source,
+    contract: &'static Contract<I, O>,
+    mut edits: watch::Changes,
+    mut input: channel::Receiver<Option<I>>,
+    output: channel::Sender<Frame<O>>,
+) where
+    I: Clone + Send + Sync,
+    O: DeserializeOwned + Send + Sync,
+{
+    let mut view: Option<Feature<I, O>> = None;
+    if let Err(_closed) = input.wait_for(Option::is_some).await {
+        return;
+    }
+    loop {
+        tokio::select! {
+            biased;
+            () = output.closed() => return,
+            () = watch::changed(&mut edits) => {
+                let result = probe(&mut session, &source, contract, &mut input).await;
+                if edits.has_changed().is_ok_and(|changed| changed) {
+                    continue;
+                }
+                match result {
+                    Ok((working, value)) => {
+                        view = Some(working);
+                        output.send_replace(Frame { value, rejection: None, error: None });
+                        continue;
+                    }
+                    Err(error) => {
+                        let reason = error.to_string();
+                        output.send_modify(|frame| frame.rejection = Some(reason));
+                    }
+                }
+            },
+            change = input.changed() => if change.is_err() {return;},
+        }
+        let Some(active) = view.as_mut() else {
+            continue;
+        };
+        let Some(data) = input.borrow_and_update().clone() else {
+            continue;
+        };
+        let render = contracts::request(active, data).await;
+        output.send_modify(|frame| match render {
+            Ok(value) => {
+                frame.value = value;
+                frame.error = None;
+            }
+            Err(error) => {
+                let cause = error.to_string();
+                frame.error = Some(cause);
+            }
+        });
+    }
+}
+
+pub fn start<I, O>(
+    session: &gleam::Session,
+    source: Source,
+    contract: &'static Contract<I, O>,
+) -> io::Result<View<I, O>>
+where
+    I: Clone + Send + Sync + 'static,
+    O: DeserializeOwned + Default + Send + Sync + 'static,
+{
+    let paths = match &source {
+        Source::Selected(path) | Source::Discovered(path, _) => std::slice::from_ref(path),
+        Source::Bundled(_) => &[],
+    };
+    let edits = watch::files(paths).map_err(io::Error::other)?;
+    let (input, requests) = channel::channel(None);
+    let initial = Frame::default();
+    let (frames, output) = channel::channel(initial);
+    let session = session.clone();
+    let task = follow(session, source, contract, edits, requests, frames);
+    tokio::spawn(task);
+    Ok(View { input, output })
+}
+
+pub fn update<I, O>(view: &View<I, O>, facts: I)
+where
+    I: PartialEq,
+{
+    view.input.send_if_modified(|previous| {
+        if previous.as_ref() == Some(&facts) {
+            return false;
+        }
+        *previous = Some(facts);
+        true
+    });
+}
+
+pub fn error<I, O>(view: &View<I, O>, name: &str) -> Option<String> {
+    let frame = view.output.borrow();
+    let render = frame.error.as_ref();
+    let cause = frame.rejection.as_ref().or(render)?.clone();
+    drop(frame);
+    Some(format!("{name} error: {cause}"))
+}
+
+pub fn value<I, O>(view: &View<I, O>) -> O
+where
+    O: Clone,
+{
+    view.output.borrow().value.clone()
+}
+
+pub async fn changed<I, O>(view: &mut View<I, O>) -> io::Result<()>
+where
+    I: Send + Sync,
+    O: Send + Sync,
+{
+    view.output.changed().await.map_err(io::Error::other)
+}

@@ -114,8 +114,8 @@ where
 }
 
 #[must_use]
-pub fn fact(status: Status) -> pank_gleam::domain::Hook {
-    use pank_gleam::domain::Hook;
+pub fn fact(status: Status) -> pank_gleam::contracts::status::Hook {
+    use pank_gleam::contracts::status::Hook;
     let name = status.name.to_owned();
     match status.state {
         State::Pending => Hook::Pending(name),

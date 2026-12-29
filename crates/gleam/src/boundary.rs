@@ -8,7 +8,7 @@ use crate::{
 };
 use std::rc::Rc;
 
-fn variant<const N: usize>(index: usize, fields: [Value; N]) -> Value {
+pub fn variant<const N: usize>(index: usize, fields: [Value; N]) -> Value {
     let shape = Rc::new(Shape { index, arity: N });
     let fields = Box::new(fields);
     let record = Rc::new(Record { fields, shape });
@@ -32,7 +32,12 @@ fn selection(provider: &domain::ProviderId, model: &domain::ModelId) -> [Value; 
     [identity(provider), identity(model)]
 }
 
-fn enter(program: &Program, modules: &[Module], name: &str, input: Value) -> Result<Value, String> {
+pub fn enter(
+    program: &Program,
+    modules: &[Module],
+    name: &str,
+    input: Value,
+) -> Result<Value, String> {
     let key = ("pank_entry".into(), name.into());
     let function = program
         .get(&key)
@@ -42,9 +47,7 @@ fn enter(program: &Program, modules: &[Module], name: &str, input: Value) -> Res
 }
 
 pub fn render(program: &Program, modules: &[Module], data: Facts) -> Result<String, String> {
-    let [provider, model] = selection(&data.provider, &data.model);
-    let width = columns(&data.width);
-    let facts = variant(0, [provider, model, width]);
+    let facts = facts(&data);
     let Value::Text(view) = enter(program, modules, "render", facts)? else {
         let error = "Expected a String view".into();
         return Err(error);
@@ -105,110 +108,21 @@ pub fn update(program: &Program, modules: &[Module], event: Event) -> Result<Eff
     effect(value)
 }
 
-fn text(value: impl Into<Rc<str>>) -> Value {
+pub fn text(value: &str) -> Value {
     let value = value.into();
     Value::Text(value)
 }
 
-fn optional<T>(value: Option<T>, convert: impl FnOnce(T) -> Value) -> Value {
+pub fn optional<T>(value: Option<T>, convert: impl FnOnce(T) -> Value) -> Value {
     match value {
         None => variant(0, []),
         Some(value) => variant(1, [convert(value)]),
     }
 }
 
-fn count(value: impl Into<i64>) -> Value {
+pub fn count(value: impl Into<i64>) -> Value {
     let number = value.into();
     Value::Integer(number)
-}
-
-fn usage(data: domain::Usage) -> Value {
-    variant(
-        0,
-        [
-            optional(data.input, count),
-            optional(data.cached, count),
-            Value::Boolean(data.missed),
-        ],
-    )
-}
-
-fn window(data: domain::Window) -> Value {
-    let used = (data.used * 1_000_000.0).round() as i64;
-    variant(0, [count(used), optional(data.minutes, count)])
-}
-
-fn plan(data: domain::Plan) -> Value {
-    variant(
-        0,
-        [
-            text(data.state),
-            optional(data.completed, count),
-            optional(data.total, count),
-        ],
-    )
-}
-
-fn hook(value: Option<domain::Hook>) -> Value {
-    match value {
-        None => variant(0, []),
-        Some(domain::Hook::Pending(name)) => variant(1, [text(name)]),
-        Some(domain::Hook::Success(name)) => variant(2, [text(name)]),
-        Some(domain::Hook::Failure(name)) => variant(3, [text(name)]),
-    }
-}
-
-fn status_data(data: domain::Status) -> Result<Value, String> {
-    use unicode_segmentation::UnicodeSegmentation as _;
-    let [provider, model] = selection(&data.facts.provider, &data.facts.model);
-    let width = columns(&data.facts.width);
-    let facts = variant(0, [provider, model, width]);
-    let parts = domain::model_name(&data.facts.model).split('-');
-    let letters = data.effort.graphemes(true).map(text);
-    let letters = run::list(letters, None);
-    let folders = data.path.rsplit('/').filter(|part| !part.is_empty());
-    let folders = folders.map(text);
-    let folders = run::list(folders, None);
-    let modes = data.modes.into_iter().map(text);
-    let modes = run::list(modes, None);
-    let watches = data.watches.into_iter().map(Value::Boolean);
-    let watches = run::list(watches, None);
-    let parts = parts.map(text);
-    let status = variant(
-        0,
-        [
-            facts,
-            text(data.label),
-            text(data.effort),
-            letters,
-            modes,
-            optional(data.context, count),
-            optional(data.usage, usage),
-            optional(data.short, window),
-            optional(data.long, window),
-            text(data.state),
-            text(data.phase),
-            text(data.path),
-            folders,
-            Value::Boolean(data.has_input),
-            jobs(data.processes)?,
-            jobs(data.worker_jobs)?,
-            jobs(data.agents)?,
-            hook(data.hook),
-            optional(data.account, text),
-            optional(data.unread, count),
-            watches,
-            optional(data.plan, plan),
-            run::list(parts, None),
-        ],
-    );
-    Ok(status)
-}
-
-fn jobs(value: usize) -> Result<Value, String> {
-    i64::try_from(value)
-        .map(count)
-        .map_err(|error| error.to_string())
 }
 
 fn cell(value: &Value) -> Result<domain::Cell, String> {
@@ -245,15 +159,34 @@ fn row(value: &Value) -> Result<Vec<domain::Cell>, String> {
     };
     run::items(cells).map(cell).collect()
 }
-pub fn status(
-    program: &Program,
-    modules: &[Module],
-    data: domain::Status,
-) -> Result<domain::Rows, String> {
-    let input = status_data(data)?;
-    let Value::List(rows) = enter(program, modules, "render", input)? else {
+pub fn rows(value: Value) -> Result<domain::Rows, String> {
+    let Value::List(rows) = value else {
         let reason = "Expected rows".into();
         return Err(reason);
     };
     run::items(&rows).map(row).collect()
+}
+
+const FACTS: [crate::schema::Field<Facts>; 3] = [
+    ("provider: ProviderId", |data| {
+        let name = domain::provider_name(&data.provider);
+        identity(name)
+    }),
+    ("model: ModelId", |data| {
+        let name = domain::model_name(&data.model);
+        identity(name)
+    }),
+    ("width: Columns", |data| columns(&data.width)),
+];
+
+pub fn facts(data: &Facts) -> Value {
+    crate::schema::encode(data, FACTS)
+}
+
+pub fn validate_facts(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
+    use crate::schema::{record, variants};
+    variants(module, "ProviderId", &[("ProviderId", &["String"])])?;
+    variants(module, "ModelId", &[("ModelId", &["String"])])?;
+    variants(module, "Columns", &[("Columns", &["Int"])])?;
+    record(module, "Facts", FACTS)
 }

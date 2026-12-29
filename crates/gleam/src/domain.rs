@@ -107,57 +107,6 @@ pub fn command(value: String) -> Result<Command, Error> {
 pub fn command_text(command: &Command) -> &str {
     &command.0
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Hook {
-    Pending(String),
-    Success(String),
-    Failure(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Window {
-    pub used: f64,
-    pub minutes: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Usage {
-    pub input: Option<u32>,
-    pub cached: Option<u32>,
-    pub missed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Status {
-    pub facts: Facts,
-    pub label: String,
-    pub effort: String,
-    pub modes: Vec<String>,
-    pub context: Option<u32>,
-    pub usage: Option<Usage>,
-    pub short: Option<Window>,
-    pub long: Option<Window>,
-    pub state: String,
-    pub phase: String,
-    pub path: String,
-    pub has_input: bool,
-    pub processes: usize,
-    pub worker_jobs: usize,
-    pub agents: usize,
-    pub hook: Option<Hook>,
-    pub account: Option<String>,
-    pub unread: Option<i64>,
-    pub watches: Vec<bool>,
-    pub plan: Option<Plan>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Plan {
-    pub state: String,
-    pub completed: Option<i64>,
-    pub total: Option<i64>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Cell {
     pub width: Option<u16>,

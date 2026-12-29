@@ -1,11 +1,11 @@
-use crate::{Call, Entry, Module, Output, Profile, boundary, compiler, run};
+use crate::{Call, Entry, Message, Module, Output, Profile, boundary, compiler, run};
 use codespan_reporting::files::{Files, SimpleFile};
 use gleam_core::version::COMPILER_VERSION;
 use nix::sys::resource::{Resource, setrlimit};
 use run::{Program, Value};
 use serde::Deserialize;
 use std::io::{self, BufRead, Write};
-use std::{rc::Rc, time::Instant};
+use std::{collections::HashMap, rc::Rc, time::Instant};
 
 pub fn diagnostic(error: run::Error, modules: &[Module]) -> String {
     let Some(module) = modules
@@ -101,7 +101,7 @@ fn compile() -> ResultWorker {
     Ok(())
 }
 
-fn answer(value: impl serde::Serialize) -> ResultWorker {
+pub fn answer(value: impl serde::Serialize) -> ResultWorker {
     let bytes = rmp_serde::to_vec(&value)?;
     let size = bytes.len();
     let size = u32::try_from(size)?.to_be_bytes();
@@ -123,36 +123,48 @@ pub fn worker() -> ResultWorker {
         return compile();
     }
     let mut input = io::stdin().lock();
-    let mut request = String::new();
-    input.read_line(&mut request)?;
-    let (program, modules) = load(&request)?;
-    drop(request);
-    let ready: Result<(), String> = Ok(());
-    reply(ready)?;
+    let mut images = HashMap::new();
     while !input.fill_buf()?.is_empty() {
-        let entry: Call = rmp_serde::from_read(&mut input)?;
-        let start = Instant::now();
-        match entry {
-            Call::Evaluate(entry) => {
-                let result = evaluate(&program, &modules, entry);
-                let response = result.map(|output| (output, start.elapsed()));
-                answer(response)?;
+        let message: Message = rmp_serde::from_read(&mut input)?;
+        match message {
+            Message::Load(id) => {
+                let mut request = String::new();
+                input.read_line(&mut request)?;
+                let image = load(&request)?;
+                images.insert(id, image);
+                let ready: Result<(), String> = Ok(());
+                reply(ready)?;
             }
-            Call::Render(data) => {
-                let view = boundary::render(&program, &modules, data);
-                answer(view)?;
+            Message::Release(id) => {
+                images.remove(&id);
             }
-            Call::Status(data) => {
-                let result = boundary::status(&program, &modules, *data);
-                answer(result)?;
-            }
-            Call::Update(event) => {
-                let effect = boundary::update(&program, &modules, event);
-                answer(effect)?;
+            Message::Invoke(id, entry) => {
+                let (program, modules) = images.get(&id).ok_or("Gleam image not loaded")?;
+                execute(program, modules, entry)?;
             }
         }
     }
     Ok(())
+}
+
+fn execute(program: &Program, modules: &[Module], entry: Call) -> ResultWorker {
+    match entry {
+        Call::Evaluate(entry) => {
+            let start = Instant::now();
+            let result = evaluate(program, modules, entry);
+            let response = result.map(|output| (output, start.elapsed()));
+            answer(response)
+        }
+        Call::Render(data) => {
+            let view = boundary::render(program, modules, data);
+            answer(view)
+        }
+        Call::Request(data) => crate::contracts::answer(program, modules, data),
+        Call::Update(event) => {
+            let effect = boundary::update(program, modules, event);
+            answer(effect)
+        }
+    }
 }
 
 fn load(request: &str) -> Result<(Program, Vec<Module>), Box<dyn std::error::Error>> {
