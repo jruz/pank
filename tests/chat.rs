@@ -1795,6 +1795,9 @@ async fn terminal_chat() {
             .expect("scenario")
             .into_string()
             .expect("name");
+        if mode == "handoff" {
+            child.arg("--no-mcp");
+        }
         if mode == "presets" {
             let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
             let config = std::path::PathBuf::from(home).join("settings.gleam");
