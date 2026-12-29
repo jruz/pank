@@ -3,6 +3,7 @@ import pank/document
 pub type Strategy {
   Exact
   Hashline
+  Patch
 }
 
 pub type Event {

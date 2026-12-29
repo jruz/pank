@@ -63,6 +63,7 @@ pub mod modules;
 pub mod operation;
 pub mod orchestration;
 mod outcome;
+mod patch;
 pub mod pause;
 mod peers;
 mod pending;

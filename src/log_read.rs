@@ -192,7 +192,7 @@ pub fn file(file: File, name: String, query: &Query, strategy: Strategy) -> Resu
     let mut log = Log::default();
     let mut snapshot = match strategy {
         Strategy::Hashline => Some(digest::SEED),
-        Strategy::Exact => None,
+        Strategy::Exact | Strategy::Patch => None,
     };
     if snapshot.is_none() && *query == Query::default() {
         let mut buffer = Vec::new();

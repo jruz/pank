@@ -1303,7 +1303,10 @@ async fn native_tool(
                 Err(error) => tool_failure(&error),
             };
         }
-        Some(Capability::Edit(limit)) => tools::edit_checked(checked, limit, strategy).await,
+        Some(Capability::Edit(limit)) => {
+            let reserve = jobs::reserve(registry);
+            tools::edit_checked(checked, limit, strategy, reserve, handlers).await
+        }
         Some(Capability::Write) => tools::write_checked(checked).await,
         Some(Capability::Search(kind)) => {
             let file = handlers.map(|path| path.with_file_name("agent.gleam"));

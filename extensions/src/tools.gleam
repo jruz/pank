@@ -66,6 +66,10 @@ fn edit(strategy: tools.Strategy) -> d.Json {
       d.Parsed(
         "[{\"edit\":64},{\"type\":\"function\",\"name\":\"edit\",\"description\":\"Atomically edit 1-64 distinct original lines in one UTF-8 file. Copy NUMBER#HASH anchors from read. Use before/after to insert, replace to overwrite, delete with lines: [] to remove. Supply unprefixed lines without line breaks. Any file change invalidates all anchors; read again.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"edits\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"anchor\":{\"type\":\"string\"},\"op\":{\"type\":\"string\",\"enum\":[\"before\",\"after\",\"replace\",\"delete\"]},\"lines\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"anchor\",\"op\",\"lines\"],\"additionalProperties\":false}}},\"required\":[\"path\",\"edits\"],\"additionalProperties\":false}}]",
       )
+    tools.Patch ->
+      d.Parsed(
+        "[{\"edit\":64},{\"type\":\"function\",\"name\":\"edit\",\"description\":\"Apply a UTF-8 patch (1-64 changes). Wrap in *** Begin Patch and *** End Patch lines. Use *** Add File: path with +lines, *** Delete File: path, or *** Update File: path optionally followed by *** Move to: newpath. Use @@ or @@ anchor line before each ordered hunk; prefix exact context with space, deletions with -, insertions with +. Optional *** End of File pins final hunk. Use distinct workspace-relative paths with existing parents; adds and moves require unused destinations.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"patch\":{\"type\":\"string\"}},\"required\":[\"patch\"],\"additionalProperties\":false}}]",
+      )
     tools.Exact ->
       d.Parsed(
         "[{\"edit\":64},{\"type\":\"function\",\"name\":\"edit\",\"description\":\"Atomically replace 1-64 exact text spans in one UTF-8 file. Each nonempty old must occur exactly once in the original. Spans cannot overlap. Use empty new to delete.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"edits\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"old\":{\"type\":\"string\"},\"new\":{\"type\":\"string\"}},\"required\":[\"old\",\"new\"],\"additionalProperties\":false}}},\"required\":[\"path\",\"edits\"],\"additionalProperties\":false}}]",
@@ -77,7 +81,7 @@ fn read(strategy: tools.Strategy) -> d.Json {
   let anchors = case strategy {
     tools.Hashline ->
       "File rows use NUMBER#HASH|text. Copy the anchor before | for edit. +offset denotes a continued line. "
-    tools.Exact -> ""
+    tools.Exact | tools.Patch -> ""
   }
   d.Parsed(
     "[\"read\",{\"type\":\"function\",\"name\":\"read\",\"description\":\""

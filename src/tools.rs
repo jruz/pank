@@ -1,12 +1,12 @@
 use crate::{
     bounded, code_budget, command_output,
-    edit::Strategy,
+    edit::{self, Strategy},
     images::{self, Input, Report},
     javascript, jobs,
     lifecycle::{self, Tool},
     modules::Extension,
     operation::{self, Operation, Outcome},
-    shell, tool_policy,
+    patch, shell, tool_policy,
 };
 use futures_util::StreamExt as _;
 use pank_gleam::contracts::tools as contract;
@@ -43,6 +43,8 @@ pub enum Error {
     NotFile,
     #[error(transparent)]
     Output(#[from] bounded::Error),
+    #[error(transparent)]
+    Patch(#[from] patch::Error),
     #[error("Tool progress stopped: {0}")]
     Progress(#[from] mpsc::error::SendError<Step>),
     #[error("Invalid tools.gleam registry")]
@@ -154,11 +156,18 @@ pub async fn catalog(
     let mut slots = SLOTS.lock().await;
     let slot = slots.entry(key).or_insert_with(tool_policy::empty);
     let result = match strategy {
+        Strategy::Patch => {
+            tool_policy::refresh(slot, Extension::Tools, &path, patch_registry).await
+        }
         Strategy::Exact => tool_policy::refresh(slot, Extension::Tools, &path, exact).await,
         Strategy::Hashline => tool_policy::refresh(slot, Extension::Tools, &path, hashline).await,
     };
     drop(slots);
     result
+}
+
+async fn patch_registry(source: &str) -> io::Result<Registry> {
+    prepare(source, contract::Strategy::Patch).await
 }
 
 async fn exact(source: &str) -> io::Result<Registry> {
@@ -302,7 +311,8 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
             let Some(Capability::Edit(limit)) = bundled.actions.get(name) else {
                 return Err(Error::Registry);
             };
-            edit_checked(checked, *limit, Strategy::Exact).await
+            let reserve = crate::hooks::Reserve::default();
+            edit_checked(checked, *limit, Strategy::Exact, &reserve, None).await
         }
         "codemode" => {
             let (progress, steps) = mpsc::unbounded_channel();
@@ -330,9 +340,41 @@ pub async fn edit_checked(
     checked: lifecycle::Checked<'_>,
     limit: crate::edit::BatchLimit,
     strategy: Strategy,
+    reserve: &crate::hooks::Reserve,
+    handlers: Option<&Path>,
 ) -> Result<String, Error> {
     let arguments = lifecycle::arguments(&checked);
-    let edit = crate::edit::parse(arguments, strategy)?;
+    let edit = match strategy {
+        Strategy::Exact => edit::parse_exact(arguments)?,
+        Strategy::Hashline => edit::parse_hashline(arguments)?,
+        Strategy::Patch => {
+            let request = serde_json::from_str(arguments)?;
+            let plan = patch::parse(&request, limit)?;
+            let cwd = lifecycle::directory(&checked);
+            let inputs = patch::permissions(&plan);
+            let calls = inputs
+                .iter()
+                .map(|(tool, input)| Tool {
+                    name: tool,
+                    cwd,
+                    arguments: input,
+                })
+                .collect::<Vec<_>>();
+            let decisions = lifecycle::batch(reserve, handlers, &calls)
+                .await
+                .map_err(Error::Denied)?;
+            for decision in decisions {
+                decision.map_err(Error::Denied)?;
+            }
+            let base = cwd.map(Path::to_owned);
+            let result = tokio::task::spawn_blocking(move || {
+                let directory = base.as_deref();
+                patch::apply(&plan, directory)
+            })
+            .await??;
+            return Ok(result);
+        }
+    };
     let workspace = lifecycle::directory(&checked).map(Path::to_owned);
     let result = tokio::task::spawn_blocking(move || {
         let directory = workspace.as_deref();

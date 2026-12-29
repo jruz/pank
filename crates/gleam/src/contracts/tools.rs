@@ -13,6 +13,7 @@ use serde_json::Value as Json;
 pub enum Strategy {
     Exact,
     Hashline,
+    Patch,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,7 +126,11 @@ pub const POLICY: Contract<Event, Json> = Contract {
 };
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
     const JSON: &str = "pank/document.Json";
-    schema::variants(module, "Strategy", &[("Exact", &[]), ("Hashline", &[])])?;
+    schema::variants(
+        module,
+        "Strategy",
+        &[("Exact", &[]), ("Hashline", &[]), ("Patch", &[])],
+    )?;
     schema::variants(
         module,
         "Event",
@@ -204,6 +209,7 @@ fn encode(event: Event) -> Result<Value, String> {
             let choice = match strategy {
                 Strategy::Exact => variant(0, []),
                 Strategy::Hashline => variant(1, []),
+                Strategy::Patch => variant(2, []),
             };
             variant(0, [choice])
         }

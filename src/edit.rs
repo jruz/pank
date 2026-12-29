@@ -43,6 +43,7 @@ enum Changes {
 pub enum Strategy {
     Exact,
     Hashline,
+    Patch,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -67,18 +68,22 @@ pub enum Error {
     Overlap,
 }
 
-pub fn parse(input: &str, strategy: Strategy) -> Result<Edit, serde_json::Error> {
-    let (path, changes) = match strategy {
-        Strategy::Exact => {
-            let batch: Batch<Replacement> = serde_json::from_str(input)?;
-            (batch.path, Changes::Exact(batch.edits))
-        }
-        Strategy::Hashline => {
-            let batch: Batch<hashline::Change> = serde_json::from_str(input)?;
-            (batch.path, Changes::Hashline(batch.edits))
-        }
-    };
-    Ok(Edit { changes, path })
+pub fn parse_exact(input: &str) -> Result<Edit, serde_json::Error> {
+    let batch: Batch<Replacement> = serde_json::from_str(input)?;
+    let changes = Changes::Exact(batch.edits);
+    Ok(Edit {
+        changes,
+        path: batch.path,
+    })
+}
+
+pub fn parse_hashline(input: &str) -> Result<Edit, serde_json::Error> {
+    let batch: Batch<hashline::Change> = serde_json::from_str(input)?;
+    let changes = Changes::Hashline(batch.edits);
+    Ok(Edit {
+        changes,
+        path: batch.path,
+    })
 }
 
 pub fn batch_limit<'de, D>(input: D) -> Result<BatchLimit, D::Error>
@@ -127,7 +132,7 @@ fn replace(original: &str, edits: &[Replacement]) -> Result<String, Error> {
     Ok(result)
 }
 
-fn read(path: &path::Path) -> Result<(fs::File, String), Error> {
+pub fn read(path: &path::Path) -> Result<(fs::File, String), Error> {
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -142,19 +147,12 @@ fn read(path: &path::Path) -> Result<(fs::File, String), Error> {
     Ok((file, text))
 }
 
-pub fn apply_in(
-    edit: &Edit,
-    cwd: Option<&path::Path>,
-    BatchLimit(maximum): BatchLimit,
-) -> Result<String, Error> {
+pub fn apply_in(edit: &Edit, cwd: Option<&path::Path>, limit: BatchLimit) -> Result<String, Error> {
     let count = match &edit.changes {
         Changes::Exact(edits) => edits.len(),
         Changes::Hashline(edits) => edits.len(),
     };
-    if !(1..=maximum).contains(&count) {
-        let error = Error::Count(maximum);
-        return Err(error);
-    }
+    validate_count(limit, count)?;
     let path = match cwd {
         Some(base) => {
             let target = base.join(&edit.path);
@@ -199,4 +197,12 @@ pub fn apply_in(
         return Err(error);
     }
     Ok(format!("Applied {count} edits"))
+}
+
+pub fn validate_count(BatchLimit(maximum): BatchLimit, count: usize) -> Result<(), Error> {
+    if !(1..=maximum).contains(&count) {
+        let error = Error::Count(maximum);
+        return Err(error);
+    }
+    Ok(())
 }
