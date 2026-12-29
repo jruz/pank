@@ -621,6 +621,12 @@ async fn next(turn: &mut Turn<'_>, pool: &mut model::Pool) -> Result<Event, Erro
     Ok(event)
 }
 
+pub fn listener_errors(execution: &Execution) -> Vec<String> {
+    let emitter = jobs::emitter(&execution.workers.jobs);
+    let view = crate::events::listener_view(emitter);
+    crate::listeners::registry::errors(&view)
+}
+
 pub fn registry(execution: &Execution) -> jobs::Registry {
     std::sync::Arc::clone(&execution.workers.jobs)
 }

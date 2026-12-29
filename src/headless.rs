@@ -133,8 +133,11 @@ fn launch(
     Ok(parent)
 }
 
-fn report(notices: &mut host::Notices) -> io::Result<()> {
+fn report(notices: &mut host::Notices, execution: &session::Execution) -> io::Result<()> {
     let mut errors = io::stderr().lock();
+    for failure in session::listener_errors(execution) {
+        writeln!(errors, "{failure}")?;
+    }
     loop {
         match notices.try_recv() {
             Ok(Notice::Cards(_, rows)) => {
@@ -208,7 +211,7 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     session::connect(&mut state, bus, role, reason);
     let provider = extensions::active(&settings);
     let response = session::answer(&mut state, &provider, &parent, message).await;
-    report(&mut notices)?;
+    report(&mut notices, &state.execution)?;
     let (text, metrics) = response?;
     let id = state.id;
     if args.json {
