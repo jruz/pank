@@ -2056,23 +2056,32 @@ async fn execute_notice(
     Ok(text)
 }
 
-async fn execute_preview(screen: &mut Screen, arguments: &str) {
-    let Some(active) = live::value(&screen.views.preview) else {
-        show_text(screen, "Preview unavailable");
-        return;
-    };
-    let state = arguments.to_owned();
-    match command_host::render_preview(&screen.views.session, &active, state).await {
-        Ok(PreviewResult::Card(card)) => show_text(screen, &card),
-        Ok(PreviewResult::Unknown) => show_text(
-            screen,
-            "Choose pending, running, failure or monitoring-error",
-        ),
-        Err(error) => {
-            let notice = format!("preview.gleam: {error}");
-            show_text(screen, &notice);
+async fn execute_preview(
+    screen: &mut Screen,
+    arguments: &str,
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    execution: &mut session::Execution,
+) -> Result<(), Error> {
+    if let Some(active) = live::value(&screen.views.preview) {
+        let state = arguments.to_owned();
+        let runtime = screen.views.session.clone();
+        let task = command_host::render_preview(&runtime, &active, state);
+        match responsive(terminal, events, screen, execution, task).await? {
+            Ok(PreviewResult::Card(card)) => show_text(screen, &card),
+            Ok(PreviewResult::Unknown) => show_text(
+                screen,
+                "Choose pending, running, failure or monitoring-error",
+            ),
+            Err(error) => {
+                let notice = format!("preview.gleam: {error}");
+                show_text(screen, &notice);
+            }
         }
+    } else {
+        show_text(screen, "Preview unavailable");
     }
+    Ok(())
 }
 
 async fn local_action(
@@ -2107,7 +2116,9 @@ async fn local_action(
                 execute_notice(screen, invocation, terminal, events, &mut state.execution).await?;
             show_text(screen, &notice);
         }
-        ResolvedTarget::Preview => execute_preview(screen, arguments).await,
+        ResolvedTarget::Preview => {
+            execute_preview(screen, arguments, terminal, events, &mut state.execution).await?;
+        }
         ResolvedTarget::Subagents => show_roster(screen, &mut state.execution).await,
         ResolvedTarget::Palette => {
             let palette = editor::Palette::default();
