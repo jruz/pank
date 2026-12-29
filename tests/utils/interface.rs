@@ -108,6 +108,14 @@ fn append_response(screen: &mut terminal::Screen, text: &str) {
     }
 }
 
+fn opening(resume: bool) -> pank::sessions::Opening {
+    if resume {
+        pank::sessions::Opening::Latest
+    } else {
+        pank::sessions::Opening::Fresh
+    }
+}
+
 async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     let (keys, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut stream = futures_util::stream::poll_fn(|cx| receiver.poll_recv(cx));
@@ -116,6 +124,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     let mut verified: usize = 0;
     let mut initialized = false;
     let mut replies = vec!["feedback-continuity".to_owned()];
+    let mut last = String::new();
     let mut advance = |text: &str, screen: &mut terminal::Screen| {
         if !resume && !text.contains("turns active") {
             let mut lines = text.lines().map(str::trim);
@@ -126,6 +135,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
         if verified == commands.len() {
             return;
         }
+        text.clone_into(&mut last);
         if submitted && let Some((command, expected)) = commands.get(verified) {
             if !text.contains(expected) || text.contains(command) && *command == "/clw" {
                 return;
@@ -186,11 +196,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     let directory = std::env::current_dir().expect("cwd").join("extensions");
     let source = Some(directory);
     let local = Some(0);
-    let opening = if resume {
-        pank::sessions::Opening::Latest
-    } else {
-        pank::sessions::Opening::Fresh
-    };
+    let opening = opening(resume);
     let executable = env!("CARGO_BIN_EXE_pank").as_ref();
     let task = terminal::drive(
         executable,
@@ -200,7 +206,11 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
         source,
         &opening,
     );
-    Box::pin(task).await.expect("UI");
+    let limit = time::Duration::from_secs(30);
+    let pinned = Box::pin(task);
+    let result = tokio::time::timeout(limit, pinned).await;
+    assert!(result.is_ok(), "command {verified}: {last}");
+    result.expect("deadline").expect("UI");
     assert_eq!(verified, commands.len());
 }
 

@@ -140,7 +140,7 @@ pub async fn causes() {
         ),
         (
             "input.gleam",
-            r#"pub fn render(_data) { panic as "input-sentinel-cause" }"#,
+            r#"pub fn render(_data, _contains) { panic as "input-sentinel-cause" }"#,
             "input-sentinel-cause",
         ),
     ];

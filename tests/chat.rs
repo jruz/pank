@@ -2261,9 +2261,13 @@ async fn cli_sources() {
 }
 
 async fn headless_replies(server: &net::TcpListener) {
+    let wait = std::time::Duration::from_secs(20);
     let user = serde_json::json!({"role":"user","content":"first"});
     let first = serde_json::json!([user]);
-    let mut socket = request(server, &first).await;
+    let pending = request(server, &first);
+    let mut socket = tokio::time::timeout(wait, pending)
+        .await
+        .expect("first request");
     let call = serde_json::json!({"type":"function_call","call_id":"check","name":"read","arguments":"{\"path\":\"probe\"}"});
     let response = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
     let wire = format!(
@@ -2275,7 +2279,10 @@ async fn headless_replies(server: &net::TcpListener) {
     let result =
         serde_json::json!({"type":"function_call_output","call_id":"check","output":"hidden"});
     let continuation = serde_json::json!([user, call, result]);
-    let mut reply = request(server, &continuation).await;
+    let followup = request(server, &continuation);
+    let mut reply = tokio::time::timeout(wait, followup)
+        .await
+        .expect("continuation request");
     let mut stream = String::from(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
     );

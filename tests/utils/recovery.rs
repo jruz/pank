@@ -193,7 +193,7 @@ async fn events(
 async fn exchange(core: &mut Core, draft: Option<&str>, expected: Outcome) -> Vec<String> {
     let mut jobs = Vec::new();
     let submitted = draft.map(str::to_owned);
-    let (result, saved) = session::exchange(
+    let run = session::exchange(
         &mut core.state,
         submitted,
         async |state| {
@@ -227,8 +227,11 @@ async fn exchange(core: &mut Core, draft: Option<&str>, expected: Outcome) -> Ve
             Ok::<_, session::Error>(outcome)
         },
         |outcome| *outcome == Outcome::Done,
-    )
-    .await;
+    );
+    let deadline = time::Duration::from_secs(40);
+    let completed = clock::timeout(deadline, run).await;
+    assert!(completed.is_ok(), "exchange timed out for {draft:?}");
+    let (result, saved) = completed.expect("deadline");
     saved.expect("save");
     assert_eq!(result.expect("exchange"), expected, "{draft:?}");
     jobs
