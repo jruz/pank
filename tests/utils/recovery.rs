@@ -672,6 +672,15 @@ async fn job_commands(core: &mut Core) {
     assert!(running.contains("Background job 5 running"));
     let output = session::job_command(current, agent, "job", "1").await;
     assert!(output.contains("job-output"));
+    session::stop_jobs(current).await;
+    interrupted_turns(core).await;
+}
+
+async fn interrupted_turns(core: &mut Core) {
+    let execution = &mut core.state.execution;
+    while session::activity(execution, false).await.processes > 0 {
+        session::poll(None, execution).await.expect("job stop");
+    }
     let draft = Some("hang");
     exchange(core, draft, Outcome::Cancelled).await;
     let follow = Some("follow");
