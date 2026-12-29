@@ -1,6 +1,11 @@
 use super::model::{Destination, Error, Lifecycle, TurnResult};
 use crate::{chat, events::WorkerState, outcome};
 
+pub enum Delivery {
+    Detached,
+    Reported,
+}
+
 pub enum Next {
     Resume,
     Settle(Destination),
@@ -27,11 +32,6 @@ pub fn transition(lifecycle: &Lifecycle, queued: usize, turn: &TurnResult) -> Tr
         _ => Next::Settle(Destination::Ready),
     };
     Transition { event, next }
-}
-
-pub enum Delivery {
-    Reported,
-    Detached,
 }
 
 pub fn finish(turn: TurnResult, delivery: Delivery) -> Result<(), Error> {

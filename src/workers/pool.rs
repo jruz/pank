@@ -388,14 +388,12 @@ fn resume(pool: &mut Pool, mut worker: Worker) -> Worker {
 
 fn complete(pool: &mut Pool, done: Completion) -> Result<(), Error> {
     let id = done.session.id;
-    match pool.entries.remove(&id) {
-        Some(worker) => complete_worker(pool, worker, done),
-        None => {
-            let settled = lifecycle::finish(done.turn, lifecycle::Delivery::Detached);
-            settle_release(pool, done.registry, settled);
-            Ok(())
-        }
+    if let Some(worker) = pool.entries.remove(&id) {
+        return complete_worker(pool, worker, done);
     }
+    let settled = lifecycle::finish(done.turn, lifecycle::Delivery::Detached);
+    settle_release(pool, done.registry, settled);
+    Ok(())
 }
 
 fn complete_worker(pool: &mut Pool, mut worker: Worker, done: Completion) -> Result<(), Error> {
@@ -436,8 +434,8 @@ fn apply_transition(
         lifecycle::Next::Settle(destination) => {
             let finished = model::Finished {
                 destination,
-                settlement,
                 session,
+                settlement,
             };
             worker.state = State::Settled(finished);
             settlement::answer_waiters(worker);

@@ -52,7 +52,7 @@ async fn execute(
     let launch = &session.launch;
     let role = &session.role;
     let history = &mut session.history;
-    let turn = chat::Turn {
+    let request_turn = chat::Turn {
         context: role.context,
         agent: chat::Agent::Delegated(&role.tools),
         handlers: Some(&launch.handlers),
@@ -73,7 +73,7 @@ async fn execute(
         &role.provider,
         history,
         &sender,
-        turn,
+        request_turn,
         policy,
     );
     let result = run_request(request, &sender).await;
