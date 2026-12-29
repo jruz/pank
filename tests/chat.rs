@@ -2342,14 +2342,31 @@ async fn headless_chat() {
             .output()
             .await
             .expect("resume");
-        assert!(second.status.success());
+        assert!(second.status.success(), "{:?}", second.stderr);
         let result: serde_json::Value = serde_json::from_slice(&second.stdout).expect("JSON");
+        assert_eq!(result.get("request_count"), Some(&serde_json::json!(1_u32)));
         assert_eq!(result.get("text"), Some(&serde_json::json!("beta")));
         assert!(result.get("paused").is_none());
     };
-    let deadline = std::time::Duration::from_secs(60);
-    tokio::time::timeout(deadline, async { tokio::join!(mock, run) })
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    tokio::pin!(run);
+    let serve = async {
+        tokio::select! {
+            () = mock => {}
+            () = &mut run => panic!("headless chat exited before the resumed reply"),
+        }
+    };
+    tokio::time::timeout_at(deadline, serve)
         .await
-        .expect("headless completion");
+        .expect("headless requests through the resumed reply");
+    let finish = async {
+        tokio::select! {
+            () = run => {}
+            _ = capture(&server) => panic!("unexpected provider request after the resumed reply"),
+        }
+    };
+    tokio::time::timeout_at(deadline, finish)
+        .await
+        .expect("headless exit after the resumed reply");
     std::fs::remove_dir_all(home).expect("cleanup");
 }
