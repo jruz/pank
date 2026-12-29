@@ -1,4 +1,11 @@
 {
-  "revision": "8ec5360ee4de0c1cdcbc15f60976527b15ff107c",
+  "review": [
+    ".just/rust.just",
+    "flake.nix",
+    "scripts/architecture-check.nu",
+    "scripts/architecture-check.test.nu",
+    "scripts/sandbox.nu"
+  ],
+  "revision": "1b23cf3cce1a508c2b925af14c474dafcbcea1fb",
   "template": "jruz/template-rs"
 }

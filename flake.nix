@@ -89,6 +89,7 @@
           packages = with pkgs; [
             expect
             fd
+            flock
             gh
             git
             just
