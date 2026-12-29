@@ -204,7 +204,7 @@ fn success(output: &Output) {
     assert!(output.status.success(), "{text}{errors}");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_session() {
     let Some(port) = pank::config::variable("PANK_TERMINAL_PORT") else {
         return;
@@ -250,6 +250,7 @@ async fn terminal_session() {
     let number = text.parse().expect("port");
     let local = Some(number);
     let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+    pank::runtime::initialize(executable);
     let task = terminal::drive(
         executable,
         &mut stream,
@@ -308,17 +309,20 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
         ],
     )
     .await;
+    let mut steered = false;
     let provider = async {
         let (first, _) = capture(&fixture.server).await;
         respond(first, &[reply("first")], 100).await;
         let (second, request) = capture(&fixture.server).await;
         assert!(last(&request).contains("change course"));
+        steered = true;
         respond(second, &[reply("second")], 100).await;
         std::future::pending::<()>().await;
     };
     let process = headless(&fixture, "hello");
     let output = bounded(provider, process).await;
     success(&output);
+    assert!(steered, "missing steered request");
     let notices = String::from_utf8_lossy(&output.stderr);
     for text in ["broken", "heard turn"] {
         assert!(notices.contains(text), "{text}: {notices}");
@@ -506,6 +510,9 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         let file = dir.join("AGENTS.md");
         fs::write(file, text).await.expect("instructions");
     }
+    let plan = fixture.root.join("PLAN.md");
+    let project_plan = fixture.cwd.join("PLAN.md");
+    fs::rename(plan, project_plan).await.expect("project plan");
     let config = fixture.root.join("config.gleam");
     skill(&fixture.cwd, "guide", "demo", "role guidance").await;
     skill(&fixture.cwd, "personal", "private", "parent skills").await;
@@ -547,20 +554,26 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         assert_eq!(tools.contains("edit"), name == "worker");
         assert!(!tools.contains("sessions_read"));
         assert!(!tools.contains("subagents_spawn"));
+        let assignment = "## Phase 5: Review\n\nKeep this original scope even if PLAN.md is renumbered. Do not select work by the old number.";
+        let expected = serde_json::json!([{"role":"user","content":assignment}]);
+        assert_eq!(delegated.get("input"), Some(&expected));
+        let mut direct = delegated;
+        let input = direct.get_mut("input").expect("role input");
+        *input = serde_json::json!([{"role":"user","content":"Phase 5"}]);
         let flags = ["--role", name, "--phase", "5", "--print"];
         let task = cli(&fixture, &flags);
         let isolated = role_request(&fixture, name, task).await;
-        assert_eq!(delegated, isolated);
+        assert_eq!(direct, isolated);
         let unchanged = fs::read_to_string(&config).await.expect("settings");
         assert_eq!(unchanged, settings);
         let selected = select_role(&settings, name);
         fs::write(&config, selected).await.expect("selected role");
         let print = headless(&fixture, "Phase 5");
         let printed = role_request(&fixture, name, print).await;
-        assert_eq!(delegated, printed);
+        assert_eq!(direct, printed);
         let session = terminal(&fixture);
         let interactive = role_request(&fixture, name, session).await;
-        assert_eq!(delegated, interactive);
+        assert_eq!(direct, interactive);
     }
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
