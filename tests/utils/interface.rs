@@ -118,6 +118,34 @@ fn opening(resume: bool) -> pank::sessions::Opening {
     }
 }
 
+fn record_frame(history: &mut String, text: &str) {
+    let rows = text
+        .lines()
+        .map(str::trim)
+        .filter(|row| !row.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !history.ends_with(&rows) && history.len() < 16 * 1024 {
+        history.push('\n');
+        history.push_str(&rows);
+    }
+}
+
+fn command_events(command: &str) -> Vec<event::Event> {
+    let mut keys = if command == "/help" {
+        command
+            .chars()
+            .map(event::KeyCode::Char)
+            .map(super::press)
+            .collect()
+    } else {
+        vec![super::paste(command)]
+    };
+    let enter = super::press(event::KeyCode::Enter);
+    keys.push(enter);
+    keys
+}
+
 async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     let (keys, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut stream = futures_util::stream::poll_fn(|cx| receiver.poll_recv(cx));
@@ -137,10 +165,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
         if verified == commands.len() {
             return;
         }
-        if !submitted && !resume && !text.contains("codex/gpt-6.3-astra:medium") {
-            return;
-        }
-        text.clone_into(&mut last);
+        record_frame(&mut last, text);
         if submitted && let Some((command, expected)) = commands.get(verified) {
             if !text.contains(expected) || text.contains(command) && *command == "/clw" {
                 return;
@@ -174,10 +199,9 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
                 let escape = super::press(event::KeyCode::Esc);
                 send(escape);
             }
-            let paste = super::paste(command);
-            let enter = super::press(event::KeyCode::Enter);
-            send(paste);
-            send(enter);
+            for key in command_events(command) {
+                send(key);
+            }
             submitted = true;
         } else {
             for _ in 0_u8..2 {
