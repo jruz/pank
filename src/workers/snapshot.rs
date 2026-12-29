@@ -65,9 +65,9 @@ pub fn view(pool: &model::Pool) -> impl Iterator<Item = tool_log::Snapshot> {
             model::State::Running(_) => (chat::WorkerState::Running, None, None),
             model::State::Settled(finished) => {
                 let state = match finished.destination {
-                    model::Destination::Failed(_) => chat::WorkerState::Failed,
-                    model::Destination::Ready(_) => chat::WorkerState::Ready,
-                    model::Destination::SaveFailed(_) => chat::WorkerState::SaveFailed,
+                    model::Destination::Failed => chat::WorkerState::Failed,
+                    model::Destination::Ready => chat::WorkerState::Ready,
+                    model::Destination::SaveFailed => chat::WorkerState::SaveFailed,
                 };
                 let error = match &finished.settlement.outcome {
                     model::Outcome::Completed => None,

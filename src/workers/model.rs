@@ -84,15 +84,14 @@ pub enum State {
 
 pub struct Finished {
     pub destination: Destination,
+    pub session: Box<Session>,
     pub settlement: sync::Arc<Settlement>,
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "snake_case")]
 pub enum Destination {
-    Failed(#[serde(skip)] Box<Session>),
-    Ready(#[serde(skip)] Box<Session>),
-    SaveFailed(#[serde(skip)] Box<Session>),
+    Failed,
+    Ready,
+    SaveFailed,
 }
 
 pub struct Running {
@@ -170,11 +169,15 @@ pub type Notification =
     std::pin::Pin<Box<dyn Future<Output = Result<Option<String>, Error>> + Send + Sync>>;
 
 pub struct Completion {
-    pub cleanup: Result<(), jobs::ShutdownError>,
     pub registry: jobs::Registry,
+    pub session: Box<Session>,
+    pub turn: TurnResult,
+}
+
+pub struct TurnResult {
+    pub cleanup: Result<(), jobs::ShutdownError>,
     pub result: Result<chat::Reply, Error>,
     pub save: Result<(), sessions::Error>,
-    pub session: Box<Session>,
 }
 
 pub fn user(message: &str) -> serde_json::Value {

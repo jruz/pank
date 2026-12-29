@@ -38,12 +38,15 @@ async fn execute(
         } else {
             (Err(error), Ok(()))
         };
-        return model::Completion {
+        let turn = model::TurnResult {
             cleanup: Ok(()),
-            registry,
-            session,
             result,
             save,
+        };
+        return model::Completion {
+            registry,
+            session,
+            turn,
         };
     }
     let launch = &session.launch;
@@ -89,12 +92,15 @@ async fn execute(
         Ok(()) => sessions::flush(history, false).await,
         Err(error) => Err(error),
     };
-    model::Completion {
+    let turn = model::TurnResult {
         cleanup,
-        registry,
         result,
         save,
+    };
+    model::Completion {
+        registry,
         session,
+        turn,
     }
 }
 
@@ -133,23 +139,4 @@ pub fn begin(
         updates,
     };
     model::State::Running(running)
-}
-
-pub fn resume(
-    tasks: &mut task::JoinSet<model::Completion>,
-    mut worker: model::Worker,
-) -> model::Worker {
-    if let model::State::Settled(model::Finished {
-        destination:
-            model::Destination::Ready(session)
-            | model::Destination::Failed(session)
-            | model::Destination::SaveFailed(session),
-        ..
-    }) = worker.state
-    {
-        worker.output.clear();
-        worker.delay = None;
-        worker.state = begin(tasks, session, &worker.registry, &worker.pending);
-    }
-    worker
 }

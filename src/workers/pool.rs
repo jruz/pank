@@ -1,5 +1,5 @@
 use super::{
-    execution,
+    execution, lifecycle,
     model::{
         self, Completion, Error, Launch, Lifecycle, Pool, Preparation, Session, SessionId, State,
         Worker,
@@ -12,6 +12,7 @@ use crate::{
     events::{self, Event},
     identity, jobs, outcome, roles, sessions,
     steering::{self, Steering},
+    tool_log,
 };
 use futures_util::{StreamExt as _, future, stream};
 use std::{collections, io, mem, path, sync};
@@ -52,7 +53,7 @@ pub fn dispatch(
             let role = worker.name.clone();
             let message = delegation::text(message);
             steering::push(&worker.pending, message);
-            let worker = execution::resume(&mut pool.tasks, worker);
+            let worker = resume(pool, worker);
             pool.entries.insert(number, worker);
             let key = delegation::key(&id).to_owned();
             model::notify(pool, &key, &role, events::WorkerState::Resumed);
@@ -353,7 +354,7 @@ pub async fn advance(pool: &mut Pool) -> Result<(), Error> {
             if let Some(id)=ready && let Some(worker)=pool.entries.remove(&id){
                 let session = worker.session.clone();
                 let role = worker.name.clone();
-                let worker=execution::resume(&mut pool.tasks,worker);
+                let worker=resume(pool,worker);
                 pool.entries.insert(id,worker);
                 model::notify(pool, &session, &role, events::WorkerState::Resumed);
             }
@@ -371,24 +372,104 @@ pub async fn advance(pool: &mut Pool) -> Result<(), Error> {
     Ok(())
 }
 
+fn resume(pool: &mut Pool, mut worker: Worker) -> Worker {
+    if let State::Settled(finished) = worker.state {
+        worker.state = execution::begin(
+            &mut pool.tasks,
+            finished.session,
+            &worker.registry,
+            &worker.pending,
+        );
+        worker.output.clear();
+        worker.delay = None;
+    }
+    worker
+}
+
 fn complete(pool: &mut Pool, done: Completion) -> Result<(), Error> {
     let id = done.session.id;
-    if pool.entries.contains_key(&id) {
-        let result = settlement::complete(pool, done);
-        if pool
-            .entries
-            .get(&id)
-            .is_some_and(|worker| matches!(worker.lifecycle, Lifecycle::Retiring))
-            && let Some(worker) = pool.entries.remove(&id)
-        {
-            release_settled(pool, worker);
+    match pool.entries.remove(&id) {
+        Some(worker) => complete_worker(pool, worker, done),
+        None => {
+            let settled = lifecycle::finish(done.turn, lifecycle::Delivery::Detached);
+            settle_release(pool, done.registry, settled);
+            Ok(())
         }
-        return result;
     }
-    let registry = sync::Arc::clone(&done.registry);
-    let settled = settlement::complete(pool, done);
-    settle_release(pool, registry, settled);
-    Ok(())
+}
+
+fn complete_worker(pool: &mut Pool, mut worker: Worker, done: Completion) -> Result<(), Error> {
+    let id = done.session.id;
+    finish_output(&mut worker, &done.turn);
+    let queued = steering::waiting(&worker.pending);
+    let transition = lifecycle::transition(&worker.lifecycle, queued, &done.turn);
+    apply_transition(pool, &mut worker, done.session, &done.turn, transition);
+    match worker.lifecycle {
+        Lifecycle::Active => {
+            pool.entries.insert(id, worker);
+        }
+        Lifecycle::Retiring => release_settled(pool, worker),
+    }
+    lifecycle::finish(done.turn, lifecycle::Delivery::Reported)
+}
+
+fn apply_transition(
+    pool: &mut Pool,
+    worker: &mut Worker,
+    session: Box<Session>,
+    turn: &model::TurnResult,
+    transition: lifecycle::Transition,
+) {
+    let resuming = matches!(transition.next, lifecycle::Next::Resume);
+    let report = settlement::settle(worker, turn, resuming);
+    let settlement = sync::Arc::new(report);
+    let notice = sync::Arc::clone(&settlement);
+    let delivery = settlement::delivery(worker, notice);
+    pool.policies.push(delivery);
+    match transition.next {
+        lifecycle::Next::Resume => {
+            worker.state =
+                execution::begin(&mut pool.tasks, session, &worker.registry, &worker.pending);
+            worker.output.clear();
+            worker.delay = None;
+        }
+        lifecycle::Next::Settle(destination) => {
+            let finished = model::Finished {
+                destination,
+                settlement,
+                session,
+            };
+            worker.state = State::Settled(finished);
+            settlement::answer_waiters(worker);
+        }
+    }
+    model::notify(pool, &worker.session, &worker.name, transition.event);
+    if resuming {
+        model::notify(
+            pool,
+            &worker.session,
+            &worker.name,
+            events::WorkerState::Resumed,
+        );
+    }
+}
+
+fn finish_output(worker: &mut Worker, turn: &model::TurnResult) {
+    model::drain(worker);
+    if tool_log::running(&worker.tools) > 0 {
+        let tools = sync::Arc::make_mut(&mut worker.tools);
+        tool_log::cancel(tools, "Cancelled");
+    }
+    if let Ok(reply) = &turn.result {
+        worker.tokens = reply
+            .metrics
+            .usage
+            .as_ref()
+            .and_then(crate::requests::input);
+        worker.output.clone_from(&reply.text);
+    } else {
+        worker.output.clear();
+    }
 }
 
 pub fn refresh(pool: &mut Pool) {
