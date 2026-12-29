@@ -137,6 +137,11 @@ fn report(notices: &mut host::Notices) -> io::Result<()> {
     let mut errors = io::stderr().lock();
     loop {
         match notices.try_recv() {
+            Ok(Notice::Cards(_, rows)) => {
+                for row in rows {
+                    writeln!(errors, "{}{}{}", row.prefix, row.label, row.suffix)?;
+                }
+            }
             Ok(Notice::Fact(name, _) | Notice::Quotas(name)) => tracing::trace!(%name),
             Ok(Notice::Feedback(text) | Notice::Submit(text) | Notice::Tool(text)) => {
                 writeln!(errors, "{text}")?;

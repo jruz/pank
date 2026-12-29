@@ -111,6 +111,7 @@ pub struct Prepared {
 }
 
 enum Message {
+    Cards(Option<String>, Vec<pank_gleam::contracts::listener::Badge>),
     Feedback(String),
     Steer(String),
     Submit(String),
@@ -627,6 +628,15 @@ async fn stage(
                 let message = Message::Submit(body);
                 messages.push(message);
             }
+            Ok((_, Effect::Display(rows))) => {
+                let cards = Message::Cards(None, rows);
+                messages.push(cards);
+            }
+            Ok((_, Effect::SubmitWith(body, rows))) => {
+                let content = Some(body);
+                let cards = Message::Cards(content, rows);
+                messages.push(cards);
+            }
             Ok((_, Effect::Notice(body))) => {
                 let message = Message::Feedback(body);
                 messages.push(message);
@@ -697,6 +707,12 @@ fn commit(setup: &mut Setup, state: State, worklist: &mut PendingWork, changes: 
                 remember(setup, &body);
                 Notice::Submit(body)
             }
+            Message::Cards(body, rows) => {
+                if let Some(text) = &body {
+                    remember(setup, text);
+                }
+                Notice::Cards(body, rows)
+            }
             Message::Feedback(body) => Notice::Feedback(body),
             Message::Steer(body) => {
                 if let Some(active) = &setup.active {
@@ -728,7 +744,11 @@ fn permit(main: bool, request: &Action) -> Result<(), Error> {
     if !main
         && matches!(
             request.1,
-            Effect::Submit(_) | Effect::Notice(_) | Effect::Steer(_)
+            Effect::Submit(_)
+                | Effect::Display(_)
+                | Effect::SubmitWith(..)
+                | Effect::Notice(_)
+                | Effect::Steer(_)
         )
     {
         let reason = "Main session required".into();
@@ -804,6 +824,8 @@ fn apply(
         | Effect::Fetch { .. }
         | Effect::CancelFetch(_)
         | Effect::CancelTimer(_)
+        | Effect::Display(_)
+        | Effect::SubmitWith(..)
         | Effect::Submit(_)
         | Effect::Steer(_)
         | Effect::Notice(_) => {

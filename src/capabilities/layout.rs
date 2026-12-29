@@ -232,6 +232,31 @@ fn widget(
                 style: Style::new(),
             }
         }
+        Row::Cards(rows) => {
+            use pank_gleam::contracts::listener::Tone;
+            let lines = rows
+                .iter()
+                .map(|badge| {
+                    let color = match badge.tone {
+                        Tone::Active => colors.accent,
+                        Tone::Negative => labels.error,
+                        Tone::Positive => colors.string,
+                        Tone::Quiet => colors.muted,
+                    };
+                    Line::from(vec![
+                        badge.prefix.clone().fg(colors.muted),
+                        badge.label.clone().fg(color).bold(),
+                        badge.suffix.clone().fg(colors.muted),
+                    ])
+                })
+                .collect();
+            Message {
+                destinations: render::Destinations::new(),
+                inset: surface_padding(area, 1, 0),
+                lines,
+                style: Style::new(),
+            }
+        }
         Row::Notice(value) => notice(value),
         Row::User(value, delivery) => {
             let rendered = output.and_then(|data| {
@@ -372,7 +397,7 @@ pub fn conversation_snapshot(
                     elapsed_minutes,
                 })
             }
-            Row::Compaction(_) | Row::Notice(_) => None,
+            Row::Compaction(_) | Row::Cards(_) | Row::Notice(_) => None,
         })
         .collect();
     chat::ConversationSnapshot { items }
@@ -423,7 +448,7 @@ pub fn render(
         if id == anchor {
             origin = total;
         }
-        let panel = !matches!(row, Row::Notice(_) | Row::Compaction(_));
+        let panel = !matches!(row, Row::Notice(_) | Row::Cards(_) | Row::Compaction(_));
         if panel && previous {
             total += usize::from(spacing.conversation);
         }

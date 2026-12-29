@@ -157,6 +157,24 @@ pub enum Effect {
     Submit(String),
     Steer(String),
     Notice(String),
+    Display(Vec<Badge>),
+    SubmitWith(String, Vec<Badge>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum Tone {
+    Quiet,
+    Active,
+    Positive,
+    Negative,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub struct Badge {
+    pub prefix: String,
+    pub label: String,
+    pub tone: Tone,
+    pub suffix: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,6 +361,29 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     schema::variants(module, "Scope", &[("Session", &[]), ("Turn", &[])])?;
     schema::variants(
         module,
+        "Tone",
+        &[
+            ("Quiet", &[]),
+            ("Active", &[]),
+            ("Positive", &[]),
+            ("Negative", &[]),
+        ],
+    )?;
+    schema::variants(
+        module,
+        "Badge",
+        &[(
+            "Badge",
+            &[
+                "prefix: String",
+                "label: String",
+                "tone: Tone",
+                "suffix: String",
+            ],
+        )],
+    )?;
+    schema::variants(
+        module,
         "Effect",
         &[
             (
@@ -374,6 +415,8 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Submit", &["String"]),
             ("Steer", &["String"]),
             ("Notice", &["String"]),
+            ("Display", &["List(Badge)"]),
+            ("SubmitWith", &["String", "List(Badge)"]),
         ],
     )?;
     schema::variants(
@@ -620,6 +663,67 @@ fn operation(value: &Value) -> Result<Operation, String> {
         }
     }
 }
+fn badge(item: &Value) -> Result<Badge, String> {
+    let (
+        0,
+        [
+            Value::Text(prefix),
+            Value::Text(label),
+            style,
+            Value::Text(suffix),
+        ],
+    ) = record(item)?
+    else {
+        {
+            let reason = "Invalid badge".into();
+            return Err(reason);
+        };
+    };
+    let tone = match record(style)? {
+        (0, []) => Tone::Quiet,
+        (1, []) => Tone::Active,
+        (2, []) => Tone::Positive,
+        (3, []) => Tone::Negative,
+        _ => {
+            let reason = "Invalid badge tone".into();
+            return Err(reason);
+        }
+    };
+    let clean = |text: &str| text.chars().filter(|c| !c.is_control()).collect::<String>();
+    let label = clean(label);
+    if label.trim().is_empty() {
+        {
+            let reason = "Missing badge label".into();
+            return Err(reason);
+        };
+    }
+    Ok(Badge {
+        prefix: clean(prefix),
+        label,
+        tone,
+        suffix: clean(suffix),
+    })
+}
+
+fn badges(item: &Value) -> Result<Vec<Badge>, String> {
+    let Value::List(items) = item else {
+        {
+            let reason = "Expected badges".into();
+            return Err(reason);
+        };
+    };
+    let rows = run::items(items)
+        .map(badge)
+        .collect::<Result<Vec<_>, _>>()?;
+    if rows.is_empty() {
+        {
+            let reason = "Missing badges".into();
+            return Err(reason);
+        };
+    }
+    Ok(rows)
+}
+
 fn effect(item: &Value) -> Result<Effect, String> {
     match record(item)? {
         (0, [Value::Text(key), Value::Integer(delay), scope]) => timer(key, *delay, scope),
@@ -705,6 +809,13 @@ fn effect(item: &Value) -> Result<Effect, String> {
             let name = body.to_string();
             let operation = Effect::Notice(name);
             Ok(operation)
+        }
+        (15, [rows]) => badges(rows).map(Effect::Display),
+        (16, [Value::Text(body), rows]) => {
+            let message = body.to_string();
+            let cards = badges(rows)?;
+            let effect = Effect::SubmitWith(message, cards);
+            Ok(effect)
         }
         _ => {
             let reason = "Invalid listener effect".into();

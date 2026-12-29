@@ -656,6 +656,11 @@ pub fn replay<'input>(
             } else {
                 Cow::Borrowed(item)
             };
+            if wire.get("display_badges").is_some()
+                && let Value::Object(fields) = wire.to_mut()
+            {
+                fields.remove("display_badges");
+            }
             if let Some(parts) = wire.get("output").filter(|output| output.is_array()) {
                 let Value::Array(values) = parts else {
                     let error = Error::Action("tool parts");

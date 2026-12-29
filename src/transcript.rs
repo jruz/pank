@@ -47,6 +47,7 @@ pub struct Transcript {
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub enum Row {
     Assistant(String),
+    Cards(Vec<pank_gleam::contracts::listener::Badge>),
     Compaction(String),
     Notice(String),
     User(String, Delivery),
@@ -222,6 +223,20 @@ pub fn replay(items: &[Value], internal_role: &str) -> Vec<Row> {
         let Some(content) = item.get("content") else {
             continue;
         };
+        if role == "user"
+            && let Some(cards) = item.get("display_badges")
+        {
+            let saved = cards.clone();
+            let row = match serde_json::from_value(saved) {
+                Ok(badges) => Row::Cards(badges),
+                Err(error) => {
+                    let text = format!("Invalid saved notice: {error}");
+                    Row::Notice(text)
+                }
+            };
+            rows.push(row);
+            continue;
+        }
         let value = context::text(content);
         let row = match role {
             "assistant" if value.is_empty() => continue,

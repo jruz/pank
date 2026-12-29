@@ -42,6 +42,7 @@ pub struct Reply {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Notice {
+    Cards(Option<String>, Vec<pank_gleam::contracts::listener::Badge>),
     Fact(String, Value),
     Feedback(String),
     Quotas(String),

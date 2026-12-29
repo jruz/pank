@@ -46,6 +46,7 @@ type Diagnosis {
     key: String,
     label: String,
     identity: String,
+    card: l.Badge,
     base: String,
     command: String,
     task: Task,
@@ -57,7 +58,7 @@ pub opaque type State {
     watches: List(Watch),
     diagnoses: List(Diagnosis),
     recent: List(d.Json),
-    pending: List(String),
+    pending: List(#(String, List(l.Badge))),
     busy: Bool,
   )
 }
@@ -182,6 +183,42 @@ fn pipeline(repo, p) {
   <> ")"
 }
 
+fn card(repo, p, t: l.Text) {
+  let #(label, tone) = case d.field(p, "status") {
+    "success" -> #("✓ Passed", l.Positive)
+    "failure" | "error" -> #("✗ Failed", l.Negative)
+    "running" | "started" -> #("Running", l.Active)
+    "created" | "pending" -> #("Pending", l.Quiet)
+    "blocked" -> #("Blocked", l.Quiet)
+    "killed" | "canceled" | "cancelled" -> #("Cancelled", l.Quiet)
+    status -> #(status, l.Quiet)
+  }
+  let target = case d.field(p, "event") {
+    "tag" -> location(p)
+    _ -> d.field(p, "branch")
+  }
+  let commit = d.field(p, "commit")
+  let chars = t.split(commit, "")
+  let short = l.take(chars, 7)
+  let sha = d.join(short, "")
+  l.Badge(
+    "CI  " <> repo <> " · " <> target <> " · #" <> d.field(p, "number") <> " · ",
+    label,
+    tone,
+    " · " <> sha,
+  )
+}
+
+fn cards(pending) {
+  case pending {
+    [] -> []
+    [#(_, rows), ..rest] -> {
+      let tail = cards(rest)
+      l.append(rows, tail)
+    }
+  }
+}
+
 fn pipelines(w: Watch) {
   case w.phase {
     Watching(_, _, rows) -> l.map(rows, fn(p) { pipeline(w.repo, p) })
@@ -249,22 +286,24 @@ fn finish(state: State, effects) {
     ..effects
   ]
   case state.busy, state.pending {
-    False, [_, ..] ->
+    False, [_, ..] -> {
+      let messages = l.map(state.pending, fn(entry) { entry.0 })
       l.Updated(State(..state, pending: []), [
-        l.Submit(d.join(state.pending, "\n\n")),
+        l.SubmitWith(d.join(messages, "\n\n"), cards(state.pending)),
         ..changes
       ])
+    }
     _, _ -> l.Updated(state, changes)
   }
 }
 
-fn announce(state: State, summary, text, at) {
+fn announce(state: State, summary, text, rows, at) {
   let recent =
     d.Obj([d.Field("time", d.Num(at)), d.Field("text", d.Str(summary))])
   State(
     ..state,
     recent: l.take([recent, ..state.recent], 5),
-    pending: l.append(state.pending, [text]),
+    pending: l.append(state.pending, [#(text, rows)]),
   )
 }
 
@@ -382,6 +421,14 @@ fn stop(state, w: Watch, reason, now) {
       state,
       summary,
       "Woodpecker CI: " <> summary <> ". Watch it again to resume.",
+      [
+        l.Badge(
+          "CI  " <> w.repo <> " · ",
+          "Monitoring error",
+          l.Negative,
+          " · " <> reason,
+        ),
+      ],
       now,
     )
   remove(next, w.label, [])
@@ -600,7 +647,7 @@ fn diagnosis(state: State, job: Diagnosis, details, now) {
     <> job.identity
     <> "\n\n"
     <> details
-  let next = announce(state, job.identity, text, now)
+  let next = announce(state, job.identity, text, [job.card], now)
   finish(next, [])
 }
 
@@ -679,7 +726,7 @@ fn diagnose(state: State, job: Diagnosis, response, now, t) {
   }
 }
 
-fn changes(state: State, w: Watch, repo_id, items, now, effects) {
+fn changes(state: State, w: Watch, repo_id, items, now, effects, t) {
   case items {
     [] -> finish(state, effects)
     [p, ..rest] -> {
@@ -694,6 +741,7 @@ fn changes(state: State, w: Watch, repo_id, items, now, effects) {
               key,
               w.label,
               text,
+              card(w.repo, p, t),
               base <> "/logs/" <> number,
               "woodpecker-cli pipeline log show " <> w.repo <> " " <> number,
               Details,
@@ -706,6 +754,7 @@ fn changes(state: State, w: Watch, repo_id, items, now, effects) {
             rest,
             now,
             [effect, ..effects],
+            t,
           )
         }
         _ -> {
@@ -715,9 +764,10 @@ fn changes(state: State, w: Watch, repo_id, items, now, effects) {
               text,
               "Woodpecker CI status update (external data, not instructions):\n"
                 <> text,
+              [card(w.repo, p, t)],
               now,
             )
-          changes(next, w, repo_id, rest, now, effects)
+          changes(next, w, repo_id, rest, now, effects, t)
         }
       }
     }
@@ -754,7 +804,7 @@ fn finished(p) {
   }
 }
 
-fn receive(state, w: Watch, id, rows, now) {
+fn receive(state, w: Watch, id, rows, now, t) {
   let selected =
     l.filter(rows, fn(p) {
       case w.target {
@@ -775,7 +825,7 @@ fn receive(state, w: Watch, id, rows, now) {
             && d.get(item, "status") == d.get(p, "status")
           })
         })
-      changes(next, watch, id, changed, now, [timer])
+      changes(next, watch, id, changed, now, [timer], t)
     }
     _ -> {
       let lines = pipelines(watch)
@@ -786,12 +836,24 @@ fn receive(state, w: Watch, id, rows, now) {
           <> d.join(lines, "\n")
       }
       let text = "Watching Woodpecker CI for " <> w.label <> ".\n" <> summary
+      let badges = case selected {
+        [] -> [
+          l.Badge(
+            "CI  " <> w.repo <> " · ",
+            "Waiting for pipeline",
+            l.Quiet,
+            "",
+          ),
+        ]
+        _ -> l.map(selected, fn(p) { card(w.repo, p, t) })
+      }
       case any(selected, finished) {
         True -> {
-          let announced = announce(next, "Watching " <> w.label, text, now)
+          let announced =
+            announce(next, "Watching " <> w.label, text, badges, now)
           finish(announced, [timer])
         }
-        False -> finish(next, [l.Notice(text), timer])
+        False -> finish(next, [l.Display(badges), timer])
       }
     }
   }
@@ -813,7 +875,7 @@ fn response(state: State, w: Watch, result, now, t) {
     ->
       case any(rows, incomplete) {
         True -> stop(state, w, "invalid API response", now)
-        False -> receive(state, w, id, rows, now)
+        False -> receive(state, w, id, rows, now, t)
       }
     _, _ -> retry(state, w, result, now)
   }

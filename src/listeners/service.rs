@@ -198,6 +198,8 @@ fn peer(mailbox: &Mailbox, effect: Effect) -> Result<Event, peers::Error> {
         | Effect::CancelFetch(_)
         | Effect::CancelTimer(_)
         | Effect::Notice(_)
+        | Effect::Display(_)
+        | Effect::SubmitWith(..)
         | Effect::Submit(_)
         | Effect::Steer(_) => Err(peers::Error::Closed),
     }

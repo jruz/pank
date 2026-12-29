@@ -81,6 +81,7 @@ pub enum Error {
 
 #[derive(Debug)]
 enum Request {
+    Cards(String, Vec<pank_gleam::contracts::listener::Badge>),
     Compact,
     Handoff,
     Message(String),
@@ -96,6 +97,7 @@ enum Submission {
 }
 
 enum PendingSubmission {
+    Cards(String, Vec<pank_gleam::contracts::listener::Badge>),
     Command(commands::Invocation),
     Draft(String),
 }
@@ -2148,6 +2150,15 @@ fn report_notice(screen: &mut Screen, notice: Notice) {
             ui::update(&mut screen.model, published);
         }
         Notice::Quotas(provider) => replace_quotas(screen, &provider),
+        Notice::Cards(body, rows) => {
+            let badges = rows.clone();
+            let row = crate::transcript::Row::Cards(badges);
+            screen.model.transcript.rows.push(row);
+            if let Some(text) = body {
+                let pending = PendingSubmission::Cards(text, rows);
+                screen.submissions.push_back(pending);
+            }
+        }
         Notice::Submit(text) => enqueue(screen, text),
         Notice::Feedback(text) => {
             let line = format!("\n{text}\n");
@@ -3439,6 +3450,10 @@ fn take_submission(screen: &mut Screen) -> Option<Submission> {
     let message = screen.submissions.pop_front()?;
     screen.pending_stop = None;
     let submission = match message {
+        PendingSubmission::Cards(text, rows) => {
+            let request = Request::Cards(text, rows);
+            Submission::Prepared(request)
+        }
         PendingSubmission::Command(invocation) => Submission::Command(invocation),
         PendingSubmission::Draft(message) => {
             let taken = ui::Message::Dequeue(&message);
@@ -3665,6 +3680,10 @@ async fn hook_update(
 
 fn display_request(screen: &mut Screen, request: &Request) -> Option<String> {
     let message = match request {
+        Request::Cards(text, _) => {
+            let body = text.clone();
+            return Some(body);
+        }
         Request::Message(message) => message,
         Request::Compact | Request::Handoff | Request::WorkerNotice => return None,
     };
@@ -3683,6 +3702,12 @@ fn submit_request(
     state.conversation.compact = Some(match request {
         Request::Compact => context::Compact::Manual,
         Request::Handoff => context::Compact::Handoff,
+        Request::Cards(_, rows) => {
+            if let Some(item) = state.conversation.history.last_mut() {
+                item["display_badges"] = serde_json::json!(rows);
+            }
+            return checkpoint;
+        }
         Request::Message(_) | Request::WorkerNotice => return checkpoint,
     });
     None
@@ -3751,7 +3776,7 @@ fn request_origin(request: &Request) -> (crate::events::TurnOrigin, &'static str
     match request {
         Request::Compact => (crate::events::TurnOrigin::Compact, "compact"),
         Request::Handoff => (crate::events::TurnOrigin::Continuation, "continuation"),
-        Request::Message(_) => (crate::events::TurnOrigin::User, "message"),
+        Request::Cards(..) | Request::Message(_) => (crate::events::TurnOrigin::User, "message"),
         Request::WorkerNotice => (crate::events::TurnOrigin::WorkerNotice, "notice"),
     }
 }
@@ -3804,7 +3829,10 @@ pub async fn drive(
                 Selection::Send(request) => request,
             };
             screen.pending_stop = None;
-            if matches!(request, Request::Compact | Request::Message(_)) {
+            if matches!(
+                request,
+                Request::Compact | Request::Cards(..) | Request::Message(_)
+            ) {
                 start_input_hook(&mut screen, &state.execution);
             }
             let draft = display_request(&mut screen, &request);
