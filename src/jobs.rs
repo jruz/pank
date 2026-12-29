@@ -1378,14 +1378,14 @@ where
         let raw = args.to_owned();
         Value::String(raw)
     };
+    if arguments.get("commands").is_some() {
+        serde_json::from_str::<BatchFields>(args)?;
+    }
     let request = Policy::JobCommand {
         route: route.to_owned(),
         arguments,
     };
     let action = policy(file, request).await?;
-    if matches!(action, Action::Launch(_)) {
-        serde_json::from_str::<BatchFields>(args)?;
-    }
     if let Action::Notice { text } = action {
         return Ok(text);
     }
