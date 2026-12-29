@@ -24,7 +24,8 @@ pub fn render() -> h.View {
       h.Section("Chat", [
         h.Shortcut("Ctrl+Space", "Open the command palette"),
         h.Shortcut("?", "Open this help from an empty draft"),
-        h.Shortcut("Enter, Tab", "Accept a highlighted command or file"),
+        h.Shortcut("Tab", "Complete the highlighted command or file"),
+        h.Shortcut("Enter", "Complete, or run a command without arguments"),
         h.Shortcut("Enter", "Send, or steer a running reply"),
         h.Shortcut("Shift+Enter, Ctrl+J", "Insert a new line"),
         h.Shortcut("Esc", "Interrupt, then stop background jobs or subagents"),

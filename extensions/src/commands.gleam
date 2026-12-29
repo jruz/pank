@@ -262,10 +262,10 @@ pub fn registry() -> List(c.Command) {
       name: "/reference",
       title: "Reference session",
       shortcut: "",
-      help: "Choose a session to reference.",
+      help: "Reference a session by ID or choose one from the list.",
       group: "Sessions",
-      usage: "[id]",
-      arguments: c.OptionalArgs,
+      usage: "id",
+      arguments: c.RequiredArgs,
       target: c.Reference,
     ),
     c.Command(

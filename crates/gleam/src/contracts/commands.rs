@@ -150,6 +150,10 @@ pub fn entry_name(entry: &Entry) -> &SlashName {
     &entry.name
 }
 
+pub fn entry_arguments(entry: &Entry) -> Arguments {
+    entry.arguments
+}
+
 pub fn entry_title(entry: &Entry) -> &str {
     &entry.title
 }
@@ -350,7 +354,7 @@ fn build_invocation(
             let rejection = Rejection::UnexpectedArguments(display_name);
             return Err(rejection);
         }
-        Arguments::Required if trimmed.is_empty() => {
+        Arguments::Required if trimmed.is_empty() && target != ResolvedTarget::Reference => {
             let rejection = Rejection::MissingArguments(display_name);
             return Err(rejection);
         }

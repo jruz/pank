@@ -155,6 +155,18 @@ pub fn update(
     };
 }
 
+fn argument_free(menu: &Menu, draft: &str) -> bool {
+    let Some(active) = &menu.registry else {
+        return false;
+    };
+    let registry = commands::active_registry(active);
+    commands::entries(registry).iter().any(|entry| {
+        let name = commands::entry_name(entry);
+        commands::slash_str(name) == draft
+            && commands::entry_arguments(entry) == commands::Arguments::None
+    })
+}
+
 pub fn key(menu: &mut Menu, action: Option<Completion>, editor: &mut editor::Editor) -> bool {
     if matches!(menu.state, State::Closed) {
         return false;
@@ -182,7 +194,7 @@ pub fn key(menu: &mut Menu, action: Option<Completion>, editor: &mut editor::Edi
                 *selected + 1
             }
         }
-        Completion::Accept => {
+        Completion::Accept | Completion::Complete => {
             if let Some(value) = choices.get(*selected) {
                 editor::complete(editor, value);
                 let (prefix, first) = editor::token(editor);
@@ -190,6 +202,10 @@ pub fn key(menu: &mut Menu, action: Option<Completion>, editor: &mut editor::Edi
                 menu.first = first;
             }
             menu.state = State::Closed;
+            let draft = editor::draft(editor);
+            if action == Completion::Accept && argument_free(menu, draft) {
+                return false;
+            }
         }
         Completion::Dismiss => menu.state = State::Closed,
     }

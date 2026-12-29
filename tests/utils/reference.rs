@@ -253,6 +253,7 @@ pub async fn fixture(server: &net::TcpListener) {
     super::exa::call(asked, 0, "read", &json!({"path":"example.txt"})).await;
     answer(server, REPLY).await;
     answer(server, "second answered").await;
+    answer(server, "beta answered").await;
     super::wait_for_terminal("alpha-saved").await;
     let port = port(server);
     let (id, history) = original(port).await;

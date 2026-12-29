@@ -181,7 +181,7 @@ pub fn bindings() -> e.Bindings {
       completion("Up", e.Previous),
       completion("Down", e.Next),
       completion("Enter", e.Accept),
-      completion("Tab", e.Accept),
+      completion("Tab", e.Complete),
       completion("Esc", e.Dismiss),
     ],
     secrets: [

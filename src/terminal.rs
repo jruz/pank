@@ -1874,27 +1874,33 @@ fn armed_action(model: &ui::Model, now: tokio::time::Instant) -> &'static str {
     "false"
 }
 
+fn key_event<'input>(
+    model: &'input ui::Model,
+    key: event::KeyEvent,
+    name: &'input str,
+    now: tokio::time::Instant,
+) -> rules::Event<'input> {
+    rules::Event {
+        name,
+        mode: input_mode(model),
+        modifiers: key.modifiers,
+        character: matches!(key.code, event::KeyCode::Char(_)),
+        phase: ui::phase(model),
+        draft: editor::draft(&model.editor),
+        armed: armed_action(model, now),
+    }
+}
+
 fn key_message(screen: &mut Screen, key: event::KeyEvent) -> ui::Message<'static> {
     let name = if let event::KeyCode::Char(ch) = key.code {
         ch.to_string()
     } else {
         format!("{:?}", key.code)
     };
-    let mode = input_mode(&screen.model);
     let now = tokio::time::Instant::now();
-    let armed = armed_action(&screen.model, now);
-    let event = rules::Event {
-        name: &name,
-        mode,
-        modifiers: key.modifiers,
-        character: matches!(key.code, event::KeyCode::Char(_)),
-        phase: ui::phase(&screen.model),
-        draft: editor::draft(&screen.model.editor),
-        armed,
-    };
     let bindings = live::value(&screen.views.bindings);
-    let shortcut = rules::action(&event, &bindings.keys);
-    let completion = rules::action(&event, &bindings.completion);
+    let before = key_event(&screen.model, key, &name, now);
+    let completion = rules::action(&before, &bindings.completion);
     if screen.model.palette.is_none()
         && !modal::open(&screen.model.transcript.tools)
         && completion::key(
@@ -1905,7 +1911,8 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> ui::Message<'static
     {
         return ui::Message::Refresh;
     }
-    let Some(shortcut) = shortcut else {
+    let input = key_event(&screen.model, key, &name, now);
+    let Some(shortcut) = rules::action(&input, &bindings.keys) else {
         return ui::Message::Refresh;
     };
     if matches!(
@@ -2378,7 +2385,10 @@ async fn session_action(
             };
             show_text(screen, &notice);
         }
-        SessionStep::Pick => pick_session(terminal, events, screen, state, draft).await?,
+        SessionStep::Pick => {
+            let target = commands::invocation_target(invocation);
+            pick_session(terminal, events, screen, state, draft, target).await?;
+        }
         SessionStep::Reference => {
             let request = reference_request(terminal, events, screen, state, draft, &arguments);
             return Box::pin(request).await;
@@ -2433,13 +2443,21 @@ async fn pick_session(
     screen: &mut Screen,
     state: &mut session::Session,
     draft: String,
+    target: &ResolvedTarget,
 ) -> Result<(), Error> {
     let command = draft.trim().to_owned();
     let opened = ui::Message::SessionsOpened(command);
     ui::update(&mut screen.model, opened);
     let loading = sessions::entries(&state.root, &state.project);
     let listing = match responsive(terminal, events, screen, &mut state.execution, loading).await? {
-        Ok(entries) => Ok(entries),
+        Ok(mut entries) => {
+            if matches!(target, ResolvedTarget::Reference)
+                && let Some(current) = &screen.model.session
+            {
+                entries.retain(|entry| entry.id != *current);
+            }
+            Ok(entries)
+        }
         Err(error) => {
             let reason = failure_notice(&screen.views.handlers, Feedback::Sessions, &error).await;
             Err(reason)

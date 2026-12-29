@@ -404,6 +404,14 @@ try {
     exec tmux send-keys -t $pane Up Tab
     screen "│ /restore "
     absent "› /restore"
+    exec tmux send-keys -t $pane C-u /hel Tab
+    screen "│ /help "
+    absent "Sessions: /clear"
+    exec tmux send-keys -t $pane C-u /hel Enter
+    screen "Sessions: /clear"
+    exec tmux send-keys -t $pane /res Enter
+    screen "│ /restore "
+    absent "› /restore"
     exec tmux send-keys -t $pane C-u "read @nested/old later" Left Left Left Left Left Left Left Left Left
     screen "│ read @nested/old later "
     puts [screen "› @nested/alpha.txt"]
@@ -2254,7 +2262,14 @@ pub fn render(data: s.Status) -> s.Rows {
     settled "alpha answered"
     exec tmux send-keys -t $pane "second prompt" Enter
     settled "second answered"
-    exec tmux send-keys -t $pane /reference Enter
+    exec tmux send-keys -t $pane /new Enter
+    absent "second answered"
+    exec tmux send-keys -t $pane "beta prompt" Enter
+    settled "beta answered"
+    exec tmux send-keys -t $pane /ref Enter
+    screen "│ /reference "
+    absent "Enter reference"
+    exec tmux send-keys -t $pane Enter
     screen "Enter reference"
     screen "Sessions · 1 "
     touch alpha-saved
@@ -2262,18 +2277,21 @@ pub fn render(data: s.Status) -> s.Rows {
     if {![regexp {alpha prompt +([0-9a-f-]{36})} $listed _ alpha]} {error "Missing session ID: $listed"}
     exec tmux send-keys -t $pane Escape
     absent "Sessions ·"
-    screen "second answered"
+    screen "beta answered"
     foreach {id reason} {missing "No session missing in this project" foreign "No session foreign in this project" ../escape "Invalid session id"} {
         exec tmux send-keys -t $pane "/reference $id" Enter
         puts [screen "Cannot reference: $reason"]
-        screen "second answered"
+        screen "beta answered"
     }
     exec tmux send-keys -t $pane /reference Enter
+    screen "Sessions · 1 "
+    exec tmux send-keys -t $pane "alpha"
+    screen "Sessions · 1 of 1 · Filter: alpha"
     screen "› just now  alpha prompt"
     exec tmux send-keys -t $pane Enter
     puts [settled "picked referenced"]
     puts [screen "Read saved session $alpha with sessions_read"]
-    absent "second answered"
+    absent "beta answered"
     contextFile $home/extensions {32_000 90}
     exec tmux send-keys -t $pane "/reference $alpha" Enter
     absent "picked referenced"
@@ -2284,7 +2302,7 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "second answered"
     quit
     screen "Session ID: $alpha"
-    puts [screen "Sessions · 3"]
+    puts [screen "Sessions · 4"]
     exec tmux send-keys -t $pane "alpha prompt"
     screen "› just now  alpha prompt"
     exec tmux send-keys -t $pane Enter
@@ -2293,7 +2311,7 @@ pub fn render(data: s.Status) -> s.Rows {
     quit
     settled "started referenced"
     screen "Read saved session $alpha"
-    set states {idle working done working done working done working done idle clear idle working done clear idle working done clear}
+    set states {idle working done working done idle working done working done working done idle clear idle working done clear idle working done clear}
     } elseif {$argv eq "input"} {
     screen " alpha"
     statusRow {"new: " <> data.phase}

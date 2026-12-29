@@ -74,6 +74,7 @@ pub type Rule(a) {
 
 pub type Completion {
   Accept
+  Complete
   Dismiss
   Next
   Previous

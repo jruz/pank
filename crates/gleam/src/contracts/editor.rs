@@ -97,12 +97,14 @@ const BINDING: [(&str, Binding); 41] = [
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Completion {
     Accept,
+    Complete,
     Dismiss,
     Next,
     Previous,
 }
-const COMPLETION: [(&str, Completion); 4] = [
+const COMPLETION: [(&str, Completion); 5] = [
     ("Accept", Completion::Accept),
+    ("Complete", Completion::Complete),
     ("Dismiss", Completion::Dismiss),
     ("Next", Completion::Next),
     ("Previous", Completion::Previous),
