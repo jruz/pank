@@ -18,10 +18,10 @@ fn input(body: &Value) -> &Vec<Value> {
 }
 
 pub fn session(pointer: &str) -> &str {
-    let (_, rest) = pointer
-        .split_once("sessions_read({ id: \"")
-        .expect("saved session reader");
-    rest.split_once("\" })").expect("session ID").0
+    pointer
+        .lines()
+        .find_map(|line| line.strip_prefix("Session "))
+        .expect("session ID")
 }
 
 async fn handed_off(server: &net::TcpListener, messages: &[&str]) -> (net::TcpStream, String) {

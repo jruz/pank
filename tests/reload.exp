@@ -1205,7 +1205,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     exec tmux send-keys -t $pane Escape
     statuses {idle working idle}
     contextFile $home/extensions {{-> workflow(command, empty)} {-> decide(event)}}
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /handoff Enter
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /reference-this Enter
     screen "Evaluation limit exceeded"
     file delete $home/extensions/context.gleam
     models {[c.preset("invalid")]}
@@ -2290,27 +2290,24 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "› just now  alpha prompt"
     exec tmux send-keys -t $pane Enter
     puts [settled "picked referenced"]
-    puts [screen "Read saved session $alpha with sessions_read"]
-    absent "beta answered"
+    screen "beta answered"
     contextFile $home/extensions {32_000 90}
     exec tmux send-keys -t $pane "/reference $alpha" Enter
-    absent "picked referenced"
     settled "direct referenced"
+    screen "picked referenced"
     file delete $home/extensions/context.gleam
     exec tmux send-keys -t $pane "/resume $alpha" Enter
     screen "alpha answered"
     screen "second answered"
     quit
     screen "Session ID: $alpha"
-    puts [screen "Sessions · 4"]
+    puts [screen "Sessions · 2"]
     exec tmux send-keys -t $pane "alpha prompt"
     screen "› just now  alpha prompt"
     exec tmux send-keys -t $pane Enter
     settled "reopened referenced"
-    screen "Read saved session $alpha"
     quit
     settled "started referenced"
-    screen "Read saved session $alpha"
     set states {idle working done working done idle working done working done working done idle clear idle working done clear idle working done clear}
     } elseif {$argv eq "input"} {
     screen " alpha"
@@ -2609,13 +2606,13 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     screen "│ typing "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
     contextFile $home/extensions {{-> workflow(command, empty)} {-> decide(event)}}
-    exec tmux send-keys -t $pane /handoff Enter
+    exec tmux send-keys -t $pane /reference-this Enter
     exec tmux send-keys -t $pane draft
     puts [screen "Session unchanged: context.gleam:"]
     screen "│ draft "
-    contextFile $home/extensions {{c.ResumeSaved(id, reader, workers, jobs) ->} {c.ResumeSaved(_, _, _, [_, ..]) -> decide(event)
-    c.ResumeSaved(id, reader, workers, jobs) ->}}
-    exec tmux send-keys -t $pane C-u /handoff Enter probe
+    contextFile $home/extensions {{c.ResumeSaved(} {c.ResumeSaved(_, _, _, [_, ..], _, _, _, _, _) -> decide(event)
+    c.ResumeSaved(}}
+    exec tmux send-keys -t $pane C-u /reference-this Enter probe
     screen "│ probe "
     screen "Evaluation limit exceeded"
     file delete $home/extensions/context.gleam
@@ -2623,7 +2620,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     set previous [glob $savedDir/*.jsonl]
     set original [file rootname [file tail $previous]]
     touch reference-$original
-    exec tmux send-keys -t $pane C-u /handoff Enter
+    exec tmux send-keys -t $pane C-u /reference-this Enter
     screen "cancel continuation"
     exec tmux send-keys -t $pane Escape
     screen "cancelled"
@@ -2631,7 +2628,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     herdr idle
     set cancelledStates [states]
     if {[lrange $cancelledStates end-1 end] ne {working idle}} {error "Cancellation did not settle: $cancelledStates"}
-    exec tmux send-keys -t $pane /handoff Enter
+    exec tmux send-keys -t $pane /reference-this Enter
     screen "changed: streaming"
     exec tmux send-keys -t $pane "change direction" Enter pending
     screen "│ pending "
@@ -2644,7 +2641,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
     screen "Background job 2"
     screen "jobs: 2"
-    exec tmux send-keys -t $pane /handoff Enter
+    exec tmux send-keys -t $pane /reference-this Enter
     screen "changed: streaming"
     puts [screen "jobs: 1"]
     gleam interface [bundledView interface {{Session unchanged:} {Feedback:}}]
@@ -2671,7 +2668,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     file delete $home/fixture/PLAN.md
     screen "PLAN.md: ────────── not-available"
     exec tmux send-keys -t $pane /help Enter
-    screen "/continue  /handoff"
+    screen "/continue"
     binding M-PageDown "Delegation: /subagents"
     set file [open examples/plan/statusline.gleam]
     set dashboard [read $file]

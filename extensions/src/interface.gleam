@@ -64,12 +64,12 @@ pub fn feedback(event: i.Event) -> String {
     i.Startup(detail) -> detail <> ". Starting fresh.\n"
     i.Selection(detail) -> "Cannot save selection: " <> detail <> "\n"
     i.Save(detail) -> "\nCannot save conversation: " <> detail
-    i.Continued(tokens) -> compact("via /handoff", tokens)
+    i.Continued(tokens) -> compact("with fresh context", tokens)
     i.Manual(tokens) -> compact("via /compact", tokens)
     i.Agent(tokens) -> compact("by agent", tokens)
     i.Budget(tokens) -> compact("at budget limit", tokens)
     i.Oversized ->
-      "Message text and current state exceed the context budget. Nothing was removed. Use /reference-this to continue in a new session that can read this one."
+      "Message text and current state exceed the context budget. Nothing was removed. Shorten the message or reduce the included context."
     i.Turn -> "Choose a completed turn: /omit N or /restore N."
   }
 }

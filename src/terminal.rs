@@ -17,7 +17,7 @@ use crate::watch;
 use crate::{
     chat, config,
     context::{self, Conversation},
-    hooks, instructions, reference, sessions, tool_log,
+    hooks, instructions, sessions, tool_log,
 };
 use crate::{
     editor::{self, Action, Binding},
@@ -87,6 +87,7 @@ enum Request {
     Compact,
     Handoff,
     Message(String),
+    Reference(String),
     WorkerNotice,
 }
 
@@ -2331,10 +2332,7 @@ async fn workflow(
     }
 }
 
-async fn session_route<'command>(
-    screen: &mut Screen,
-    invocation: &'command commands::Invocation,
-) -> Option<(&'command str, String, String)> {
+fn session_route(invocation: &commands::Invocation) -> Option<(&str, String, String)> {
     let slash = commands::invocation_slash(invocation);
     let args = commands::invocation_args(invocation);
     let route = match commands::invocation_target(invocation) {
@@ -2344,17 +2342,7 @@ async fn session_route<'command>(
         ResolvedTarget::Reference | ResolvedTarget::Resume if args.is_empty() => {
             ("pick", String::new(), slash.to_owned())
         }
-        ResolvedTarget::ReferenceCurrent => {
-            let Some(id) = screen.model.session.clone() else {
-                let detail = "Missing session ID".to_owned();
-                let event = Feedback::Reference(detail);
-                let notice = feedback(&screen.views.handlers, event).await;
-                show_text(screen, &notice);
-                return None;
-            };
-            let draft = format!("/reference {id}");
-            ("reference", id, draft)
-        }
+        ResolvedTarget::ReferenceCurrent => ("reference-this", String::new(), slash.to_owned()),
         ResolvedTarget::Reference => ("reference", args.to_owned(), format!("{slash} {args}")),
         ResolvedTarget::Resume => ("resume", args.to_owned(), format!("{slash} {args}")),
         ResolvedTarget::Workflow => (slash, String::new(), slash.to_owned()),
@@ -2390,7 +2378,7 @@ async fn session_action(
     screen: &mut Screen,
     state: &mut session::Session,
 ) -> Result<Option<Request>, Error> {
-    let Some((action_name, arguments, draft)) = session_route(screen, invocation).await else {
+    let Some((action_name, arguments, draft)) = session_route(invocation) else {
         return Ok(None);
     };
     let Some(step) = workflow(terminal, events, screen, state, action_name).await? else {
@@ -2508,32 +2496,6 @@ async fn pick_session(
     Ok(())
 }
 
-async fn save_current(
-    terminal: &mut Render<'_>,
-    events: &mut Input<'_>,
-    screen: &mut Screen,
-    state: &mut session::Session,
-) -> Result<bool, Error> {
-    if state.conversation.history.is_empty() {
-        return Ok(true);
-    }
-    let saving = session::checkpoint(
-        &state.root,
-        &state.project,
-        &state.id,
-        &mut state.conversation,
-    );
-    let saved = responsive(terminal, events, screen, &mut state.execution, saving).await?;
-    let Err(error) = saved else {
-        return Ok(true);
-    };
-    let execution = &mut state.execution;
-    let detail = error.to_string();
-    let event = Feedback::Checkpoint(detail);
-    report_feedback(terminal, events, screen, execution, event).await?;
-    Ok(false)
-}
-
 async fn reference_request(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
@@ -2546,32 +2508,21 @@ async fn reference_request(
         restore(screen, draft);
         return Ok(None);
     }
-    let handoff = screen.views.handoff.clone();
-    let location = (state.root.as_path(), state.project.as_str());
-    let preparation = reference::prompt(location, &handoff, id, "");
+    let preparation = sessions::find(&state.root, &state.project, id);
     let execution = &mut state.execution;
-    let message = match responsive(terminal, events, screen, execution, preparation).await? {
-        Ok(prompt) => prompt,
-        Err(error) => {
-            let detail = error.to_string();
-            let event = Feedback::Reference(detail);
-            report_feedback(terminal, events, screen, execution, event).await?;
-            return Ok(None);
-        }
-    };
-    let saved = save_current(terminal, events, screen, state).await?;
-    if !saved || matches!(screen.flow, Flow::Exit) {
+    if let Err(error) = responsive(terminal, events, screen, execution, preparation).await? {
+        let detail = error.to_string();
+        let event = Feedback::Reference(detail);
+        report_feedback(terminal, events, screen, execution, event).await?;
         return Ok(None);
     }
-    let fresh = Conversation::default();
-    let transition = session::Transition::New;
-    let switched = reset(terminal, events, screen, state, fresh, transition).await?;
-    if !switched || matches!(screen.flow, Flow::Exit) {
+    if matches!(screen.flow, Flow::Exit) {
         return Ok(None);
     }
-    let request = Request::Message(message);
-    let sent = Some(request);
-    Ok(sent)
+    let session_id = id.to_owned();
+    let request = Request::Reference(session_id);
+    let pending = Some(request);
+    Ok(pending)
 }
 
 async fn handoff_request(
@@ -3743,7 +3694,9 @@ fn display_request(screen: &mut Screen, request: &Request) -> Option<String> {
             return Some(body);
         }
         Request::Message(message) => message,
-        Request::Compact | Request::Handoff | Request::WorkerNotice => return None,
+        Request::Compact | Request::Handoff | Request::Reference(_) | Request::WorkerNotice => {
+            return None;
+        }
     };
     let sending = ui::Message::Sending(message);
     ui::update(&mut screen.model, sending);
@@ -3760,6 +3713,10 @@ fn submit_request(
     state.conversation.compact = Some(match request {
         Request::Compact => context::Compact::Manual,
         Request::Handoff => context::Compact::Handoff,
+        Request::Reference(id) => {
+            let target = id.clone();
+            context::Compact::Reference(target)
+        }
         Request::Cards(_, rows) => {
             if let Some(item) = state.conversation.history.last_mut() {
                 item["display_badges"] = serde_json::json!(rows);
@@ -3772,7 +3729,7 @@ fn submit_request(
 }
 
 fn after_reply(screen: &mut Screen, request: &Request, outcome: ui::TurnOutcome) {
-    let continuation = matches!(request, Request::Handoff);
+    let continuation = matches!(request, Request::Handoff | Request::Reference(_));
     let ui::TurnOutcome::Completed(text) = outcome else {
         return;
     };
@@ -3833,7 +3790,9 @@ async fn select_request(
 fn request_origin(request: &Request) -> (crate::events::TurnOrigin, &'static str) {
     match request {
         Request::Compact => (crate::events::TurnOrigin::Compact, "compact"),
-        Request::Handoff => (crate::events::TurnOrigin::Continuation, "continuation"),
+        Request::Handoff | Request::Reference(_) => {
+            (crate::events::TurnOrigin::Continuation, "continuation")
+        }
         Request::Cards(..) | Request::Message(_) => (crate::events::TurnOrigin::User, "message"),
         Request::WorkerNotice => (crate::events::TurnOrigin::WorkerNotice, "notice"),
     }
@@ -3845,6 +3804,23 @@ const fn turn_outcome(completed: &ui::TurnOutcome) -> crate::events::Outcome {
         ui::TurnOutcome::Cancelled => crate::events::Outcome::Cancelled,
         ui::TurnOutcome::Failed => crate::events::Outcome::Error,
     }
+}
+
+async fn needs_reference(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+    request: &Request,
+) -> Result<bool, Error> {
+    if !matches!(request, Request::Message(_) | Request::Cards(..))
+        || state.conversation.saved_id.is_none()
+        || config::options().no_session
+    {
+        return Ok(false);
+    }
+    let timing = expired_reference(screen);
+    responsive(terminal, events, screen, &mut state.execution, timing).await?
 }
 
 pub async fn drive(
@@ -3893,8 +3869,16 @@ pub async fn drive(
             ) {
                 start_input_hook(&mut screen, &state.execution);
             }
+            let expired =
+                needs_reference(terminal, events, &mut screen, &mut state, &request).await?;
+            if matches!(screen.flow, Flow::Exit) {
+                break;
+            }
             let draft = display_request(&mut screen, &request);
             let checkpoint = submit_request(&mut state, &request, draft);
+            if expired {
+                state.conversation.compact = Some(context::Compact::Expired);
+            }
             let work = (&mut state.conversation, &mut state.execution);
             let (origin, turn_kind) = request_origin(&request);
             let span = tracing::error_span!("turn", turn_kind);

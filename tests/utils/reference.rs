@@ -87,15 +87,19 @@ async fn opened(server: &net::TcpListener, id: &str) -> (net::TcpStream, String)
     let (socket, body, _) = super::capture(server).await;
     let input = body.get("input").and_then(Value::as_array).expect("input");
     assert_eq!(input.len(), 1, "{input:?}");
-    let serialized = body.to_string();
-    for prior in ["alpha prompt", "alpha answered", "fixture-stage"] {
-        assert!(!serialized.contains(prior), "{serialized}");
-    }
     let prompt = super::messenger::latest(&body);
-    assert!(
-        prompt.contains(id) && prompt.contains("sessions_read"),
-        "{prompt}"
-    );
+    assert!(prompt.contains(id), "{prompt}");
+    assert!(!prompt.contains("fixture-stage"), "{prompt}");
+    if prompt.ends_with("headless prompt") {
+        assert!(prompt.contains("sessions_read"));
+    } else {
+        assert!(
+            prompt.contains("## Conversation \u{b7} Page -1"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("second answered"), "{prompt}");
+        assert!(!prompt.contains("beta answered"), "{prompt}");
+    }
     (socket, prompt)
 }
 
