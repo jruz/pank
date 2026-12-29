@@ -34,11 +34,18 @@ enum Wire {
         id: String,
         message: String,
     },
+    Wait {
+        id: String,
+    },
 }
 
 type Fields = serde_json::Map<String, serde_json::Value>;
 
-pub struct Request(Action);
+pub enum Request {
+    Immediate(Action),
+    Wait(Target),
+}
+
 pub struct RoleName(String);
 pub struct Target(String);
 pub struct Message(String);
@@ -82,6 +89,11 @@ fn target(id: &str) -> Result<Target, Invalid> {
 pub async fn request(raw: &str, limit: usize) -> Result<Request, Invalid> {
     let wire = serde_json::from_str(raw)?;
     let action = match wire {
+        Wire::Wait { id } => {
+            let target = target(&id)?;
+            let request = Request::Wait(target);
+            return Ok(request);
+        }
         Wire::Close { id } => Action::Close { id: target(&id)? },
         Wire::CloseAll(fields) if fields.is_empty() => Action::CloseAll,
         Wire::List(fields) if fields.is_empty() => Action::List,
@@ -109,7 +121,7 @@ pub async fn request(raw: &str, limit: usize) -> Result<Request, Invalid> {
             }
         }
     };
-    let request = Request(action);
+    let request = Request::Immediate(action);
     Ok(request)
 }
 
@@ -126,9 +138,4 @@ pub fn role(name: RoleName) -> String {
 #[must_use]
 pub fn text(message: Message) -> String {
     message.0
-}
-
-#[must_use]
-pub fn action(request: Request) -> Action {
-    request.0
 }

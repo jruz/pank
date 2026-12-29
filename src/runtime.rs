@@ -813,7 +813,12 @@ pub async fn delegation_request(route: &mut Route<'_>) -> Result<delegation::Req
         let invalid = Error::Action("delegation-request");
         return Err(invalid);
     }
-    if request.get("action").and_then(Value::as_str) == Some("spawn") {
+    let action = request.get("action").and_then(Value::as_str);
+    if (action == Some("wait")) != (route.name.0 == "subagents_wait") {
+        let invalid = Error::Action("delegation-wait");
+        return Err(invalid);
+    }
+    if action == Some("spawn") {
         let raw_phase = match request.get("phase") {
             Some(Value::String(text)) => text.clone(),
             Some(Value::Number(number)) if number.is_u64() => number.to_string(),

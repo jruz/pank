@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     context,
-    delegation::{self, Action, Message, Request},
+    delegation::{self, Action, Message},
     events::{self, Event},
     identity, jobs, outcome, roles, sessions,
     steering::{self, Steering},
@@ -26,9 +26,9 @@ pub fn dispatch(
     pool: &mut Pool,
     launch: &Launch,
     roles: &roles::Roles,
-    request: Request,
+    action: Action,
 ) -> Result<String, Error> {
-    match delegation::action(request) {
+    match action {
         Action::Spawn { role, message, cwd } => {
             let role = delegation::role(role);
             let config = roles::select(roles, &role).map_err(|source| Error::Settings {
@@ -127,6 +127,7 @@ fn spawn(
     let state = execution::begin(&mut pool.tasks, session, &registry, &pending);
     let role_name = name.clone();
     let worker = Worker {
+        waiters: Vec::new(),
         lifecycle: Lifecycle::Active,
         name,
         model: model_name,
@@ -148,13 +149,33 @@ fn spawn(
     Ok(key)
 }
 
-fn take_child(pool: &mut Pool, id: &delegation::Target) -> Result<(usize, Worker), Error> {
+pub fn wait(pool: &mut Pool, id: &delegation::Target, reply: model::Waiter) {
+    let child = child_number(pool, id);
+    let worker = child.and_then(|number| pool.entries.get_mut(&number));
+    let Some(worker) = worker else {
+        let key = delegation::key(id).to_owned();
+        let error = Error::Missing(key);
+        let result = Err(format!("Tool failed: {error}"));
+        let delivery = reply.send(result);
+        drop(delivery);
+        return;
+    };
+    worker.waiters.retain(|pending| !pending.is_closed());
+    worker.waiters.push(reply);
+    settlement::answer_waiters(worker);
+}
+
+fn child_number(pool: &Pool, id: &delegation::Target) -> Option<usize> {
     let session = delegation::key(id);
-    let number = pool.entries.iter().find_map(|(&number, worker)| {
+    pool.entries.iter().find_map(|(&number, worker)| {
         (worker.session == session && matches!(worker.lifecycle, Lifecycle::Active))
             .then_some(number)
-    });
-    number
+    })
+}
+
+fn take_child(pool: &mut Pool, id: &delegation::Target) -> Result<(usize, Worker), Error> {
+    let session = delegation::key(id);
+    child_number(pool, id)
         .and_then(|index| pool.entries.remove_entry(&index))
         .ok_or_else(|| {
             let key = session.to_owned();

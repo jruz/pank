@@ -121,6 +121,7 @@ pub fn complete(pool: &mut model::Pool, done: model::Completion) -> Result<(), m
         if resuming {
             worker = execution::resume(&mut pool.tasks, worker);
         }
+        answer_waiters(&mut worker);
         pool.entries.insert(id, worker);
         model::notify(pool, &worker_session, &worker_role, worker_state);
         if resuming {
@@ -144,6 +145,23 @@ pub fn complete(pool: &mut model::Pool, done: model::Completion) -> Result<(), m
         };
         let saved = outcome::finish(execution, done.save, model::Error::Multiple);
         outcome::finish(saved, done.cleanup, model::Error::Multiple)
+    }
+}
+
+pub fn answer_waiters(worker: &mut model::Worker) {
+    let model::State::Settled(finished) = &worker.state else {
+        return;
+    };
+    let outcome = match finished.destination {
+        model::Destination::Ready(_) => "completed",
+        model::Destination::Failed(_) => "failed",
+        model::Destination::SaveFailed(_) => "save failed",
+    };
+    for reply in worker.waiters.drain(..) {
+        let text = outcome.to_owned();
+        let result = Ok(text);
+        let delivery = reply.send(result);
+        drop(delivery);
     }
 }
 

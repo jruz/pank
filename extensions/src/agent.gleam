@@ -101,6 +101,7 @@ fn expand(names: List(d.Json)) -> List(d.Json) {
       d.Str("background_start"),
       d.Str("background_list"),
       d.Str("background_status"),
+      d.Str("background_wait"),
       d.Str("background_stop"),
       d.Str("bash_input"),
       ..expand(rest)
@@ -188,6 +189,13 @@ fn delegation(roles: d.Json, limit: Int) -> d.Json {
       [id, message],
       [d.Str("id"), d.Str("message")],
     )
+  let wait =
+    tool(
+      "subagents_wait",
+      "Wait for a subagent in this session to finish or fail. Cancelling the wait leaves the subagent running.",
+      [id],
+      [d.Str("id")],
+    )
   let close =
     tool(
       "subagents_terminate",
@@ -197,7 +205,7 @@ fn delegation(roles: d.Json, limit: Int) -> d.Json {
     )
   d.Obj([
     d.Field("limit", d.Num(limit)),
-    d.Field("tools", d.Arr([spawn, roster, steer, close])),
+    d.Field("tools", d.Arr([spawn, roster, wait, steer, close])),
   ])
 }
 
@@ -231,6 +239,7 @@ fn request(name: String, args: d.Json) -> d.Json {
       ])
     }
     "subagents_list", 0 -> d.Obj([d.Field("action", d.Str("list"))])
+    "subagents_wait", 1 -> d.Obj([d.Field("action", d.Str("wait")), id])
     "subagents_steer", 2 ->
       d.Obj([
         d.Field("action", d.Str("steer")),
@@ -257,6 +266,8 @@ fn response(name: String, args: d.Json, result: d.Json) -> d.Json {
         <> d.field(args, "role")
         <> ") started.",
       )
+    "subagents_wait" ->
+      d.Str("Subagent " <> d.field(args, "id") <> ": " <> d.string(result))
     "subagents_steer" ->
       d.Str("Message queued for subagent " <> d.string(result) <> ".")
     "subagents_terminate" ->
@@ -370,6 +381,10 @@ fn command(route: String, args: d.Json) -> d.Json {
       ])
     "job", _ -> target("inspect", args)
     "stop-job", _ -> target("cancel", args)
+    "background_wait", 1 -> {
+      let id = d.get(args, "id")
+      target("wait", id)
+    }
     "background_status", 1 -> {
       let id = d.get(args, "id")
       target("inspect", id)
@@ -486,7 +501,16 @@ fn job(row: d.Json, view: String) -> String {
     _, _ -> " finished\n\n"
   }
   let commands = d.array(row, "commands")
-  "Background job " <> d.field(row, "id") <> heading <> lines(commands, view)
+  let failures = case view, commands, d.array(row, "failures") {
+    "list", _, _ | "launch", _, _ -> ""
+    _, [_, _, ..], [_, ..] as items -> strings(items, "\n") <> "\n\n"
+    _, _, _ -> ""
+  }
+  "Background job "
+  <> d.field(row, "id")
+  <> heading
+  <> failures
+  <> lines(commands, view)
 }
 
 fn jobs(rows: List(d.Json)) -> String {
@@ -512,6 +536,17 @@ fn feedback(data: d.Json) -> String {
     d.Obj([d.Field("empty", _)]) -> "Expected at least one command"
     d.Obj([d.Field("bytes", n)]) ->
       "Command must be 1-" <> d.string(n) <> " bytes"
+    d.Obj([d.Field("wait", row)]) -> {
+      let state = case d.get(row, "active") {
+        d.Flag(True) -> " running"
+        _ -> " finished"
+      }
+      let detail = case d.array(row, "outcomes") {
+        [] -> " successfully"
+        items -> "\n" <> strings(items, "\n")
+      }
+      "Background job " <> d.field(row, "id") <> state <> detail
+    }
     d.Obj([d.Field("status", row)]) -> job(row, "status")
     _ ->
       case d.get(data, "launch"), d.get(data, "sent"), d.array(data, "rows") {

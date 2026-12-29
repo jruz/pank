@@ -119,6 +119,8 @@ pub enum Lifecycle {
     Retiring,
 }
 
+pub type Waiter = tokio::sync::oneshot::Sender<Result<String, String>>;
+
 pub struct Worker {
     pub assignment: String,
     pub delay: Option<Delay>,
@@ -133,6 +135,7 @@ pub struct Worker {
     pub state: State,
     pub tokens: Option<u32>,
     pub tools: sync::Arc<tool_log::History>,
+    pub waiters: Vec<Waiter>,
     pub window: Option<u32>,
 }
 

@@ -375,6 +375,7 @@ async fn delegation(server: &net::TcpListener, smoke: bool) {
     for (name, required) in [
         ("subagents_spawn", serde_json::json!(["phase", "role"])),
         ("subagents_list", serde_json::json!([])),
+        ("subagents_wait", serde_json::json!(["id"])),
         ("subagents_steer", serde_json::json!(["id", "message"])),
         ("subagents_terminate", serde_json::json!(["id"])),
     ] {
