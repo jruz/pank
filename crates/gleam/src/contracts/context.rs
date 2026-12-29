@@ -5,7 +5,6 @@ use crate::{
     host,
     run::{self, Value},
     schema::{self, Field},
-    worker,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -792,16 +791,16 @@ pub(super) fn answer(
     program: &run::Program,
     modules: &[Module],
     input: Input,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     match input {
         Input::Policy(data) => {
             let input = event(&data);
             let value = boundary::enter(program, modules, "decide", input).and_then(decision);
-            worker::answer(value)
+            rmp_serde::to_vec(&value)
         }
         Input::View(data) => {
             let result = render(program, modules, &data);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
     }
 }

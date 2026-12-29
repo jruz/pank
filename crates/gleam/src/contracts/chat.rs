@@ -5,7 +5,6 @@ use crate::{
     host,
     run::{self, Value},
     schema::{self, Field},
-    worker,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, marker::PhantomData, num::NonZeroU32};
@@ -1267,27 +1266,27 @@ pub(super) fn answer(
     program: &run::Program,
     modules: &[Module],
     input: Input,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     match input {
         Input::Budget(windows) => {
             let result = render_budget(program, modules, &windows);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Input::Conversation(snapshot) => {
             let result = render_conversation(program, modules, &snapshot);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Input::Messages(snapshot) => {
             let result = render_messages(program, modules, &snapshot);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Input::Activity(snapshot) => {
             let result = render_activity(program, modules, &snapshot);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Input::Tools(snapshot) => {
             let result = render_tools(program, modules, &snapshot);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
     }
 }

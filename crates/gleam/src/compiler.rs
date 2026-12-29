@@ -79,8 +79,8 @@ fn compile_module(
     profile.imports += start.elapsed();
     let start = Instant::now();
     let sources = std::slice::from_ref(module);
-    let (shapes, functions) =
-        lower::lower(linker, &typed).map_err(|error| crate::worker::diagnostic(error, sources))?;
+    let (shapes, functions) = lower::lower(linker, &typed)
+        .map_err(|error| crate::diagnostic::diagnostic(error, sources))?;
     profile.lower += start.elapsed();
     let name = module.name.clone();
     profile.checked.push(name);

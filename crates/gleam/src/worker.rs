@@ -1,31 +1,11 @@
+use crate::diagnostic::diagnostic;
 use crate::{Call, Entry, Message, Module, Output, Profile, boundary, compiler, run};
-use codespan_reporting::files::{Files, SimpleFile};
 use gleam_core::version::COMPILER_VERSION;
 use nix::sys::resource::{Resource, setrlimit};
 use run::{Program, Value};
 use serde::Deserialize;
 use std::io::{self, BufRead, Write};
 use std::{collections::HashMap, rc::Rc, time::Instant};
-
-pub fn diagnostic(error: run::Error, modules: &[Module]) -> String {
-    let Some(module) = modules
-        .iter()
-        .find(|module| error.module.as_deref() == Some(&module.name))
-    else {
-        return error.message;
-    };
-    let file = SimpleFile::new(&module.name, &module.source);
-    match file.location((), error.start as usize) {
-        Ok(loc) => format!(
-            "{}.gleam:{}:{}: {}",
-            module.name, loc.line_number, loc.column_number, error.message
-        ),
-        Err(cause) => format!(
-            "{}.gleam byte {}: {} ({cause})",
-            module.name, error.start, error.message
-        ),
-    }
-}
 
 fn output(value: Value) -> Result<Output, String> {
     let result = match value {
@@ -101,13 +81,12 @@ fn compile() -> ResultWorker {
     Ok(())
 }
 
-pub fn answer(value: impl serde::Serialize) -> ResultWorker {
-    let bytes = rmp_serde::to_vec(&value)?;
+fn write_answer(bytes: &[u8]) -> ResultWorker {
     let size = bytes.len();
     let size = u32::try_from(size)?.to_be_bytes();
     let mut output = io::stdout().lock();
     output.write_all(&size)?;
-    output.write_all(&bytes)?;
+    output.write_all(bytes)?;
     output.flush()?;
     Ok(())
 }
@@ -148,23 +127,24 @@ pub fn worker() -> ResultWorker {
 }
 
 fn execute(program: &Program, modules: &[Module], entry: Call) -> ResultWorker {
-    match entry {
+    let bytes = match entry {
         Call::Evaluate(entry) => {
             let start = Instant::now();
             let result = evaluate(program, modules, entry);
             let response = result.map(|output| (output, start.elapsed()));
-            answer(response)
+            rmp_serde::to_vec(&response)
         }
         Call::Render(data) => {
             let view = boundary::render(program, modules, data);
-            answer(view)
+            rmp_serde::to_vec(&view)
         }
         Call::Request(data) => crate::contracts::answer(program, modules, data),
         Call::Update(event) => {
             let effect = boundary::update(program, modules, event);
-            answer(effect)
+            rmp_serde::to_vec(&effect)
         }
-    }
+    }?;
+    write_answer(&bytes)
 }
 
 fn load(request: &str) -> Result<(Program, Vec<Module>), Box<dyn std::error::Error>> {

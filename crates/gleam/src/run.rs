@@ -145,6 +145,13 @@ pub fn evaluate(program: &Program, entry: &Function, mut frame: Vec<Value>) -> O
     run(&mut budget, &entry.body, &mut frame).map_err(|error| in_module(error, &entry.module))
 }
 
+pub fn variant<const N: usize>(index: usize, fields: [Value; N]) -> Value {
+    let shape = Rc::new(Shape { index, arity: N });
+    let fields = Box::new(fields);
+    let record = Rc::new(Record { fields, shape });
+    Value::Record(record)
+}
+
 pub fn list(values: impl DoubleEndedIterator<Item = Value>, tail: List) -> Value {
     let cells = values.rev().fold(tail, |tail, head| {
         let cell = Rc::new(Cell { head, tail });

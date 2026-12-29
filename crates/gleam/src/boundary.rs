@@ -1,19 +1,10 @@
+pub use crate::run::variant;
 use crate::{
     Module,
+    diagnostic::diagnostic,
     domain::{self, Effect, Event, Facts},
+    run::{self, Program, Record, Value},
 };
-use crate::{
-    run::{self, Program, Record, Shape, Value},
-    worker::diagnostic,
-};
-use std::rc::Rc;
-
-pub fn variant<const N: usize>(index: usize, fields: [Value; N]) -> Value {
-    let shape = Rc::new(Shape { index, arity: N });
-    let fields = Box::new(fields);
-    let record = Rc::new(Record { fields, shape });
-    Value::Record(record)
-}
 
 fn identity(name: &str) -> Value {
     let name = name.into();

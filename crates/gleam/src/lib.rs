@@ -2,6 +2,7 @@ mod boundary;
 mod check;
 mod compiler;
 pub mod contracts;
+mod diagnostic;
 mod lower;
 mod run;
 mod schema;

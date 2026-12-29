@@ -20,7 +20,7 @@ pub mod status;
 pub mod stop;
 pub mod theme;
 pub mod tools;
-use crate::{Call, Error, Module, Program, Session, boundary, run, schema, worker};
+use crate::{Call, Error, Module, Program, Session, boundary, run, schema};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::marker::PhantomData;
 
@@ -56,93 +56,93 @@ pub(super) fn answer(
     program: &run::Program,
     modules: &[Module],
     request: Request,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     match request {
         Request::Cache(input) => {
             let result = cache::render(program, modules, input);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Chat(input) => chat::answer(program, modules, *input),
         Request::Context(input) => context::answer(program, modules, *input),
         Request::Accounts(request) => {
             let result = accounts::handle(program, modules, request);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Config => {
             let result = config::settings(program, modules);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Feedback(event) => {
             let result = interface::feedback(program, modules, event);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Instructions(request) => {
             let result = instructions::answer(program, modules, request);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Interface(prompt) => {
             let result = interface::render(program, modules, &prompt);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Layout(size) => {
             let result = layout::render(program, modules, size);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Lifecycle(request) => {
             let result = lifecycle::answer(program, modules, request);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Listener(request) => {
             let result = listener::answer(program, modules, request);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Models(request) => {
             let result = config::models(program, modules, request);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Panel(snapshot) => {
             let result = panel::render(program, modules, &snapshot);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Sources(files) => {
             let result = sources::render(program, modules, &files);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Stop(request) => {
             let result = stop::answer(program, modules, request);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Tools(event) => {
             let result = tools::answer(program, modules, *event);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Theme => {
             let result = theme::render(program, modules);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Keys => {
             let result = editor::keys(program, modules);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Mouse => {
             let result = editor::mouse(program, modules);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Input(data) => {
             let result = input::render(program, modules, &data);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Account(event) => {
             let result = account::update(program, modules, &event);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Provider(event) => {
             let result = provider::handle(program, modules, &event);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Status(status) => {
             let result = status::render(program, modules, &status);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Commands(request) => commands::answer(program, modules, *request),
     }

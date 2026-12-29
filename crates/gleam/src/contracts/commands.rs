@@ -7,7 +7,7 @@ use crate::{
     boundary::{self, optional, text, variant},
     host,
     run::{self, Value},
-    schema, worker,
+    schema,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -1214,35 +1214,35 @@ pub(super) fn answer(
     program: &run::Program,
     modules: &[Module],
     request: Request,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     match request {
         Request::Registry => {
             let result = load_registry(program, modules);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Transform(draft) => {
             let result = decode_transform(program, modules, &draft);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Execute(req) => {
             let result = run_execute(program, modules, &req);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Subagents(agents) => {
             let result = run_subagents(program, modules, &agents);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::Help => {
             let result = render_help(program, modules);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::PreviewLoad => {
             let result = load_preview(program, modules);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
         Request::PreviewRender(state) => {
             let result = render_preview(program, modules, &state);
-            worker::answer(result)
+            rmp_serde::to_vec(&result)
         }
     }
 }

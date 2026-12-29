@@ -1,5 +1,4 @@
-use crate::boundary;
-use crate::run::Value;
+use crate::run::{self, Value};
 use gleam_core::{
     ast::TypedModule,
     type_::{PRELUDE_MODULE_NAME, Type},
@@ -9,7 +8,7 @@ pub type Field<T> = (&'static str, fn(&T) -> Value);
 
 pub fn encode<T, const N: usize>(data: &T, fields: [Field<T>; N]) -> Value {
     let values = fields.map(|(_, read)| read(data));
-    boundary::variant(0, values)
+    run::variant(0, values)
 }
 
 fn type_name(t: &std::sync::Arc<Type>, local: &str) -> Result<String, String> {
