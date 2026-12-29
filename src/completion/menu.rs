@@ -1,5 +1,6 @@
 use crate::editor::{self, Completion};
-use pank_gleam::contracts::input;
+use pank_gleam::contracts::{commands, input};
+use std::sync::Arc;
 use tokio::sync::oneshot;
 
 #[derive(Debug, thiserror::Error)]
@@ -14,6 +15,7 @@ enum Error {
 pub struct Menu {
     first: bool,
     prefix: String,
+    registry: Option<Arc<commands::Active>>,
     state: State,
 }
 
@@ -98,31 +100,56 @@ pub async fn changed(menu: &mut Menu) {
     };
 }
 
-pub fn update(menu: &mut Menu, prompt: &input::View, editor: &editor::Editor) {
+pub fn update(
+    menu: &mut Menu,
+    file_marker: &str,
+    active: Option<&Arc<commands::Active>>,
+    editor: &editor::Editor,
+) {
     let (prefix, first) = editor::token(editor);
-    if prompt.file_marker.is_empty() {
+    if file_marker.is_empty() {
         return;
     }
-    if menu.prefix == prefix && menu.first == first {
+    let same_registry = match (&menu.registry, active) {
+        (Some(current), Some(next)) => Arc::ptr_eq(current, next),
+        (None, None) => true,
+        _ => false,
+    };
+    if menu.prefix == prefix && menu.first == first && same_registry {
         return;
     }
     prefix.clone_into(&mut menu.prefix);
     menu.first = first;
-    menu.state = if let Some(query) = prefix.strip_prefix(&prompt.file_marker) {
-        let marker = prompt.file_marker.clone();
+    menu.registry = active.cloned();
+    menu.state = if let Some(query) = prefix.strip_prefix(file_marker) {
+        let marker = file_marker.to_owned();
         let query = query.to_owned();
         search(marker, query)
     } else if first
         && !prefix.is_empty()
-        && !prompt.commands.iter().any(|item| item.command == prefix)
+        && let Some(active) = active
     {
-        let choices = prompt
-            .commands
-            .iter()
-            .filter(|item| item.command.starts_with(prefix))
-            .map(|item| item.command.clone())
-            .collect();
-        matches(choices)
+        let registry = commands::active_registry(active);
+        let exact = commands::entries(registry).iter().any(|entry| {
+            let name = commands::entry_name(entry);
+            commands::slash_str(name) == prefix
+        });
+        if exact {
+            State::Closed
+        } else {
+            let choices = commands::entries(registry)
+                .iter()
+                .filter(|entry| {
+                    let name = commands::entry_name(entry);
+                    commands::slash_str(name).starts_with(prefix)
+                })
+                .map(|entry| {
+                    let name = commands::entry_name(entry);
+                    commands::slash_str(name).to_owned()
+                })
+                .collect();
+            matches(choices)
+        }
     } else {
         State::Closed
     };

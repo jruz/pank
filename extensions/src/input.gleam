@@ -1,248 +1,14 @@
 import pank/editor as e
 import pank/input as i
 
-fn commands() {
-  [
-    i.Item(
-      "/account",
-      "Codex accounts · Switch",
-      "",
-      "Switch to the next saved account. Use /account NAME to choose one.",
-      e.Command("/account"),
-    ),
-    i.Item(
-      "/cache",
-      "Cache",
-      "",
-      "Inspect prompt cache usage.",
-      e.Command("/cache"),
-    ),
-    i.Item(
-      "/clear",
-      "Clear session",
-      "",
-      "Start a new session.",
-      e.Command("/clear"),
-    ),
-    i.Item(
-      "/clw",
-      "Clear session",
-      "",
-      "Start a new session.",
-      e.Command("/clw"),
-    ),
-    i.Item(
-      "/codex-models",
-      "Refresh Codex models",
-      "",
-      "Refresh the model catalog from GitHub and OpenAI.",
-      e.Command("/codex-models"),
-    ),
-    i.Item(
-      "/api-keys",
-      "API keys",
-      "",
-      "Add, replace or delete a saved API key.",
-      e.Command("/api-keys"),
-    ),
-    i.Item(
-      "/compact",
-      "Compact context",
-      "",
-      "Continue in this session with message text and current runtime state, without tool history.",
-      e.Command("/compact"),
-    ),
-    i.Item(
-      "/config",
-      "Configuration",
-      "",
-      "Show the active provider, model, thinking level and context window.",
-      e.Command("/config"),
-    ),
-    i.Item(
-      "/context",
-      "Manage context",
-      "",
-      "Choose which turns to include in working context.",
-      e.Command("/context"),
-    ),
-    i.Item(
-      "/continue",
-      "Continue session",
-      "",
-      "Resume the latest session in this project.",
-      e.Command("/continue"),
-    ),
-    i.Item(
-      "/deepseek",
-      "DeepSeek account",
-      "",
-      "Use status, balance, models or endpoint [trusted base URL | reset].",
-      e.Command("/deepseek"),
-    ),
-    i.Item(
-      "/fast",
-      "Toggle Fast",
-      "",
-      "Toggle Fast for the current main preset.",
-      e.Model("fast"),
-    ),
-    i.Item(
-      "/handoff",
-      "Hand off session",
-      "",
-      "Summarize the conversation for a fresh session.",
-      e.Command("/handoff"),
-    ),
-    i.Item(
-      "/help",
-      "Command help",
-      "",
-      "List slash commands and keyboard shortcuts.",
-      e.Command("/help"),
-    ),
-    i.Item(
-      "/instructions",
-      "Instructions",
-      "",
-      "Show loaded instructions.",
-      e.Command("/instructions"),
-    ),
-    i.Item(
-      "/job",
-      "Inspect job",
-      "",
-      "Use /job N to inspect a background job.",
-      e.Command("/job"),
-    ),
-    i.Item(
-      "/log",
-      "Live output",
-      "",
-      "Use /log N/M to follow command M of job N.",
-      e.Command("/log"),
-    ),
-    i.Item(
-      "/jobs",
-      "Background jobs",
-      "",
-      "List background jobs.",
-      e.Command("/jobs"),
-    ),
-    i.Item(
-      "/messenger",
-      "Messenger",
-      "",
-      "Inspect the mailbox and connected sessions.",
-      e.Command("/messenger"),
-    ),
-    i.Item(
-      "/new",
-      "New session",
-      "",
-      "Start a fresh conversation.",
-      e.Command("/new"),
-    ),
-    i.Item(
-      "/omit",
-      "Omit turn",
-      "",
-      "Use /omit N to remove a turn from working context.",
-      e.Command("/omit"),
-    ),
-    i.Item(
-      "/palette",
-      "Command palette",
-      "Ctrl+Space",
-      "Search actions and shortcuts.",
-      e.Palette,
-    ),
-    i.Item(
-      "/preview",
-      "Pipeline preview",
-      "",
-      "Use /preview running to show a sample CI pipeline.",
-      e.Command("/preview"),
-    ),
-    i.Item(
-      "/reference",
-      "Reference session",
-      "",
-      "Choose a session to reference.",
-      e.Command("/reference"),
-    ),
-    i.Item(
-      "/reference-this",
-      "Reference current session",
-      "",
-      "Reference this session by ID.",
-      e.Command("/reference-this"),
-    ),
-    i.Item(
-      "/reload",
-      "Reload instructions",
-      "",
-      "Reload instructions and skills.",
-      e.Command("/reload"),
-    ),
-    i.Item(
-      "/restore",
-      "Restore turn",
-      "",
-      "Use /restore N to include a turn again.",
-      e.Command("/restore"),
-    ),
-    i.Item(
-      "/resume",
-      "Resume session",
-      "",
-      "Choose a saved session to resume.",
-      e.Command("/resume"),
-    ),
-    i.Item(
-      "/sessions",
-      "Saved sessions",
-      "",
-      "Browse project sessions.",
-      e.Command("/sessions"),
-    ),
-    i.Item(
-      "/stop-job",
-      "Stop job",
-      "",
-      "Use /stop-job N to stop a background job.",
-      e.Command("/stop-job"),
-    ),
-    i.Item(
-      "/subagents",
-      "Subagent roster",
-      "",
-      "Show assignments, states, session IDs and working directories.",
-      e.Command("/subagents"),
-    ),
-    i.Item(
-      "/toggle-tools",
-      "Toggle tools",
-      "Alt+O",
-      "Show main tools.",
-      e.Edit(e.Compact),
-    ),
-    i.Item(
-      "/tools",
-      "Main tools",
-      "Ctrl+1",
-      "Inspect main tool calls.",
-      e.Edit(e.Compact),
-    ),
-    i.Item("/usage", "Usage", "", "Show session usage.", e.Command("/usage")),
-    i.Item(
-      "/woodpecker",
-      "Woodpecker",
-      "",
-      "Inspect CI watches and recent events.",
-      e.Command("/woodpecker"),
-    ),
-  ]
+fn command_items(items: List(i.Command)) -> List(i.Item) {
+  case items {
+    [] -> []
+    [cmd, ..rest] -> [
+      i.Item(cmd.name, cmd.title, cmd.shortcut, cmd.help, i.RunCommand(cmd.id)),
+      ..command_items(rest)
+    ]
+  }
 }
 
 fn presets(items: List(i.Preset), index: Int) -> List(i.Item) {
@@ -262,7 +28,13 @@ fn presets(items: List(i.Preset), index: Int) -> List(i.Item) {
         <> preset.effort
         <> suffix
       [
-        i.Item("", title, "", "Select this preset", e.Choose(index)),
+        i.Item(
+          "",
+          title,
+          "",
+          "Select this preset",
+          i.RunShortcut(e.Choose(index)),
+        ),
         ..presets(rest, index + 1)
       ]
     }
@@ -276,35 +48,35 @@ fn extras(items: List(i.Preset)) {
       "Subagent tools",
       "Ctrl+2",
       "Inspect subagent tool calls.",
-      e.Edit(e.Full),
+      i.RunShortcut(e.Edit(e.Full)),
     ),
     i.Item(
       "",
       "Keyboard shortcuts",
       "?",
       "Browse shortcuts by view.",
-      e.Edit(e.Help),
+      i.RunShortcut(e.Edit(e.Help)),
     ),
     i.Item(
       "",
       "Next model preset",
       "Ctrl+P",
       "Switch to the next configured preset.",
-      e.Model("preset"),
+      i.RunShortcut(e.Model("preset")),
     ),
     i.Item(
       "",
       "Next thinking level",
       "Shift+Tab",
       "Cycle supported thinking levels.",
-      e.Model("thinking"),
+      i.RunShortcut(e.Model("thinking")),
     ),
     i.Item(
       "",
       "Mouse capture",
       "Alt+M",
       "Toggle terminal mouse capture.",
-      e.Edit(e.ToggleMouse),
+      i.RunShortcut(e.Edit(e.ToggleMouse)),
     ),
     ..presets(items, 0)
   ]
@@ -533,14 +305,13 @@ fn scroll(messages: String) {
 }
 
 pub fn render(data: i.Facts, contains_ignore_case: Matches) -> i.View {
-  let items = commands()
+  let items = command_items(data.commands)
   let #(selected, rows) = menu(data, items, contains_ignore_case)
   i.View(
     prefix: "",
     working: [],
     scroll: scroll(data.messages),
     hint: " · Ctrl+End",
-    commands: items,
     selection: selected,
     file_marker: "@",
     menu: rows,

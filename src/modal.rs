@@ -2,16 +2,21 @@ use crate::{
     capabilities::render::{self, Panel, Row, Start},
     context::Turn,
     editor::{Binding, Wheel},
-    extensions::{self, Renderer},
     live, picker,
     sessions::Entry,
     theme::Palette,
     tool_log, turns,
 };
+use pank_gleam::contracts::commands::HelpView;
+use ratatui::{
+    Frame,
+    text::{Line, Span},
+};
+
 use pank_gleam::contracts::chat;
 use pank_gleam::contracts::context as policy;
-use ratatui::{Frame, text::Line};
-use std::{collections::BTreeMap, io, num::NonZeroU32};
+use std::{collections::BTreeMap, io, num::NonZeroU32, sync::Arc};
+use unicode_width::UnicodeWidthStr as _;
 
 pub type ToolsView = live::View<chat::ToolsSnapshot, Option<chat::ToolsOutput>>;
 pub type View = live::View<policy::Overlay, policy::Panel>;
@@ -72,7 +77,7 @@ pub enum Mode {
 
 pub struct Renderers<'views> {
     pub context: &'views View,
-    pub help: &'views mut Renderer,
+    pub help: Option<Arc<HelpView>>,
     pub tools: &'views ToolsView,
     pub worker_limit: usize,
 }
@@ -453,19 +458,6 @@ fn choice_card(
     Ok(vec![Line::from(spans)])
 }
 
-fn steel_card(
-    item: Item,
-    panel: &policy::Panel,
-    (renderer, palette): (&mut Renderer, &Palette),
-    width: usize,
-) -> io::Result<Vec<Line<'static>>> {
-    match item {
-        Item::Help => extensions::help_card(renderer, palette, width),
-        Item::Session(index) | Item::Turn(index) => choice_card(panel, index, palette),
-        Item::Call(_) | Item::Worker(..) => Ok(vec![]),
-    }
-}
-
 fn items(history: &History, limit: usize) -> Vec<Item> {
     if history.help.is_some() {
         return vec![Item::Help];
@@ -544,37 +536,71 @@ fn anchored(items: &[Item], row: Row) -> Scroll {
     }
 }
 
-fn steel_view<'views>(
-    history: &History,
-    renderers: Renderers<'views>,
-) -> (&'views mut Renderer, policy::Panel) {
-    if history.help.is_none() && history.selector.is_some() {
-        let mut panel = live::value(renderers.context);
-        if let Some(error) = live::error(renderers.context, crate::handoff::FILE) {
-            panel.help = error
-                .lines()
-                .take(2)
-                .map(str::trim)
-                .collect::<Vec<_>>()
-                .join(" ");
+fn help_lines(view: &HelpView, colors: &Palette) -> Vec<Line<'static>> {
+    let bold = render::role("bold").map_or_default(|role| render::combined(&[role], colors));
+    let accent = render::role("accent").map_or_default(|role| render::combined(&[role], colors));
+    let width = std::num::NonZeroUsize::from(view.key_column).get();
+    let mut lines = Vec::new();
+    for section in &view.sections {
+        let heading = section.title.clone();
+        let title_span = Span::styled(heading, bold);
+        let title_line = Line::from(title_span);
+        lines.push(title_line);
+        for shortcut in &section.shortcuts {
+            let key_width = shortcut.key.width();
+            let padding = width.saturating_sub(key_width);
+            let spaces = " ".repeat(padding);
+            let padded = format!("{}{}", shortcut.key, spaces);
+            let description = shortcut.description.clone();
+            let indent = Span::raw("  ");
+            let key_span = Span::styled(padded, accent);
+            let desc_span = Span::raw(description);
+            let row = vec![indent, key_span, desc_span];
+            let line = Line::from(row);
+            lines.push(line);
         }
-        return (renderers.help, panel);
+        let blank = Line::default();
+        lines.push(blank);
     }
-    let renderer = renderers.help;
-    let args = Vec::new();
-    let layout = extensions::text(renderer, &args);
-    let fields = layout.lines().collect::<Vec<_>>();
-    let panel = match fields.as_slice() {
-        [title, help, empty, spacing] => policy::Panel {
-            title: (*title).to_owned(),
-            help: (*help).to_owned(),
-            empty: (*empty).to_owned(),
-            spacing: (*spacing).to_owned(),
-            rows: Vec::new(),
-        },
-        _ => policy::Panel::default(),
+    lines
+}
+
+fn render_help(
+    frame: &mut Frame<'_>,
+    history: &History,
+    colors: &Palette,
+    view: &HelpView,
+    scroll: Scroll,
+) -> Scroll {
+    let panel = Panel {
+        help: &view.help,
+        spacing: &view.spacing,
+        title: &view.title,
     };
-    (renderer, panel)
+    let items = [Item::Help];
+    let start = opening(history, &items, scroll.place);
+    let moves = (scroll.up, scroll.down);
+    let lines = if view.sections.is_empty() {
+        let label = view.empty.clone();
+        vec![Line::from(label)]
+    } else {
+        help_lines(view, colors)
+    };
+    let row = render::overlay(frame, &panel, 1, (start, moves), |_| lines.clone());
+    row.map_or(scroll, |position| anchored(&items, position))
+}
+
+fn context_panel(view: &View) -> policy::Panel {
+    let mut panel = live::value(view);
+    if let Some(error) = live::error(view, crate::handoff::FILE) {
+        panel.help = error
+            .lines()
+            .take(2)
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    panel
 }
 
 fn render_tools(
@@ -621,33 +647,38 @@ pub fn render(
     frame: &mut Frame<'_>,
     history: &History,
     colors: &Palette,
-    renderers: Renderers<'_>,
+    renderers: &Renderers<'_>,
 ) -> Scroll {
     let scroll = placement(history);
     if !open(history) {
         return scroll;
     }
+    if history.help.is_some() {
+        let Some(help) = renderers.help.as_deref() else {
+            return scroll;
+        };
+        return render_help(frame, history, colors, help, scroll);
+    }
     let limit = renderers.worker_limit;
-    if history.help.is_none() && history.selector.is_none() {
+    if history.selector.is_none() {
         return render_tools(frame, history, colors, renderers.tools, limit, scroll);
     }
-    let (renderer, content) = steel_view(history, renderers);
+    let content = context_panel(renderers.context);
     let panel = Panel {
         help: &content.help,
         spacing: &content.spacing,
         title: &content.title,
     };
     let items = items(history, limit);
-    let width = usize::from(frame.area().width).saturating_sub(6);
     let start = opening(history, &items, scroll.place);
     let moves = (scroll.up, scroll.down);
     let count = items.len().max(1);
     let row = render::overlay(frame, &panel, count, (start, moves), |index| {
-        let Some(item) = items.get(index) else {
+        let Some(Item::Session(item) | Item::Turn(item)) = items.get(index) else {
             let label = content.empty.clone();
             return vec![Line::from(label)];
         };
-        match steel_card(*item, &content, (&mut *renderer, colors), width) {
+        match choice_card(&content, *item, colors) {
             Ok(rows) => rows,
             Err(error) => {
                 let message = error.to_string();

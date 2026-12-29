@@ -990,21 +990,6 @@ async fn usage_snapshot(
     .await
 }
 
-pub async fn preview(directory: Option<&std::path::Path>, state: &str) -> String {
-    let Some(directory) = directory else {
-        return "Preview requires an interactive session".to_owned();
-    };
-    let path = directory.join("preview.scm");
-    let args = [state];
-    let file = path.as_path();
-    let source = Some(file);
-    match hooks::policy(source, Extension::Preview, "render-preview", &args).await {
-        Ok(Some(card)) => card,
-        Ok(None) => "Choose pending, running, failure or monitoring-error".to_owned(),
-        Err(reason) => format!("preview.scm: {reason}"),
-    }
-}
-
 fn outcome(content: String, success: bool) -> Outcome {
     let status = if success {
         Status::Success
@@ -1266,7 +1251,7 @@ async fn preview_tool(handlers: Option<&std::path::Path>, raw: &str) -> Result<O
     let state = arguments.get("state").and_then(serde_json::Value::as_str);
     let directory = handlers.and_then(std::path::Path::parent);
     let card = match state {
-        Some(value) => preview(directory, value).await,
+        Some(value) => crate::capabilities::commands::preview_from_disk(directory, value).await,
         None => "Expected preview state".to_owned(),
     };
     let valid = state.is_some();

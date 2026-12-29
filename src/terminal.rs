@@ -1,6 +1,6 @@
 use crate::api_keys;
 use crate::capabilities::appearance;
-use crate::capabilities::{api, blocks, layout, render};
+use crate::capabilities::{api, blocks, commands as command_host, layout, render};
 use crate::completion::{bindings as rules, menu as completion, prompt};
 
 use crate::events::{Bus, Notice};
@@ -13,7 +13,7 @@ use crate::orchestration;
 use crate::outcome;
 use crate::session;
 use crate::ui;
-use crate::watch::{self, Changes};
+use crate::watch;
 use crate::{
     chat, config,
     context::{self, Conversation},
@@ -21,13 +21,14 @@ use crate::{
 };
 use crate::{
     editor::{self, Action, Binding},
-    extensions::{self, Renderer, Settings},
+    extensions::{self, Settings},
     footer,
     herdr::{self, Reporter, State},
     theme,
 };
 use crate::{handoff, live, statusline};
 use pank_gleam::contracts::chat as chat_view;
+use pank_gleam::contracts::commands::{self, InputDecision, PreviewResult, ResolvedTarget};
 use pank_gleam::contracts::{
     context::{self as policy, Decision, Event as Policy, Step as SessionStep},
     interface::{self, Destination, Event as Feedback},
@@ -45,31 +46,6 @@ use std::{
 use tracing::Instrument as _;
 
 const REFRESH: Duration = Duration::from_secs(2);
-
-#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-enum Command {
-    ApiKeys,
-    Cache,
-    Context,
-    Extension,
-    Instructions,
-    Job,
-    Jobs,
-    Log,
-    New,
-    Omit,
-    Pick,
-    Preview,
-    Reference,
-    Reload,
-    Restore,
-    Resume,
-    Send,
-    Sessions,
-    StopJob,
-    Usage,
-    Workflow,
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -114,20 +90,21 @@ enum Request {
 
 #[derive(Debug)]
 enum Submission {
+    Command(commands::Invocation),
     Draft(String),
     Handoff,
     Prepared(Request),
+}
+
+enum PendingSubmission {
+    Command(commands::Invocation),
+    Draft(String),
 }
 
 enum Selection {
     Exit,
     Idle,
     Send(Request),
-}
-
-enum Alias {
-    Draft(String),
-    Notice(String),
 }
 
 enum Outcome {
@@ -167,7 +144,7 @@ pub struct Screen {
     model: ui::Model,
     pending_stop: Option<PendingStop>,
     prompt: Option<crate::events::PromptKind>,
-    submissions: std::collections::VecDeque<String>,
+    submissions: std::collections::VecDeque<PendingSubmission>,
     views: Views,
 }
 
@@ -182,7 +159,7 @@ type ActivityView = live::View<chat_view::ActivitySnapshot, Option<chat_view::Ac
 
 struct Overlays {
     context: modal::View,
-    help: Renderer,
+    help: command_host::Help,
     tools: modal::ToolsView,
 }
 
@@ -198,10 +175,9 @@ struct Views {
     bindings: prompt::Keys,
     blocks: Vec<(String, appearance::Panel)>,
     budget: BudgetView,
-    builtins: Renderer,
     bus: Bus,
     colors: theme::Palette,
-    commands: std::path::PathBuf,
+    commands: command_host::Registry,
     completion: completion::Menu,
     conversation: layout::Cache,
     facts: crate::facts::Subscription,
@@ -219,6 +195,7 @@ struct Views {
     notices: Notices,
     overlays: Box<Overlays>,
     pending: Vec<(String, appearance::Panel)>,
+    preview: command_host::Preview,
     prompt: prompt::Prompt,
     refresh: tokio::time::Interval,
     reporter: Reporter,
@@ -279,7 +256,13 @@ fn show_text(screen: &mut Screen, text: &str) {
 fn enqueue(screen: &mut Screen, message: String) {
     let queued = ui::Message::Queue(&message);
     ui::update(&mut screen.model, queued);
-    screen.submissions.push_back(message);
+    let pending = PendingSubmission::Draft(message);
+    screen.submissions.push_back(pending);
+}
+
+fn enqueue_command(screen: &mut Screen, invocation: commands::Invocation) {
+    let pending = PendingSubmission::Command(invocation);
+    screen.submissions.push_back(pending);
 }
 
 fn restore(screen: &mut Screen, draft: String) {
@@ -428,12 +411,13 @@ async fn start_chat_views(
 async fn load_overlays(
     session: &pank_gleam::Session,
     directory: &std::path::Path,
-    changes: &Changes,
 ) -> io::Result<Box<Overlays>> {
-    let load = |extension| extensions::bundled(directory, extension, changes);
     let source = budget_source(directory);
     let context = live::start(session, source, &policy::VIEW)?;
-    let (help, tools) = tokio::try_join!(load(Extension::Help), start_tools(session, directory))?;
+    let (help, tools) = tokio::try_join!(
+        command_host::start_help(session, directory),
+        start_tools(session, directory)
+    )?;
     let overlays = Overlays {
         context,
         help,
@@ -447,11 +431,15 @@ async fn prime_prompt(
     prompt: &mut prompt::Prompt,
     model: &ui::Model,
     settings: &extensions::Settings,
+    commands: &command_host::Registry,
     colors: &theme::Palette,
 ) -> io::Result<()> {
+    let active = live::value(commands);
+    let registry = active.as_deref().map(commands::active_registry);
     let data = prompt::facts(
         model,
         settings,
+        registry,
         entry::Menu::Hidden,
         entry::Panel::Closed,
         colors,
@@ -470,6 +458,26 @@ fn publish_initial(model: &ui::Model, settings: &Settings) {
     let provider = extensions::active(settings);
     let facts = crate::facts::snapshot(model, &provider, settings, None);
     api::publish(&facts);
+}
+
+async fn start_command_views(
+    session: &pank_gleam::Session,
+    directory: &std::path::Path,
+) -> io::Result<(command_host::Registry, command_host::Preview)> {
+    tokio::try_join!(
+        command_host::start_registry(session, directory),
+        command_host::start_preview(session, directory),
+    )
+}
+
+async fn command_views_changed(
+    commands: &mut command_host::Registry,
+    preview: &mut command_host::Preview,
+) -> io::Result<()> {
+    tokio::select! {
+        result = live::changed(commands) => result,
+        result = live::changed(preview) => result,
+    }
 }
 
 pub async fn new_screen(
@@ -491,13 +499,12 @@ pub async fn new_screen(
     let (bus, notices) = host::start(extensions, &changes, port, &session);
     let status = statusline::start(extensions, &session)?;
     let prompt_state = prompt_input(&model);
-    let overlays = load_overlays(&session, extensions, &changes);
-    let load = |extension| extensions::bundled(extensions, extension, &changes);
+    let overlays = load_overlays(&session, extensions);
     let (
         (activity, budget, messages, responses),
         (bindings, mouse, mut prompt),
         (wording, interface),
-        builtins,
+        (commands, preview),
         overlays,
         layout,
         (theme, colors),
@@ -505,7 +512,7 @@ pub async fn new_screen(
         start_chat_views(&session, extensions),
         Box::pin(prompt::start(extensions, &session)),
         appearance::interface(&session, extensions, prompt_state),
-        load(Extension::Builtins),
+        start_command_views(&session, extensions),
         Box::pin(overlays),
         appearance::layout(&session, extensions),
         appearance::theme(&session, extensions),
@@ -516,13 +523,14 @@ pub async fn new_screen(
     let source = appearance::source(&root, Extension::Facts);
     let facts = crate::facts::subscribe(&session, source)?;
     if visible.contains(&Extension::Input) {
-        prime_prompt(&mut prompt, &model, &settings, &colors).await?;
+        prime_prompt(&mut prompt, &model, &settings, &commands, &colors).await?;
     }
     let mut views = Views {
         accepted,
         layout_error: None,
         listeners: crate::listeners::registry::View::default(),
         pending: Vec::new(),
+        preview,
         root,
         session,
         wording,
@@ -546,8 +554,7 @@ pub async fn new_screen(
         handoff: extensions.join(handoff::FILE),
         input_hook: None,
         stop_hook: None,
-        builtins,
-        commands: path(Extension::Commands),
+        commands,
         instructions_for: None,
         conversation: layout::Cache::default(),
         layout,
@@ -785,15 +792,15 @@ async fn instruction_command(
     events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
-    command: Command,
+    command: &ResolvedTarget,
 ) -> Result<bool, Error> {
     let conversation = &mut state.conversation;
     match command {
-        Command::Instructions => {
+        ResolvedTarget::Instructions => {
             let notice = instructions::report(&conversation.instructions);
             show_text(screen, &notice);
         }
-        Command::Reload => {
+        ResolvedTarget::Reload => {
             let Some(result) =
                 current_instructions(terminal, events, screen, &mut state.execution).await?
             else {
@@ -813,89 +820,84 @@ async fn instruction_command(
             };
             report_feedback(terminal, events, screen, &mut state.execution, event).await?;
         }
-        Command::ApiKeys
-        | Command::Cache
-        | Command::Workflow
-        | Command::Context
-        | Command::Extension
-        | Command::Job
-        | Command::Log
-        | Command::Jobs
-        | Command::New
-        | Command::Omit
-        | Command::Pick
-        | Command::Preview
-        | Command::Reference
-        | Command::Restore
-        | Command::Resume
-        | Command::Send
-        | Command::Sessions
-        | Command::StopJob
-        | Command::Usage => return Ok(false),
+        ResolvedTarget::ApiKeys
+        | ResolvedTarget::Cache
+        | ResolvedTarget::Workflow
+        | ResolvedTarget::Context
+        | ResolvedTarget::Extension
+        | ResolvedTarget::Job
+        | ResolvedTarget::Log
+        | ResolvedTarget::Jobs
+        | ResolvedTarget::New
+        | ResolvedTarget::Omit
+        | ResolvedTarget::Continue
+        | ResolvedTarget::ReferenceCurrent
+        | ResolvedTarget::Preview
+        | ResolvedTarget::Reference
+        | ResolvedTarget::Restore
+        | ResolvedTarget::Resume
+        | ResolvedTarget::Help
+        | ResolvedTarget::Notice
+        | ResolvedTarget::PeerNotice
+        | ResolvedTarget::Editor(_)
+        | ResolvedTarget::Model(_)
+        | ResolvedTarget::Palette
+        | ResolvedTarget::Subagents
+        | ResolvedTarget::Sessions
+        | ResolvedTarget::StopJob
+        | ResolvedTarget::Usage => return Ok(false),
     }
     Ok(true)
-}
-
-async fn command_alias(commands: std::path::PathBuf, draft: String) -> Alias {
-    let command = draft.trim();
-    if !command.starts_with('/') || command.contains('\n') {
-        return Alias::Draft(draft);
-    }
-    let args = [command];
-    let file = commands.as_path();
-    let source = Some(file);
-    match hooks::policy(source, Extension::Commands, "handle-command", &args).await {
-        Ok(None) => Alias::Draft(draft),
-        Ok(Some(value)) if value.starts_with('/') => Alias::Draft(value),
-        Ok(Some(value)) => Alias::Notice(value),
-        Err(reason) => {
-            let notice = format!("commands.scm: {reason}");
-            Alias::Notice(notice)
-        }
-    }
 }
 
 async fn context_command(
     handlers: &std::path::Path,
     settings: &Settings,
     conversation: &mut Conversation,
-    command: Command,
+    command: &ResolvedTarget,
     arguments: &str,
     metrics: &chat::Metrics,
 ) -> Option<String> {
     let mut words = arguments.split_whitespace();
     let include = match command {
-        Command::Usage => {
+        ResolvedTarget::Usage => {
             let window = extensions::model_details(settings).context;
             let path = Some(handlers);
             let report = chat::usage_report(conversation, metrics, window, path).await;
             return Some(report);
         }
-        Command::Cache => {
+        ResolvedTarget::Cache => {
             let journal = &conversation.journal;
             let path = Some(handlers);
             let report = chat::cache_report(&journal.requests, journal.restored, path).await;
             return Some(report);
         }
-        Command::Omit => false,
-        Command::Restore => true,
-        Command::ApiKeys
-        | Command::Workflow
-        | Command::Context
-        | Command::Extension
-        | Command::Instructions
-        | Command::Job
-        | Command::Log
-        | Command::Jobs
-        | Command::New
-        | Command::Pick
-        | Command::Preview
-        | Command::Reference
-        | Command::Reload
-        | Command::Resume
-        | Command::Send
-        | Command::Sessions
-        | Command::StopJob => return None,
+        ResolvedTarget::Omit => false,
+        ResolvedTarget::Restore => true,
+        ResolvedTarget::ApiKeys
+        | ResolvedTarget::Workflow
+        | ResolvedTarget::Context
+        | ResolvedTarget::Extension
+        | ResolvedTarget::Instructions
+        | ResolvedTarget::Job
+        | ResolvedTarget::Log
+        | ResolvedTarget::Jobs
+        | ResolvedTarget::New
+        | ResolvedTarget::Continue
+        | ResolvedTarget::ReferenceCurrent
+        | ResolvedTarget::Preview
+        | ResolvedTarget::Reference
+        | ResolvedTarget::Reload
+        | ResolvedTarget::Resume
+        | ResolvedTarget::Help
+        | ResolvedTarget::Notice
+        | ResolvedTarget::PeerNotice
+        | ResolvedTarget::Editor(_)
+        | ResolvedTarget::Model(_)
+        | ResolvedTarget::Palette
+        | ResolvedTarget::Subagents
+        | ResolvedTarget::Sessions
+        | ResolvedTarget::StopJob => return None,
     };
     let number = words.next().map(str::parse::<usize>);
     if let Some(Ok(turn)) = number
@@ -907,21 +909,6 @@ async fn context_command(
     }
     let hint = feedback(handlers, Feedback::Turn).await;
     Some(hint)
-}
-
-fn renderer_errors(views: &Views) -> Vec<String> {
-    let handlers = [
-        (&views.builtins, "Builtins error"),
-        (&views.overlays.help, "Help error"),
-    ];
-    handlers
-        .into_iter()
-        .filter_map(|(renderer, label)| {
-            let reason = extensions::failure(renderer)?;
-            let diagnostic = format!("{label}: {reason}");
-            Some(diagnostic)
-        })
-        .collect()
 }
 
 fn split_nonempty(text: &str) -> Vec<String> {
@@ -959,6 +946,9 @@ fn messages_snapshot(
         hints.push(hint);
     }
     let mut errors = [
+        live::error(&views.commands, "Commands"),
+        live::error(&views.preview, "Preview"),
+        live::error(&views.overlays.help, "Help"),
         live::error(&views.layout, "Layout"),
         views.layout_error.clone(),
         live::error(&views.theme, "Theme"),
@@ -980,8 +970,6 @@ fn messages_snapshot(
     }
     let listeners = crate::listeners::registry::errors(&views.listeners);
     errors.extend(listeners);
-    let diagnostics = renderer_errors(views);
-    errors.extend(diagnostics);
     let keys = live::error(&views.bindings, "Keybindings");
     errors.extend(keys);
     let mouse = live::error(&views.mouse, "Mouse");
@@ -1378,10 +1366,10 @@ fn paint_text(
     layout::paint(frame, pane, widget);
 }
 
-fn modal_renderers(views: &mut Views) -> modal::Renderers<'_> {
+fn modal_renderers(views: &Views) -> modal::Renderers<'_> {
     modal::Renderers {
         context: &views.overlays.context,
-        help: &mut views.overlays.help,
+        help: live::value(&views.overlays.help),
         worker_limit: views.interface.worker_limit,
         tools: &views.overlays.tools,
     }
@@ -1399,17 +1387,32 @@ fn completion_menu(
         return Ok(empty);
     }
     let view = live::value(&views.prompt);
+    let active = live::value(&views.commands);
+    let registry = active.as_deref().map(commands::active_registry);
     let menu = if loading || modal::open(&model.transcript.tools) {
         views.completion = completion::Menu::default();
         entry::Menu::Hidden
     } else if let Some(palette) = &model.palette {
         prompt::palette(palette)
     } else {
-        completion::update(&mut views.completion, &view, &model.editor);
+        let current = active.as_ref();
+        completion::update(
+            &mut views.completion,
+            &view.file_marker,
+            current,
+            &model.editor,
+        );
         completion::visible(&views.completion)
     };
     let visible = !matches!(menu, entry::Menu::Hidden);
-    let facts = prompt::facts(model, &views.settings, menu, entry::Panel::Closed, colors);
+    let facts = prompt::facts(
+        model,
+        &views.settings,
+        registry,
+        menu,
+        entry::Panel::Closed,
+        colors,
+    );
     live::update(&views.prompt, facts);
     if visible {
         prompt::rows(&view.menu, colors)
@@ -1583,7 +1586,7 @@ fn view(
             layout::hyperlinks(frame, &mut views.conversation);
             if !loading {
                 let renderers = modal_renderers(views);
-                tools = modal::render(frame, &model.transcript.tools, &colors, renderers);
+                tools = modal::render(frame, &model.transcript.tools, &colors, &renderers);
             }
         })
         .map_err(io::Error::other)?;
@@ -1674,17 +1677,21 @@ async fn requested<T>(request: Option<&mut futures_util::future::BoxFuture<'stat
     }
 }
 
-async fn overlays_changed(overlays: &mut Overlays, keys: &mut Option<api_keys::Dialog>) {
+async fn overlays_changed(
+    overlays: &mut Overlays,
+    keys: &mut Option<api_keys::Dialog>,
+) -> io::Result<()> {
     tokio::select! {
+        result = live::changed(&mut overlays.help) => result?,
         () = api_keys::settle(keys) => {},
         result = live::changed(&mut overlays.context) => if let Err(error)=result {tracing::error!(%error);},
-        () = extensions::changed(&mut overlays.help, &[]) => {},
         result = live::changed(&mut overlays.tools) => {
             if let Err(error) = result {
                 tracing::warn!(%error);
             }
         },
     }
+    Ok(())
 }
 
 fn apply_labels(views: &mut Views) {
@@ -1810,12 +1817,12 @@ async fn background(
             result?;
             Ok(refresh)
         },
-        () = extensions::changed(&mut screen.views.builtins,&["probe", ""]) => Ok(refresh),
+        result = command_views_changed(&mut screen.views.commands, &mut screen.views.preview) => {result?; Ok(refresh)},
         result=prompt::bindings_changed(&mut screen.views.bindings, &mut screen.views.mouse)=>{result?;Ok(refresh)},
         result=live::changed(&mut screen.views.wording)=>{result?;apply_labels(&mut screen.views);Ok(refresh)},
         result=live::changed(&mut screen.views.theme)=>{result?;apply_colors(&mut screen.views);Ok(refresh)},
         result=live::changed(&mut screen.views.layout)=>{result?;Ok(refresh)},
-        () = overlays_changed(&mut screen.views.overlays, &mut screen.api_keys) => Ok(refresh),
+        result = overlays_changed(&mut screen.views.overlays, &mut screen.api_keys) => {result?; Ok(refresh)},
         result = live::changed(&mut screen.views.status), if is_visible(&screen.views, Extension::Statusline) => {
             result?;
             Ok(refresh)
@@ -1914,8 +1921,14 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> ui::Message<'static
         )
     {
         let view = live::value(&screen.views.prompt);
-        let Some(chosen) = prompt::choose(&view, palette, &screen.views.settings) else {
-            return ui::Message::Refresh;
+        let active = live::value(&screen.views.commands);
+        let registry = active.as_deref().map(commands::active_registry);
+        let chosen = match prompt::choose(&view, palette, &screen.views.settings, registry) {
+            Some(prompt::Choice::Invoke(invocation)) => {
+                return ui::Message::PaletteCommand(invocation);
+            }
+            Some(prompt::Choice::Shortcut(selected)) => selected,
+            None => return ui::Message::Refresh,
         };
         let pressed = ui::Key {
             name,
@@ -1933,14 +1946,78 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> ui::Message<'static
     ui::Message::Key(pressed)
 }
 
-async fn local_action(
-    request: (Command, &str, &str, &str),
-    state: &session::Session,
+async fn execute_notice(
     screen: &mut Screen,
+    invocation: &commands::Invocation,
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    execution: &mut session::Execution,
+) -> Result<String, Error> {
+    let Some(active) = live::value(&screen.views.commands) else {
+        let notice = "Commands unavailable".to_owned();
+        return Ok(notice);
+    };
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let seconds = elapsed.as_secs();
+    let now = i64::try_from(seconds).map_err(io::Error::other)?;
+    let session = screen.model.session.as_deref();
+    let target = commands::invocation_target(invocation);
+    let ctx = command_host::context(
+        target,
+        session,
+        &screen.model.published,
+        now,
+        &screen.views.settings,
+    );
+    let ctx = match responsive(terminal, events, screen, execution, ctx).await? {
+        Ok(context) => context,
+        Err(error) => {
+            let notice = format!("Cannot load messenger peers: {error}");
+            return Ok(notice);
+        }
+    };
+    let id = commands::invocation_id(invocation).clone();
+    let args = commands::invocation_args(invocation).to_owned();
+    let text = match command_host::execute(&screen.views.session, &active, id, args, ctx).await {
+        Ok(text) => text,
+        Err(error) => format!("commands.gleam: {error}"),
+    };
+    Ok(text)
+}
+
+async fn execute_preview(screen: &mut Screen, arguments: &str) {
+    let Some(active) = live::value(&screen.views.preview) else {
+        show_text(screen, "Preview unavailable");
+        return;
+    };
+    let state = arguments.to_owned();
+    match command_host::render_preview(&screen.views.session, &active, state).await {
+        Ok(PreviewResult::Card(card)) => show_text(screen, &card),
+        Ok(PreviewResult::Unknown) => show_text(
+            screen,
+            "Choose pending, running, failure or monitoring-error",
+        ),
+        Err(error) => {
+            let notice = format!("preview.gleam: {error}");
+            show_text(screen, &notice);
+        }
+    }
+}
+
+async fn local_action(
+    invocation: &commands::Invocation,
+    state: &mut session::Session,
+    screen: &mut Screen,
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
 ) -> Result<bool, Error> {
-    let (command, route, name, arguments) = request;
+    let command = commands::invocation_target(invocation);
+    let name = commands::invocation_slash(invocation);
+    let arguments = commands::invocation_args(invocation);
     match command {
-        Command::ApiKeys => {
+        ResolvedTarget::ApiKeys => {
             let view = live::value(&screen.views.prompt);
             match api_keys::open(&view) {
                 Ok(dialog) => screen.api_keys = Some(dialog),
@@ -1950,18 +2027,42 @@ async fn local_action(
                 }
             }
         }
-        Command::Context => {
+        ResolvedTarget::Context => {
             let turns = context::outline(&state.conversation);
             let opened = ui::Message::ContextOpened(turns);
             ui::update(&mut screen.model, opened);
         }
-        Command::Extension => session::command(&state.execution, name, arguments),
-        Command::Preview => {
-            let directory = screen.views.handlers.parent();
-            let card = chat::preview(directory, arguments).await;
-            show_text(screen, &card);
+        ResolvedTarget::Extension => session::command(&state.execution, name, arguments),
+        ResolvedTarget::Help | ResolvedTarget::Notice | ResolvedTarget::PeerNotice => {
+            let notice =
+                execute_notice(screen, invocation, terminal, events, &mut state.execution).await?;
+            show_text(screen, &notice);
         }
-        Command::Log => {
+        ResolvedTarget::Preview => execute_preview(screen, arguments).await,
+        ResolvedTarget::Subagents => show_roster(screen, &mut state.execution).await,
+        ResolvedTarget::Palette => {
+            let palette = editor::Palette::default();
+            screen.model.palette = Some(palette);
+        }
+        ResolvedTarget::Editor(binding) => {
+            let pressed = ui::Key {
+                name: String::new(),
+                now: tokio::time::Instant::now(),
+                shortcut: editor::Shortcut::Key {
+                    binding: *binding,
+                    behavior: editor::KeyBehavior::Edit,
+                },
+            };
+            let message = ui::Message::Key(pressed);
+            ui::update(&mut screen.model, message);
+        }
+        ResolvedTarget::Model(action) => {
+            if let Err(error) = extensions::select(&mut screen.views.settings, action, true) {
+                let reason = error.to_string();
+                show_text(screen, &reason);
+            }
+        }
+        ResolvedTarget::Log => {
             let registry = session::registry(&state.execution);
             let file = screen.views.handlers.with_file_name("agent.scm");
             match log_view::open(registry, file, arguments).await {
@@ -1969,24 +2070,31 @@ async fn local_action(
                 Err(error) => show_text(screen, &error),
             }
         }
-        Command::Jobs | Command::Job | Command::StopJob => {
+        ResolvedTarget::Jobs | ResolvedTarget::Job | ResolvedTarget::StopJob => {
+            let route = if matches!(command, ResolvedTarget::Jobs) {
+                "jobs"
+            } else if matches!(command, ResolvedTarget::Job) {
+                "job"
+            } else {
+                "stop-job"
+            };
             let path = screen.views.handlers.with_file_name("agent.scm");
             let message = session::job_command(&state.execution, &path, route, arguments).await;
             show_text(screen, &message);
         }
-        Command::Cache
-        | Command::Workflow
-        | Command::Instructions
-        | Command::New
-        | Command::Omit
-        | Command::Pick
-        | Command::Reference
-        | Command::Reload
-        | Command::Restore
-        | Command::Resume
-        | Command::Send
-        | Command::Sessions
-        | Command::Usage => return Ok(false),
+        ResolvedTarget::Cache
+        | ResolvedTarget::Workflow
+        | ResolvedTarget::Instructions
+        | ResolvedTarget::New
+        | ResolvedTarget::Omit
+        | ResolvedTarget::Continue
+        | ResolvedTarget::ReferenceCurrent
+        | ResolvedTarget::Reference
+        | ResolvedTarget::Reload
+        | ResolvedTarget::Restore
+        | ResolvedTarget::Resume
+        | ResolvedTarget::Sessions
+        | ResolvedTarget::Usage => return Ok(false),
     }
     Ok(true)
 }
@@ -2156,31 +2264,67 @@ async fn workflow(
     }
 }
 
+async fn session_route<'command>(
+    screen: &mut Screen,
+    invocation: &'command commands::Invocation,
+) -> Option<(&'command str, String, String)> {
+    let slash = commands::invocation_slash(invocation);
+    let args = commands::invocation_args(invocation);
+    let route = match commands::invocation_target(invocation) {
+        ResolvedTarget::New => ("new", String::new(), slash.to_owned()),
+        ResolvedTarget::Continue => ("resume", String::new(), slash.to_owned()),
+        ResolvedTarget::Sessions => ("sessions", String::new(), slash.to_owned()),
+        ResolvedTarget::Reference | ResolvedTarget::Resume if args.is_empty() => {
+            ("pick", String::new(), slash.to_owned())
+        }
+        ResolvedTarget::ReferenceCurrent => {
+            let Some(id) = screen.model.session.clone() else {
+                let detail = "Missing session ID".to_owned();
+                let event = Feedback::Reference(detail);
+                let notice = feedback(&screen.views.handlers, event).await;
+                show_text(screen, &notice);
+                return None;
+            };
+            let draft = format!("/reference {id}");
+            ("reference", id, draft)
+        }
+        ResolvedTarget::Reference => ("reference", args.to_owned(), format!("{slash} {args}")),
+        ResolvedTarget::Resume => ("resume", args.to_owned(), format!("{slash} {args}")),
+        ResolvedTarget::Workflow => (slash, String::new(), slash.to_owned()),
+        ResolvedTarget::ApiKeys
+        | ResolvedTarget::Cache
+        | ResolvedTarget::Context
+        | ResolvedTarget::Editor(_)
+        | ResolvedTarget::Extension
+        | ResolvedTarget::Help
+        | ResolvedTarget::Instructions
+        | ResolvedTarget::Job
+        | ResolvedTarget::Jobs
+        | ResolvedTarget::Log
+        | ResolvedTarget::Model(_)
+        | ResolvedTarget::Notice
+        | ResolvedTarget::PeerNotice
+        | ResolvedTarget::Omit
+        | ResolvedTarget::Palette
+        | ResolvedTarget::Preview
+        | ResolvedTarget::Reload
+        | ResolvedTarget::Restore
+        | ResolvedTarget::StopJob
+        | ResolvedTarget::Subagents
+        | ResolvedTarget::Usage => return None,
+    };
+    Some(route)
+}
+
 async fn session_action(
     events: &mut Input<'_>,
     terminal: &mut Render<'_>,
-    message: (String, Command, String, String),
+    invocation: &commands::Invocation,
     screen: &mut Screen,
     state: &mut session::Session,
 ) -> Result<Option<Request>, Error> {
-    let (draft, command, arguments, route) = message;
-    if !matches!(
-        command,
-        Command::New
-            | Command::Pick
-            | Command::Reference
-            | Command::Sessions
-            | Command::Resume
-            | Command::Workflow
-    ) {
-        let request = Request::Message(draft);
-        let sent = Some(request);
-        return Ok(sent);
-    }
-    let action_name = if command == Command::Workflow {
-        draft.trim()
-    } else {
-        route.as_str()
+    let Some((action_name, arguments, draft)) = session_route(screen, invocation).await else {
+        return Ok(None);
     };
     let Some(step) = workflow(terminal, events, screen, state, action_name).await? else {
         return Ok(None);
@@ -2636,21 +2780,16 @@ async fn startup(
     Ok(conversation)
 }
 
-fn route_message<'draft>(
-    screen: &mut Screen,
-    draft: &'draft str,
-) -> (String, &'draft str, &'draft str) {
+fn slash_command(
+    registry: &commands::Registry,
+    draft: &str,
+) -> Result<commands::Invocation, commands::Rejection> {
     let raw = draft.trim();
     let (name, args) = match raw.split_once(char::is_whitespace) {
-        Some((name, args)) => (name, args.trim()),
+        Some(parts) => parts,
         None => (raw, ""),
     };
-    let route = if name.starts_with('/') {
-        extensions::text(&mut screen.views.builtins, &[name, args])
-    } else {
-        "send".to_owned()
-    };
-    (route, name, args)
+    commands::invoke_slash(registry, name, args)
 }
 
 fn locations(
@@ -2744,11 +2883,13 @@ async fn handle_context(
     events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
-    command: Command,
+    command: &ResolvedTarget,
     args: &str,
 ) -> Result<bool, Error> {
-    if matches!(command, Command::Context | Command::Omit | Command::Restore)
-        && edits_restricted(screen).await
+    if matches!(
+        command,
+        ResolvedTarget::Context | ResolvedTarget::Omit | ResolvedTarget::Restore
+    ) && edits_restricted(screen).await
     {
         return Ok(true);
     }
@@ -2824,31 +2965,65 @@ async fn handle_draft(
     submitted: String,
     terminal: &mut Render<'_>,
 ) -> Result<Option<Request>, Error> {
-    let commands = screen.views.commands.clone();
-    let alias = command_alias(commands, submitted);
-    let draft = match responsive(terminal, events, screen, &mut state.execution, alias).await? {
-        _ if matches!(screen.flow, Flow::Exit) => return Ok(None),
-        Alias::Draft(expanded) => expanded,
-        Alias::Notice(notice) => {
-            show_text(screen, &notice);
-            return Ok(None);
+    let Some(active) = live::value(&screen.views.commands) else {
+        show_text(screen, "Commands unavailable");
+        return Ok(None);
+    };
+    let registry = commands::active_registry(&active);
+    let result = if submitted.trim_start().starts_with('/') {
+        slash_command(registry, &submitted)
+    } else {
+        let session = screen.views.session.clone();
+        let transform = command_host::transform(&session, &active, submitted);
+        match responsive(terminal, events, screen, &mut state.execution, transform).await? {
+            _ if matches!(screen.flow, Flow::Exit) => return Ok(None),
+            Ok(InputDecision::Send(draft)) => {
+                if !sendable(terminal, events, screen, state).await? {
+                    restore(screen, draft);
+                    return Ok(None);
+                }
+                let request = Request::Message(draft);
+                let sent = Some(request);
+                return Ok(sent);
+            }
+            Ok(InputDecision::Invoke { id, args }) => commands::invoke_id(registry, &id, &args),
+            Ok(InputDecision::Notice(text) | InputDecision::Reject(text)) => {
+                show_text(screen, &text);
+                return Ok(None);
+            }
+            Err(error) => {
+                let notice = format!("commands.gleam: {error}");
+                show_text(screen, &notice);
+                return Ok(None);
+            }
         }
     };
-    let (route, name, args) = route_message(screen, &draft);
-    let command: Command = clap::ValueEnum::from_str(&route, false).map_err(io::Error::other)?;
-    if command == Command::Send && !sendable(terminal, events, screen, state).await? {
-        restore(screen, draft);
-        return Ok(None);
+    match result {
+        Ok(invocation) => handle_command(events, screen, state, &invocation, terminal).await,
+        Err(error) => {
+            let notice = error.to_string();
+            show_text(screen, &notice);
+            Ok(None)
+        }
     }
+}
+
+async fn handle_command(
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+    invocation: &commands::Invocation,
+    terminal: &mut Render<'_>,
+) -> Result<Option<Request>, Error> {
+    let command = commands::invocation_target(invocation);
+    let args = commands::invocation_args(invocation);
     if instruction_command(terminal, events, screen, state, command).await?
         || handle_context(terminal, events, screen, state, command, args).await?
-        || local_action((command, &route, name, args), state, screen).await?
+        || local_action(invocation, state, screen, terminal, events).await?
     {
         return Ok(None);
     }
-    let arguments = args.to_owned();
-    let message = (draft, command, arguments, route);
-    let task = session_action(events, terminal, message, screen, state);
+    let task = session_action(events, terminal, invocation, screen, state);
     Box::pin(task).await
 }
 
@@ -2914,9 +3089,12 @@ where
     if let Some(dialog) = &screen.api_keys {
         let colors = screen.views.colors.clone();
         let state = api_keys::panel(dialog)?;
+        let active = live::value(&screen.views.commands);
+        let registry = active.as_deref().map(commands::active_registry);
         let data = prompt::facts(
             &screen.model,
             &screen.views.settings,
+            registry,
             entry::Menu::Hidden,
             state,
             &colors,
@@ -3070,15 +3248,22 @@ fn paint(
     terminal(screen, false)
 }
 
-fn roster_command(screen: &Screen, message: &str) -> bool {
-    let command = message.trim();
-    command.starts_with('/') && command == screen.views.interface.roster.clone()
-}
-
-fn extension_command(screen: &mut Screen, message: &str) -> bool {
-    let (route, _, _) = route_message(screen, message);
-    let command: Result<Command, String> = clap::ValueEnum::from_str(&route, false);
-    command.is_ok_and(|known| known == Command::Extension)
+async fn queue_invocation(
+    screen: &mut Screen,
+    execution: &mut session::Execution,
+    paused: bool,
+    invocation: commands::Invocation,
+) {
+    let target = commands::invocation_target(&invocation);
+    if matches!(target, ResolvedTarget::Subagents) {
+        show_roster(screen, execution).await;
+    } else if paused && matches!(target, ResolvedTarget::Extension) {
+        let name = commands::invocation_slash(&invocation);
+        let args = commands::invocation_args(&invocation);
+        session::command(execution, name, args);
+    } else {
+        enqueue_command(screen, invocation);
+    }
 }
 
 async fn show_roster(screen: &mut Screen, execution: &mut session::Execution) {
@@ -3087,15 +3272,17 @@ async fn show_roster(screen: &mut Screen, execution: &mut session::Execution) {
         .workers
         .into_iter()
         .map(|worker| tool_log::worker_json(&worker))
-        .collect();
-    let roster = serde_json::Value::Array(entries).to_string();
-    let commands = screen.views.commands.as_path();
-    let source = Some(commands);
-    let result = hooks::policy(source, Extension::Commands, "subagent-report", &[&roster]).await;
-    match result {
-        Ok(Some(text)) => show_text(screen, &text),
-        Ok(None) => show_text(screen, "commands.scm: expected a subagent report"),
-        Err(reason) => show_text(screen, &format!("commands.scm: {reason}")),
+        .collect::<Vec<_>>();
+    let Some(active) = live::value(&screen.views.commands) else {
+        show_text(screen, "Commands unavailable");
+        return;
+    };
+    match command_host::subagent_report(&screen.views.session, &active, &entries).await {
+        Ok(text) => show_text(screen, &text),
+        Err(error) => {
+            let notice = format!("commands.gleam: {error}");
+            show_text(screen, &notice);
+        }
     }
 }
 
@@ -3138,19 +3325,26 @@ async fn effect(
             report_job(screen, shown, text);
             Outcome::Refresh
         }
-        ui::Effect::Queue(message)
-        | ui::Effect::Dispatch(Action::Steer(message) | Action::Submit(message))
-            if roster_command(screen, &message) =>
-        {
-            show_roster(screen, execution).await;
+        ui::Effect::Invoke(invocation) => {
+            queue_invocation(screen, execution, paused, invocation).await;
             Outcome::Refresh
         }
         ui::Effect::Queue(message)
         | ui::Effect::Dispatch(Action::Steer(message) | Action::Submit(message))
-            if paused && extension_command(screen, &message) =>
+            if message.trim_start().starts_with('/') =>
         {
-            let (_, name, arguments) = route_message(screen, &message);
-            session::command(execution, name, arguments);
+            let Some(active) = live::value(&screen.views.commands) else {
+                show_text(screen, "Commands unavailable");
+                return Ok(Outcome::Refresh);
+            };
+            let registry = commands::active_registry(&active);
+            match slash_command(registry, &message) {
+                Ok(invocation) => queue_invocation(screen, execution, paused, invocation).await,
+                Err(error) => {
+                    let notice = error.to_string();
+                    show_text(screen, &notice);
+                }
+            }
             Outcome::Refresh
         }
         ui::Effect::Queue(message) => {
@@ -3275,10 +3469,15 @@ fn take_submission(screen: &mut Screen) -> Option<Submission> {
     }
     let message = screen.submissions.pop_front()?;
     screen.pending_stop = None;
-    let taken = ui::Message::Dequeue(&message);
-    ui::update(&mut screen.model, taken);
-    let draft = Submission::Draft(message);
-    Some(draft)
+    let submission = match message {
+        PendingSubmission::Command(invocation) => Submission::Command(invocation),
+        PendingSubmission::Draft(message) => {
+            let taken = ui::Message::Dequeue(&message);
+            ui::update(&mut screen.model, taken);
+            Submission::Draft(message)
+        }
+    };
+    Some(submission)
 }
 
 async fn next_message(
@@ -3708,6 +3907,10 @@ async fn select_request(
             Some(request)
         }
         Some(Submission::Handoff) => summary_request(terminal, events, screen, state).await?,
+        Some(Submission::Command(invocation)) => {
+            let task = handle_command(events, screen, state, &invocation, terminal);
+            Box::pin(task).await?
+        }
         Some(Submission::Draft(draft)) => {
             let task = handle_draft(events, screen, state, draft, terminal);
             Box::pin(task).await?

@@ -589,14 +589,6 @@ pub fn combined(roles: &[Role], colors: &Palette) -> Style {
     })
 }
 
-fn text(value: &SteelVal) -> Result<&str, Error> {
-    let SteelVal::StringV(value) = value else {
-        return Err(Error::Shape);
-    };
-    let result = value.as_str();
-    Ok(result)
-}
-
 fn owned(line: Line<'_>) -> Line<'static> {
     let mut output = Line::default();
     for span in line.spans {
@@ -613,39 +605,6 @@ fn append(target: &mut Line<'static>, line: Line<'static>) {
         span.style = line.style.patch(span.style);
         target.push_span(span);
     }
-}
-
-fn grid_rows(
-    destinations: &mut Destinations,
-    rows: &SteelVal,
-    colors: &Palette,
-    width: usize,
-) -> Result<Vec<Vec<Line<'static>>>, Error> {
-    let SteelVal::ListV(rows) = rows else {
-        return Err(Error::Shape);
-    };
-    let mut grid = Vec::new();
-    for row in rows.iter() {
-        let SteelVal::ListV(cells) = row else {
-            return Err(Error::Shape);
-        };
-        let mut columns = Vec::new();
-        for cell in cells.iter() {
-            let pieces = draw(destinations, cell, colors, width)?;
-            columns.extend(pieces);
-        }
-        grid.push(columns);
-    }
-    Ok(grid)
-}
-
-pub fn document(value: &SteelVal, colors: &Palette, width: usize) -> Result<Document, Error> {
-    let mut destinations = Destinations::new();
-    let lines = draw(&mut destinations, value, colors, width)?;
-    Ok(Document {
-        destinations,
-        lines,
-    })
 }
 
 fn hyperlink(
@@ -669,111 +628,6 @@ fn hyperlink(
         }
     }
     Ok(())
-}
-
-fn draw(
-    destinations: &mut Destinations,
-    value: &SteelVal,
-    colors: &Palette,
-    width: usize,
-) -> Result<Vec<Line<'static>>, Error> {
-    if let SteelVal::StringV(content) = value {
-        let rows = content
-            .as_str()
-            .split('\n')
-            .map(|row| {
-                let copy = row.to_owned();
-                Line::from(copy)
-            })
-            .collect();
-        return Ok(rows);
-    }
-    let SteelVal::ListV(node) = value else {
-        return Err(Error::Shape);
-    };
-    let mut parts = node.iter();
-    let head = parts.next().ok_or(Error::Shape)?;
-    let action = text(head)?;
-    let args = parts.collect::<Vec<_>>();
-    let mut lines = Vec::new();
-    match (action, args.as_slice()) {
-        ("column", children) => {
-            for child in children {
-                let block = draw(destinations, child, colors, width)?;
-                lines.extend(block);
-            }
-        }
-        ("row", children) => {
-            let mut line = Line::default();
-            for child in children {
-                let mut block = draw(destinations, child, colors, width)?;
-                if block.len() != 1 {
-                    return Err(Error::Shape);
-                }
-                let piece = block.pop().ok_or(Error::Shape)?;
-                append(&mut line, piece);
-            }
-            lines.push(line);
-        }
-        ("hyperlink", [target, child]) => {
-            let url = text(target)?;
-            lines = draw(destinations, child, colors, width)?;
-            hyperlink(destinations, url, &mut lines)?;
-        }
-        ("target" | "style", [name, child]) => {
-            let name = text(name)?;
-            lines = draw(destinations, child, colors, width)?;
-            let decoration = if action == "target" {
-                let Some(style) = crate::theme::named(colors, name) else {
-                    let message = format!("Unknown theme target: {name}");
-                    return Ok(vec![Line::from(message)]);
-                };
-                style
-            } else {
-                let role = role(name)?;
-                style(role, colors)
-            };
-            for line in &mut lines {
-                line.style = line.style.patch(decoration);
-            }
-        }
-        ("divider", [symbol]) => {
-            let glyph = text(symbol)?;
-            if unicode_width::UnicodeWidthStr::width(glyph) != 1 {
-                return Err(Error::Shape);
-            }
-            let rule = glyph.repeat(width);
-            let line = Line::from(rule);
-            lines.push(line);
-        }
-        ("fill", [child]) => {
-            let rows = draw(destinations, child, colors, width)?;
-            for line in rows {
-                highlight::fill(&mut lines, line, width);
-            }
-        }
-        ("grid", [SteelVal::IntV(minimum), bar, rule, cross, end, rows]) => {
-            let grid = grid_rows(destinations, rows, colors, width)?;
-            let markers = [text(bar)?, text(rule)?, text(cross)?, text(end)?];
-            let minimum = usize::try_from(*minimum)?;
-            lines = highlight::table(grid, colors, width, minimum, markers);
-        }
-        ("highlight", [name, source]) => {
-            let language = text(name)?;
-            let code = text(source)?;
-            for row in code.split('\n') {
-                let highlighted = highlight::syntax(row, language, colors);
-                let line = owned(highlighted);
-                lines.push(line);
-            }
-        }
-        _ => {
-            let name = action.to_owned();
-            let error = Error::Action(name);
-            return Err(error);
-        }
-    }
-    Ok(lines)
 }
 
 fn contains_fit(node: &chat::Node) -> bool {

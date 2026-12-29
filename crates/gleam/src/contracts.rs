@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod commands;
 pub mod context;
 pub mod editor;
 pub mod input;
@@ -34,6 +35,7 @@ pub(crate) enum Request {
     Mouse,
     Input(Box<input::Facts>),
     Status(Box<status::Status>),
+    Commands(Box<commands::Request>),
 }
 
 pub(super) fn answer(
@@ -100,6 +102,7 @@ pub(super) fn answer(
             let result = status::render(program, modules, &status);
             worker::answer(result)
         }
+        Request::Commands(request) => commands::answer(program, modules, *request),
     }
 }
 
@@ -119,6 +122,9 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "pank/status" => status::validate(module),
         "pank/stop" => stop::validate(module),
         "pank/theme" => theme::validate(module),
+        "pank/commands" => commands::validate(module),
+        "pank/help" => commands::validate_help(module),
+        "pank/preview" => commands::validate_preview(module),
         "pank/facts" => boundary::validate_facts(module),
         "pank/actions" => {
             schema::variants(

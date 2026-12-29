@@ -1,5 +1,6 @@
 use super::{
     Contract, Request,
+    commands::{self, CommandId},
     editor::{self, list, parts},
 };
 use crate::{
@@ -18,6 +19,14 @@ pub struct Preset {
     pub model: String,
     pub effort: String,
     pub default_effort: bool,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Command {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub shortcut: String,
+    pub help: String,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Key {
@@ -52,6 +61,7 @@ pub enum Menu {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Facts {
+    pub commands: Vec<Command>,
     pub presets: Vec<Preset>,
     pub phase: String,
     pub frame: String,
@@ -61,13 +71,10 @@ pub struct Facts {
     pub targets: Vec<String>,
     pub roles: Vec<String>,
 }
-#[derive(Serialize, Deserialize)]
-pub struct Item {
-    pub command: String,
-    pub title: String,
-    pub shortcut: String,
-    pub help: String,
-    pub action: editor::Shortcut,
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Action {
+    Command(CommandId),
+    Shortcut(editor::Shortcut),
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Span {
@@ -86,7 +93,7 @@ pub struct Dialog {
 pub struct Selection {
     pub query: String,
     pub offset: i64,
-    pub action: editor::Shortcut,
+    pub action: Action,
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct View {
@@ -94,7 +101,6 @@ pub struct View {
     pub working: Vec<Span>,
     pub scroll: Span,
     pub hint: String,
-    pub commands: Vec<Item>,
     pub selection: Option<Selection>,
     pub file_marker: String,
     pub menu: Rows,
@@ -125,6 +131,13 @@ pub const VIEW: Contract<Facts, Arc<View>> = Contract {
     },
     reply: std::marker::PhantomData,
 };
+const COMMAND: [Field<Command>; 5] = [
+    ("id: String", |c| text(&c.id)),
+    ("name: String", |c| text(&c.name)),
+    ("title: String", |c| text(&c.title)),
+    ("shortcut: String", |c| text(&c.shortcut)),
+    ("help: String", |c| text(&c.help)),
+];
 const PRESET: [Field<Preset>; 4] = [
     ("provider: String", |p| text(&p.provider)),
     ("model: String", |p| text(&p.model)),
@@ -142,7 +155,11 @@ const CHOICE: [Field<Choice>; 3] = [
     ("hint: String", |c| text(&c.hint)),
     ("selected: Bool", |c| Value::Boolean(c.selected)),
 ];
-const FACTS: [Field<Facts>; 6] = [
+const FACTS: [Field<Facts>; 7] = [
+    ("commands: List(Command)", |f| {
+        let values = f.commands.iter().map(|c| schema::encode(c, COMMAND));
+        run::list(values, None)
+    }),
     ("presets: List(Preset)", |f| {
         let values = f.presets.iter().map(|p| schema::encode(p, PRESET));
         run::list(values, None)
@@ -191,9 +208,18 @@ fn panel(data: &Panel) -> Value {
 
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
     schema::record(module, "Facts", FACTS)?;
+    schema::record(module, "Command", COMMAND)?;
     schema::record(module, "Preset", PRESET)?;
     schema::record(module, "Choice", CHOICE)?;
     schema::record(module, "Key", KEY)?;
+    schema::variants(
+        module,
+        "Action",
+        &[
+            ("RunCommand", &["id: String"]),
+            ("RunShortcut", &["shortcut: pank/editor.Shortcut"]),
+        ],
+    )?;
     schema::variants(
         module,
         "Panel",
@@ -228,7 +254,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "title: String",
                 "shortcut: String",
                 "help: String",
-                "action: pank/editor.Shortcut",
+                "action: Action",
             ],
         )],
     )?;
@@ -262,7 +288,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     schema::variants(
         module,
         "Selection",
-        &[("Unselected", &[]), ("Selected", &["pank/editor.Shortcut"])],
+        &[("Unselected", &[]), ("Selected", &["Action"])],
     )?;
     schema::variants(
         module,
@@ -274,7 +300,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "working: List(Span)",
                 "scroll: Span",
                 "hint: String",
-                "commands: List(Item)",
                 "selection: Selection",
                 "file_marker: String",
                 "menu: List(List(Span))",
@@ -284,28 +309,23 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         )],
     )
 }
-fn item(value: &Value) -> Result<Item, String> {
-    let (
-        _,
-        [
-            Value::Text(command),
-            Value::Text(title),
-            Value::Text(shortcut),
-            Value::Text(help),
-            action,
-        ],
-    ) = parts(value)?
-    else {
-        let reason = "input.gleam: invalid palette item".to_owned();
-        return Err(reason);
-    };
-    Ok(Item {
-        command: command.to_string(),
-        title: title.to_string(),
-        shortcut: shortcut.to_string(),
-        help: help.to_string(),
-        action: editor::shortcut(action)?,
-    })
+fn action(value: &Value) -> Result<Action, String> {
+    match parts(value)? {
+        (0, [Value::Text(id)]) => {
+            let parsed = commands::command_id(id)?;
+            let selected = Action::Command(parsed);
+            Ok(selected)
+        }
+        (1, [shortcut]) => {
+            let parsed = editor::shortcut(shortcut)?;
+            let selected = Action::Shortcut(parsed);
+            Ok(selected)
+        }
+        _ => {
+            let reason = "input.gleam: invalid palette action".to_owned();
+            Err(reason)
+        }
+    }
 }
 fn span(value: &Value) -> Result<Span, String> {
     let (_, [Value::Text(style), Value::Text(content)]) = parts(value)? else {
@@ -368,7 +388,6 @@ pub(super) fn render(
             working,
             scroll,
             Value::Text(hint),
-            commands,
             selected,
             Value::Text(marker),
             menu,
@@ -386,10 +405,10 @@ pub(super) fn render(
     }
     let selection = match (parts(selected)?, &facts.menu) {
         ((0, []), _) => None,
-        ((1, [action]), Menu::Palette(query, offset)) => Some(Selection {
+        ((1, [chosen]), Menu::Palette(query, offset)) => Some(Selection {
             query: query.clone(),
             offset: *offset,
-            action: editor::shortcut(action)?,
+            action: action(chosen)?,
         }),
         _ => {
             let reason = "input.gleam: invalid palette selection".to_owned();
@@ -401,7 +420,6 @@ pub(super) fn render(
         working: list(working, span)?,
         scroll: span(scroll)?,
         hint: hint.to_string(),
-        commands: list(commands, item)?,
         selection,
         file_marker: marker.to_string(),
         menu: rows(menu)?,

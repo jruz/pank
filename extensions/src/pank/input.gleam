@@ -4,13 +4,28 @@ pub type Preset {
   Preset(provider: String, model: String, effort: String, default_effort: Bool)
 }
 
+pub type Command {
+  Command(
+    id: String,
+    name: String,
+    title: String,
+    shortcut: String,
+    help: String,
+  )
+}
+
+pub type Action {
+  RunCommand(id: String)
+  RunShortcut(shortcut: editor.Shortcut)
+}
+
 pub type Item {
   Item(
     command: String,
     title: String,
     shortcut: String,
     help: String,
-    action: editor.Shortcut,
+    action: Action,
   )
 }
 
@@ -46,6 +61,7 @@ pub type Menu {
 
 pub type Facts {
   Facts(
+    commands: List(Command),
     presets: List(Preset),
     phase: String,
     frame: String,
@@ -71,7 +87,7 @@ pub type Dialog {
 
 pub type Selection {
   Unselected
-  Selected(editor.Shortcut)
+  Selected(Action)
 }
 
 pub type View {
@@ -80,7 +96,6 @@ pub type View {
     working: List(Span),
     scroll: Span,
     hint: String,
-    commands: List(Item),
     selection: Selection,
     file_marker: String,
     menu: List(List(Span)),

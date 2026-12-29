@@ -358,6 +358,9 @@ fn unit<T: Copy>(value: &Value, choices: &[(&str, T)]) -> Result<T, String> {
         .map(|(_, item)| *item)
         .ok_or_else(|| "Invalid editor variant".into())
 }
+pub(super) fn binding(value: &Value) -> Result<Binding, String> {
+    unit(value, &BINDING)
+}
 fn condition(value: &Value) -> Result<Condition, String> {
     let result = match parts(value)? {
         (0, [Value::Text(s)]) if !s.is_empty() => {

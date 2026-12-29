@@ -130,6 +130,11 @@ pub enum Peer {
     Unreachable { error: String, id: Id },
 }
 
+#[must_use]
+pub fn into_text(id: Id) -> String {
+    id.0
+}
+
 pub fn id(text: String) -> Result<Id, Error> {
     let length = text.len();
     let valid = (1..=64).contains(&length)

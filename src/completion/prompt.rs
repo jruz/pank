@@ -7,7 +7,10 @@ use crate::{
 
 use pank_gleam::{
     self as gleam,
-    contracts::{editor as bindings, input},
+    contracts::{
+        commands::{self, ResolvedTarget},
+        editor as bindings, input,
+    },
 };
 use ratatui::text::{Line, Span};
 use std::{io, path, sync::Arc};
@@ -15,6 +18,11 @@ use std::{io, path, sync::Arc};
 pub type Prompt = live::View<input::Facts, Arc<input::View>>;
 pub type Keys = live::View<(), Arc<bindings::Bindings>>;
 pub type Mouse = live::View<(), Option<Arc<bindings::Mouse>>>;
+
+pub enum Choice {
+    Invoke(commands::Invocation),
+    Shortcut(editor::Shortcut),
+}
 
 pub async fn bindings_changed(keys: &mut Keys, mouse: &mut Mouse) -> io::Result<()> {
     tokio::select! {
@@ -56,10 +64,31 @@ fn presets(settings: &extensions::Settings) -> Vec<input::Preset> {
         .collect()
 }
 
+fn published_commands(registry: Option<&commands::Registry>) -> Vec<input::Command> {
+    let Some(registry) = registry else {
+        return Vec::new();
+    };
+    commands::entries(registry)
+        .iter()
+        .map(|entry| {
+            let id = commands::entry_id(entry);
+            let name = commands::entry_name(entry);
+            input::Command {
+                id: commands::id_str(id).to_owned(),
+                name: commands::slash_str(name).to_owned(),
+                title: commands::entry_title(entry).to_owned(),
+                shortcut: commands::entry_shortcut(entry).to_owned(),
+                help: commands::entry_help(entry).to_owned(),
+            }
+        })
+        .collect()
+}
+
 #[must_use]
 pub fn facts(
     model: &ui::Model,
     settings: &extensions::Settings,
+    registry: Option<&commands::Registry>,
     menu: input::Menu,
     panel: input::Panel,
     colors: &theme::Palette,
@@ -75,6 +104,7 @@ pub fn facts(
     };
 
     input::Facts {
+        commands: published_commands(registry),
         presets: presets(settings),
         phase: ui::phase(model).to_owned(),
         frame,
@@ -94,21 +124,81 @@ pub fn choose(
     view: &input::View,
     palette: &editor::Palette,
     settings: &extensions::Settings,
-) -> Option<editor::Shortcut> {
+    registry: Option<&commands::Registry>,
+) -> Option<Choice> {
     let selection = view.selection.as_ref()?;
     if selection.query != editor::draft(&palette.query) || selection.offset != palette.offset {
         return None;
     }
-    if let editor::Shortcut::SelectModel {
-        action: editor::SelectionAction::Choose(slot),
-        ..
-    } = selection.action
-        && view.presets.get(slot) != presets(settings).get(slot)
-    {
-        return None;
+    match &selection.action {
+        input::Action::Command(id) => {
+            let registry = registry?;
+            let Ok(invocation) = commands::invoke_id(registry, id, "") else {
+                return None;
+            };
+            let choice = match commands::invocation_target(&invocation) {
+                ResolvedTarget::Palette => {
+                    let shortcut = editor::Shortcut::Palette { consume: false };
+                    Choice::Shortcut(shortcut)
+                }
+                ResolvedTarget::Editor(binding) => {
+                    let shortcut = editor::Shortcut::Key {
+                        binding: *binding,
+                        behavior: editor::KeyBehavior::Edit,
+                    };
+                    Choice::Shortcut(shortcut)
+                }
+                ResolvedTarget::Model(name) => {
+                    let selected_name = name.clone();
+                    let action = editor::SelectionAction::Named(selected_name);
+                    let shortcut = editor::Shortcut::SelectModel {
+                        action,
+                        consume: false,
+                    };
+                    Choice::Shortcut(shortcut)
+                }
+                ResolvedTarget::ApiKeys
+                | ResolvedTarget::Cache
+                | ResolvedTarget::Context
+                | ResolvedTarget::Continue
+                | ResolvedTarget::Extension
+                | ResolvedTarget::Help
+                | ResolvedTarget::Instructions
+                | ResolvedTarget::Job
+                | ResolvedTarget::Jobs
+                | ResolvedTarget::Log
+                | ResolvedTarget::New
+                | ResolvedTarget::PeerNotice
+                | ResolvedTarget::Notice
+                | ResolvedTarget::Omit
+                | ResolvedTarget::Preview
+                | ResolvedTarget::Reference
+                | ResolvedTarget::ReferenceCurrent
+                | ResolvedTarget::Reload
+                | ResolvedTarget::Restore
+                | ResolvedTarget::Resume
+                | ResolvedTarget::Sessions
+                | ResolvedTarget::StopJob
+                | ResolvedTarget::Subagents
+                | ResolvedTarget::Usage
+                | ResolvedTarget::Workflow => Choice::Invoke(invocation),
+            };
+            Some(choice)
+        }
+        input::Action::Shortcut(shortcut) => {
+            if let editor::Shortcut::SelectModel {
+                action: editor::SelectionAction::Choose(slot),
+                ..
+            } = shortcut
+                && view.presets.get(*slot) != presets(settings).get(*slot)
+            {
+                return None;
+            }
+            let cloned = shortcut.clone();
+            let choice = Choice::Shortcut(cloned);
+            Some(choice)
+        }
     }
-    let action = selection.action.clone();
-    Some(action)
 }
 
 #[must_use]

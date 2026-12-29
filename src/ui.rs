@@ -70,6 +70,7 @@ pub enum Message<'data> {
     Latest,
     Layout(Arrangement),
     PaletteChosen(Key),
+    PaletteCommand(pank_gleam::contracts::commands::Invocation),
     Paste(String),
     Published(String, serde_json::Value),
     Queue(&'data str),
@@ -110,6 +111,7 @@ pub enum Effect {
     Copy(String),
     Dispatch(editor::Action),
     End(TurnOutcome),
+    Invoke(pank_gleam::contracts::commands::Invocation),
     JobNotice { shown: bool, text: String },
     Mouse(bool),
     None,
@@ -234,6 +236,17 @@ fn filter_palette(model: &mut Model, binding: editor::Binding, name: &str) {
 fn palette_chosen(model: &mut Model, pressed: Key) -> Effect {
     model.palette = None;
     key(model, pressed)
+}
+
+fn palette_command(
+    model: &mut Model,
+    invocation: pank_gleam::contracts::commands::Invocation,
+) -> Effect {
+    model.palette = None;
+    model.exit_until = None;
+    model.stop_until = None;
+    feedback::clear(&mut model.feedback);
+    Effect::Invoke(invocation)
 }
 
 fn delivery(draft: &mut editor::Editor, action: editor::Binding) -> Option<Effect> {
@@ -523,6 +536,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Wheel(direction, point) => wheel(model, direction, point),
         Message::Feedback(text) => feedback::prepend(&mut model.feedback, text),
         Message::PaletteChosen(pressed) => return palette_chosen(model, pressed),
+        Message::PaletteCommand(invocation) => return palette_command(model, invocation),
         Message::Paste(text) => paste(model, &text),
         Message::QuotasExpired(provider) => {
             measurements::expire(&mut model.measurements, provider);
