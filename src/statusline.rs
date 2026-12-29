@@ -4,60 +4,34 @@ use crate::{
     provider, transcript, ui,
 };
 use pank_gleam::{self as gleam, contracts::status, domain};
-use std::{io, path, time::SystemTime};
+use std::{io, path};
 
 pub type View = live::View<status::Status, domain::Rows>;
 
-fn window(value: &crate::chat::Window) -> status::Window {
-    let minutes = value.reset_at.and_then(|reset| {
-        let now = match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
-            Ok(now) => now.as_secs(),
-            Err(error) => {
-                tracing::warn!(%error);
-                return None;
-            }
-        };
-        let minutes = reset.saturating_sub(now).div_ceil(60);
-        match i64::try_from(minutes) {
-            Ok(count) => Some(count),
-            Err(error) => {
-                tracing::warn!(%error);
-                None
-            }
-        }
-    });
-    status::Window {
-        used: value.used_percent,
-        minutes,
-    }
-}
-
 fn plan(model: &ui::Model) -> Option<status::Plan> {
-    let value = model.facts.get("plan")?;
+    use pank_gleam::contracts::sources::Fact;
+    let (state, completed, total) = match model.facts.get("plan")? {
+        Fact::Ready { completed, total } => ("ready", Some(*completed), Some(*total)),
+        Fact::Missing => ("missing", None, None),
+        Fact::Invalid => ("invalid", None, None),
+        Fact::Text { .. } => return None,
+    };
     Some(status::Plan {
-        state: value.get("state")?.as_str()?.to_owned(),
-        completed: value.get("completed").and_then(serde_json::Value::as_i64),
-        total: value.get("total").and_then(serde_json::Value::as_i64),
+        state: state.to_owned(),
+        completed,
+        total,
     })
 }
 
-fn account(model: &ui::Model, provider: &provider::Provider) -> Option<String> {
-    let value = model.published.get("account")?;
-    if value.get("provider")?.as_str()? != provider.name {
-        return None;
-    }
-    let active = value.get("active")?.as_str()?.to_owned();
-    Some(active)
-}
-
-fn snapshot(
+pub fn snapshot(
     model: &ui::Model,
     settings: &extensions::Settings,
     provider: &provider::Provider,
     width: u16,
 ) -> Result<status::Status, io::Error> {
     let details = extensions::model_details(settings);
-    let (short, long) = measurements::windows(&model.measurements, provider);
+    let now = crate::facts::clock();
+    let (short, long) = measurements::windows(&model.measurements, provider, now);
     let published = &model.published;
     let unread = published
         .get("messenger")
@@ -93,8 +67,8 @@ fn snapshot(
             .collect(),
         context: details.context,
         usage: measurements::usage(&model.measurements, provider),
-        short: short.map(window),
-        long: long.map(window),
+        short,
+        long,
         state: measurements::state(&model.measurements).to_owned(),
         phase: ui::phase(model).to_owned(),
         path: model.path.clone(),
@@ -107,7 +81,7 @@ fn snapshot(
         worker_jobs: i64::try_from(model.worker_jobs).map_err(io::Error::other)?,
         agents: i64::try_from(model.agents).map_err(io::Error::other)?,
         hook: model.hook.map(hook_activity::fact),
-        account: account(model, provider),
+        account: measurements::account(&model.published, provider),
         unread,
         watches,
         plan: plan(model),
@@ -116,7 +90,7 @@ fn snapshot(
 
 pub fn start(directory: &path::Path, session: &gleam::Session) -> io::Result<View> {
     let bundled = modules::source(Extension::Statusline);
-    let source = match config::statusline() {
+    let source = match config::gleam("statusline.gleam") {
         Some(path) => {
             let file = path.to_owned();
             live::Source::Selected(file)

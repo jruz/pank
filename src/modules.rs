@@ -98,7 +98,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Agent => "agent.scm",
         Extension::Agy => "providers/agy.scm",
         Extension::Claude => "providers/claude.scm",
-        Extension::Block => "block.scm",
+        Extension::Block => "block.gleam",
         Extension::Builtins => "builtins.scm",
         Extension::Codex => "providers/codex.scm",
         Extension::CodexModels => "codex-models.scm",
@@ -109,15 +109,15 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::DeepseekAccount => "deepseek-account.scm",
         Extension::Deepseek => "providers/deepseek.scm",
         Extension::Exa => "exa.scm",
-        Extension::Facts => "facts.scm",
+        Extension::Facts => "facts.gleam",
         Extension::Handoff => "handoff.scm",
         Extension::Help => "help.scm",
         Extension::Input => "input.scm",
         Extension::Instructions => "instructions.scm",
-        Extension::Interface => "interface.scm",
+        Extension::Interface => "interface.gleam",
         Extension::Keybindings => "keybindings.scm",
         Extension::Lifecycle => "lifecycle.scm",
-        Extension::Layout => "layout.scm",
+        Extension::Layout => "layout.gleam",
         Extension::Mcp => "mcp.scm",
         Extension::Messages => "messages.scm",
         Extension::Messenger => "messenger.scm",
@@ -129,7 +129,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Sessions => "sessions.scm",
         Extension::Statusline => "statusline.gleam",
         Extension::Stop => "stop.scm",
-        Extension::Theme => "theme.scm",
+        Extension::Theme => "theme.gleam",
         Extension::ToolView => "tool-view.scm",
         Extension::Tools => "tools.scm",
         Extension::Usage => "usage.scm",
@@ -146,7 +146,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Agent => include_str!("../extensions/agent.scm"),
         Extension::Agy => include_str!("../extensions/providers/agy.scm"),
         Extension::Claude => include_str!("../extensions/providers/claude.scm"),
-        Extension::Block => "(define (render-block) \"\")",
+        Extension::Block => include_str!("../extensions/src/block.gleam"),
         Extension::Builtins => include_str!("../extensions/builtins.scm"),
         Extension::Codex => include_str!("../extensions/providers/codex.scm"),
         Extension::CodexModels => include_str!("../extensions/codex-models.scm"),
@@ -157,15 +157,15 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::DeepseekAccount => include_str!("../extensions/deepseek-account.scm"),
         Extension::Deepseek => include_str!("../extensions/providers/deepseek.scm"),
         Extension::Exa => include_str!("../extensions/exa.scm"),
-        Extension::Facts => include_str!("../extensions/facts.scm"),
+        Extension::Facts => include_str!("../extensions/src/facts.gleam"),
         Extension::Handoff => include_str!("../extensions/handoff.scm"),
         Extension::Help => include_str!("../extensions/help.scm"),
         Extension::Input => include_str!("../extensions/input.scm"),
         Extension::Instructions => include_str!("../extensions/instructions.scm"),
-        Extension::Interface => include_str!("../extensions/interface.scm"),
+        Extension::Interface => include_str!("../extensions/src/interface.gleam"),
         Extension::Keybindings => include_str!("../extensions/keybindings.scm"),
         Extension::Lifecycle => include_str!("../extensions/lifecycle.scm"),
-        Extension::Layout => include_str!("../extensions/layout.scm"),
+        Extension::Layout => include_str!("../extensions/src/layout.gleam"),
         Extension::Mcp => include_str!("../extensions/mcp.scm"),
         Extension::Messages => include_str!("../extensions/messages.scm"),
         Extension::Messenger => include_str!("../extensions/messenger.scm"),
@@ -177,7 +177,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Sessions => include_str!("../extensions/sessions.scm"),
         Extension::Statusline => include_str!("../extensions/src/statusline.gleam"),
         Extension::Stop => include_str!("../extensions/stop.scm"),
-        Extension::Theme => include_str!("../extensions/theme.scm"),
+        Extension::Theme => include_str!("../extensions/src/theme.gleam"),
         Extension::ToolView => include_str!("../extensions/tool-view.scm"),
         Extension::Tools => include_str!("../extensions/tools.scm"),
         Extension::Usage => include_str!("../extensions/usage.scm"),
@@ -326,27 +326,19 @@ fn basename(extension: Extension) -> &'static str {
 }
 
 pub fn explicit(path: &path::Path) -> io::Result<String> {
-    let status = file(Extension::Statusline);
-    if path.ends_with(status) {
-        let name = status.to_owned();
-        return Ok(name);
-    }
     let invalid = || {
-        let message = format!(
-            "Expected statusline.gleam or a Scheme extension such as theme.scm: {}",
-            path.display()
-        );
+        let message = format!("Expected a Gleam or Scheme extension: {}", path.display());
         io::Error::other(message)
     };
     let name = path
         .file_name()
         .and_then(ffi::OsStr::to_str)
-        .filter(|_name| path.extension().is_some_and(|kind| kind == "scm"))
+        .filter(|_name| {
+            path.extension()
+                .is_some_and(|kind| kind == "scm" || kind == "gleam")
+        })
         .ok_or_else(invalid)?;
-    if name == "statusline.scm" {
-        let error = io::Error::other("Replace statusline.scm with statusline.gleam");
-        return Err(error);
-    }
+    config::check_migration(name)?;
     if name == file(Extension::Config) {
         let error = io::Error::other("Use --config for config.scm");
         return Err(error);
@@ -392,7 +384,11 @@ pub async fn flags(
     }
     for file in files {
         let name = explicit(file)?;
-        if name != basename(Extension::Statusline) && (!no_mcp || name != "mcp.scm") {
+        if path::Path::new(&name)
+            .extension()
+            .is_none_or(|ext| ext != "gleam")
+            && (!no_mcp || name != "mcp.scm")
+        {
             let path = file.clone();
             paths.push(path);
         }

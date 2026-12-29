@@ -1,4 +1,5 @@
 use crate::api_keys;
+use crate::capabilities::appearance;
 use crate::capabilities::{api, blocks, layout, render};
 use crate::completion;
 use crate::events::{Bus, Notice};
@@ -25,6 +26,10 @@ use crate::{
     theme,
 };
 use crate::{live, statusline};
+use pank_gleam::contracts::{
+    interface::{self, Destination, Event as Feedback},
+    layout as composition, panel,
+};
 
 use crossterm::event;
 use futures_util::{FutureExt as _, StreamExt as _};
@@ -35,12 +40,7 @@ use std::{
 };
 use tracing::Instrument as _;
 
-#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-enum Destination {
-    Chat,
-    Hidden,
-    Tools,
-}
+const REFRESH: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Command {
@@ -182,39 +182,47 @@ struct LoadedInstructions {
 }
 
 struct Views {
+    accepted: composition::Layout,
     activity: Renderer,
     activity_until: Option<tokio::time::Instant>,
     bindings: Renderer,
-    blocks: Vec<(String, extensions::BlockRenderer)>,
+    blocks: Vec<(String, appearance::Panel)>,
     builtins: Renderer,
     bus: Bus,
+    colors: theme::Palette,
     commands: std::path::PathBuf,
     completion: completion::Menu,
     conversation: layout::Cache,
-    facts: tokio::sync::watch::Receiver<ui::CustomFacts>,
+    facts: crate::facts::Subscription,
     handlers: std::path::PathBuf,
     handoff: std::path::PathBuf,
-    initial_layout: Option<extensions::Layout>,
     input_hook: Option<Notification>,
     instructions: std::path::PathBuf,
     instructions_for: Option<extensions::Generation>,
-    interface: Renderer,
-    layout: Renderer,
+    interface: interface::Interface,
+    layout: appearance::Layout,
+    layout_error: Option<String>,
     messages: Renderer,
     mouse: Renderer,
     notices: Notices,
     overlays: Box<Overlays>,
+    pending: Vec<(String, appearance::Panel)>,
     prompt: Renderer,
     refresh: tokio::time::Interval,
     reporter: Reporter,
     responses: Renderer,
+    root: std::path::PathBuf,
+    session: pank_gleam::Session,
     settings: Settings,
     status: statusline::View,
     status_context: Option<(reqwest::Client, Option<u16>)>,
     status_request: Option<futures_util::future::BoxFuture<'static, measurements::Response>>,
     stop_hook: Option<Notification>,
-    theme: Renderer,
+    theme: appearance::Theme,
+    theme_error: Option<String>,
     visible: Vec<Extension>,
+    wording: appearance::Interface,
+    wording_error: Option<String>,
 }
 
 struct Draft {
@@ -298,19 +306,6 @@ fn is_visible(views: &Views, extension: Extension) -> bool {
     views.visible.contains(&extension)
 }
 
-async fn initial_layout(
-    directory: &std::path::Path,
-    changes: &Changes,
-) -> io::Result<(Renderer, extensions::Layout)> {
-    let mut renderer = extensions::replacement(directory, Extension::Layout, changes).await?;
-    tokio::task::spawn_blocking(move || {
-        let prepared = extensions::layout(&mut renderer)?;
-        Ok((renderer, prepared))
-    })
-    .await
-    .map_err(io::Error::other)?
-}
-
 async fn load_overlays(
     directory: &std::path::Path,
     changes: &Changes,
@@ -332,6 +327,12 @@ async fn load_overlays(
     Ok(boxed)
 }
 
+fn publish_initial(model: &ui::Model, settings: &Settings) {
+    let provider = extensions::active(settings);
+    let facts = crate::facts::snapshot(model, &provider, settings, None);
+    api::publish(&facts);
+}
+
 pub async fn new_screen(
     worker: &std::path::Path,
     extensions: &std::path::Path,
@@ -342,52 +343,61 @@ pub async fn new_screen(
         let name = modules::file(extension);
         extensions.join(name)
     };
-    let interval = Duration::from_secs(2);
     let changes = watch::extensions(extensions).map_err(io::Error::other)?;
     let updates = changes.clone();
     let settings = extensions::connected_settings(extensions, updates)?;
     let model = ui::init(&cwd);
-    let provider = extensions::active(&settings);
-    let initial_facts = crate::facts::snapshot(&model, &provider, &settings, None);
-    api::publish(&initial_facts);
+    publish_initial(&model, &settings);
     let (bus, notices) = host::start(extensions, &changes, port);
-    let session = live::session(worker);
+    let session = crate::handoff::session(worker);
     let status = statusline::start(extensions, &session)?;
+    let prompt_state = prompt_input(&model);
     let overlays = load_overlays(extensions, &changes);
     let load = |extension| extensions::bundled(extensions, extension, &changes);
     let (
         activity,
         messages,
         bindings,
-        interface,
+        (wording, interface),
         builtins,
         mouse,
         prompt,
         overlays,
         responses,
-        (layout, initial_layout),
-        theme,
+        layout,
+        (theme, colors),
     ) = tokio::try_join!(
         load(Extension::Activityline),
         load(Extension::Messages),
         load(Extension::Keybindings),
-        load(Extension::Interface),
+        appearance::interface(&session, extensions, prompt_state),
         load(Extension::Builtins),
         load(Extension::Mouse),
         load(Extension::Input),
         Box::pin(overlays),
         load(Extension::Conversation),
-        Box::pin(initial_layout(extensions, &changes)),
-        load(Extension::Theme),
+        appearance::layout(&session, extensions),
+        appearance::theme(&session, extensions),
     )?;
-    let visible = visible_blocks(&initial_layout.blocks);
-    let directory = extensions.to_owned();
-    let facts = crate::facts::subscribe(directory, &changes);
-    let views = Views {
+    let (accepted, prepared) = initial_layout(&layout)?;
+    let visible = visible_blocks(&prepared.blocks);
+    let root = extensions.to_owned();
+    let source = appearance::source(&root, Extension::Facts);
+    let facts = crate::facts::subscribe(&session, source)?;
+    let mut views = Views {
+        accepted,
+        layout_error: None,
+        pending: Vec::new(),
+        root,
+        session,
+        wording,
+        colors,
+        wording_error: None,
+        theme_error: None,
         facts,
         bus,
         notices,
-        refresh: tokio::time::interval(interval),
+        refresh: tokio::time::interval(REFRESH),
         activity,
         completion: completion::Menu::default(),
         activity_until: None,
@@ -398,7 +408,7 @@ pub async fn new_screen(
         interface,
         handlers: path(Extension::Tools),
         handoff: path(Extension::Handoff),
-        initial_layout: Some(initial_layout),
+
         input_hook: None,
         stop_hook: None,
         builtins,
@@ -418,6 +428,7 @@ pub async fn new_screen(
         theme,
         visible,
     };
+    views.blocks = new_panels(&views, &prepared.blocks)?;
     Ok(Screen {
         api_keys: None,
         log: None,
@@ -589,32 +600,31 @@ async fn current_instructions(
     }
 }
 
-async fn feedback(
+async fn failure_notice(
     handlers: &std::path::Path,
-    event: &str,
-    detail: &(impl std::fmt::Display + Sync),
+    event: fn(String) -> Feedback,
+    error: &(impl std::fmt::Display + Sync),
 ) -> String {
-    let file = handlers.with_file_name("interface.scm");
-    let file = file.as_path();
-    let path = Some(file);
-    let detail = detail.to_string();
-    let args = [event, &detail];
-    match hooks::policy(path, Extension::Interface, "feedback", &args).await {
-        Ok(Some(value)) => value,
-        other => format!("interface.scm: {other:?}"),
+    let detail = error.to_string();
+    let input = event(detail);
+    feedback(handlers, input).await
+}
+async fn feedback(handlers: &std::path::Path, event: Feedback) -> String {
+    let directory = handlers.parent();
+    match crate::handoff::feedback(directory, event).await {
+        Ok(value) => value,
+        Err(error) => error.to_string(),
     }
 }
-
 async fn report_feedback(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
     screen: &mut Screen,
     execution: &mut session::Execution,
-    event: &str,
-    detail: &(impl std::fmt::Display + Sync),
+    event: Feedback,
 ) -> Result<(), Error> {
     let handlers = screen.views.handlers.clone();
-    let task = feedback(&handlers, event, detail);
+    let task = feedback(&handlers, event);
     let notice = responsive(terminal, events, screen, execution, task).await?;
     show_text(screen, &notice);
     Ok(())
@@ -639,24 +649,19 @@ async fn instruction_command(
             else {
                 return Ok(true);
             };
-            let (event, detail) = match result {
+            let event = match result {
                 Ok(loaded) => {
                     screen.views.instructions_for = Some(loaded.generation);
                     conversation.instructions = loaded.snapshot;
                     let report = instructions::report(&conversation.instructions);
-                    ("reloaded", report)
+                    Feedback::Reloaded(report)
                 }
-                Err(error) => ("reload", error.to_string()),
+                Err(error) => {
+                    let detail = error.to_string();
+                    Feedback::Reload(detail)
+                }
             };
-            report_feedback(
-                terminal,
-                events,
-                screen,
-                &mut state.execution,
-                event,
-                &detail,
-            )
-            .await?;
+            report_feedback(terminal, events, screen, &mut state.execution, event).await?;
         }
         Command::ApiKeys
         | Command::Cache
@@ -750,7 +755,7 @@ async fn context_command(
         let notice = context::select(conversation, turn, include, completed);
         return Some(notice);
     }
-    let hint = feedback(handlers, "turn", &"").await;
+    let hint = feedback(handlers, Feedback::Turn).await;
     Some(hint)
 }
 
@@ -775,12 +780,9 @@ fn renderer_errors(views: &Views) -> Vec<String> {
         .map(|(_, renderer, label)| (renderer, label));
     let handlers = [
         (&views.builtins, "Builtins error"),
-        (&views.interface, "Interface error"),
         (&views.mouse, "Mouse error"),
         (&views.bindings, "Keybindings error"),
-        (&views.layout, "Layout error"),
         (&views.overlays.context, "Context error"),
-        (&views.theme, "Theme error"),
         (&views.overlays.help, "Help error"),
         (&views.overlays.sessions, "Sessions error"),
         (&views.overlays.tools, "Tool view error"),
@@ -803,10 +805,21 @@ fn system_line(
 ) -> Vec<ratatui::text::Line<'static>> {
     let mut hints = Vec::new();
     if model.exit_until.is_some() {
-        let hint = extensions::text(&mut views.interface, &["exit"]);
+        let hint = views.interface.exit.clone();
         hints.push(hint);
     }
-    let mut errors = Vec::new();
+    let mut errors = [
+        live::error(&views.layout, "Layout"),
+        views.layout_error.clone(),
+        live::error(&views.theme, "Theme"),
+        live::error(&views.wording, "Interface"),
+        crate::facts::error(&views.facts),
+        views.theme_error.clone(),
+        views.wording_error.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     if let Some(reason) = measurements::failure(&model.measurements) {
         errors.push(format!("Status error: {reason}"));
     }
@@ -823,26 +836,26 @@ fn system_line(
     if model.stop_until.is_some() && model.stop_workers {
         let active = model.agents;
         if active > 0 {
-            let hint = extensions::text(&mut views.interface, &["interrupt-workers"]);
+            let hint = views.interface.interrupt_workers.clone();
             let count = active.to_string();
             let label = hint.replace("%count%", &count);
             hints.push(label);
         }
     }
     if !model.stop_workers && model.stop_until.is_some() && model.processes > 0 {
-        let hint = extensions::text(&mut views.interface, &["interrupt"]);
+        let hint = views.interface.interrupt.clone();
         hints.push(hint);
     }
     if model.native_mouse {
-        let hint = extensions::text(&mut views.interface, &["selection"]);
+        let hint = views.interface.selection.clone();
         hints.push(hint);
     }
     if model.copied_until.is_some() {
-        let hint = extensions::text(&mut views.interface, &["copied"]);
+        let hint = views.interface.copied.clone();
         hints.push(hint);
     }
-    for (name, renderer) in &views.blocks {
-        if let Some(reason) = extensions::block_error(renderer) {
+    for (name, renderer) in views.blocks.iter().chain(&views.pending) {
+        if let Some(reason) = live::error(renderer, "Panel") {
             let error = format!("Block error: {name}: {reason}");
             errors.push(error);
         }
@@ -856,20 +869,23 @@ fn system_line(
     colored_rows(&rendered, colors)
 }
 
-fn selection_style(views: &mut Views) -> Result<ratatui::style::Modifier, Error> {
-    let name = extensions::text(&mut views.interface, &["selection-style"]);
+fn selection_style(views: &Views) -> Result<ratatui::style::Modifier, Error> {
+    let name = views.interface.selection_style.clone();
     let modifier = crate::selection::style(&name)?;
     Ok(modifier)
 }
 
-fn delivery_labels(views: &mut Views) -> Result<layout::Labels, Error> {
-    let name = extensions::text(&mut views.interface, &["error-color"]);
+fn delivery_labels(views: &Views) -> Result<layout::Labels, Error> {
+    let name = views.interface.error_color.clone();
     let error = name.parse().map_err(io::Error::other)?;
-    let pending = extensions::text(&mut views.interface, &["message-pending-style"]);
+    let pending = views.interface.pending.clone();
     let labels = layout::Labels {
         error,
-        failed: extensions::text(&mut views.interface, &["message-failed"]),
-        pending: render::roles(&pending)?,
+        failed: views.interface.failed.clone(),
+        pending: pending
+            .iter()
+            .map(|role| render::role(role))
+            .collect::<Result<_, _>>()?,
     };
     Ok(labels)
 }
@@ -902,7 +918,7 @@ fn draft(
     let editor_offset = u16::try_from(caret + 1)?.saturating_sub(height - border);
     let cursor_y = u16::try_from(caret)? - editor_offset + u16::from(boxed);
     let frame_border = if boxed {
-        let style = extensions::text(&mut views.interface, &["border"]);
+        let style = views.interface.border.clone();
         let kind = style.parse().map_err(io::Error::other)?;
         Some((padding, kind))
     } else {
@@ -969,8 +985,7 @@ fn component_content(
                 .iter_mut()
                 .find(|(loaded, _)| loaded == name)
                 .ok_or_else(|| io::Error::other("Missing custom block"))?;
-            let source = extensions::block_text(renderer);
-            let rows = colored_rows(&source, colors);
+            let rows = appearance::rows(renderer, colors);
             text_content(rows, 0)
         }
     };
@@ -1060,34 +1075,72 @@ fn selection_area(blocks: &[PositionedBlock]) -> ratatui::layout::Rect {
     }
 }
 
-fn sync_blocks(views: &mut Views, specs: &[blocks::Block]) -> io::Result<()> {
-    views.blocks.retain(|(name, _)| {
-        specs
-            .iter()
-            .any(|block| block.visible && block.name == *name)
-    });
+fn initial_layout(
+    layout: &appearance::Layout,
+) -> io::Result<(composition::Layout, extensions::Layout)> {
+    let accepted = appearance::spec(layout)?;
+    let initial = accepted.clone();
+    let prepared = appearance::prepare(initial);
+    Ok((accepted, prepared))
+}
+
+fn new_panels(
+    views: &Views,
+    specs: &[blocks::Block],
+) -> io::Result<Vec<(String, appearance::Panel)>> {
+    let mut additions = Vec::new();
     for spec in specs
         .iter()
         .filter(|block| block.visible && block_extension(block) == Extension::Block)
     {
-        if views.blocks.iter().any(|(name, _)| *name == spec.name) {
+        if views
+            .blocks
+            .iter()
+            .chain(&views.pending)
+            .any(|(name, _)| *name == spec.name)
+        {
             continue;
         }
-        let renderer = extensions::custom(&views.layout, &spec.name)?;
+        let renderer = appearance::panel(&views.session, &views.root, &spec.name)?;
         let name = spec.name.clone();
-        views.blocks.push((name, renderer));
+        additions.push((name, renderer));
     }
-    Ok(())
+    Ok(additions)
 }
 
 fn prepare_layout(views: &mut Views) -> io::Result<extensions::Layout> {
     views.activity_until = None;
-    let prepared = match views.initial_layout.take() {
-        Some(prepared) => prepared,
-        None => extensions::layout(&mut views.layout)?,
+    let candidate = appearance::spec(&views.layout)?;
+    let next = candidate.clone();
+    let prepared = appearance::prepare(next);
+    let visible = |(name, _): &(String, appearance::Panel)| {
+        prepared
+            .blocks
+            .iter()
+            .any(|block| block.visible && block.name == *name)
     };
+    views.pending.retain(visible);
+    match new_panels(views, &prepared.blocks) {
+        Ok(additions) => {
+            views.layout_error = None;
+            views.pending.extend(additions);
+        }
+        Err(error) => {
+            views.layout_error = Some(format!("Layout error: {error}"));
+            let active = views.accepted.clone();
+            let retained = appearance::prepare(active);
+            return Ok(retained);
+        }
+    }
+    if views.pending.iter().any(|(_, panel)| !live::ready(panel)) {
+        let active = views.accepted.clone();
+        let retained = appearance::prepare(active);
+        return Ok(retained);
+    }
+    views.blocks.retain(visible);
+    views.blocks.append(&mut views.pending);
     views.visible = visible_blocks(&prepared.blocks);
-    sync_blocks(views, &prepared.blocks)?;
+    views.accepted = candidate;
     Ok(prepared)
 }
 
@@ -1106,10 +1159,10 @@ fn paint_input(
 fn paint_loading(
     frame: &mut ratatui::Frame<'_>,
     region: ratatui::layout::Rect,
-    interface: &mut Renderer,
+    interface: &interface::Interface,
     colors: &theme::Palette,
 ) {
-    let notice = extensions::text(interface, &["loading"]);
+    let notice = interface.loading.clone();
     let line = ratatui::text::Line::from(notice).fg(colors.accent);
     layout::paragraph(frame, region, line);
 }
@@ -1147,7 +1200,7 @@ fn modal_renderers(views: &mut Views) -> modal::Renderers<'_> {
     modal::Renderers {
         context: &mut views.overlays.context,
         help: &mut views.overlays.help,
-        interface: &mut views.interface,
+        worker_limit: views.interface.worker_limit,
         sessions: &mut views.overlays.sessions,
         tools: &mut views.overlays.tools,
     }
@@ -1173,6 +1226,45 @@ fn completion_menu(
     completion::render(&views.completion, &mut views.prompt, colors, width)
 }
 
+fn update_views(
+    views: &mut Views,
+    model: &ui::Model,
+    area: ratatui::layout::Size,
+) -> io::Result<extensions::Layout> {
+    let provider = extensions::active(&views.settings);
+    let dimensions = Some(area);
+    let facts = crate::facts::snapshot(model, &provider, &views.settings, dimensions);
+    api::publish(&facts);
+    let size = composition::Size {
+        width: area.width,
+        height: area.height,
+    };
+    let viewport = composition::Viewport::Resized(size);
+    live::update(&views.layout, viewport);
+    let prompt = prompt_input(model);
+    live::update(&views.wording, prompt);
+    let prepared = prepare_layout(views)?;
+    if (!views.blocks.is_empty() || !views.pending.is_empty())
+        && area.width > 0
+        && extensions::generation(&views.settings).is_some()
+    {
+        let status = statusline::snapshot(model, &views.settings, &provider, area.width)?;
+        for (_, panel) in views.blocks.iter().chain(&views.pending) {
+            live::update(
+                panel,
+                panel::Snapshot {
+                    status: status.clone(),
+                    height: area.height,
+                    facts: model.facts.clone(),
+                },
+            );
+        }
+    }
+    if is_visible(views, Extension::Statusline) {
+        statusline::update(&views.status, model, &views.settings, &provider, area.width)?;
+    }
+    Ok(prepared)
+}
 fn view(
     terminal: &mut ratatui::Terminal<impl ratatui::backend::Backend<Error: Send + Sync + 'static>>,
     views: &mut Views,
@@ -1180,17 +1272,9 @@ fn view(
     loading: bool,
 ) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size().map_err(io::Error::other)?;
-    let provider = extensions::active(&views.settings);
-    let dimensions = Some(area);
-    let facts = crate::facts::snapshot(model, &provider, &views.settings, dimensions);
-    api::publish(&facts);
-    let prepared = prepare_layout(views)?;
-    if is_visible(views, Extension::Statusline) {
-        statusline::update(&views.status, model, &views.settings, &provider, area.width)?;
-    }
+    let prepared = update_views(views, model, area)?;
     let spacing = prepared.spacing;
-    let palette = extensions::text(&mut views.theme, &[]);
-    let colors = theme::parse(&palette)?;
+    let colors = views.colors.clone();
     let draft = draft(views, model, area, &spacing, &colors)?;
     let menu = completion_menu(views, model, loading, &colors, area.width)?;
     let blocks = prepare_blocks(views, model, area, &draft, &colors, prepared.blocks)?;
@@ -1217,7 +1301,7 @@ fn view(
                 match block.content {
                     Content::Conversation => {
                         if loading {
-                            paint_loading(frame, region, &mut views.interface, &colors);
+                            paint_loading(frame, region, &views.interface, &colors);
                         } else {
                             layout::render(
                                 frame,
@@ -1236,8 +1320,7 @@ fn view(
                         border = Some(region);
                     }
                     Content::Messages(widget) => {
-                        let overflow =
-                            extensions::text(&mut views.interface, &["messages-overflow"]);
+                        let overflow = views.interface.overflow.clone();
                         messages = layout::messages(
                             frame,
                             region,
@@ -1353,13 +1436,6 @@ async fn requested<T>(request: Option<&mut futures_util::future::BoxFuture<'stat
     }
 }
 
-async fn appearance_changed(layout: &mut Renderer, theme: &mut Renderer) {
-    tokio::select! {
-        () = extensions::changed(layout, &[]) => {},
-        () = extensions::changed(theme, &[]) => {},
-    }
-}
-
 async fn overlays_changed(overlays: &mut Overlays, keys: &mut Option<api_keys::Dialog>) {
     tokio::select! {
         () = api_keys::settle(keys) => {},
@@ -1375,6 +1451,53 @@ async fn prompt_changed(menu: &mut completion::Menu, prompt: &mut Renderer, args
         () = completion::changed(menu) => {},
         () = extensions::changed(prompt, args) => *menu = completion::Menu::default(),
     }
+}
+
+fn apply_labels(views: &mut Views) {
+    match appearance::labels(&views.wording) {
+        Ok(data) => {
+            views.interface = data;
+            views.wording_error = None;
+        }
+        Err(error) => views.wording_error = Some(format!("Interface error: {error}")),
+    }
+}
+fn apply_colors(views: &mut Views) {
+    match appearance::colors(&views.theme) {
+        Ok(data) => {
+            views.colors = data;
+            views.theme_error = None;
+        }
+        Err(error) => views.theme_error = Some(format!("Theme error: {error}")),
+    }
+}
+fn settings_event(
+    screen: &mut Screen,
+    execution: &session::Execution,
+    event: extensions::SettingsEvent,
+) -> ui::Message<'static> {
+    match event {
+        extensions::SettingsEvent::Reloaded => settings_refreshed(screen),
+        extensions::SettingsEvent::Selected { changed, notice } => {
+            if changed {
+                let provider = extensions::active(&screen.views.settings);
+                let context = extensions::model_details(&screen.views.settings).context;
+                session::select_model(execution, &provider, context);
+                selection_changed(screen);
+            }
+            if let Some(text) = notice {
+                show_text(screen, &text);
+            }
+            return ui::Message::Refresh;
+        }
+        extensions::SettingsEvent::Failed(error) => {
+            let reason = error.to_string();
+            show_text(screen, &reason);
+            return ui::Message::Refresh;
+        }
+    }
+    let enabled = extensions::spinner_enabled(&screen.views.settings);
+    ui::Message::Spinner(enabled)
 }
 
 async fn background(
@@ -1399,36 +1522,8 @@ async fn background(
             let event = ui::Message::Agent(result?);
             Ok(event)
         },
-        result = screen.views.facts.changed() => {
-            result.map_err(io::Error::other)?;
-            let facts = screen.views.facts.borrow_and_update().clone();
-            let update = ui::Message::Facts(facts);
-            Ok(update)
-        },
-        event = extensions::settings_changed(&mut screen.views.settings) => {
-            match event {
-                extensions::SettingsEvent::Reloaded => settings_refreshed(screen),
-                extensions::SettingsEvent::Selected { changed, notice } => {
-                    if changed {
-                        let provider = extensions::active(&screen.views.settings);
-                        let context = extensions::model_details(&screen.views.settings).context;
-                        session::select_model(execution, &provider, context);
-                        selection_changed(screen);
-                    }
-                    if let Some(text) = notice {
-                        show_text(screen, &text);
-                    }
-                    return Ok(refresh);
-                }
-                extensions::SettingsEvent::Failed(error) => {
-                    let reason = error.to_string();
-                    show_text(screen, &reason);
-                    return Ok(refresh);
-                }
-            }
-            let enabled = extensions::spinner_enabled(&screen.views.settings);
-            Ok(ui::Message::Spinner(enabled))
-        },
+        result=crate::facts::changed(&mut screen.views.facts)=>{let message=result?.map_or(refresh,ui::Message::Facts);Ok(message)}
+        event = extensions::settings_changed(&mut screen.views.settings) => Ok(settings_event(screen, execution, event)),
         result = requested(screen.views.status_request.as_mut()) => {
             screen.views.status_request = None;
             Ok(ui::Message::Status(result))
@@ -1441,7 +1536,11 @@ async fn background(
             Ok(refresh)
         },
         () = extensions::changed(&mut screen.views.messages,&["", "", ""]), if is_visible(&screen.views, Extension::Messages) => Ok(refresh),
-        result = extensions::changed_blocks(&mut screen.views.blocks) => {
+        result = appearance::changed_blocks(&mut screen.views.pending) => {
+            result?;
+            Ok(refresh)
+        },
+        result = appearance::changed_blocks(&mut screen.views.blocks) => {
             result?;
             Ok(refresh)
         },
@@ -1449,8 +1548,9 @@ async fn background(
         () = extensions::changed(&mut screen.views.builtins,&["probe", ""]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => Ok(refresh),
         () = extensions::changed(&mut screen.views.mouse,&["press","left","false","false","false","chat","0","0","none"]) => Ok(refresh),
-        () = extensions::changed(&mut screen.views.interface,&["loading"]) => Ok(refresh),
-        () = appearance_changed(&mut screen.views.layout, &mut screen.views.theme) => Ok(refresh),
+        result=live::changed(&mut screen.views.wording)=>{result?;apply_labels(&mut screen.views);Ok(refresh)},
+        result=live::changed(&mut screen.views.theme)=>{result?;apply_colors(&mut screen.views);Ok(refresh)},
+        result=live::changed(&mut screen.views.layout)=>{result?;Ok(refresh)},
         () = extensions::changed(&mut screen.views.responses,&["sample", "80"]), if is_visible(&screen.views, Extension::Conversation) => Ok(refresh),
         () = overlays_changed(&mut screen.views.overlays, &mut screen.api_keys) => Ok(refresh),
         result = live::changed(&mut screen.views.status), if is_visible(&screen.views, Extension::Statusline) => {
@@ -1480,6 +1580,14 @@ fn choose_palette(
     Ok(message)
 }
 
+fn prompt_input(model: &ui::Model) -> interface::Prompt {
+    let now = tokio::time::Instant::now();
+    interface::Prompt {
+        mode: input_mode(model).into(),
+        armed: armed_action(model, now).into(),
+        working: ui::reported(model) == State::Working,
+    }
+}
 fn input_mode(model: &ui::Model) -> &'static str {
     if model.palette.is_some() {
         return "palette";
@@ -1642,7 +1750,7 @@ async fn local_action(
 
 fn begin_exit(terminal: &mut Render<'_>, screen: &mut Screen) -> Result<(), Error> {
     screen.flow = Flow::Exit;
-    let notice = extensions::text(&mut screen.views.interface, &["closing"]);
+    let notice = screen.views.interface.closing.clone();
     show_text(screen, &notice);
     terminal(screen, false)
 }
@@ -1693,13 +1801,15 @@ fn report_notice(screen: &mut Screen, notice: Notice) {
 }
 
 fn report_job(screen: &mut Screen, shown: bool, text: String) {
-    let event = if shown { "job_settled" } else { "job_complete" };
-    let destination = extensions::text(&mut screen.views.interface, &[event]);
-    let notice = match clap::ValueEnum::from_str(&destination, false) {
-        Ok(Destination::Hidden) => return,
-        Ok(Destination::Tools) => Notice::Tool(text),
-        Ok(Destination::Chat) => Notice::Feedback(text),
-        Err(reason) => Notice::Feedback(reason),
+    let destination = if shown {
+        screen.views.interface.settled
+    } else {
+        screen.views.interface.complete
+    };
+    let notice = match destination {
+        Destination::Hidden => return,
+        Destination::Tools => Notice::Tool(text),
+        Destination::Chat => Notice::Feedback(text),
     };
     report_notice(screen, notice);
 }
@@ -1790,15 +1900,9 @@ async fn workflow(
                 Err(reason) => Error::Policy(reason),
                 Ok(_) => Error::Policy("missing workflow"),
             };
-            report_feedback(
-                terminal,
-                events,
-                screen,
-                &mut state.execution,
-                "handoff",
-                &error,
-            )
-            .await?;
+            let detail = error.to_string();
+            let event = Feedback::Handoff(detail);
+            report_feedback(terminal, events, screen, &mut state.execution, event).await?;
             return Ok(None);
         }
     };
@@ -1865,7 +1969,9 @@ async fn session_action(
             }
             let notice = match result {
                 Ok(list) => list,
-                Err(error) => feedback(&screen.views.handlers, "sessions", &error).await,
+                Err(error) => {
+                    failure_notice(&screen.views.handlers, Feedback::Sessions, &error).await
+                }
             };
             show_text(screen, &notice);
         }
@@ -1899,7 +2005,8 @@ async fn session_action(
                     replay_session(terminal, screen, &state.conversation)?;
                 }
                 Err(error) => {
-                    let notice = feedback(&screen.views.handlers, "resume", &error).await;
+                    let notice =
+                        failure_notice(&screen.views.handlers, Feedback::Resume, &error).await;
                     show_text(screen, &notice);
                 }
             }
@@ -1931,7 +2038,7 @@ async fn pick_session(
     let listing = match responsive(terminal, events, screen, &mut state.execution, loading).await? {
         Ok(entries) => Ok(entries),
         Err(error) => {
-            let reason = feedback(&screen.views.handlers, "sessions", &error).await;
+            let reason = failure_notice(&screen.views.handlers, Feedback::Sessions, &error).await;
             Err(reason)
         }
     };
@@ -1960,7 +2067,9 @@ async fn save_current(
         return Ok(true);
     };
     let execution = &mut state.execution;
-    report_feedback(terminal, events, screen, execution, "checkpoint", &error).await?;
+    let detail = error.to_string();
+    let event = Feedback::Checkpoint(detail);
+    report_feedback(terminal, events, screen, execution, event).await?;
     Ok(false)
 }
 
@@ -1983,7 +2092,9 @@ async fn reference_request(
     let message = match responsive(terminal, events, screen, execution, preparation).await? {
         Ok(prompt) => prompt,
         Err(error) => {
-            report_feedback(terminal, events, screen, execution, "reference", &error).await?;
+            let detail = error.to_string();
+            let event = Feedback::Reference(detail);
+            report_feedback(terminal, events, screen, execution, event).await?;
             return Ok(None);
         }
     };
@@ -2012,8 +2123,14 @@ async fn summary_request(
         return Ok(None);
     }
     session::delivery(&state.execution, session::Transition::Handoff).await;
-    let Some(mut foreground) =
-        retire_workers(terminal, events, screen, &mut state.execution, "checkpoint").await?
+    let Some(mut foreground) = retire_workers(
+        terminal,
+        events,
+        screen,
+        &mut state.execution,
+        Feedback::Checkpoint,
+    )
+    .await?
     else {
         return Ok(None);
     };
@@ -2088,7 +2205,7 @@ async fn retire_workers(
     events: &mut Input<'_>,
     screen: &mut Screen,
     execution: &mut session::Execution,
-    failure: &str,
+    failure: fn(String) -> Feedback,
 ) -> Result<Option<session::Execution>, Error> {
     match session::retire(execution) {
         Ok(foreground) => {
@@ -2096,7 +2213,9 @@ async fn retire_workers(
             Ok(retired)
         }
         Err(error) => {
-            report_feedback(terminal, events, screen, execution, failure, &error).await?;
+            let detail = error.to_string();
+            let event = failure(detail);
+            report_feedback(terminal, events, screen, execution, event).await?;
             Ok(None)
         }
     }
@@ -2108,7 +2227,7 @@ async fn prepare_summary(
     handlers: &std::path::Path,
 ) -> Result<Request, String> {
     if let Err(error) = session::finish_workers(state).await {
-        let notice = feedback(handlers, "checkpoint", &error).await;
+        let notice = failure_notice(handlers, Feedback::Checkpoint, &error).await;
         return Err(notice);
     }
     let ids = session::running_jobs(&state.execution).await;
@@ -2123,7 +2242,7 @@ async fn prepare_summary(
         Ok(_) => Error::Policy("missing summary prompt"),
         Err(reason) => Error::Policy(reason),
     };
-    let notice = feedback(handlers, "handoff", &error).await;
+    let notice = failure_notice(handlers, Feedback::Handoff, &error).await;
     Err(notice)
 }
 
@@ -2143,20 +2262,20 @@ async fn reset(
     let loaded = match prepared {
         Ok(value) => value,
         Err(error) => {
-            report_feedback(
-                terminal,
-                events,
-                screen,
-                &mut state.execution,
-                "reset",
-                &error,
-            )
-            .await?;
+            let detail = error.to_string();
+            let event = Feedback::Reset(detail);
+            report_feedback(terminal, events, screen, &mut state.execution, event).await?;
             return Ok(false);
         }
     };
-    let Some(mut foreground) =
-        retire_workers(terminal, events, screen, &mut state.execution, "reset").await?
+    let Some(mut foreground) = retire_workers(
+        terminal,
+        events,
+        screen,
+        &mut state.execution,
+        Feedback::Reset,
+    )
+    .await?
     else {
         return Ok(false);
     };
@@ -2164,15 +2283,9 @@ async fn reset(
     let replacement = Box::pin(replacement);
     let result = responsive(terminal, events, screen, &mut foreground, replacement).await?;
     if let Err(error) = result {
-        report_feedback(
-            terminal,
-            events,
-            screen,
-            &mut state.execution,
-            "reset",
-            &error,
-        )
-        .await?;
+        let detail = error.to_string();
+        let event = Feedback::Reset(detail);
+        report_feedback(terminal, events, screen, &mut state.execution, event).await?;
         return Ok(false);
     }
     screen.views.instructions_for = None;
@@ -2206,7 +2319,7 @@ fn replay_session(
         Some(index) => history.split_at(index),
         None => history.split_at(0),
     };
-    let internal = extensions::text(&mut screen.views.interface, &["internal-role"]);
+    let internal = screen.views.interface.internal_role.clone();
     let latest = ui::Message::Replay(recent, &internal);
     ui::update(&mut screen.model, latest);
     terminal(screen, false)?;
@@ -2254,18 +2367,18 @@ async fn startup(
                     let failure = Error::Sessions(error);
                     return Err(failure);
                 }
-                let notice = feedback(&screen.views.handlers, "startup", &error).await;
+                let notice =
+                    failure_notice(&screen.views.handlers, Feedback::Startup, &error).await;
                 show_text(screen, &notice);
             }
         }
     }
     let selection = match opening {
-        sessions::Opening::Reference(id) => Some(("reference-command", id)),
-        sessions::Opening::Resume(id) => Some(("resume-command", id)),
+        sessions::Opening::Reference(id) => Some((&screen.views.interface.reference, id)),
+        sessions::Opening::Resume(id) => Some((&screen.views.interface.resume, id)),
         sessions::Opening::Exact(_) | sessions::Opening::Fresh | sessions::Opening::Latest => None,
     };
-    if let Some((event, id)) = selection {
-        let command = extensions::text(&mut screen.views.interface, &[event]);
+    if let Some((command, id)) = selection {
         let message = format!("{command} {id}");
         enqueue(screen, message);
     }
@@ -2276,8 +2389,9 @@ async fn startup(
                 screen.views.instructions_for = Some(loaded.generation);
             }
             Err(error) => {
-                report_feedback(terminal, events, screen, &mut foreground, "reload", &error)
-                    .await?;
+                let detail = error.to_string();
+                let event = Feedback::Reload(detail);
+                report_feedback(terminal, events, screen, &mut foreground, event).await?;
             }
         }
     }
@@ -2348,7 +2462,7 @@ async fn save_selection(
     let Err(error) = saved else {
         return Ok(None);
     };
-    let warning = feedback(&screen.views.handlers, "selection", &error).await;
+    let warning = failure_notice(&screen.views.handlers, Feedback::Selection, &error).await;
     let failure = Some(warning);
     Ok(failure)
 }
@@ -2445,7 +2559,9 @@ async fn instructions_recovered(
         }
         Err(error) => {
             let execution = &mut state.execution;
-            report_feedback(terminal, events, screen, execution, "reload", &error).await?;
+            let detail = error.to_string();
+            let event = Feedback::Reload(detail);
+            report_feedback(terminal, events, screen, execution, event).await?;
         }
     }
     Ok(false)
@@ -2558,14 +2674,12 @@ where
     B::Error: Send + Sync + 'static,
 {
     if let Some(dialog) = &screen.api_keys {
-        let palette = extensions::text(&mut screen.views.theme, &[]);
-        let colors = theme::parse(&palette)?;
+        let colors = screen.views.colors.clone();
         terminal
             .draw(|frame| api_keys::render(frame, dialog, &mut screen.views.prompt, &colors))
             .map_err(io::Error::other)?;
     } else if let Some(view) = &screen.log {
-        let palette = extensions::text(&mut screen.views.theme, &[]);
-        let colors = theme::parse(&palette)?;
+        let colors = screen.views.colors.clone();
         terminal
             .draw(|frame| log_view::render(frame, view, &colors))
             .map_err(io::Error::other)?;
@@ -2675,19 +2789,16 @@ fn paint(
     }
     let state = ui::reported(&screen.model);
     if crate::config::herdr() && (counted || state == State::Working) {
-        let mode = input_mode(&screen.model);
-        let now = tokio::time::Instant::now();
-        let armed = armed_action(&screen.model, now);
-        let report = extensions::herdr_report(&mut screen.views.interface, mode, armed, state)?;
+        let label = screen.views.interface.prompt.clone();
+        let report = herdr::report(state, label)?;
         herdr::publish(&mut screen.views.reporter, report)?;
     }
     terminal(screen, false)
 }
 
-fn roster_command(screen: &mut Screen, message: &str) -> bool {
+fn roster_command(screen: &Screen, message: &str) -> bool {
     let command = message.trim();
-    command.starts_with('/')
-        && command == extensions::text(&mut screen.views.interface, &["roster-command"])
+    command.starts_with('/') && command == screen.views.interface.roster.clone()
 }
 
 fn extension_command(screen: &mut Screen, message: &str) -> bool {
@@ -2792,7 +2903,7 @@ fn dispatch(screen: &mut Screen, turn: Option<&mut session::Turn<'_>>, action: A
             screen.views.input_hook = None;
             screen.views.stop_hook = None;
             if turn.is_some() {
-                let notice = extensions::text(&mut screen.views.interface, &["cancelled"]);
+                let notice = screen.views.interface.cancelled.clone();
                 let cancelled = ui::Message::Cancelled(notice);
                 ui::update(&mut screen.model, cancelled);
                 return Outcome::End(ui::TurnOutcome::Cancelled);
@@ -2926,15 +3037,9 @@ async fn next_message(
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    report_feedback(
-                        terminal,
-                        events,
-                        screen,
-                        &mut state.execution,
-                        "save",
-                        &error,
-                    )
-                    .await?;
+                    let detail = error.to_string();
+                    let event = Feedback::Save(detail);
+                    report_feedback(terminal, events, screen, &mut state.execution, event).await?;
                     if matches!(screen.flow, Flow::Exit) {
                         return Ok(None);
                     }
@@ -2954,7 +3059,8 @@ async fn next_message(
                     Ok(Some(submission)) => return Ok(Some(submission)),
                     Ok(None) => start_stop_hook(screen, execution),
                     Err(error) => {
-                        report_feedback(terminal, events, screen, execution, "handoff", &error).await?;
+                        let detail=error.to_string();let event=Feedback::Handoff(detail);
+                        report_feedback(terminal, events, screen, execution, event).await?;
                         if matches!(screen.flow, Flow::Exit) {
                             return Ok(None);
                         }
@@ -3087,7 +3193,9 @@ async fn recover_summary(
         Ok(prompt) => Ok(prompt),
         Err(reason) => {
             let error = Error::Policy(reason);
-            report_feedback(terminal, events, screen, execution, "handoff", &error).await?;
+            let detail = error.to_string();
+            let event = Feedback::Handoff(detail);
+            report_feedback(terminal, events, screen, execution, event).await?;
             Ok(None)
         }
     }
@@ -3110,8 +3218,7 @@ async fn after_reply(
                 events,
                 screen,
                 &mut state.execution,
-                "steered",
-                &"",
+                Feedback::Steered,
             )
             .await?;
             return Ok(None);
@@ -3146,16 +3253,16 @@ async fn transfer(
     state: &mut session::Session,
     outcome: ui::TurnOutcome,
 ) -> Result<Option<String>, Error> {
-    let (answer, notice) = match outcome {
-        ui::TurnOutcome::Completed(text) => (Some(text), "transferred"),
+    let (answer, recovered) = match outcome {
+        ui::TurnOutcome::Completed(text) => (Some(text), false),
         ui::TurnOutcome::StreamFailed { failure, reader } => {
             let prompt = recover_summary(terminal, events, screen, state, failure, &reader).await?;
             if matches!(screen.flow, Flow::Exit) {
                 return Ok(None);
             }
-            (prompt, "recovered")
+            (prompt, true)
         }
-        ui::TurnOutcome::Cancelled | ui::TurnOutcome::Failed => (None, "summary"),
+        ui::TurnOutcome::Cancelled | ui::TurnOutcome::Failed => (None, false),
     };
     let response = answer
         .as_deref()
@@ -3167,8 +3274,7 @@ async fn transfer(
             events,
             screen,
             &mut state.execution,
-            "summary",
-            &"",
+            Feedback::Summary,
         )
         .await?;
         return Ok(None);
@@ -3195,8 +3301,11 @@ async fn transfer(
         events,
         screen,
         &mut state.execution,
-        notice,
-        &previous,
+        if recovered {
+            Feedback::Recovered(previous)
+        } else {
+            Feedback::Transferred(previous)
+        },
     )
     .await?;
     if matches!(screen.flow, Flow::Exit) {
@@ -3324,15 +3433,9 @@ pub async fn drive(
             .await?;
             let completed = result?;
             if let Err(error) = saved {
-                report_feedback(
-                    terminal,
-                    events,
-                    &mut screen,
-                    &mut state.execution,
-                    "save",
-                    &error,
-                )
-                .await?;
+                let detail = error.to_string();
+                let event = Feedback::Save(detail);
+                report_feedback(terminal, events, &mut screen, &mut state.execution, event).await?;
                 continue;
             }
             if matches!(screen.flow, Flow::Exit) {

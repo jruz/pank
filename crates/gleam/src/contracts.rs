@@ -1,10 +1,21 @@
+pub mod interface;
+pub mod layout;
+pub mod panel;
+pub mod sources;
 pub mod status;
+pub mod theme;
 use crate::{Call, Error, Module, Program, Session, boundary, run, schema, worker};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::marker::PhantomData;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
+    Feedback(interface::Event),
+    Interface(interface::Prompt),
+    Layout(layout::Viewport),
+    Panel(Box<panel::Snapshot>),
+    Sources(Vec<sources::File>),
+    Theme,
     Status(Box<status::Status>),
 }
 
@@ -14,6 +25,30 @@ pub(super) fn answer(
     request: Request,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match request {
+        Request::Feedback(event) => {
+            let result = interface::feedback(program, modules, event);
+            worker::answer(result)
+        }
+        Request::Interface(prompt) => {
+            let result = interface::render(program, modules, &prompt);
+            worker::answer(result)
+        }
+        Request::Layout(size) => {
+            let result = layout::render(program, modules, size);
+            worker::answer(result)
+        }
+        Request::Panel(snapshot) => {
+            let result = panel::render(program, modules, &snapshot);
+            worker::answer(result)
+        }
+        Request::Sources(files) => {
+            let result = sources::render(program, modules, &files);
+            worker::answer(result)
+        }
+        Request::Theme => {
+            let result = theme::render(program, modules);
+            worker::answer(result)
+        }
         Request::Status(status) => {
             let result = status::render(program, modules, &status);
             worker::answer(result)
@@ -23,6 +58,11 @@ pub(super) fn answer(
 
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
     match module.name.as_str() {
+        "pank/interface" => interface::validate(module),
+        "pank/layout" => layout::validate(module),
+        "pank/panel" => panel::validate(module),
+        "pank/sources" => sources::validate(module),
+        "pank/theme" => theme::validate(module),
         "pank/status" => status::validate(module),
         "pank/facts" => boundary::validate_facts(module),
         "pank/actions" => {

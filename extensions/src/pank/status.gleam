@@ -16,8 +16,14 @@ pub type Window {
   Window(used_millionths: Int, minutes: Optional(Int))
 }
 
+pub type Cache {
+  Unknown
+  Measured(cached: Int, input: Int)
+  Miss(input: Int)
+}
+
 pub type Usage {
-  Usage(input: Optional(Int), cached: Optional(Int), missed: Bool)
+  Usage(input: Optional(Int), cache: Cache)
 }
 
 pub type Plan {

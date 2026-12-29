@@ -271,7 +271,8 @@ pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>
     register_catalogs(engine);
     register_endpoints(engine);
     register_peers(engine);
-    engine.register_fn("ui-measurements", || FACTS.borrow().clone());
+    engine.register_fn("ui-measurements", facts);
+    engine.register_fn("ui-snapshot", facts);
     let empty = Registrations::default();
     let (handlers, registrations) = watch::channel(empty);
     register_tools(engine, &handlers);
@@ -281,11 +282,7 @@ pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>
         handlers.send_modify(|current| current.handlers.push(subscription));
         Ok::<bool, String>(true)
     });
-    for text in [
-        include_str!("ui.scm"),
-        include_str!("../../extensions/measurements.scm"),
-        include_str!("api.scm"),
-    ] {
+    for text in [include_str!("ui.scm"), include_str!("api.scm")] {
         let script = config::embedded(text);
         config::evaluate(engine, script)?;
     }

@@ -1,4 +1,6 @@
 use crate::{chat, provider::Provider, requests, status};
+use pank_gleam::contracts::status as display;
+use pank_gleam::contracts::status::Cache;
 use std::{path, sync::Arc};
 
 #[derive(Default)]
@@ -23,12 +25,10 @@ struct Selection {
     provider: ProviderId,
 }
 
-#[derive(serde::Serialize)]
 struct Usage {
-    cached: Option<u32>,
+    cache: Cache,
     input: Option<u32>,
-    missed: bool,
-    #[serde(flatten)]
+
     owner: Selection,
     sent: Option<u64>,
 }
@@ -138,7 +138,11 @@ pub fn receive(data: &mut Measurements, response: Response) {
 
 #[must_use]
 pub fn snapshot(data: &Measurements) -> serde_json::Value {
-    serde_json::json!({"requests":data.requests,"quotas":data.quotas})
+    let requests=data.requests.iter().map(|entry|{
+        let cached=match entry.cache{Cache::Unknown=>None,Cache::Measured(value)=>Some(display::counts(value).0),Cache::Miss(_)=>Some(0)};
+        serde_json::json!({"cached":cached,"input":entry.input,"missed":matches!(entry.cache,Cache::Miss(_)),"model":entry.owner.model,"provider":entry.owner.provider,"sent":entry.sent})
+    }).collect::<Vec<_>>();
+    serde_json::json!({"requests":requests,"quotas":data.quotas})
 }
 
 #[must_use]
@@ -154,18 +158,46 @@ pub fn reset(data: &mut Measurements) {
 
 pub fn restore(data: &mut Measurements, records: &[requests::Record]) {
     reset(data);
-    let Some(record) = records.last() else { return };
+    for (index, record) in records.iter().enumerate() {
+        remember(data, record, index > 0);
+    }
+}
+
+fn remember(data: &mut Measurements, record: &requests::Record, repeated: bool) {
     let usage = requests::usage(record);
+    let input = usage.as_ref().and_then(requests::input);
+    let cached = usage.as_ref().and_then(requests::cached);
     let owner = Selection {
         model: model_id(&record.model),
         provider: provider_id(&record.provider),
     };
-    let cached = usage.as_ref().and_then(requests::cached);
+    for entry in &mut data.requests {
+        if let Cache::Miss(total) = entry.cache {
+            entry.cache = display::zero(total);
+        }
+    }
+    let previous = data
+        .requests
+        .iter()
+        .position(|entry| entry.owner == owner)
+        .map(|i| data.requests.swap_remove(i));
+    let measured = input.and_then(std::num::NonZeroU32::new).and_then(|total| {
+        if cached == Some(0) && repeated && previous.is_some() {
+            let miss = Cache::Miss(total);
+            return Some(miss);
+        }
+        display::measure(cached?, total).map(Cache::Measured)
+    });
+    let cache = match measured {
+        Some(value) => value,
+        None => previous
+            .as_ref()
+            .map_or(Cache::Unknown, |entry| entry.cache),
+    };
     data.requests.push(Usage {
         owner,
-        cached,
-        input: usage.as_ref().and_then(requests::input),
-        missed: records.len() > 1 && cached == Some(0),
+        input: input.or_else(|| previous.as_ref()?.input),
+        cache,
         sent: record.sent,
     });
 }
@@ -190,19 +222,13 @@ pub fn answered(data: &mut Measurements, metrics: chat::Metrics) {
     {
         return;
     }
-    data.requests.retain(|entry| entry.owner != **owner);
-    for earlier in &mut data.requests {
-        earlier.missed = false;
-    }
-    let usage = metrics.usage.as_ref();
-    data.requests.push(Usage {
-        owner: Selection::clone(owner),
-        cached: usage.and_then(requests::cached),
-        input: usage.and_then(requests::input),
-        missed: metrics.missed,
-        sent: record.sent,
-    });
     let provider = owner.provider.clone();
+    for item in &metrics.cache {
+        if item.provider == record.provider && item.model == record.model {
+            remember(data, item, metrics.missed);
+        }
+    }
+
     limits(data, &provider, &metrics);
     data.metrics = metrics;
 }
@@ -235,31 +261,78 @@ fn limits(data: &mut Measurements, provider: &ProviderId, metrics: &chat::Metric
     });
 }
 
-pub fn usage(
-    data: &Measurements,
-    provider: &Provider,
-) -> Option<pank_gleam::contracts::status::Usage> {
-    let entry = data
-        .requests
+fn request<'data>(data: &'data Measurements, provider: &Provider) -> Option<&'data Usage> {
+    data.requests
         .iter()
-        .find(|entry| matches(&entry.owner, provider))?;
-    Some(pank_gleam::contracts::status::Usage {
+        .find(|entry| matches(&entry.owner, provider))
+}
+
+pub fn usage(data: &Measurements, provider: &Provider) -> Option<display::Usage> {
+    let entry = request(data, provider)?;
+    Some(display::Usage {
         input: entry.input,
-        cached: entry.cached,
-        missed: entry.missed,
+        cache: entry.cache,
     })
 }
 
-pub fn windows<'data>(
-    data: &'data Measurements,
+pub fn steel_usage(data: &Measurements, provider: &Provider) -> serde_json::Value {
+    let entry = request(data, provider);
+    let (cached, total, missed) = match entry.map(|value| value.cache) {
+        Some(Cache::Miss(input)) => (Some(0), Some(input), true),
+        Some(Cache::Measured(value)) => {
+            let (cached, input) = display::counts(value);
+            (Some(cached), Some(input), false)
+        }
+        None | Some(Cache::Unknown) => (None, None, false),
+    };
+    serde_json::json!({"input":entry.and_then(|value|value.input),"cached":cached,"cache-input":total,"missed":missed,"sent":entry.and_then(|value|value.sent)})
+}
+
+pub fn account(
+    published: &serde_json::Map<String, serde_json::Value>,
     provider: &Provider,
-) -> (Option<&'data chat::Window>, Option<&'data chat::Window>) {
+) -> Option<String> {
+    let value = published.get("account")?;
+    if value.get("provider")?.as_str()? != provider.name {
+        return None;
+    }
+    let active = value.get("active")?.as_str()?.to_owned();
+    Some(active)
+}
+
+fn window(value: &crate::chat::Window, now: Option<u64>) -> display::Window {
+    let minutes = value.reset_at.and_then(|reset| {
+        let now = now?;
+        let minutes = reset.saturating_sub(now).div_ceil(60);
+        match i64::try_from(minutes) {
+            Ok(count) => Some(count),
+            Err(error) => {
+                tracing::warn!(%error);
+                None
+            }
+        }
+    });
+    display::Window {
+        used: value.used_percent,
+        minutes,
+    }
+}
+
+pub fn windows(
+    data: &Measurements,
+    provider: &Provider,
+    now: Option<u64>,
+) -> (Option<display::Window>, Option<display::Window>) {
     let entry = data
         .quotas
         .iter()
         .find(|entry| entry.provider.0 == provider.name);
     (
-        entry.and_then(|quota| quota.short.as_ref()),
-        entry.and_then(|quota| quota.long.as_ref()),
+        entry
+            .and_then(|quota| quota.short.as_ref())
+            .map(|w| window(w, now)),
+        entry
+            .and_then(|quota| quota.long.as_ref())
+            .map(|w| window(w, now)),
     )
 }

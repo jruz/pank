@@ -181,6 +181,11 @@ pub fn error<I, O>(view: &View<I, O>, name: &str) -> Option<String> {
     Some(format!("{name} error: {cause}"))
 }
 
+pub fn ready<I, O>(view: &View<I, Option<O>>) -> bool {
+    let frame = view.output.borrow();
+    frame.value.is_some() && frame.error.is_none() && frame.rejection.is_none()
+}
+
 pub fn value<I, O>(view: &View<I, O>) -> O
 where
     O: Clone,

@@ -12,7 +12,7 @@ fn meter(label: String, amount: Int, color: String) -> String {
 
 fn context(data: status.Status) -> String {
   case data.usage, data.context {
-    status.Present(status.Usage(status.Present(input), _, _)),
+    status.Present(status.Usage(status.Present(input), _)),
       status.Present(budget)
     -> {
       let amount = status.ratio(input, budget)
@@ -57,9 +57,13 @@ fn hooks(hook: status.Hook) -> String {
 
 fn activity(data: status.Status) -> String {
   let cache = case data.usage {
-    status.Present(status.Usage(_, _, True)) ->
+    status.Present(status.Usage(_, status.Miss(_))) ->
       "  [[status.label]]Cache:[[status.value]] [[status.error]]MISS[[status.value]]"
-    _ -> ""
+    status.Present(status.Usage(_, status.Measured(hit, total))) -> {
+      let amount = status.ratio(hit, total)
+      "  [[status.label]]Cache:[[status.value]] " <> status.percent(amount)
+    }
+    _ -> "  [[status.label]]Cache:[[status.value]] ?"
   }
   let agents = case data.agents {
     0 -> ""

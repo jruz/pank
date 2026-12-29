@@ -1976,7 +1976,7 @@ fn write_sources(home: &std::path::Path) {
         let file = home.join(name);
         std::fs::write(file, source).expect("config");
     }
-    let directory = home.join("theme.scm");
+    let directory = home.join("theme.gleam");
     std::fs::create_dir_all(directory).expect("directory");
     let agent = home.join("custom-agent.scm");
     std::fs::write(
@@ -2011,7 +2011,7 @@ async fn cli_sources() {
         child
     };
     let run = async {
-        for name in ["missing-theme.scm", "theme.scm"] {
+        for name in ["missing-theme.gleam", "theme.gleam"] {
             let missing = command()
                 .args(["-e", name])
                 .output()

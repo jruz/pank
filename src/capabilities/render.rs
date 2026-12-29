@@ -504,7 +504,7 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn("ui-markdown-nodes", |source: String| markdown(&source));
 }
 
-fn role(name: &str) -> Result<Role, Error> {
+pub fn role(name: &str) -> Result<Role, Error> {
     match name {
         "accent" => Ok(Role::Accent),
         "bold" => Ok(Role::Bold),
@@ -525,10 +525,6 @@ fn role(name: &str) -> Result<Role, Error> {
             Err(error)
         }
     }
-}
-
-pub fn roles(value: &str) -> Result<Vec<Role>, Error> {
-    value.split_whitespace().map(role).collect()
 }
 
 fn style(role: Role, colors: &Palette) -> Style {

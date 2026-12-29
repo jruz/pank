@@ -254,11 +254,11 @@ pub fn configure(sources: Sources) -> io::Result<()> {
 }
 
 #[must_use]
-pub fn statusline() -> Option<&'static path::Path> {
+pub fn gleam(name: &str) -> Option<&'static path::Path> {
     SOURCES
         .get()?
         .files
-        .get("statusline.gleam")?
+        .get(name)?
         .last()
         .map(path::PathBuf::as_path)
 }
@@ -280,7 +280,7 @@ pub fn selected() -> io::Result<Vec<path::PathBuf>> {
         .into_iter()
         .flat_map(|selected| selected.files.values().flatten())
     {
-        if file.ends_with("statusline.gleam") {
+        if file.extension().is_some_and(|ext| ext == "gleam") {
             continue;
         }
         let explicit = path::absolute(file)?;
@@ -294,18 +294,39 @@ fn explicit(provider: bool) -> impl Iterator<Item = String> {
         .get()
         .into_iter()
         .flat_map(|selected| selected.files.keys())
-        .filter(|name| *name != "statusline.gleam")
+        .filter(|name| {
+            path::Path::new(name)
+                .extension()
+                .is_none_or(|ext| ext != "gleam")
+        })
         .filter(move |name| name.starts_with(PROVIDERS) == provider)
         .cloned()
+}
+
+pub fn check_migration(name: &str) -> io::Result<()> {
+    if let Some(stem) = name.strip_suffix(".scm")
+        && matches!(
+            stem,
+            "statusline" | "layout" | "theme" | "facts" | "interface" | "measurements"
+        )
+    {
+        let reason = if stem == "measurements" {
+            "Remove measurements.scm; ui-snapshot is provided by Pank".to_owned()
+        } else {
+            format!("Replace {name} with {stem}.gleam")
+        };
+        let error = io::Error::other(reason);
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub async fn names(directory: &path::Path) -> io::Result<BTreeSet<String>> {
     let mut names = listing(directory).await?;
     let selected = explicit(false);
     names.extend(selected);
-    if names.contains("statusline.scm") {
-        let error = io::Error::other("Replace statusline.scm with statusline.gleam");
-        return Err(error);
+    for name in &names {
+        check_migration(name)?;
     }
     Ok(names)
 }

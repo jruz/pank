@@ -1,26 +1,25 @@
-use crate::{
-    config::Script,
-    delay, extensions, hooks,
-    modules::{self, Extension},
-    pause, provider, retry, tool_log, ui,
-    watch::{self as files, Changes},
-};
+use crate::{delay, extensions, live, pause, provider, retry, tool_log, ui, watch};
+use pank_gleam::contracts::sources::{self, File, State};
 use serde_json::Value;
-use std::{collections, future, io, path, time};
-use tokio::sync::watch;
+use std::{collections::BTreeMap, io, path, time};
 
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error(transparent)]
-    Io(#[from] io::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-    #[error("{0}")]
-    Script(&'static str),
-    #[error(transparent)]
-    Watch(#[from] files::Error),
+pub struct Subscription {
+    inputs: BTreeMap<String, String>,
+    updates: watch::Changes,
+    view: live::View<Vec<File>, Option<sources::Publication>>,
 }
-
+pub fn clock() -> Option<u64> {
+    match time::SystemTime::now().duration_since(time::UNIX_EPOCH) {
+        Ok(now) => {
+            let seconds = now.as_secs();
+            Some(seconds)
+        }
+        Err(error) => {
+            tracing::warn!(%error);
+            None
+        }
+    }
+}
 pub fn snapshot(
     model: &ui::Model,
     provider: &provider::Provider,
@@ -49,17 +48,12 @@ pub fn snapshot(
         .filter_map(|(agent, waiting)| delay::retry(waiting).map(|retry| retry::fact(agent, retry)))
         .collect::<Vec<_>>();
     let data = &model.measurements;
-    let clock = match time::SystemTime::now().duration_since(time::UNIX_EPOCH) {
-        Ok(now) => {
-            let seconds = now.as_secs();
-            Some(seconds)
-        }
-        Err(error) => {
-            tracing::warn!(%error);
-            None
-        }
-    };
+    let clock = clock();
+    let (short, long) = crate::measurements::windows(data, provider, clock);
     serde_json::json!({
+        "account":crate::measurements::account(&model.published,provider),
+        "usage":crate::measurements::steel_usage(data,provider),
+        "limits":{"short":short,"long":long},
         "terminal": terminal,
         "status": crate::measurements::state(data),
         "model": {"name":provider.model,"effort":crate::provider::thinking_text(&provider.effort),
@@ -88,111 +82,73 @@ pub fn snapshot(
     })
 }
 
-async fn sources(
-    scripts: Vec<Script>,
-) -> Result<collections::BTreeMap<String, path::PathBuf>, Error> {
-    if !modules::customized(&scripts) {
-        let empty = collections::BTreeMap::new();
-        return Ok(empty);
-    }
-    let missing = Error::Script("Expected fact sources");
-    let inputs = hooks::invoke(scripts, "fact-sources", &[])
-        .await
-        .map_err(Error::Script)?
-        .ok_or(missing)?;
-    let files = serde_json::from_str(&inputs)?;
-    Ok(files)
+pub fn subscribe(session: &pank_gleam::Session, source: live::Source) -> io::Result<Subscription> {
+    let view = live::start(session, source, &sources::VIEW)?;
+    let empty = Vec::new();
+    live::update(&view, empty);
+    let updates = watch::files(&[]).map_err(io::Error::other)?;
+    Ok(Subscription {
+        view,
+        inputs: BTreeMap::new(),
+        updates,
+    })
 }
 
-async fn collect(
-    scripts: &[Script],
-    inputs: &collections::BTreeMap<String, path::PathBuf>,
-) -> Result<ui::CustomFacts, Error> {
-    let mut data = serde_json::Map::new();
-    for (name, file) in inputs {
-        let (state, text) = match crate::local_text::read(file).await {
-            Ok(text) => ("ready", text),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                tracing::trace!(%error);
-                ("missing", String::new())
-            }
-            Err(error) => {
-                tracing::warn!(%error, %name);
-                ("invalid", String::new())
-            }
-        };
-        let args = [name.as_str(), state, text.as_str()];
-        let publisher = scripts.to_vec();
-        let result = hooks::invoke(publisher, "publish-facts", &args)
-            .await
-            .map_err(Error::Script)?;
-        if let Some(raw) = result {
-            let value = serde_json::from_str(&raw)?;
-            let key = name.clone();
-            data.insert(key, value);
+pub fn error(subscription: &Subscription) -> Option<String> {
+    live::error(&subscription.view, "Facts")
+}
+
+async fn read(path: &path::Path) -> State {
+    match crate::local_text::read(path).await {
+        Ok(body) => State::Ready(body),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            tracing::trace!(%error);
+            State::Missing
         }
-    }
-    Ok(data)
-}
-
-fn publish(sender: &watch::Sender<ui::CustomFacts>, result: Result<ui::CustomFacts, Error>) {
-    let next = match result {
-        Ok(data) => data,
         Err(error) => {
-            tracing::error!(%error);
-            ui::CustomFacts::new()
+            tracing::warn!(%error);
+            State::Invalid
         }
-    };
-    sender.send_if_modified(|current| {
-        if *current == next {
-            return false;
-        }
-        *current = next;
-        true
-    });
-}
-
-async fn follow(scripts: &[Script], sender: &watch::Sender<ui::CustomFacts>) -> Result<(), Error> {
-    let definitions = scripts.to_vec();
-    let inputs = sources(definitions).await?;
-    let paths = inputs.values().cloned().collect::<Vec<_>>();
-    let mut updates = files::files(&paths)?;
-    while !sender.is_closed() {
-        files::changed(&mut updates).await;
-        let result = collect(scripts, &inputs).await;
-        publish(sender, result);
-    }
-    Ok(())
-}
-
-async fn observe(directory: &path::Path, sender: &watch::Sender<ui::CustomFacts>) {
-    let result = match modules::scripts(Extension::Facts, directory).await {
-        Ok(scripts) => follow(&scripts, sender).await,
-        Err(error) => {
-            let failure = Error::Io(error);
-            Err(failure)
-        }
-    };
-    if let Err(error) = result {
-        let failure = Err(error);
-        publish(sender, failure);
-        future::pending::<()>().await;
     }
 }
-
-pub fn subscribe(directory: path::PathBuf, changes: &Changes) -> watch::Receiver<ui::CustomFacts> {
-    let empty = ui::CustomFacts::new();
-    let (sender, receiver) = watch::channel(empty);
-    let mut updates = changes.clone();
-    tokio::spawn(async move {
-        updates.mark_unchanged();
-        loop {
-            tokio::select! {
-                () = sender.closed() => return,
-                () = files::changed(&mut updates) => {}
-                () = observe(&directory, &sender) => {}
-            }
+async fn refresh(subscription: &Subscription) {
+    let mut files = Vec::new();
+    for (name, path) in &subscription.inputs {
+        let location = path.as_ref();
+        let state = read(location).await;
+        files.push(File {
+            name: name.clone(),
+            path: path.clone(),
+            state,
+        });
+    }
+    live::update(&subscription.view, files);
+}
+pub async fn changed(subscription: &mut Subscription) -> io::Result<Option<ui::CustomFacts>> {
+    let mut updates = subscription.updates.clone();
+    tokio::select! {
+        result = live::changed(&mut subscription.view) => result?,
+        () = watch::changed(&mut updates) => {
+            refresh(subscription).await;
+            subscription.updates=updates;
+            return Ok(None);
         }
-    });
-    receiver
+    }
+    let Some(publication) = live::value(&subscription.view) else {
+        return Ok(None);
+    };
+    if publication.sources != subscription.inputs {
+        let paths = publication
+            .sources
+            .values()
+            .map(path::PathBuf::from)
+            .collect::<Vec<_>>();
+        subscription.updates = watch::files(&paths).map_err(io::Error::other)?;
+        subscription.inputs = publication.sources;
+        if !subscription.inputs.is_empty() {
+            return Ok(None);
+        }
+    }
+    let values = Some(publication.values);
+    Ok(values)
 }

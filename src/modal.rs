@@ -69,9 +69,9 @@ pub enum Mode {
 pub struct Renderers<'views> {
     pub context: &'views mut Renderer,
     pub help: &'views mut Renderer,
-    pub interface: &'views mut Renderer,
     pub sessions: &'views mut Renderer,
     pub tools: &'views mut Renderer,
+    pub worker_limit: usize,
 }
 
 #[derive(serde::Serialize)]
@@ -446,30 +446,22 @@ fn card(
     entry_card(log, index, expanded, drawing, width)
 }
 
-fn items(history: &History, interface: &mut Renderer) -> Option<Vec<Item>> {
+fn items(history: &History, limit: usize) -> Vec<Item> {
     if history.help.is_some() {
-        return Some(vec![Item::Help]);
+        return vec![Item::Help];
     }
     if let Some(selector) = &history.selector {
         let rows = match &selector.choices {
             Choices::Sessions(picker) => (0..picker::count(picker)).map(Item::Session).collect(),
             Choices::Turns(manager) => (0..turns::count(manager)).map(Item::Turn).collect(),
         };
-        return Some(rows);
+        return rows;
     }
     if history.mode != Mode::Full {
         let calls = tool_log::recent(&history.log).map(Item::Call).collect();
-        return Some(calls);
+        return calls;
     }
-    let setting = extensions::text(interface, &["worker-tool-limit"]);
-    let limit = match setting.parse::<usize>() {
-        Ok(limit) => limit,
-        Err(error) => {
-            tracing::error!(%error);
-            return None;
-        }
-    };
-    let rows = history
+    history
         .workers
         .iter()
         .enumerate()
@@ -479,8 +471,7 @@ fn items(history: &History, interface: &mut Renderer) -> Option<Vec<Item>> {
                 .chain(calls)
                 .map(move |call| Item::Worker(position, call))
         })
-        .collect();
-    Some(rows)
+        .collect()
 }
 
 fn locate(items: &[Item], place: Place) -> Start {
@@ -535,18 +526,17 @@ fn anchored(items: &[Item], row: Row) -> Scroll {
 
 fn view<'views>(
     history: &History,
-    renderers: Renderers<'views>,
-) -> (&'views mut Renderer, &'views mut Renderer, Vec<String>) {
-    let interface = renderers.interface;
+    renderers: &'views mut Renderers<'_>,
+) -> (&'views mut Renderer, Vec<String>) {
     if history.help.is_some() {
-        return (renderers.help, interface, Vec::new());
+        return (renderers.help, Vec::new());
     }
     match history.selector.as_ref().map(|selector| &selector.choices) {
-        Some(Choices::Sessions(picker)) => (renderers.sessions, interface, picker::summary(picker)),
-        Some(Choices::Turns(manager)) => (renderers.context, interface, turns::summary(manager)),
+        Some(Choices::Sessions(picker)) => (renderers.sessions, picker::summary(picker)),
+        Some(Choices::Turns(manager)) => (renderers.context, turns::summary(manager)),
         None => {
             let name = mode(history).to_owned();
-            (renderers.tools, interface, vec![name])
+            (renderers.tools, vec![name])
         }
     }
 }
@@ -555,13 +545,14 @@ pub fn render(
     frame: &mut Frame<'_>,
     history: &History,
     colors: &Palette,
-    renderers: Renderers<'_>,
+    mut renderers: Renderers<'_>,
 ) -> Scroll {
     let scroll = placement(history);
     if !open(history) {
         return scroll;
     }
-    let (renderer, interface, summary) = view(history, renderers);
+    let limit = renderers.worker_limit;
+    let (renderer, summary) = view(history, &mut renderers);
     let args = summary.iter().map(String::as_str).collect::<Vec<_>>();
     let layout = extensions::text(renderer, &args);
     let fields = layout.lines().collect::<Vec<_>>();
@@ -573,9 +564,7 @@ pub fn render(
         spacing,
         title,
     };
-    let Some(items) = items(history, interface) else {
-        return scroll;
-    };
+    let items = items(history, limit);
     let width = usize::from(frame.area().width).saturating_sub(6);
     let start = opening(history, &items, scroll.place);
     let moves = (scroll.up, scroll.down);

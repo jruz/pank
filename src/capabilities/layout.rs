@@ -209,8 +209,16 @@ fn widget(
     renderer: &mut Renderer,
 ) -> Prepared {
     let message = match row {
-        Row::Notice(value) if value.starts_with("transparent ") => {
-            formatted(value, colors, area, renderer)
+        Row::Compaction(value) => {
+            let body = value.clone();
+            let style = Style::new().italic();
+            let line = Line::styled(body, style);
+            Message {
+                destinations: render::Destinations::new(),
+                inset: surface_padding(area, 1, 1),
+                lines: vec![line],
+                style: Style::new(),
+            }
         }
         Row::Notice(value) => notice(value),
         Row::User(value, delivery) => user(renderer, value, delivery, labels, colors, area),
@@ -314,7 +322,7 @@ pub fn render(
         if window_start + index == anchor {
             origin = total;
         }
-        let panel = !matches!(row, Row::Notice(_));
+        let panel = !matches!(row, Row::Notice(_) | Row::Compaction(_));
         if panel && previous {
             total += usize::from(spacing.conversation);
         }
@@ -554,7 +562,8 @@ pub fn messages(
 }
 
 fn reserved((block, height): (&crate::capabilities::blocks::Block, u16)) -> u16 {
-    use crate::capabilities::blocks::{Body, Height};
+    use crate::capabilities::blocks::Body;
+    use pank_gleam::contracts::layout::Height;
     match block.body {
         _ if !block.visible => 0,
         Body::Conversation | Body::Sized(_, Height::Fill) => block.gap,
@@ -564,7 +573,8 @@ fn reserved((block, height): (&crate::capabilities::blocks::Block, u16)) -> u16 
 }
 
 pub fn regions(area: Rect, items: &[(&crate::capabilities::blocks::Block, u16)]) -> Vec<Rect> {
-    use crate::capabilities::blocks::{Body, Height};
+    use crate::capabilities::blocks::Body;
+    use pank_gleam::contracts::layout::Height;
     use ratatui::layout as geometry;
     let fixed = items
         .iter()

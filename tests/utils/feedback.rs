@@ -74,30 +74,34 @@ pub async fn startup() {
     let name = format!("pank-startup-layout-{process}");
     let root = std::env::temp_dir().join(name);
     fs::create_dir(&root).await.expect("extension directory");
-    let layout = root.join("layout.scm");
+    let layout = root.join("layout.gleam");
     let cases = [
-        ("(define (layout", "Layout error: "),
-        ("(error \"load-sentinel-cause\")", "load-sentinel-cause"),
+        ("pub fn render(", "Layout error: "),
         (
-            r#"(define (layout) "1 1 0") (define (layout-blocks) (list))"#,
-            "expected exactly one visible fill block",
+            "pub fn render(_size) { panic as \"load-sentinel-cause\" }",
+            "load-sentinel-cause",
+        ),
+        (
+            "import pank/layout as l
+pub fn render(_size) { l.Layout(1, 1, 0, []) }",
+            "Expected exactly one visible fill block",
         ),
     ];
     for (source, cause) in cases {
         fs::write(&layout, source).await.expect("malformed layout");
         let executable = env!("CARGO_BIN_EXE_pank").as_ref();
+        let result = terminal::new_screen(executable, &root, None).await;
+        let error = result.map(drop).expect_err("malformed layout was accepted");
+        let reason = error.to_string();
+        assert!(reason.contains(cause), "{reason}");
+        let bundled = pank::modules::source(pank::modules::Extension::Layout);
+        let repaired = bundled.replace("l.Limit(10), 1", "l.Limit(10), 3");
+        fs::write(&layout, repaired).await.expect("repaired layout");
         let screen = terminal::new_screen(executable, &root, None)
             .await
-            .expect("recovered screen");
+            .expect("repaired screen");
         let display = super::display(160, 30);
         let mut view = super::View { display, screen };
-        let recovered = super::draw(&mut view);
-        assert!(recovered.contains("codex/"), "{recovered}");
-        assert!(recovered.contains("Layout error: "), "{recovered}");
-        assert!(recovered.contains(cause), "{recovered}");
-        let bundled = pank::modules::source(pank::modules::Extension::Layout);
-        let repaired = bundled.replace("messages-rows 1 #t", "messages-rows 3 #t");
-        fs::write(&layout, repaired).await.expect("repaired layout");
         repair(&mut view).await;
     }
     fs::remove_dir_all(root).await.expect("cleanup");
@@ -128,9 +132,9 @@ pub async fn causes() {
             "status-sentinel-cause",
         ),
         (
-            "theme.scm",
-            "(define (theme) \"red\")",
-            "invalid theme declaration: red",
+            "theme.gleam",
+            "pub fn render() { \"red\" }",
+            "Type mismatch",
         ),
         (
             "input.scm",

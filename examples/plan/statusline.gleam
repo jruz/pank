@@ -58,7 +58,7 @@ fn token_portion(amount: Int, n: Int) -> String {
 
 fn context(data: s.Status) -> String {
   let used = case data.usage, data.has_input {
-    s.Present(s.Usage(s.Present(n), _, _)), _ -> s.Present(n)
+    s.Present(s.Usage(s.Present(n), _)), _ -> s.Present(n)
     _, False -> s.Present(0)
     _, True -> s.Absent
   }
@@ -81,20 +81,15 @@ fn context(data: s.Status) -> String {
 }
 
 fn cache(data: s.Status) -> String {
-  let hits = case data.usage {
-    s.Present(s.Usage(_, s.Present(n), _)) -> n
-    _ -> 0
+  case data.usage {
+    s.Present(s.Usage(_, s.Miss(_))) -> meter("Cache:  ", 0, error, "MISS")
+    s.Present(s.Usage(_, s.Measured(hits, input))) -> {
+      let amount = s.ratio(hits, input)
+      let detail = token_portion(amount, hits)
+      meter("Cache:  ", amount, accent, detail)
+    }
+    _ -> meter("Cache:  ", 0, accent, "?")
   }
-  let input = case data.usage {
-    s.Present(s.Usage(s.Present(n), _, _)) -> n
-    _ -> 0
-  }
-  let amount = s.ratio(hits, input)
-  let details = case data.usage {
-    s.Present(s.Usage(_, _, True)) -> error <> "MISS"
-    _ -> token_portion(amount, hits)
-  }
-  meter("Cache:  ", amount, accent, details)
 }
 
 fn plan(data: s.Status) -> String {

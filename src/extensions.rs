@@ -41,11 +41,6 @@ pub struct Layout {
     pub spacing: crate::theme::Spacing,
 }
 
-pub enum BlockRenderer {
-    Loading(tokio::task::JoinHandle<io::Result<Renderer>>),
-    Ready(Box<Renderer>),
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Generation(usize);
 
@@ -574,12 +569,6 @@ fn probe_view(engine: &mut Engine, function: &str, args: Vec<SteelVal>) -> io::R
 }
 
 fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result<()> {
-    if matches!(extension, Extension::Layout) {
-        return layout_value(engine).map(drop);
-    }
-    if matches!(extension, Extension::Block) {
-        return block_value(engine).map(drop);
-    }
     if matches!(extension, Extension::Mouse) {
         scroll_lines_value(engine)?;
     }
@@ -641,6 +630,10 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::Stop
         | Extension::Tools
         | Extension::Usage
+        | Extension::Block
+        | Extension::Layout
+        | Extension::Theme
+        | Extension::Interface
         | Extension::Statusline
         | Extension::Woodpecker => {
             let reason = format!("{} does not render", modules::file(extension));
@@ -648,19 +641,15 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
             return Err(error);
         }
         Extension::Messages => ("render-messages", args),
-        Extension::Block => ("render-block", &[][..]),
         Extension::Mouse => ("on-mouse", args),
         Extension::Keybindings => ("on-input", args),
         Extension::Builtins => ("route-command", args),
-        Extension::Interface => ("interface", args),
-        Extension::Layout => ("layout", args),
         Extension::Input => ("render-prompt", args),
         Extension::Conversation => ("render-response", args),
         Extension::ToolView => ("tool-view", args),
         Extension::Context => ("context-view", args),
         Extension::Help => ("help-view", args),
         Extension::Sessions => ("sessions-view", args),
-        Extension::Theme => ("theme-source", args),
     };
     let values = strings(args);
     let result = engine
@@ -672,21 +661,16 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         return Err(error);
     };
     let output = text.to_string();
-    validate(extension, args, &output)?;
+    validate(extension, &output)?;
     Ok(output)
 }
 
-fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> {
+fn validate(extension: Extension, input: &str) -> io::Result<()> {
     match extension {
-        Extension::Layout => {
-            crate::theme::spacing(input).map_err(io::Error::other)?;
-        }
         Extension::Conversation => {
             crate::theme::layout(input).map_err(io::Error::other)?;
         }
-        Extension::Theme => {
-            crate::theme::parse(input).map_err(io::Error::other)?;
-        }
+
         Extension::Mouse => {
             crate::selection::gesture(input).map_err(io::Error::other)?;
         }
@@ -696,14 +680,9 @@ fn validate(extension: Extension, args: &[&str], input: &str) -> io::Result<()> 
         Extension::Activityline
         | Extension::Messages
         | Extension::Block
-        | Extension::Statusline => {}
-        Extension::Interface if args == ["loading"] => {}
-        Extension::Interface if args == ["selection-style"] => {
-            crate::selection::style(input).map_err(io::Error::other)?;
-        }
-        Extension::Interface if args == ["message-pending-style"] => {
-            crate::capabilities::render::roles(input).map_err(io::Error::other)?;
-        }
+        | Extension::Statusline
+        | Extension::Layout
+        | Extension::Theme => {}
         _ if input.is_empty() => {
             let reason = format!("{}: expected nonempty text", modules::file(extension));
             let error = io::Error::other(reason);
@@ -751,26 +730,9 @@ async fn observe(
     directory: &path::Path,
     path: &path::Path,
 ) -> Result<Vec<Script>, String> {
-    if !matches!(extension, Extension::Block) {
-        return modules::scripts(extension, directory)
-            .await
-            .map_err(|error| source_failure(path, &error));
-    }
-    let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
-        let file = path.display();
-        return Err(format!("Invalid renderer name: {file}"));
-    };
-    match config::source(path, name).await {
-        Ok(scripts) if scripts.is_empty() => {
-            let file = path.display();
-            Err(format!("Missing renderer: {file}"))
-        }
-        Ok(scripts) => Ok(scripts),
-        Err(error) => {
-            let reason = source_failure(path, &error);
-            Err(reason)
-        }
-    }
+    modules::scripts(extension, directory)
+        .await
+        .map_err(|error| source_failure(path, &error))
 }
 
 fn accept(renderer: &mut Renderer, candidate: Version) {
@@ -959,18 +921,6 @@ pub async fn bundled(
 
 fn source_failure(file: &path::Path, error: &io::Error) -> String {
     format!("{}: {error}", file.display())
-}
-
-pub async fn replacement(
-    directory: &path::Path,
-    extension: Extension,
-    changes: &Changes,
-) -> io::Result<Renderer> {
-    let mut renderer = bundled(directory, extension, changes).await?;
-    if let Err(error) = initialize(&mut renderer).await {
-        tracing::debug!(%error, "Using bundled renderer");
-    }
-    Ok(renderer)
 }
 
 fn suspects(extension: Extension, scripts: &[Script], working: &[Script]) -> String {
@@ -1216,14 +1166,6 @@ pub fn scroll_label(
     caption(renderer, "render-scroll-label", &values, colors, width)
 }
 
-fn blocks_value(engine: &mut Engine) -> io::Result<Vec<crate::capabilities::blocks::Block>> {
-    let args = Vec::new();
-    let value = engine
-        .call_function_by_name_with_args("layout-blocks", args)
-        .map_err(io::Error::other)?;
-    crate::capabilities::blocks::parse(&value).map_err(io::Error::other)
-}
-
 pub fn api_key_names(renderer: &mut Renderer) -> io::Result<Vec<String>> {
     recover(renderer, &|engine| {
         let args = Vec::new();
@@ -1257,21 +1199,6 @@ pub fn completion_source(renderer: &mut Renderer, args: &[&str]) -> io::Result<S
     recover(renderer, &move |engine| {
         let values = values.clone();
         string_value_with(engine, "completion-source", values)
-    })
-}
-
-pub fn herdr_report(
-    renderer: &mut Renderer,
-    mode: &str,
-    armed: &str,
-    state: crate::herdr::State,
-) -> io::Result<crate::herdr::Report> {
-    let activity = crate::herdr::activity(state);
-    let values = strings(&[mode, armed, activity]);
-    recover(renderer, &move |engine| {
-        let arguments = values.clone();
-        let label = string_value_with(engine, "herdr-prompt", arguments)?;
-        crate::herdr::report(state, label)
     })
 }
 
@@ -1335,11 +1262,6 @@ pub fn completion_menu(
     recover(renderer, &menu)
 }
 
-fn string_value(engine: &mut Engine, function: &str) -> io::Result<String> {
-    let args = Vec::new();
-    string_value_with(engine, function, args)
-}
-
 fn string_value_with(
     engine: &mut Engine,
     function: &str,
@@ -1355,75 +1277,6 @@ fn string_value_with(
     };
     let text = source.to_string();
     Ok(text)
-}
-
-fn block_value(engine: &mut Engine) -> io::Result<String> {
-    string_value(engine, "render-block")
-}
-
-fn layout_value(engine: &mut Engine) -> io::Result<Layout> {
-    let source = string_value(engine, "layout")?;
-    let spacing = crate::theme::spacing(&source).map_err(io::Error::other)?;
-    let blocks = blocks_value(engine)?;
-    Ok(Layout { blocks, spacing })
-}
-
-pub fn layout(renderer: &mut Renderer) -> io::Result<Layout> {
-    recover(renderer, &layout_value)
-}
-
-pub fn custom(layout: &Renderer, name: &str) -> io::Result<BlockRenderer> {
-    let root = layout.directory.clone();
-    let file = format!("{name}.scm");
-    let path = root.join(file);
-    let changes = layout.changes.clone();
-    let pending = tokio::task::spawn_blocking(move || {
-        let mut renderer = connected(&root, Extension::Block, &changes)?;
-        renderer.path = path;
-        Ok(renderer)
-    });
-    let loading = BlockRenderer::Loading(pending);
-    Ok(loading)
-}
-
-pub fn block_text(renderer: &mut BlockRenderer) -> String {
-    match renderer {
-        BlockRenderer::Loading(_) => String::new(),
-        BlockRenderer::Ready(renderer) => text(renderer, &[]),
-    }
-}
-
-#[must_use]
-pub fn block_error(renderer: &BlockRenderer) -> Option<&str> {
-    match renderer {
-        BlockRenderer::Loading(_) => None,
-        BlockRenderer::Ready(renderer) => failure(renderer),
-    }
-}
-
-async fn changed_block(renderer: &mut BlockRenderer) -> io::Result<()> {
-    match renderer {
-        BlockRenderer::Loading(task) => {
-            let loaded = task.await.map_err(io::Error::other)??;
-            let ready = Box::new(loaded);
-            *renderer = BlockRenderer::Ready(ready);
-        }
-        BlockRenderer::Ready(renderer) => changed(renderer, &[]).await,
-    }
-    Ok(())
-}
-
-pub async fn changed_blocks(renderers: &mut [(String, BlockRenderer)]) -> io::Result<()> {
-    use futures_util::StreamExt as _;
-    let changes = renderers.iter_mut().map(|(_, renderer)| {
-        let change = changed_block(renderer);
-        Box::pin(change)
-    });
-    let mut pending = futures_util::stream::FuturesUnordered::from_iter(changes);
-    match pending.next().await {
-        Some(outcome) => outcome,
-        None => std::future::pending().await,
-    }
 }
 
 fn original(extension: Extension) -> io::Result<Version> {
@@ -1500,11 +1353,7 @@ pub fn text(renderer: &mut Renderer, args: &[&str]) -> String {
         let values = owned.iter().map(String::as_str).collect::<Vec<_>>();
         render(extension, engine, &values)
     };
-    let outcome = if matches!(extension, Extension::Block) {
-        recover(renderer, &block_value)
-    } else {
-        recover(renderer, &evaluate)
-    };
+    let outcome = recover(renderer, &evaluate);
     match outcome {
         Ok(value) => value,
         Err(error) => error.to_string(),

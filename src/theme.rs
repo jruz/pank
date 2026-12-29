@@ -1,3 +1,4 @@
+use pank_gleam::contracts::theme::{Attribute, Theme};
 use ratatui::style::{Color, Style};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -53,8 +54,7 @@ pub struct Spacing {
 pub enum Error {
     #[error("invalid theme color: {0}")]
     Color(#[from] ratatui::style::ParseColorError),
-    #[error("invalid theme declaration: {0}")]
-    Declaration(String),
+
     #[error("Invalid response layout")]
     Layout,
     #[error("missing theme key: {0}")]
@@ -65,21 +65,6 @@ pub enum Error {
 
 type Colors<'source> = BTreeMap<&'source str, Color>;
 
-pub fn spacing(value: &str) -> Result<Spacing, Error> {
-    let fields = value.split_whitespace().collect::<Vec<_>>();
-    let [conversation, input, margin] = fields.as_slice() else {
-        return Err(Error::Layout);
-    };
-    let conversation = conversation.parse::<u8>()?;
-    let input = input.parse::<u8>()?;
-    let margin = margin.parse::<u8>()?;
-    Ok(Spacing {
-        conversation: u16::from(conversation),
-        input: u16::from(input),
-        margin: u16::from(margin),
-    })
-}
-
 fn color(colors: &Colors<'_>, name: &str) -> Result<Color, Error> {
     if let Some(value) = colors.get(name) {
         return Ok(*value);
@@ -88,34 +73,26 @@ fn color(colors: &Colors<'_>, name: &str) -> Result<Color, Error> {
     Ok(value)
 }
 
-fn decoration(colors: &Colors<'_>, spec: &str) -> Result<Style, Error> {
+fn decoration(colors: &Colors<'_>, spec: &[Attribute]) -> Result<Style, Error> {
     let mut style = Style::new();
-    for part in spec.split_whitespace() {
-        style = match part {
-            "bold" => style.bold(),
-            "italic" => style.italic(),
-            "underline" => style.underlined(),
-            "strike" => style.crossed_out(),
-            _ => match part.split_once(':') {
-                Some(("fg", name)) => {
-                    let color = color(colors, name)?;
-                    style.fg(color)
-                }
-                Some(("bg", name)) => {
-                    let color = color(colors, name)?;
-                    style.bg(color)
-                }
-                _ => {
-                    let part = part.to_owned();
-                    let error = Error::Declaration(part);
-                    return Err(error);
-                }
-            },
+    for attr in spec {
+        style = match attr {
+            Attribute::Bold => style.bold(),
+            Attribute::Italic => style.italic(),
+            Attribute::Strike => style.crossed_out(),
+            Attribute::Underline => style.underlined(),
+            Attribute::Foreground(name) => {
+                let color = color(colors, name)?;
+                style.fg(color)
+            }
+            Attribute::Background(name) => {
+                let color = color(colors, name)?;
+                style.bg(color)
+            }
         };
     }
     Ok(style)
 }
-
 fn required<V>(
     values: &BTreeMap<impl std::borrow::Borrow<str> + Ord, V>,
     key: &str,
@@ -133,32 +110,18 @@ pub fn named(colors: &Palette, name: &str) -> Option<Style> {
     colors.targets.get(name).copied()
 }
 
-pub fn parse(value: &str) -> Result<Palette, Error> {
+pub fn parse(value: &Theme) -> Result<Palette, Error> {
     let mut colors = Colors::new();
-    let mut targets = BTreeMap::new();
-    for line in value.lines() {
-        let mut fields = line.splitn(3, ' ');
-        match (fields.next(), fields.next(), fields.next()) {
-            (Some("color"), Some(name), Some(code)) => {
-                let color = code.parse()?;
-                colors.insert(name, color);
-            }
-            (Some("target"), Some(name), Some(spec)) if !name.is_empty() => {
-                let name = name.to_owned();
-                targets.insert(name, spec);
-            }
-            _ => {
-                let line = line.to_owned();
-                let error = Error::Declaration(line);
-                return Err(error);
-            }
-        }
+    for (name, code) in &value.colors {
+        let color = code.parse()?;
+        colors.insert(name, color);
     }
-    let styles = targets
-        .into_iter()
+    let styles = value
+        .targets
+        .iter()
         .map(|(name, spec)| {
             let style = decoration(&colors, spec)?;
-            Ok((name, style))
+            Ok((name.clone(), style))
         })
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
     palette(&colors, styles)

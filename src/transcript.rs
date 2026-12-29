@@ -38,6 +38,7 @@ pub struct Transcript {
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub enum Row {
     Assistant(String),
+    Compaction(String),
     Notice(String),
     User(String, Delivery),
 }
@@ -82,7 +83,7 @@ pub fn append(view: &mut Transcript, row: Update) {
         Update::Reasoning(active) => view.reasoning = active,
         Update::Message => view.speaking = false,
         Update::Notice(text) => {
-            let notice = Row::Notice(text);
+            let notice = Row::Compaction(text);
             view.rows.push(notice);
             view.speaking = false;
         }

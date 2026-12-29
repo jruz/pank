@@ -1,6 +1,52 @@
 use pank::{terminal, ui};
 use tokio::fs;
 
+const REORDERED: &str = r#"import pank/layout as l
+pub fn render(_viewport: l.Viewport) -> l.Layout { l.Layout(1, 1, 0, [
+  l.Block("statusline", l.Auto, 0, True),
+  l.Block("conversation", l.Fill, 0, True),
+  l.Block("custom", l.Auto, 1, True),
+  l.Block("messages", l.Auto, 1, True),
+  l.Block("activityline", l.Auto, 4, False),
+  l.Block("hidden", l.Auto, 7, False),
+  l.Block("empty", l.Auto, 7, True),
+  l.Block("input", l.Auto, 0, True)
+]) }"#;
+const ANCHORED: &str = r#"import pank/layout as l
+pub fn render(_viewport: l.Viewport) -> l.Layout { l.Layout(1, 1, 0, [
+  l.Block("input", l.Auto, 0, True),
+  l.Block("custom", l.Auto, 0, True),
+  l.Block("conversation", l.Fill, 0, True),
+  l.Block("messages", l.Limit(4), 1, True),
+  l.Block("statusline", l.Auto, 0, True)
+]) }"#;
+const RESPONSIVE: &str = r#"import pank/layout as l
+pub fn render(viewport: l.Viewport) -> l.Layout {
+ let gap = case viewport { l.Initial -> 0
+ l.Resized(size) -> size.width % 2 }
+ l.Layout(1, 1, 0, [
+  l.Block("conversation", l.Fill, 0, True),
+  l.Block("messages", l.Auto, 0, True),
+  l.Block("custom", l.Auto, 0, True),
+  l.Block("input", l.Auto, gap, True),
+  l.Block("statusline", l.Auto, 0, True)
+]) }"#;
+const UNSUPPORTED: &str = r#"import pank/layout as l
+pub fn render(_viewport: l.Viewport) -> l.Layout { l.Layout(1, 1, 0, [
+  l.Block("conversation", l.Auto, 0, True),
+  l.Block("custom", l.Fill, 0, True),
+  l.Block("messages", l.Auto, 0, True),
+  l.Block("input", l.Auto, 0, True)
+]) }"#;
+const HIDDEN: &str = r#"import pank/layout as l
+pub fn render(_viewport: l.Viewport) -> l.Layout { l.Layout(1, 1, 0, [
+  l.Block("conversation", l.Fill, 0, False),
+  l.Block("messages", l.Auto, 0, False),
+  l.Block("activityline", l.Auto, 0, False),
+  l.Block("input", l.Auto, 0, False),
+  l.Block("statusline", l.Auto, 0, False),
+  l.Block("probe", l.Fill, 0, True)
+]) }"#;
 fn row(frame: &str, marker: &str) -> usize {
     frame
         .lines()
@@ -48,33 +94,26 @@ pub async fn compose() {
             .all(|pair| matches!(pair, [before, after] if before < after)),
         "{ordered}"
     );
-    let source = r#"(define (layout) "1 1 0")
-        (define (layout-blocks) (list
-          (list "statusline" "auto" 0 #t)
-          (list "conversation" "fill" 0 #t)
-          (list "custom" "auto" 1 #t)
-          (list "messages" "auto" 1 #t)
-          (list "activityline" "auto" 4 #f)
-          (list "hidden" "auto" 7 #f)
-          (list "empty" "auto" 7 #t)
-          (list "input" "auto" 0 #t)))"#;
-    let custom = root.join("custom.scm");
+    let custom = root.join("custom.gleam");
     fs::write(
         &custom,
-        "(define (render-block) \"cyan custom-first\\ncyan custom-second\")",
+        r#"import pank/panel as p
+pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("custom-first")],[p.Plain("custom-second")]] }"#,
     )
     .await
     .expect("custom renderer");
-    let empty = root.join("empty.scm");
-    fs::write(empty, "(define (render-block) \"\")")
-        .await
-        .expect("empty renderer");
-    let hidden = root.join("hidden.scm");
-    fs::write(hidden, "(error \"hidden block evaluated\")")
-        .await
-        .expect("hidden renderer");
-    let layout = root.join("layout.scm");
-    fs::write(layout, source).await.expect("layout renderer");
+    let empty = root.join("empty.gleam");
+    let blank = pank::modules::source(pank::modules::Extension::Block);
+    fs::write(empty, blank).await.expect("empty renderer");
+    let hidden = root.join("hidden.gleam");
+    fs::write(
+        hidden,
+        "pub fn render(_data) { panic as \"hidden block evaluated\" }",
+    )
+    .await
+    .expect("hidden renderer");
+    let layout = root.join("layout.gleam");
+    fs::write(layout, REORDERED).await.expect("layout renderer");
     let rearranged = super::interface::reload(&mut view, "custom-second").await;
     assert_eq!(row(&rearranged, "codex/"), 0, "{rearranged}");
     assert!(!rearranged.contains("activity-marker"));
@@ -96,9 +135,13 @@ pub async fn compose() {
         row(&cleared, "custom-second") + 2,
         "{cleared}"
     );
-    fs::write(custom, "(define (render-block) \"cyan replaced-marker\")")
-        .await
-        .expect("replace custom renderer");
+    fs::write(
+        custom,
+        r#"import pank/panel as p
+pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("replaced-marker")]] }"#,
+    )
+    .await
+    .expect("replace custom renderer");
     let replaced = super::interface::reload(&mut view, "replaced-marker").await;
     assert!(!replaced.contains("custom-first"));
     assert!(replaced.contains("draft-marker"));
@@ -232,18 +275,16 @@ pub async fn anchored() {
     view.display.backend_mut().resize(100, 20);
     let restored = super::draw(&mut view);
     assert_eq!(restored, anchored);
-    let custom = root.join("custom.scm");
-    fs::write(custom, "(define (render-block) \"custom-marker\")")
-        .await
-        .expect("custom renderer");
-    let layout = root.join("layout.scm");
-    let source = r#"(define (layout) "1 1 0")
-        (define (layout-blocks) (list
-          (list "input" "auto" 0 #t)
-          (list "custom" "auto" 0 #t)
-          (list "conversation" "fill" 0 #t)
-          (list "messages" 4 1 #t)
-          (list "statusline" "auto" 0 #t)))"#;
+    let custom = root.join("custom.gleam");
+    fs::write(
+        custom,
+        r#"import pank/panel as p
+pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("custom-marker")]] }"#,
+    )
+    .await
+    .expect("custom renderer");
+    let layout = root.join("layout.gleam");
+    let source = ANCHORED;
     fs::write(&layout, source).await.expect("reordered layout");
     let reordered = super::interface::reload(&mut view, "custom-marker").await;
     assert!(row(&reordered, "anchored-draft") < row(&reordered, "custom-marker"));
@@ -267,34 +308,24 @@ pub async fn stateful() {
     let mut view = super::View { display, screen };
     let paste = super::paste("stateful-draft");
     super::input(&mut view, paste);
-    let custom = root.join("custom.scm");
-    fs::write(&custom, "(define (render-block) \"counter-marker\")")
-        .await
-        .expect("custom renderer");
-    let layout = root.join("layout.scm");
-    let source = r#"(define calls 0)
-        (define (layout) "1 1 0")
-        (define (layout-blocks)
-          (set! calls (+ calls 1))
-          (list
-            (list "conversation" "fill" 0 #t)
-            (list "messages" "auto" 0 #t)
-            (list "custom" "auto" 0 #t)
-            (list "input" "auto" (modulo calls 2) #t)
-            (list "statusline" "auto" 0 #t)))"#;
+    let custom = root.join("custom.gleam");
+    fs::write(
+        &custom,
+        r#"import pank/panel as p
+pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("counter-marker")]] }"#,
+    )
+    .await
+    .expect("custom renderer");
+    let layout = root.join("layout.gleam");
+    let source = RESPONSIVE;
     fs::write(&layout, source).await.expect("stateful layout");
     super::interface::reload(&mut view, "counter-marker").await;
     let first = super::draw(&mut view);
     let second = super::draw(&mut view);
     let before = row(&first, "stateful-draft") - row(&first, "counter-marker");
     let after = row(&second, "stateful-draft") - row(&second, "counter-marker");
-    assert_ne!(before, after, "{first}\n{second}");
-    let unsupported = r#"(define (layout) "1 1 0")
-        (define (layout-blocks) (list
-          (list "conversation" "auto" 0 #t)
-          (list "custom" "fill" 0 #t)
-          (list "messages" "auto" 0 #t)
-          (list "input" "auto" 0 #t)))"#;
+    assert_eq!(before, after, "{first}\n{second}");
+    let unsupported = UNSUPPORTED;
     fs::write(layout, unsupported)
         .await
         .expect("unsupported layout");
@@ -303,7 +334,8 @@ pub async fn stateful() {
     assert!(rejected.contains("counter-marker"), "{rejected}");
     fs::write(
         custom,
-        "(define (render-block) (error \"custom-sentinel-cause\"))",
+        r#"import pank/panel as p
+pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { panic as "custom-sentinel-cause" }"#,
     )
     .await
     .expect("invalid custom renderer");
@@ -345,20 +377,17 @@ pub fn render(data: s.Status) -> s.Rows { render(data) }";
         .await
         .expect("hidden renderer");
     }
-    let layout = root.join("layout.scm");
-    let source = r#"(define (layout) "1 1 0")
-        (define (layout-blocks) (list
-          (list "conversation" "fill" 0 #f)
-          (list "messages" "auto" 0 #f)
-          (list "activityline" "auto" 0 #f)
-          (list "input" "auto" 0 #f)
-          (list "statusline" "auto" 0 #f)
-          (list "probe" "fill" 0 #t)))"#;
+    let layout = root.join("layout.gleam");
+    let source = HIDDEN;
     fs::write(&layout, source).await.expect("hidden layout");
-    let probe = root.join("probe.scm");
-    fs::write(&probe, "(define (render-block) \"visible-probe-one\")")
-        .await
-        .expect("probe renderer");
+    let probe = root.join("probe.gleam");
+    fs::write(
+        &probe,
+        r#"import pank/panel as p
+pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("visible-probe-one")]] }"#,
+    )
+    .await
+    .expect("probe renderer");
     let executable = env!("CARGO_BIN_EXE_pank").as_ref();
     let screen = terminal::new_screen(executable, &root, None)
         .await
@@ -368,9 +397,13 @@ pub fn render(data: s.Status) -> s.Rows { render(data) }";
     let paste = super::paste("hidden-draft");
     super::input(&mut view, paste);
     super::interface::reload(&mut view, "visible-probe-one").await;
-    fs::write(probe, "(define (render-block) \"visible-probe-two\")")
-        .await
-        .expect("updated probe renderer");
+    fs::write(
+        probe,
+        r#"import pank/panel as p
+pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("visible-probe-two")]] }"#,
+    )
+    .await
+    .expect("updated probe renderer");
     super::interface::reload(&mut view, "visible-probe-two").await;
     let fresh = r#"import pank/status as s
 pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("fresh-statusline", "")]] }"#;

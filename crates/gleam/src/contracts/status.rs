@@ -26,8 +26,42 @@ pub struct Window {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub input: Option<u32>,
-    pub cached: Option<u32>,
-    pub missed: bool,
+    pub cache: Cache,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Cache {
+    Unknown,
+    Measured(#[serde(deserialize_with = "measurement")] Measurement),
+    Miss(std::num::NonZeroU32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Measurement {
+    cached: u32,
+    input: std::num::NonZeroU32,
+}
+
+fn measurement<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Measurement, D::Error> {
+    #[derive(Deserialize)]
+    struct Counts {
+        cached: u32,
+        input: std::num::NonZeroU32,
+    }
+    let counts = Counts::deserialize(decoder)?;
+    measure(counts.cached, counts.input)
+        .ok_or_else(|| serde::de::Error::custom("Cached tokens exceed input tokens"))
+}
+
+pub const fn zero(input: std::num::NonZeroU32) -> Cache {
+    Cache::Measured(Measurement { cached: 0, input })
+}
+
+pub fn measure(cached: u32, input: std::num::NonZeroU32) -> Option<Measurement> {
+    (cached <= input.get()).then_some(Measurement { cached, input })
+}
+
+pub const fn counts(value: Measurement) -> (u32, std::num::NonZeroU32) {
+    (value.cached, value.input)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,7 +95,7 @@ pub struct Plan {
     pub total: Option<i64>,
 }
 
-const SOURCE: &str = include_str!("../../../../extensions/src/pank/status.gleam");
+pub(super) const SOURCE: &str = include_str!("../../../../extensions/src/pank/status.gleam");
 const ENTRY: &str = "import statusline
 import pank/status
 pub fn render(data:status.Status) -> status.Rows {statusline.render(data)}";
@@ -91,10 +125,19 @@ fn hook(value: &Option<Hook>) -> Value {
     }
 }
 
-const USAGE: [Field<Usage>; 3] = [
+const USAGE: [Field<Usage>; 2] = [
     ("input: Optional(Int)", |u| optional(u.input, count)),
-    ("cached: Optional(Int)", |u| optional(u.cached, count)),
-    ("missed: Bool", |u| Value::Boolean(u.missed)),
+    ("cache: Cache", |u| match u.cache {
+        Cache::Unknown => variant(0, []),
+        Cache::Measured(Measurement { cached, input }) => {
+            let total = input.get();
+            variant(1, [count(cached), count(total)])
+        }
+        Cache::Miss(input) => {
+            let total = input.get();
+            variant(2, [count(total)])
+        }
+    }),
 ];
 const WINDOW: [Field<Window>; 2] = [
     ("used_millionths: Int", |w| {
@@ -111,7 +154,7 @@ const PLAN: [Field<Plan>; 3] = [
 fn window(w: &Window) -> Value {
     schema::encode(w, WINDOW)
 }
-const STATUS: [Field<Status>; 23] = [
+pub(super) const STATUS: [Field<Status>; 23] = [
     ("facts: pank/facts.Facts", |s| boundary::facts(&s.facts)),
     ("label: String", |s| text(&s.label)),
     ("effort: String", |s| text(&s.effort)),
@@ -172,6 +215,15 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     schema::record(module, "Window", WINDOW)?;
     schema::record(module, "Plan", PLAN)?;
     schema::record(module, "Usage", USAGE)?;
+    schema::variants(
+        module,
+        "Cache",
+        &[
+            ("Unknown", &[]),
+            ("Measured", &["cached: Int", "input: Int"]),
+            ("Miss", &["input: Int"]),
+        ],
+    )?;
     schema::variants(module, "Optional", &[("Absent", &[]), ("Present", &["a"])])?;
     schema::variants(
         module,

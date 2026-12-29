@@ -1,11 +1,22 @@
+use crate::{config, live, modules};
 use crate::{hooks, modules::Extension};
+use pank_gleam::{
+    Session,
+    contracts::{
+        self,
+        interface::{self, Event},
+    },
+};
 use serde_json::Value;
 use std::path::Path;
 
+static SESSION: std::sync::OnceLock<Session> = std::sync::OnceLock::new();
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("interface.scm: {0}")]
-    Feedback(&'static str),
+    #[error("interface.gleam: {0}")]
+    Feedback(#[from] pank_gleam::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("usage.scm: {0}")]
@@ -92,33 +103,42 @@ pub async fn notice(
     tokens: Option<u32>,
 ) -> Result<Option<String>, Error> {
     let event = match request {
-        Some(crate::context::Compact::Manual) => "context-compact-manual",
-        Some(crate::context::Compact::Agent(_)) => "context-compact-agent",
-        None => "context-compact-budget",
+        Some(crate::context::Compact::Manual) => Event::Manual(tokens),
+        Some(crate::context::Compact::Agent(_)) => Event::Agent(tokens),
+        None => Event::Budget(tokens),
     };
-    let detail = match tokens {
-        Some(count) => count.to_string(),
-        None => String::new(),
-    };
-    feedback(directory, event, &detail).await
+    feedback(directory, event).await.map(Some)
 }
-
 pub async fn oversized(directory: Option<&Path>) -> Result<String, Error> {
-    let missing = Error::Feedback("missing context-oversized feedback");
-    feedback(directory, "context-oversized", "")
-        .await?
-        .ok_or(missing)
+    feedback(directory, Event::Oversized).await
 }
 
-async fn feedback(
-    directory: Option<&Path>,
-    event: &str,
-    detail: &str,
-) -> Result<Option<String>, Error> {
-    let file = directory.map(|root| root.join("interface.scm"));
-    let path = file.as_deref();
-    let args = [event, detail];
-    hooks::policy(path, Extension::Interface, "feedback", &args)
-        .await
-        .map_err(Error::Feedback)
+pub fn session(worker: &Path) -> Session {
+    SESSION.get_or_init(|| live::session(worker)).clone()
+}
+
+async fn source(directory: Option<&Path>) -> Result<String, Error> {
+    let name = modules::file(Extension::Interface);
+    if let Some(path) = config::gleam(name) {
+        let body = tokio::fs::read_to_string(path).await?;
+        return Ok(body);
+    }
+    if config::discover()
+        && let Some(root) = directory
+    {
+        let path = root.join(name);
+        if let Some(body) = config::optional(&path).await? {
+            return Ok(body);
+        }
+    }
+    let bundled = modules::source(Extension::Interface).to_owned();
+    Ok(bundled)
+}
+pub async fn feedback(directory: Option<&Path>, event: Event) -> Result<String, Error> {
+    let worker = std::env::current_exe()?;
+    let mut session = session(&worker);
+    let code = source(directory).await?;
+    let mut feature = contracts::load(&mut session, &interface::FEEDBACK, &code).await?;
+    let message = contracts::request(&mut feature, event).await?;
+    Ok(message)
 }

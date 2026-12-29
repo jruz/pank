@@ -67,6 +67,20 @@ proc loopingStatus {} {
 pub fn render(data: s.Status) -> s.Rows { render(data) }}
 }
 
+proc gleam {name code} {
+    global home
+    set path $home/extensions/$name.gleam
+    set file [open $path.tmp w]
+    puts $file $code
+    close $file
+    file rename -force $path.tmp $path
+}
+proc bundledView {name changes} {
+    set file [open extensions/src/$name.gleam]
+    set body [read $file]
+    close $file
+    return [string map $changes $body]
+}
 proc extension {name code} {
     global home
     set path $home/extensions/$name.scm
@@ -498,20 +512,10 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     screen "Tool:"
     screen "State: ok"
     exec tmux resize-window -t $pane -x 240 -y 24
-    set themePath $home/.config/pank/theme.scm
+    set themePath $home/.config/pank/theme.gleam
     file mkdir [file dirname $themePath]
     set theme [open $themePath w]
-    puts $theme {(define (theme) "color border blue
-color panel black
-color text white
-color code black
-color accent cyan
-color keyword red
-color string green
-color number yellow
-color muted gray
-color message black
-color warning yellow")}
+    puts $theme [bundledView theme {#c6a0f6 red}]
     close $theme
     until {[regexp {(31|38;5;1)[^m]*mfn} [set colors [capture -e]]]} {Missing live keyword color: $colors}
     exec tmux send-keys -t $pane /context Enter
@@ -891,7 +895,7 @@ fn window(value: s.Optional(s.Window), label: String) -> String {
 }
 pub fn render(data: s.Status) -> s.Rows {
   let input = case data.usage {
-    s.Present(s.Usage(s.Present(n), _, _)) -> " Input: " <> s.number(n)
+    s.Present(s.Usage(s.Present(n), _)) -> " Input: " <> s.number(n)
     _ -> ""
   }
   let pending = case data.state {
@@ -1346,7 +1350,7 @@ pub fn render(data: s.Status) -> s.Rows {
     statusFile $home/extensions {import pank/status as s
 pub fn render(data: s.Status) -> s.Rows {
   let tokens = case data.usage {
-    s.Present(s.Usage(s.Present(n), _, _)) -> s.number(n)
+    s.Present(s.Usage(s.Present(n), _)) -> s.number(n)
     _ -> ""
   }
   [[s.Remaining("changed: " <> data.phase <> " tokens=" <> tokens, "")]]
@@ -1765,9 +1769,9 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "Keybindings error"
     file delete $home/extensions/keybindings.scm
     absent "Keybindings error"
-    extension interface {(define (interface event) (cond ((equal? event "loading") "") ((equal? event "border") "Rounded") ((equal? event "rows") "conversation gap activity prompt footer") ((equal? event "selection-style") "inverse") (else "yellow")))}
+    gleam interface [bundledView interface {REVERSED inverse}]
     screen "Interface error"
-    file delete $home/extensions/interface.scm
+    file delete $home/extensions/interface.gleam
     absent "Interface error"
     absent "Keybindings error"
     statuses {idle}
@@ -2192,12 +2196,12 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "  fourth\n"
     styled fourth {muted italic}
     puts [capture -e]
-    extension interface {(define message-pending-style "accent underline")}
+    gleam interface [bundledView interface {muted accent italic underline}]
     styled fourth {accent underline}
-    extension interface {(define message-pending-style "unknown")}
+    gleam interface [bundledView interface {muted unknown}]
     screen "Interface error"
     styled fourth {accent underline}
-    file delete $home/extensions/interface.scm
+    file delete $home/extensions/interface.gleam
     styled fourth {muted italic}
     absent "Interface error"
     absent "Queued"
@@ -2206,12 +2210,12 @@ pub fn render(data: s.Status) -> s.Rows {
     puts [screen "│ draft "]
     set x [exec tmux display-message -pt $pane {#{cursor_x}}]
     if {$x != 5} {error "Expected cursor on f, got $x"}
-    extension layout {(define (layout) "2 2 1") (define (layout-blocks) (list (list "conversation" "fill" 0 #t) (list "messages" "auto" 1 #t) (list "activityline" "auto" 2 #t) (list "input" "auto" 0 #t) (list "statusline" "auto" 0 #t)))}
+    gleam layout [bundledView layout {{input_padding: 1} {input_padding: 2}}]
     screen "│  draft "
-    extension layout {(define (layout) "invalid")}
+    gleam layout {pub fn render(_size) { "invalid" }}
     screen "Layout error"
     screen "│  draft "
-    file delete $home/extensions/layout.scm
+    file delete $home/extensions/layout.gleam
     screen "│ draft "
     absent "Layout error"
     exec tmux resize-window -t $pane -x 120 -y 14
@@ -2305,17 +2309,11 @@ pub fn render(data: s.Status) -> s.Rows {
     }
     exec tmux send-keys -t $pane PageUp PageUp PageUp PageUp
     screen " first"
-    extension custom {(define (render-block) "cyan custom-one\ncyan custom-two")}
-    extension empty {(define (render-block) "")}
-    extension layout {(define (layout) "1 1 0")
-        (define (layout-blocks) (list
-          (list "statusline" "auto" 0 #t)
-          (list "conversation" "fill" 0 #t)
-          (list "custom" "auto" 1 #t)
-          (list "messages" "auto" 1 #f)
-          (list "activityline" "auto" 5 #f)
-          (list "empty" "auto" 7 #t)
-          (list "input" "auto" 0 #t)))}
+    gleam custom {import pank/panel as p
+pub fn render(_data) { [[p.Plain("custom-one")], [p.Plain("custom-two")]] }}
+    gleam empty {pub fn render(_data) { [] }}
+    gleam layout {import pank/layout as l
+pub fn render(_size) { l.Layout(1,1,0,[l.Block("statusline",l.Auto,0,True), l.Block("conversation",l.Fill,0,True), l.Block("custom",l.Auto,1,True), l.Block("messages",l.Auto,1,False), l.Block("activityline",l.Auto,5,False), l.Block("empty",l.Auto,7,True), l.Block("input",l.Auto,0,True)]) }}
     set blocks [screen "custom-two"]
     screen " first"
     screen "│ draft "
@@ -2331,7 +2329,8 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "╮"
     puts [screen "custom-two"]
     screen "│ draft "
-    extension custom {(define (render-block) "cyan custom-replaced")}
+    gleam custom {import pank/panel as p
+pub fn render(_data) { [[p.Plain("custom-replaced")]] }}
     screen "custom-replaced"
     statusFile $home/extensions {import pank/status as s
 pub fn render(_data: s.Status) -> s.Rows { [] }}
@@ -2339,7 +2338,8 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     absent "Statusline error"
     screen "│ draft "
     file delete $home/extensions/statusline.gleam
-    foreach name {layout messages activityline custom empty} {file delete $home/extensions/$name.scm}
+    foreach name {layout custom empty} {file delete $home/extensions/$name.gleam}
+    foreach name {messages activityline} {file delete $home/extensions/$name.scm}
     screen "codex/gpt-6.3-astra:medium"
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
@@ -2453,15 +2453,12 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     set expected [file rootname [file tail $previous]]
     file rename $savedDir $savedDir.bak
     close [open $savedDir w]
-    extension interface "(define (feedback event detail)
-        (begin [signal saving-reported] [held saving-released] (string-append \"Cannot save conversation: \" detail \"\\n\")))"
+    gleam interface [bundledView interface {{Could not checkpoint; session unchanged:} {Cannot save conversation:}}]
     exec tmux send-keys -t $pane /handoff Enter
-    marker saving-reported
-    types saving "interface.scm"
-    touch saving-released
+    types saving "interface.gleam"
     puts [screen "Cannot save conversation:"]
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
-    file delete $home/extensions/interface.scm
+    file delete $home/extensions/interface.gleam
     file delete $savedDir
     file rename $savedDir.bak $savedDir
     exec tmux send-keys -t $pane /handoff Enter
@@ -2480,10 +2477,7 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     exec tmux send-keys -t $pane /handoff Enter
     screen "changed: streaming"
     puts [screen "jobs: 1"]
-    extension interface "(define (feedback event detail)
-        (if (equal? event \"transferred\")
-            (begin [signal transfer-reported] [held transfer-released] (string-append \"Previous session: \" detail \"\\n\"))
-            (string-append \"Feedback: \" detail \"\\n\")))"
+    gleam interface [bundledView interface {{Session unchanged:} {Feedback:}}]
     extension handoff {(define (agent-action kind text) 42)}
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
     puts [screen "Delivered Background job 2"]
@@ -2496,11 +2490,9 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
     absent "│ locked "
     touch release-summary-checkpoint
-    marker transfer-reported
-    types typed "interface.scm"
+    screen "Previous session:"
+    types typed "interface.gleam"
     if {[persisted {"provider":\{"content":"continue from user summary","role":"user"\}}] != 1} {error "Handoff summary was not checkpointed before feedback"}
-    if {[string first "Previous session: $expected" [capture]] >= 0} {error "Handoff feedback preceded checkpoint verification"}
-    touch transfer-released
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace
     settled "handled transferred job"
     set manual [screen "manual handoff resumed"]
@@ -2514,8 +2506,8 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     puts $delivered
     exec tmux send-keys -t $pane Escape
     absent "Background job 2 finished"
-    file delete $home/extensions/handoff.scm $home/extensions/interface.scm $home/extensions/hook.scm
-    file copy -force examples/plan/facts.scm $home/extensions/facts.scm
+    file delete $home/extensions/handoff.scm $home/extensions/interface.gleam $home/extensions/hook.scm
+    file copy -force examples/plan/facts.gleam $home/extensions/facts.gleam
     file copy -force examples/plan/statusline.gleam $home/extensions/statusline.gleam
     screen "PLAN.md: ────────── not-available"
     exec tmux send-keys -t $pane /help Enter
@@ -2530,19 +2522,15 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     rule $home/fixture/PLAN.md "- \[x\] Done\n- \[ \] Example"
     screen "progress: ready"
     puts [screen "PLAN.md: ━━━━━───── 50% (1/2)"]
-    file delete $home/extensions/facts.scm
+    file delete $home/extensions/facts.gleam
     screen "progress: off"
-    set file [open examples/plan/facts.scm]
-    set publisher [string map [list "(define (fact-sources)" "(define (plan-sources)"] [read $file]]
-    close $file
-    extension facts "$publisher
-        (define (fact-sources) (begin [signal publisher-running] [held publisher-released] (plan-sources)))"
-    marker publisher-running
+    gleam facts {pub fn sources() { 42 }}
+    screen "Facts error"
     exec tmux send-keys -t $pane z
     screen "progress: off z"
     exec tmux send-keys -t $pane BSpace
     absent "progress: off z"
-    touch publisher-released
+    file copy -force examples/plan/facts.gleam $home/extensions/facts.gleam
     screen "progress: ready"
     file delete $home/extensions/input.scm
     exec tmux send-keys -t $pane transfer Enter

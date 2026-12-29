@@ -7,7 +7,7 @@ use crate::{
 use std::{path, time};
 use tokio::time as clock;
 
-pub type CustomFacts = serde_json::Map<String, serde_json::Value>;
+pub type CustomFacts = std::collections::BTreeMap<String, pank_gleam::contracts::sources::Fact>;
 
 pub struct Model {
     pub agents: usize,
