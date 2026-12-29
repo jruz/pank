@@ -13,7 +13,7 @@ use tokio::{
     time::{self, Sleep},
 };
 
-const CAPACITY: usize = 64;
+pub const CAPACITY: usize = 64;
 
 pub struct Setup {
     pub caller: domain::ExtensionId,
@@ -87,12 +87,17 @@ pub async fn prepare(mut setup: Setup, initial: Lifecycle) -> Result<Prepared, E
     Ok(Prepared { setup, timers })
 }
 
-pub fn start(prepared: Prepared) -> Actor {
+pub fn start(prepared: Prepared, backlog: &[Lifecycle]) -> Result<Actor, String> {
     let (events, inbox) = mpsc::channel(CAPACITY);
     let (stop, cancellation) = watch::channel(false);
+    let actor = Actor { events, stop };
+    for event in backlog {
+        let pending = event.clone();
+        send(&actor, pending)?;
+    }
     let task = listen(prepared, inbox, cancellation);
     tokio::spawn(task);
-    Actor { events, stop }
+    Ok(actor)
 }
 
 pub fn send(actor: &Actor, event: Lifecycle) -> Result<(), String> {

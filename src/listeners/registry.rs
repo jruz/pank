@@ -1,7 +1,7 @@
 use super::actor::{self, Lifecycle};
 
 use crate::{config, local_text, watch};
-use futures_util::{StreamExt as _, stream::FuturesUnordered};
+use futures_util::{StreamExt as _, future::BoxFuture, stream::FuturesUnordered};
 use pank_gleam::contracts::sources::Facts as CustomFacts;
 use pank_gleam::{
     self as gleam,
@@ -81,7 +81,12 @@ struct Candidate {
     source: String,
 }
 
-type Changes = BTreeMap<String, Result<Option<Candidate>, Error>>;
+enum Change {
+    Discovered(io::Result<BTreeMap<String, PathBuf>>),
+    Prepared(String, Box<Result<Option<Candidate>, Error>>),
+}
+
+type Pending = FuturesUnordered<BoxFuture<'static, Change>>;
 
 pub fn factory(directory: &Path, session: &gleam::Session) -> Factory {
     Factory {
@@ -196,59 +201,74 @@ async fn prepare(
     Ok(replacement)
 }
 
-async fn scan(
-    factory: &Factory,
-    sources: BTreeMap<String, String>,
-    attachment: Lifecycle,
-) -> io::Result<Changes> {
-    let paths = config::listeners(&factory.directory).await?;
-    let mut session = factory.session.clone();
-    let mut changes = Changes::new();
-    for (name, path) in paths {
-        let previous = sources.get(&name);
-        let event = attachment.clone();
-        let change = prepare(&mut session, &name, &path, previous, event).await;
-        changes.insert(name, change);
-    }
-    Ok(changes)
+fn scan(factory: &Factory) -> Pending {
+    let pending = Pending::new();
+    let root = factory.directory.clone();
+    let discovery = async move {
+        let paths = config::listeners(&root).await;
+        Change::Discovered(paths)
+    };
+    let task = Box::pin(discovery);
+    pending.push(task);
+    pending
 }
 
-fn apply(registry: &mut Registry, changes: io::Result<Changes>) {
-    let changes = match changes {
-        Ok(changes) => changes,
+fn schedule(
+    registry: &mut Registry,
+    paths: BTreeMap<String, PathBuf>,
+    session: &gleam::Session,
+    initial: &Lifecycle,
+    pending: &Pending,
+) {
+    registry.entries.retain(|name, _| paths.contains_key(name));
+    registry.sources.retain(|name, _| paths.contains_key(name));
+    registry.failures.retain(|name, _| paths.contains_key(name));
+    for (name, path) in paths {
+        let mut runtime = session.clone();
+        let event = initial.clone();
+        let previous = registry.sources.get(&name).cloned();
+        let task = async move {
+            let known = previous.as_ref();
+            let result = prepare(&mut runtime, &name, &path, known, event).await;
+            let change = Box::new(result);
+            Change::Prepared(name, change)
+        };
+        let request = Box::pin(task);
+        pending.push(request);
+    }
+}
+
+fn activate(
+    registry: &mut Registry,
+    name: String,
+    result: Result<Option<Candidate>, Error>,
+    backlog: &[Lifecycle],
+) {
+    registry.failures.remove(&name);
+    let candidate = match result {
+        Ok(None) => return,
+        Ok(Some(candidate)) => candidate,
         Err(error) => {
-            let message = error.to_string();
-            let name = String::new();
-            registry.failures.insert(name, message);
+            let reason = error.to_string();
+            registry.failures.insert(name, reason);
             return;
         }
     };
-    registry
-        .entries
-        .retain(|name, _| changes.contains_key(name));
-    registry
-        .sources
-        .retain(|name, _| changes.contains_key(name));
-    registry.failures.clear();
-    for (name, result) in changes {
-        match result {
-            Ok(None) => {}
-            Ok(Some(candidate)) => {
-                let active = Active {
-                    actor: actor::start(candidate.prepared),
-                    errors: candidate.errors,
-                    facts: candidate.facts,
-                };
-                let id = name.clone();
-                registry.sources.insert(id, candidate.source);
-                registry.entries.insert(name, active);
-            }
-            Err(error) => {
-                let reason = error.to_string();
-                registry.failures.insert(name, reason);
-            }
+    let actor = match actor::start(candidate.prepared, backlog) {
+        Ok(actor) => actor,
+        Err(reason) => {
+            registry.failures.insert(name, reason);
+            return;
         }
-    }
+    };
+    let active = Active {
+        actor,
+        errors: candidate.errors,
+        facts: candidate.facts,
+    };
+    let id = name.clone();
+    registry.sources.insert(id, candidate.source);
+    registry.entries.insert(name, active);
 }
 
 fn publish(registry: &Registry, updates: &channel::Sender<Snapshot>) {
@@ -348,34 +368,53 @@ async fn follow(
     };
     let mut registry = Registry::default();
     let mut opening = true;
-    let mut pending: Option<futures_util::future::BoxFuture<'_, io::Result<Changes>>> = None;
+    let mut backlog = Vec::new();
+    let mut pending = Pending::new();
     loop {
         tokio::select! {
             biased;
             () = updates.closed() => return,
             () = watch::changed(&mut edits) => {
-                let sources = registry.sources.clone();
-                let initial = if opening { Lifecycle::Opened } else { Lifecycle::Attached(registry.turn.clone()) };
-                let task = scan(&factory,sources,initial);
-                pending = Some(Box::pin(task));
+                if !pending.is_empty() {
+                    opening = false;
+                    backlog.clear();
+                }
+                pending = scan(&factory);
             }
-            result = async {match pending.as_mut() { Some(task) => task.await, None => std::future::pending().await }} => {
-                pending = None;
+            next = incoming.recv(), if backlog.len() < actor::CAPACITY => {
+                let Some(signal) = next else {break;};
+                broadcast(&mut registry, &signal);
+                if matches!(signal, Lifecycle::Closing) {break;}
+                if opening {
+                    backlog.push(signal);
+                }
+                if !opening && !pending.is_empty() {
+                    edits.mark_changed();
+                }
+            }
+            Some(change) = pending.next() => {
                 if edits.has_changed().is_ok_and(|value|value) {continue;}
-                apply(&mut registry,result);
-                opening = false;
-            }
-            next = incoming.recv(), if !opening => {
-                let Some(signal) = next else {return;};
-                broadcast(&mut registry,&signal);
-                if pending.is_some() {edits.mark_changed();}
-                if matches!(signal,Lifecycle::Closing) {
-                    updates.send_replace(Snapshot::default());
-                    return;
+                match change {
+                    Change::Discovered(Ok(paths)) => {
+                        let initial = if opening { Lifecycle::Opened } else { Lifecycle::Attached(registry.turn.clone()) };
+                        schedule(&mut registry, paths, &factory.session, &initial, &pending);
+                    }
+                    Change::Discovered(Err(error)) => {
+                        let name = String::new();
+                        let message = error.to_string();
+                        registry.failures.insert(name, message);
+                    }
+                    Change::Prepared(name, result) => activate(&mut registry, name, *result, &backlog),
+                }
+                if pending.is_empty() {
+                    opening = false;
+                    backlog.clear();
                 }
             }
             () = output(&mut registry) => {}
         }
         publish(&registry, &updates);
     }
+    let empty = Snapshot::default();
+    updates.send_replace(empty);
 }
