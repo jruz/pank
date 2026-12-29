@@ -201,7 +201,10 @@ pub fn provider_path(root: &path::Path, key: &str) -> path::PathBuf {
 pub async fn providers(directory: &path::Path) -> io::Result<BTreeSet<String>> {
     let root = directory.join(PROVIDERS);
     let discovered = listing(&root).await?;
-    let selected = selected_providers().map(|(key, _)| key.to_owned());
+    let parent = path::Path::new(PROVIDERS);
+    let selected = selected_providers()
+        .filter(|(key, _)| path::Path::new(key).parent() == Some(parent))
+        .map(|(key, _)| key.to_owned());
     let names = discovered
         .into_iter()
         .map(|name| format!("{PROVIDERS}{name}"))

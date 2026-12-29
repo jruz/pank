@@ -1705,10 +1705,11 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "maximum 300k -> 400k"
     puts [screen "effort swift -> deep"]
     screen "codex/gpt-7-nova:swift"
-    set source [open extensions/src/codex_models.gleam]
+    set source [open extensions/src/providers/codex/models.gleam]
     set custom [string map {https://api.github.com/repos/openai/codex/releases/latest https://release.invalid/local/release https://chatgpt.com/backend-api/codex/models https://catalog.invalid/local/models} [read $source]]
     close $source
-    set file [open $home/extensions/codex_models.gleam w]
+    file mkdir $home/extensions/providers/codex
+    set file [open $home/extensions/providers/codex/models.gleam w]
     puts $file $custom
     close $file
     quit

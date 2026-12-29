@@ -1,0 +1,28 @@
+{
+  "http": [
+    {
+      "owner": "codex",
+      "credential": "Chatgpt",
+      "origin": "https://chatgpt.com",
+      "handler": "providers/codex/models.gleam"
+    },
+    {
+      "owner": "deepseek",
+      "credential": {
+        "Bearer": "DEEPSEEK_API_KEY"
+      },
+      "origin": "https://api.deepseek.com",
+      "handler": "providers/deepseek/account.gleam",
+      "endpoint_command": "endpoint "
+    },
+    {
+      "owner": "openai",
+      "credential": {
+        "Bearer": "OPENAI_API_KEY"
+      },
+      "origin": "https://api.openai.com"
+    }
+  ],
+  "acp": ["agy"],
+  "process": ["claude"]
+}

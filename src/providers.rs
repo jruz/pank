@@ -8,25 +8,8 @@ use pank_gleam::{
 };
 use std::{collections::BTreeMap, io, path::Path, sync::OnceLock};
 
-const BUNDLED: [(&str, &str); 5] = [
-    (
-        "codex",
-        include_str!("../extensions/src/providers/codex.gleam"),
-    ),
-    (
-        "openai",
-        include_str!("../extensions/src/providers/openai.gleam"),
-    ),
-    (
-        "deepseek",
-        include_str!("../extensions/src/providers/deepseek.gleam"),
-    ),
-    ("agy", include_str!("../extensions/src/providers/agy.gleam")),
-    (
-        "claude",
-        include_str!("../extensions/src/providers/claude.gleam"),
-    ),
-];
+static REGISTRY: std::sync::LazyLock<io::Result<Registry>> = std::sync::LazyLock::new(registry);
+
 static SESSION: OnceLock<gleam::Session> = OnceLock::new();
 type Policy = contracts::Feature<Event, Reply>;
 pub type Revisions = BTreeMap<String, std::sync::Arc<str>>;
@@ -39,6 +22,91 @@ pub struct Adapter {
     records: Policy,
     state: Option<Box<provider::State>>,
 }
+
+struct Registry {
+    grants: grants::Permissions,
+    handlers: Vec<Registration>,
+    profiles: BTreeMap<&'static str, &'static str>,
+}
+
+pub struct Registration {
+    pub file: &'static str,
+    pub owner: &'static str,
+    pub source: &'static str,
+}
+
+fn registry() -> io::Result<Registry> {
+    let data = include_str!(concat!(env!("OUT_DIR"), "/providers.bundle"));
+    let mut modules = data.split('\0');
+    let mut profiles = BTreeMap::new();
+    let mut handlers = Vec::new();
+    while let Some(file) = modules.next() {
+        let source = modules
+            .next()
+            .ok_or_else(|| io::Error::other("Missing provider source"))?;
+        let name = provider_name(file)?;
+        if let Some((owner, _)) = name.split_once('/') {
+            handlers.push(Registration {
+                file,
+                owner,
+                source,
+            });
+        } else {
+            profiles.insert(name, source);
+        }
+    }
+    let grants = grants::read()?;
+    for owner in grants.process.iter().chain(&grants.acp) {
+        let name = owner.as_str();
+        if !profiles.contains_key(name) {
+            let reason = format!("Unknown provider launch target for {owner}");
+            let error = io::Error::other(reason);
+            return Err(error);
+        }
+    }
+    for grant in &grants.http {
+        let owner = grant.owner.as_str();
+        if !profiles.contains_key(owner)
+            || grant.handler.as_ref().is_some_and(|file| {
+                !handlers
+                    .iter()
+                    .any(|reg| reg.owner == owner && reg.file == file)
+            })
+        {
+            let reason = format!("Unknown provider grant target for {owner}");
+            let error = io::Error::other(reason);
+            return Err(error);
+        }
+    }
+    Ok(Registry {
+        grants,
+        handlers,
+        profiles,
+    })
+}
+
+fn bundled() -> io::Result<&'static Registry> {
+    REGISTRY.as_ref().map_err(|error| {
+        let reason = error.to_string();
+        io::Error::other(reason)
+    })
+}
+
+pub fn handlers() -> io::Result<&'static [Registration]> {
+    let registry = bundled()?;
+    Ok(&registry.handlers)
+}
+
+pub fn grant_for(owner: &str) -> io::Result<Option<&'static grants::Grant>> {
+    let registry = bundled()?;
+    let scope = registry
+        .grants
+        .http
+        .iter()
+        .find(|grant| grant.owner == owner);
+    Ok(scope)
+}
+
 pub fn state(adapter: &Adapter) -> Option<Box<provider::State>> {
     adapter.state.clone()
 }
@@ -78,21 +146,27 @@ async fn load(pool: &mut gleam::Session, name: &str, source: &str) -> io::Result
         let error = io::Error::other(reason);
         return Err(error);
     };
-    if let provider::Interface::Http {
-        endpoint,
-        auth,
-        status,
-        ..
-    } = &profile.interface
-    {
-        let grant = grants::for_owner(name);
-        let credential = authentication(auth);
-        let permits = |target: &str| grants::permits(grant, url, &credential, target);
-        if !permits(endpoint) || (!status.is_empty() && !permits(status)) {
-            let reason = format!("providers/{name}.gleam: endpoint or credential not permitted");
-            let error = io::Error::other(reason);
-            return Err(error);
+    let permissions = &bundled()?.grants;
+    let permitted = match &profile.interface {
+        provider::Interface::Process => permissions.process.iter().any(|owner| owner == name),
+        provider::Interface::Acp => permissions.acp.iter().any(|owner| owner == name),
+        provider::Interface::Http {
+            endpoint,
+            auth,
+            status,
+            ..
+        } => {
+            let grant = grant_for(name)?;
+            let credential = authentication(auth);
+            let permits = |target: &str| grants::permits(grant, url, &credential, target);
+            permits(endpoint) && (status.is_empty() || permits(status))
         }
+    };
+    if !permitted {
+        let reason =
+            format!("providers/{name}.gleam: interface, endpoint or credential not permitted");
+        let error = io::Error::other(reason);
+        return Err(error);
     }
     Ok(Loaded { policy, profile })
 }
@@ -107,7 +181,7 @@ pub async fn adapter(selected: Option<&crate::provider::Provider>) -> io::Result
         let id = provider.name.clone();
         loaded.insert(id, feature);
     }
-    for (name, code) in BUNDLED {
+    for (&name, &code) in &bundled()?.profiles {
         if !loaded.contains_key(name) {
             let feature = load(&mut pool, name, code).await;
             let id = name.to_owned();

@@ -219,6 +219,12 @@ pub fn extensions(directory: &path::Path) -> Result<Changes, Error> {
     let catalogs = config::catalogs().map_err(io::Error::other)?;
     let settings = config::settings_path()?;
     let mut files = Vec::from_iter(settings);
+    if config::discover() {
+        for handler in crate::providers::handlers()? {
+            let file = root.join(handler.file);
+            files.push(file);
+        }
+    }
     for (_, selected) in config::selected_providers() {
         let file = path::absolute(selected)?;
         files.push(file);

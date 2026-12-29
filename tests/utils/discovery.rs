@@ -11,7 +11,7 @@ pub fn prepare(home: &path::Path, port: u16) {
     let base = format!("http://127.0.0.1:{port}");
     let release = format!("{base}/release");
     let catalog = format!("{base}/models?client_version=");
-    let settings = include_str!("../../extensions/src/codex_models.gleam")
+    let settings = include_str!("../../extensions/src/providers/codex/models.gleam")
         .replace(
             "https://api.github.com/repos/openai/codex/releases/latest",
             &release,
@@ -20,7 +20,9 @@ pub fn prepare(home: &path::Path, port: u16) {
             "https://chatgpt.com/backend-api/codex/models?client_version=",
             &catalog,
         );
-    let file = home.join("extensions/codex_models.gleam");
+    let directory = home.join("extensions/providers/codex");
+    std::fs::create_dir_all(&directory).expect("provider handlers");
+    let file = directory.join("models.gleam");
     std::fs::write(file, settings).expect("discovery settings");
 }
 

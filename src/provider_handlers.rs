@@ -3,7 +3,8 @@ use crate::{
     events::{self, Delivery, Notice},
     executor::{self, Effect, Outcome},
     pending::{self, Fetch, Route},
-    provider_endpoints, provider_grants as grants, providers,
+    provider_endpoints, provider_grants as grants,
+    providers::{self, Registration},
     transport::Transport,
 };
 use pank_gleam::{
@@ -17,30 +18,18 @@ use pank_gleam::{
 use std::{io, path::Path, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, watch};
 
-const HANDLERS: [Registration; 2] = [
-    Registration {
-        file: "codex_models.gleam",
-        grant: &grants::CODEX,
-        source: include_str!("../extensions/src/codex_models.gleam"),
-    },
-    Registration {
-        file: "deepseek_account.gleam",
-        grant: &grants::DEEPSEEK,
-        source: include_str!("../extensions/src/deepseek_account.gleam"),
-    },
-];
 type Handler = contracts::Feature<Event, account::Effect>;
-struct Registration {
-    file: &'static str,
-    grant: &'static grants::Grant,
-    source: &'static str,
-}
 pub struct Unit {
     cancellation: Option<watch::Sender<bool>>,
     command: String,
     handler: Arc<Mutex<Handler>>,
     registration: &'static Registration,
     source: String,
+}
+fn scope(reg: &Registration) -> Result<Option<&'static grants::Grant>, Error> {
+    let grant = providers::grant_for(reg.owner).map_err(failed)?;
+    let permitted = grant.filter(|entry| entry.handler.as_deref() == Some(reg.file));
+    Ok(permitted)
 }
 async fn load(registration: &'static Registration, source: String) -> io::Result<Unit> {
     let mut session = providers::session()?;
@@ -54,6 +43,10 @@ async fn load(registration: &'static Registration, source: String) -> io::Result
         let error = io::Error::other("Expected a command subscription");
         return Err(error);
     };
+    if !command.starts_with('/') || command.len() < 2 || command.contains(char::is_whitespace) {
+        let error = io::Error::other("Invalid command subscription");
+        return Err(error);
+    }
     Ok(Unit {
         registration,
         source,
@@ -70,8 +63,15 @@ async fn refresh_one(
     directory: &Path,
     registration: &'static Registration,
 ) -> io::Result<()> {
-    let path = directory.join(registration.file);
-    let source = match config::optional(&path).await? {
+    let selected = match config::gleam(registration.file) {
+        Some(path) => config::optional(path).await?,
+        None if config::discover() => {
+            let path = directory.join(registration.file);
+            config::optional(&path).await?
+        }
+        None => None,
+    };
+    let source = match selected {
         Some(text) => text,
         None => registration.source.to_owned(),
     };
@@ -83,6 +83,14 @@ async fn refresh_one(
         return Ok(unchanged);
     }
     let next = load(registration, source).await?;
+    if next.source != registration.source {
+        let bundled = registration.source.to_owned();
+        let original = load(registration, bundled).await?;
+        if original.command != next.command {
+            let error = io::Error::other("Command subscription not permitted");
+            return Err(error);
+        }
+    }
     if let Some(unit) = old {
         *unit = next;
     } else {
@@ -91,7 +99,16 @@ async fn refresh_one(
     Ok(())
 }
 pub async fn refresh(units: &mut Vec<Unit>, directory: &Path, bus: &events::Bus) {
-    for registration in &HANDLERS {
+    let handlers = match providers::handlers() {
+        Ok(handlers) => handlers,
+        Err(error) => {
+            let message = error.to_string();
+            let notice = Notice::Feedback(message);
+            events::notify(bus, notice);
+            return;
+        }
+    };
+    for registration in handlers {
         if let Err(error) = refresh_one(units, directory, registration).await {
             let message = format!("{}: {error}", registration.file);
             let notice = Notice::Feedback(message);
@@ -125,18 +142,18 @@ fn allowed(
         let error = denied();
         return Err(error);
     }
+    let grant = scope(reg)?;
     let permitted = match effect {
         Effect::Notice(Notice::Feedback(_)) | Effect::Timer { .. } => true,
         Effect::Notice(_) => false,
-        Effect::SaveModels { owner, .. } => owner == reg.grant.owner,
+        Effect::SaveModels { owner, .. } => grant.is_some() && owner == reg.owner,
         Effect::SaveBase { owner, url } => {
             let requested = url.as_str();
-            owner == reg.grant.owner && target == Some(requested)
+            owner == reg.owner && target == Some(requested)
         }
-        Effect::ResetBase { owner } => owner == reg.grant.owner && target == Some("reset"),
+        Effect::ResetBase { owner } => owner == reg.owner && target == Some("reset"),
         Effect::Fetch(fetch) => {
-            let saved = endpoint(reg.grant.owner)?;
-            let grant = Some(reg.grant);
+            let saved = endpoint(reg.owner)?;
             let transport = &fetch.transport;
             grants::permits(
                 grant,
@@ -213,7 +230,7 @@ fn input(
     }
 }
 fn effect(reg: &Registration, reply: account::Effect) -> Result<(Option<Effect>, Stage), Error> {
-    let owner = reg.grant.owner.to_owned();
+    let owner = reg.owner.to_owned();
     let key = reg.file.to_owned();
     let (effect, next) = match reply {
         account::Effect::Listen(_) => {
@@ -278,9 +295,8 @@ async fn handle(
 ) -> Result<(), Error> {
     let file = reg.file.to_owned();
     let caller = domain::extension(file).map_err(failed)?;
-    let target = reg
-        .grant
-        .endpoint_command
+    let target = scope(reg)?
+        .and_then(|grant| grant.endpoint_command.as_deref())
         .and_then(|prefix| args.strip_prefix(prefix))
         .map(str::to_owned);
     let permission = Arc::new(move |id: &ExtensionId, effect: &Effect| {
@@ -298,7 +314,7 @@ async fn handle(
     executor::run(invocation, pending, Stage::End, |stage, result| {
         let handler = Arc::clone(&handler);
         async move {
-            let event = input(reg.grant.owner, args, stage, result)?;
+            let event = input(reg.owner, args, stage, result)?;
             let mut policy = handler.lock_owned().await;
             let reply = contracts::request(&mut policy, event).await?;
             drop(policy);

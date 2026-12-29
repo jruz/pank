@@ -149,6 +149,13 @@ pub fn explicit(path: &path::Path) -> io::Result<String> {
         let key = format!("{}{name}", config::LISTENERS);
         return Ok(key);
     }
+    if let Some(handler) = crate::providers::handlers()?
+        .iter()
+        .find(|handler| path.ends_with(handler.file))
+    {
+        let key = handler.file.to_owned();
+        return Ok(key);
+    }
     if name == file(Extension::Config) {
         let error = io::Error::other("Use --config for config.gleam");
         return Err(error);
