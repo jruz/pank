@@ -1,4 +1,8 @@
 #!/bin/sh
 set -eu
+local_vars=$(git rev-parse --local-env-vars)
+for name in $local_vars; do
+    unset "$name"
+done
 just check
 just test
