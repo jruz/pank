@@ -1753,6 +1753,16 @@ fn provide(child: &mut process::Command, port: u16) {
     prepare(&root, port);
 }
 
+fn configure_presets() {
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let config = std::path::PathBuf::from(home).join("settings.gleam");
+    let source = include_str!("../extensions/src/config.gleam").replace(
+            "c.defaults()",
+            "c.Settings(..c.defaults(), models: [c.preset(\"codex/gpt-6.1-sol:medium\"), c.preset(\"codex/gpt-6.3-astra:medium\"), c.preset(\"codex/gpt-6.1-terra:high\")])",
+        );
+    std::fs::write(config, source).expect("preset configuration");
+}
+
 #[tokio::test]
 async fn terminal_chat() {
     use std::io::IsTerminal as _;
@@ -1801,13 +1811,7 @@ async fn terminal_chat() {
             child.arg("--no-mcp");
         }
         if mode == "presets" {
-            let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
-            let config = std::path::PathBuf::from(home).join("settings.gleam");
-            let source = include_str!("../extensions/src/config.gleam").replace(
-                "c.defaults()",
-                "c.Settings(..c.defaults(), models: [c.preset(\"codex/gpt-6.1-sol:medium\"), c.preset(\"codex/gpt-6.3-astra:medium\"), c.preset(\"codex/gpt-6.1-terra:high\")])",
-            );
-            std::fs::write(config, source).expect("preset configuration");
+            configure_presets();
         }
         if matches!(
             mode.as_str(),
