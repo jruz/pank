@@ -41,6 +41,7 @@ pub struct Choice {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Sources {
+    pub catalogs: contracts::Imports,
     pub config: String,
     pub customized_config: bool,
     pub models: String,
@@ -89,6 +90,7 @@ struct ParsedPreferences<'pref> {
 
 pub async fn bootstrap(session: &Session) -> io::Result<Prepared> {
     let sources = Sources {
+        catalogs: config::bundled_registrations("catalog.gleam"),
         config: modules::source(Extension::Config).to_owned(),
         customized_config: false,
         models: modules::source(Extension::Models).to_owned(),
@@ -99,33 +101,17 @@ pub async fn bootstrap(session: &Session) -> io::Result<Prepared> {
     evaluate_sources(session, sources, &options).await
 }
 
-pub async fn read_gleam(directory: &path::Path, extension: Extension) -> io::Result<String> {
-    let name = modules::file(extension);
-    if let Some(selected) = config::gleam(name) {
-        return crate::local_text::read(selected).await.map_err(|error| {
-            let reason = format!("{}: {error}", selected.display());
-            io::Error::other(reason)
-        });
-    }
-    if config::discover() {
-        let path = directory.join(name);
-        if let Some(text) = config::optional(&path).await? {
-            return Ok(text);
-        }
-    }
-    let bundled = modules::source(extension).to_owned();
-    Ok(bundled)
-}
-
 pub async fn read_sources(directory: &path::Path) -> io::Result<Sources> {
     let (config, customized_config) = match config::read_settings().await? {
         Some(text) => (text, true),
         None => (modules::source(Extension::Config).to_owned(), false),
     };
-    let models = read_gleam(directory, Extension::Models).await?;
+    let models = modules::read_gleam(directory, Extension::Models).await?;
+    let catalogs = config::registrations(directory, "catalog.gleam").await?;
     let saved = catalogs::load_all().await.map_err(io::Error::other)?;
     let providers = crate::providers::revisions(directory).await?;
     Ok(Sources {
+        catalogs,
         config,
         customized_config,
         models,
@@ -160,9 +146,14 @@ pub async fn evaluate_sources(
     let settings = contracts::request(&mut config_feature, ())
         .await
         .map_err(io::Error::other)?;
-    let mut models_feature = contracts::load(&mut session, &contract::MODELS, &sources.models)
-        .await
-        .map_err(io::Error::other)?;
+    let mut models_feature = contracts::load_with_imports(
+        &mut session,
+        &contract::MODELS,
+        &sources.models,
+        &sources.catalogs,
+    )
+    .await
+    .map_err(io::Error::other)?;
     let saved = sources.saved.clone();
     let custom = crate::providers::declarations(&mut session, &sources.providers).await?;
     let request = ModelRequest::Catalog(saved, custom);
@@ -830,17 +821,21 @@ fn configured_preset(provider: &Provider) -> ConfiguredPreset {
 
 pub async fn run_selection(
     mut session: Session,
-    models_source: &str,
+    sources: &Sources,
     action: SelectionAction,
     presets: Vec<Provider>,
     catalog: Vec<ProviderCatalog>,
     pinned: Choice,
     idle: bool,
 ) -> io::Result<ModelChange> {
-    let mut feature: Feature<ModelRequest, ModelReply> =
-        contracts::load(&mut session, &contract::MODELS, models_source)
-            .await
-            .map_err(io::Error::other)?;
+    let mut feature: Feature<ModelRequest, ModelReply> = contracts::load_with_imports(
+        &mut session,
+        &contract::MODELS,
+        &sources.models,
+        &sources.catalogs,
+    )
+    .await
+    .map_err(io::Error::other)?;
     let configured = presets.iter().map(configured_preset).collect();
     let current = configured_preset(&pinned.preset);
     let thinking = pinned

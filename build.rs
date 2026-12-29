@@ -13,6 +13,8 @@ enum Error {
     InvalidRevision,
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("Cargo output directory unavailable")]
+    MissingOutput,
     #[error("Invalid provider registration: {0}")]
     Provider(String),
     #[error(transparent)]
@@ -132,10 +134,42 @@ fn bundle_providers() -> BuildResult<()> {
     Ok(())
 }
 
+fn provider_sources() -> BuildResult<std::path::PathBuf> {
+    let root = std::path::Path::new("extensions/src/providers");
+    let mut sources = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        let directory = entry.path();
+        if !directory.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        for file in ["catalog.gleam", "commands.gleam"] {
+            let path = directory.join(file);
+            if path.try_exists()? {
+                let code = std::fs::read_to_string(path)?;
+                let key = format!("providers/{}/{file}", name.display());
+                sources.insert(key, code);
+            }
+        }
+    }
+    let data = sources
+        .into_iter()
+        .flat_map(<[String; 2]>::from)
+        .collect::<Vec<_>>()
+        .join("\0");
+    let out = std::env::var_os("OUT_DIR").ok_or(Error::MissingOutput)?;
+    let file = std::path::PathBuf::from(out).join("providers");
+    std::fs::write(&file, data)?;
+    Ok(file)
+}
+
 fn main() -> BuildResult<()> {
     println!("cargo:rerun-if-changed=extensions/providers");
     println!("cargo:rerun-if-changed=extensions/src/providers");
     bundle_providers()?;
+    let bundle = provider_sources()?;
+    println!("cargo:rustc-env=PROVIDER_SOURCES={}", bundle.display());
     let build_time = build_time()?;
     let revision = revision()?;
 

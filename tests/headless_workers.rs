@@ -661,9 +661,13 @@ async fn fail_after_tool(server: &net::TcpListener) {
 async fn configure(root: &std::path::Path, scenario: &Scenario) {
     let share = root.join(".local/share");
     tokio::fs::create_dir_all(share).await.expect("directory");
-    let catalog =
-        include_str!("../extensions/src/models.gleam").replace("gpt-6.2-astra", "builder-model");
-    let models = root.join("models.gleam");
+    let catalog = include_str!("../extensions/src/providers/codex/catalog.gleam")
+        .replace("gpt-6.2-astra", "builder-model");
+    let provider = root.join("providers/codex");
+    tokio::fs::create_dir_all(&provider)
+        .await
+        .expect("provider");
+    let models = provider.join("catalog.gleam");
     tokio::fs::write(models, catalog).await.expect("models");
     let config = r#"import pank/config as c
 pub fn settings() {

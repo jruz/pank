@@ -27,6 +27,7 @@ pub enum Error {
 struct Targets {
     directories: collections::BTreeMap<PathBuf, &'static str>,
     files: Vec<PathBuf>,
+    registrations: Option<(PathBuf, &'static str)>,
 }
 
 struct Observation {
@@ -90,7 +91,22 @@ fn desired(
 }
 
 fn synchronize(observation: &mut Observation) -> Result<(), Error> {
-    observation.links = links(&observation.targets)?;
+    let targets = &mut observation.targets;
+    if let Some((root, file)) = &targets.registrations {
+        targets
+            .files
+            .retain(|path| !path.starts_with(root) || !path.ends_with(file));
+        if root.is_dir() {
+            for entry in fs::read_dir(root)? {
+                let directory = entry?.path();
+                if directory.is_dir() {
+                    let path = directory.join(file);
+                    targets.files.push(path);
+                }
+            }
+        }
+    }
+    observation.links = links(targets)?;
     let next = desired(&observation.targets, &observation.links);
     for stale in observation.active.difference(&next) {
         if let Err(error) = observation.watcher.unwatch(stale) {
@@ -119,6 +135,10 @@ fn relevant(observation: &Observation, event: &notify::Event) -> bool {
             .and_then(|parent| targets.directories.get(parent))
             .is_some_and(|kind| has_kind(path, kind));
         contained
+            || targets
+                .registrations
+                .as_ref()
+                .is_some_and(|(root, _)| path.parent() == Some(root))
             || targets.files.contains(path)
             || observation.links.contains(path)
             || targets
@@ -243,9 +263,39 @@ pub fn extensions(directory: &path::Path) -> Result<Changes, Error> {
         }
     }
     let targets = Targets {
+        registrations: config::discover().then(|| (providers.clone(), "catalog.gleam")),
         directories: [(root, "gleam"), (providers, "gleam"), (catalogs, "json")].into(),
         files,
     };
+    follow(targets)
+}
+
+pub fn commands(directory: &path::Path) -> Result<Changes, Error> {
+    let root = path::absolute(directory)?;
+    let mut targets = Targets::default();
+    let commands = match config::gleam("commands.gleam") {
+        Some(path) => {
+            let file = path::absolute(path)?;
+            Some(file)
+        }
+        None if config::discover() => {
+            let file = root.join("commands.gleam");
+            Some(file)
+        }
+        None => None,
+    };
+    targets.files.extend(commands);
+    if config::discover() {
+        let providers = root.join(config::PROVIDERS);
+        targets.registrations = Some((providers.clone(), "commands.gleam"));
+        targets.directories.insert(providers, "gleam");
+    }
+    for (key, selected) in config::selected_providers() {
+        if key.ends_with("/commands.gleam") {
+            let file = path::absolute(selected)?;
+            targets.files.push(file);
+        }
+    }
     follow(targets)
 }
 
@@ -266,6 +316,7 @@ pub fn listeners(root: &path::Path) -> Result<Changes, Error> {
 pub fn files(paths: &[PathBuf]) -> Result<Changes, Error> {
     let files = paths.iter().map(path::absolute).collect::<Result<_, _>>()?;
     let targets = Targets {
+        registrations: None,
         directories: collections::BTreeMap::new(),
         files,
     };

@@ -105,6 +105,24 @@ pub fn source(extension: Extension) -> &'static str {
     }
 }
 
+pub async fn read_gleam(directory: &path::Path, extension: Extension) -> io::Result<String> {
+    let name = file(extension);
+    if let Some(selected) = config::gleam(name) {
+        return crate::local_text::read(selected).await.map_err(|error| {
+            let reason = format!("{}: {error}", selected.display());
+            io::Error::other(reason)
+        });
+    }
+    if config::discover() {
+        let path = directory.join(name);
+        if let Some(text) = config::optional(&path).await? {
+            return Ok(text);
+        }
+    }
+    let bundled = source(extension).to_owned();
+    Ok(bundled)
+}
+
 pub fn location(extension: Extension, directory: &path::Path) -> io::Result<path::PathBuf> {
     let name = file(extension);
     if matches!(extension, Extension::Config) {
@@ -131,6 +149,22 @@ pub fn explicit(path: &path::Path) -> io::Result<String> {
         .and_then(ffi::OsStr::to_str)
         .filter(|_| path.extension().is_some_and(|kind| kind == "gleam"))
         .ok_or_else(invalid)?;
+    if let Some(parent) = path.parent()
+        && parent
+            .parent()
+            .is_some_and(|root| root.ends_with(config::PROVIDERS))
+    {
+        let provider = parent
+            .file_name()
+            .and_then(ffi::OsStr::to_str)
+            .ok_or_else(invalid)?;
+        let key = format!("{}{provider}/{name}", config::PROVIDERS);
+        if config::is_registration(&key) {
+            return Ok(key);
+        }
+        let error = invalid();
+        return Err(error);
+    }
     if path
         .parent()
         .is_some_and(|parent| parent.ends_with(config::PROVIDERS))

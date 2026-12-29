@@ -24,6 +24,7 @@ pub struct View<I, O> {
 
 pub enum Source {
     Bundled(&'static str),
+    Commands(path::PathBuf),
     Discovered(path::PathBuf, &'static str),
     Selected(path::PathBuf),
 }
@@ -44,6 +45,12 @@ async fn compile<I, O>(
 ) -> Result<Feature<I, O>, gleam::Error> {
     let local;
     let code = match source {
+        Source::Commands(root) => {
+            let code =
+                crate::modules::read_gleam(root, crate::modules::Extension::Commands).await?;
+            let imports = config::registrations(root, "commands.gleam").await?;
+            return contracts::load_with_imports(session, contract, &code, &imports).await;
+        }
         Source::Selected(path) => {
             local = tokio::fs::read_to_string(path).await?;
             local.as_str()
@@ -166,11 +173,15 @@ where
     I: Clone + Send + Sync + 'static,
     O: DeserializeOwned + Default + Send + Sync + 'static,
 {
-    let paths = match &source {
-        Source::Selected(path) | Source::Discovered(path, _) => std::slice::from_ref(path),
-        Source::Bundled(_) => &[],
-    };
-    let edits = watch::files(paths).map_err(io::Error::other)?;
+    let edits = match &source {
+        Source::Selected(path) | Source::Discovered(path, _) => {
+            let files = std::slice::from_ref(path);
+            watch::files(files)
+        }
+        Source::Bundled(_) => watch::files(&[]),
+        Source::Commands(root) => watch::commands(root),
+    }
+    .map_err(io::Error::other)?;
     let (input, requests) = channel::channel(None);
     let initial = Frame::default();
     let (frames, output) = channel::channel(initial);

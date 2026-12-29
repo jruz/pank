@@ -225,6 +225,10 @@ pub const MODELS: Contract<ModelRequest, ModelReply> = Contract {
     modules: |source| {
         vec![
             host::module("pank/config", SOURCE),
+            host::module(
+                "pank/catalog",
+                include_str!("../../../../extensions/src/pank/catalog.gleam"),
+            ),
             host::module("models", source),
             host::module("pank_entry", MODELS_ENTRY),
         ]

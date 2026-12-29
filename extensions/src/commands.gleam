@@ -1,6 +1,7 @@
 import pank/commands as c
 import pank/document as d
 import pank/editor as e
+import providers/registry/commands as providers
 
 pub fn registry() -> List(c.Command) {
   [
@@ -58,17 +59,6 @@ pub fn registry() -> List(c.Command) {
       usage: "",
       arguments: c.NoArgs,
       target: c.Alias("new"),
-    ),
-    c.Command(
-      id: "codex-models",
-      name: "/codex-models",
-      title: "Refresh Codex models",
-      shortcut: "",
-      help: "Refresh the model catalog from GitHub and OpenAI.",
-      group: "Codex models",
-      usage: "",
-      arguments: c.NoArgs,
-      target: c.Extension,
     ),
     c.Command(
       id: "compact",
@@ -378,6 +368,7 @@ pub fn registry() -> List(c.Command) {
       arguments: c.NoArgs,
       target: c.Notice,
     ),
+    ..providers.commands()
   ]
 }
 

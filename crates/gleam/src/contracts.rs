@@ -224,7 +224,32 @@ pub async fn load<I, O>(
     contract: &'static Contract<I, O>,
     source: &str,
 ) -> Result<Feature<I, O>, Error> {
-    let modules = (contract.modules)(source);
+    let imports = Imports::new();
+    load_with_imports(session, contract, source, &imports).await
+}
+
+pub type Imports = std::collections::BTreeMap<String, String>;
+
+pub async fn load_with_imports<I, O>(
+    session: &mut Session,
+    contract: &'static Contract<I, O>,
+    source: &str,
+    imports: &Imports,
+) -> Result<Feature<I, O>, Error> {
+    let mut modules = (contract.modules)(source);
+    let position = modules
+        .iter()
+        .take_while(|module| module.name.starts_with("pank/"))
+        .count();
+    let mut dependencies = imports
+        .iter()
+        .map(|(key, code)| {
+            let name = key.trim_end_matches(".gleam");
+            crate::host::module(name, code)
+        })
+        .collect::<Vec<_>>();
+    dependencies.sort_by_key(|module| module.name.starts_with("providers/registry/"));
+    modules.splice(position..position, dependencies);
     let (program, _) = crate::compile(session, modules).await?;
     Ok(Feature { program, contract })
 }

@@ -4,9 +4,8 @@ use crate::{
     config, diagnostics,
     events::{self, Action, Bus, Command, Delivery, Notice, Offer},
     extensions, logs,
-    modules::Extension,
+    modules::{self, Extension},
     servers::{self, Servers},
-    settings_policy,
     watch::{self as files, Changes},
 };
 use pank_gleam::{
@@ -47,7 +46,7 @@ struct Host {
 }
 
 async fn refresh_accounts(host: &mut Host) {
-    let candidate = settings_policy::read_gleam(&host.directory, Extension::Accounts)
+    let candidate = modules::read_gleam(&host.directory, Extension::Accounts)
         .await
         .map_err(|error| error.to_string());
     if host.accounts.source.as_ref() == Some(&candidate) {
@@ -104,7 +103,7 @@ async fn refresh_mcp_config(host: &mut Host) {
             return;
         }
     };
-    match settings_policy::read_gleam(&host.directory, Extension::Mcp).await {
+    match modules::read_gleam(&host.directory, Extension::Mcp).await {
         Ok(source) => servers::configure(&mut host.servers, settings.mcp_servers, source),
         Err(error) => {
             let reason = error.to_string();

@@ -175,6 +175,7 @@ pub struct Registry {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Active {
+    pub imports: super::Imports,
     registry: Registry,
     source: String,
 }
@@ -936,7 +937,16 @@ fn load_registry(program: &run::Program, modules: &[Module]) -> Result<Option<Ac
     let items = list(&value, entry)?;
     let registry = build_registry(items)?;
     let source = module_source(modules, "commands")?;
-    let active = Active { registry, source };
+    let imports = modules
+        .iter()
+        .filter(|module| module.name.starts_with("providers/"))
+        .map(|module| (format!("{}.gleam", module.name), module.source.clone()))
+        .collect();
+    let active = Active {
+        registry,
+        source,
+        imports,
+    };
     let wrapped = Some(active);
     Ok(wrapped)
 }

@@ -233,13 +233,7 @@ pub fn select(settings: &mut Settings, action: &str, idle: bool) -> io::Result<(
     let label = format!("models.gleam: select {action}");
     let supervised = tokio::spawn(async move {
         let selection = settings_policy::run_selection(
-            session,
-            &sources.models,
-            parsed,
-            presets,
-            catalog,
-            pinned,
-            idle,
+            session, &sources, parsed, presets, catalog, pinned, idle,
         )
         .await
         .map_err(|error| io::Error::other(format!("{label}: {error}")))?;

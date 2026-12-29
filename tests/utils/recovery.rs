@@ -34,10 +34,12 @@ async fn setup(port: u16, case: Case) -> Core {
         .expect("workspace")
         .join("extensions");
     fs::create_dir(&directory).await.expect("extensions");
-    let catalog = include_str!("../../extensions/src/models.gleam")
+    let catalog = include_str!("../../extensions/src/providers/codex/catalog.gleam")
         .replace("gpt-6.2-astra", "builder-model")
         .replace("gpt-6.2-sol", "review-model");
-    let models = directory.join("models.gleam");
+    let codex = directory.join("providers/codex");
+    fs::create_dir_all(&codex).await.expect("provider");
+    let models = codex.join("catalog.gleam");
     fs::write(models, catalog).await.expect("test catalog");
     let config = directory.join("config.gleam");
     let handlers = directory.join("tools.gleam");

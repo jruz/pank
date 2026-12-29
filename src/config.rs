@@ -213,6 +213,58 @@ pub async fn providers(directory: &path::Path) -> io::Result<BTreeSet<String>> {
     Ok(names)
 }
 
+#[must_use]
+pub fn is_registration(key: &str) -> bool {
+    let Some((_, file)) = key
+        .strip_prefix(PROVIDERS)
+        .and_then(|path| path.split_once('/'))
+    else {
+        return false;
+    };
+    matches!(file, "catalog.gleam" | "commands.gleam")
+}
+
+#[must_use]
+pub fn bundled_registrations(file: &str) -> BTreeMap<String, String> {
+    let data = include_str!(env!("PROVIDER_SOURCES"));
+    let mut fields = data.split('\0');
+    std::iter::from_fn(|| Some((fields.next()?, fields.next()?)))
+        .filter(|(key, _)| path::Path::new(key).ends_with(file))
+        .map(|(key, code)| (key.to_owned(), code.to_owned()))
+        .collect()
+}
+
+pub async fn registrations(root: &path::Path, file: &str) -> io::Result<BTreeMap<String, String>> {
+    let mut sources = bundled_registrations(file);
+    let providers = root.join(PROVIDERS);
+    if discover() && tokio::fs::try_exists(&providers).await? {
+        let mut directories = tokio::fs::read_dir(providers).await?;
+        while let Some(entry) = directories.next_entry().await? {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let name = entry.file_name().into_string().map_err(|name| {
+                io::Error::other(format!("Non-UTF8 provider name: {}", name.display()))
+            })?;
+            let key = format!("{PROVIDERS}{name}/{file}");
+            let path = root.join(&key);
+            if gleam(&key).is_none()
+                && let Some(code) = optional(&path).await?
+            {
+                sources.insert(key, code);
+            }
+        }
+    }
+    for (key, path) in selected_providers() {
+        if is_registration(key) && path::Path::new(key).ends_with(file) {
+            let code = crate::local_text::read(path).await?;
+            let key = key.to_owned();
+            sources.insert(key, code);
+        }
+    }
+    Ok(sources)
+}
+
 async fn listing(directory: &path::Path) -> io::Result<BTreeSet<String>> {
     let sources = SOURCES.get();
     let mut names = BTreeSet::new();

@@ -23,7 +23,8 @@ fn missing(error: Option<String>) -> io::Error {
 }
 
 pub async fn start_registry(session: &gleam::Session, root: &Path) -> io::Result<Registry> {
-    let source = source(root, Extension::Commands);
+    let directory = root.to_owned();
+    let source = live::Source::Commands(directory);
     let mut view = live::start(session, source, &commands::REGISTRY)?;
     live::update(&view, ());
     live::changed(&mut view).await?;
@@ -68,7 +69,9 @@ pub async fn transform(
 ) -> Result<commands::InputDecision, gleam::Error> {
     let mut session = session.clone();
     let code = commands::active_source(active);
-    let mut feature = contracts::load(&mut session, &commands::TRANSFORM, code).await?;
+    let mut feature =
+        contracts::load_with_imports(&mut session, &commands::TRANSFORM, code, &active.imports)
+            .await?;
     contracts::request(&mut feature, draft).await
 }
 
@@ -81,7 +84,9 @@ pub async fn execute(
 ) -> Result<String, gleam::Error> {
     let mut session = session.clone();
     let code = commands::active_source(active);
-    let mut feature = contracts::load(&mut session, &commands::EXECUTE, code).await?;
+    let mut feature =
+        contracts::load_with_imports(&mut session, &commands::EXECUTE, code, &active.imports)
+            .await?;
     let request = commands::ExecuteRequest { id, args, context };
     contracts::request(&mut feature, request).await
 }
@@ -94,7 +99,9 @@ pub async fn subagent_report(
     let agents = entries.iter().map(parse_subagent).collect();
     let mut session = session.clone();
     let code = commands::active_source(active);
-    let mut feature = contracts::load(&mut session, &commands::SUBAGENTS, code).await?;
+    let mut feature =
+        contracts::load_with_imports(&mut session, &commands::SUBAGENTS, code, &active.imports)
+            .await?;
     contracts::request(&mut feature, agents).await
 }
 
