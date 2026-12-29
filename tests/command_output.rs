@@ -34,7 +34,7 @@ async fn investigate() {
     .await;
     assert!(search.contains("job://1/2:2: assertion failed"), "{search}");
     assert!(search.contains("3: after"));
-    let code=json!({"paths":[{"path":"job://1/2","start":2_usize,"end":2_usize},"Cargo.toml"],"source":"(define (run log source) (string-append log (substring source 0 9)))"}).to_string();
+    let code=json!({"paths":[{"path":"job://1/2","start":2_usize,"end":2_usize},"Cargo.toml"],"source":"return files[0] + files[1].slice(0, 9)"}).to_string();
     let (progress, _steps) = tokio::sync::mpsc::unbounded_channel();
     let registry = Some(&worker);
     let combined = tools::code_observed(&code, &progress, None, None, "", registry)

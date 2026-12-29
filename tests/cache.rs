@@ -227,6 +227,8 @@ pub fn settings() { c.Settings(..c.defaults(), models: [c.preset("codex/gpt-6.1-
 
     let records = requests(&home, port).await;
     let count = records.len();
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let report = chat::cache_report(&records, count, None).await;
     let mut lines = report.lines();
     assert_eq!(lines.next(), Some("Request 1: usage not reported [saved]"));

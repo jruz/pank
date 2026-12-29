@@ -41,7 +41,7 @@ install restart='no':
 
 test:
     nu --commands '\
-        let failed = [test-rust test-gleam test-nushell test-e2e] \
+        let failed = [test-gleam test-nushell] \
             | par-each {|suite| try { ^just $suite; null } catch { $suite } } \
             | compact; \
         if ($failed | is-not-empty) { \
@@ -55,7 +55,7 @@ test-gleam:
     just gleam::test
 
 test-nushell:
-    just nushell::test
+    nu scripts/nushell-test.nu scripts
 
 test-core:
     sandbox cargo nextest run --filter-expr 'not binary(ui)'
@@ -64,6 +64,8 @@ test-ui:
     just rust::test --test ui
 
 test-e2e:
+    just test-rust
+    nu scripts/nushell-test.nu tests
     expect tests/reload.exp
 
 [positional-arguments]

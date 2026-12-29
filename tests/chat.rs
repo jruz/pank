@@ -1251,6 +1251,16 @@ async fn automatic_tool_continuation_beyond_128_requests() {
 }
 
 fn check_tool_details(input: &Conversation) {
+    assert_eq!(
+        input.history.get(4),
+        Some(&serde_json::json!({"type":"function_call_output","call_id":"b","output":"live {}"}))
+    );
+    assert_eq!(
+        input.history.get(5),
+        Some(
+            &serde_json::json!({"type":"function_call_output","call_id":"a","output":"Tool failed: unknown tool read"})
+        )
+    );
     let recorded = input.journal.records.get(&4).expect("tool outcome");
     assert_eq!(recorded.get("details"), Some(&serde_json::json!("ui-only")));
     assert_eq!(
@@ -1373,14 +1383,6 @@ async fn live_policy() {
         input.history.get(3),
         Some(&serde_json::json!({"role":"user","content":"first"}))
     );
-    assert_eq!(
-        input.history.get(4),
-        Some(&serde_json::json!({"value":"live {}"}))
-    );
-    assert_eq!(
-        input.history.get(5),
-        Some(&serde_json::json!({"value":"Tool failed: unknown tool read"}))
-    );
     let archive = input.history.clone();
     pank::context::select(&mut input, 1, false, 1);
     assert_eq!(
@@ -1467,6 +1469,8 @@ async fn tool_continuation() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_history() {
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
     tokio::join!(fixture(&server, "history"), turns(port));
@@ -2285,6 +2289,7 @@ async fn headless_chat() {
         );
         let bytes = wire.as_bytes();
         socket.write_all(bytes).await.expect("tool");
+        drop(socket);
         let result =
             serde_json::json!({"type":"function_call_output","call_id":"check","output":"hidden"});
         let continuation = serde_json::json!([user, call, result]);
@@ -2304,6 +2309,7 @@ async fn headless_chat() {
         let frames = format!("{stream}data: {completed}\n\n");
         let payload = frames.as_bytes();
         reply.write_all(payload).await.expect("streaming reply");
+        drop(reply);
         let second = serde_json::json!([user,call,result,assistant,{"role":"user","content":"second\nline\n"}]);
         answer(&server, &second, "beta").await;
     };

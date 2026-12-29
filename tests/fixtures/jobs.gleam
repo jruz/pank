@@ -6,6 +6,7 @@ pub fn settings() -> c.Settings {
     c.subagent("builder", "Esc fixture", builder_model, [
       "read",
       "background",
+      "bash",
     ])
   c.Settings(
     ..c.defaults(),

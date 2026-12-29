@@ -66,6 +66,10 @@ async fn pause(socket: net::TcpStream, text: &str) {
         super::wait_for_terminal("messenger-hold").await;
         return;
     }
+    if text == "hold late" {
+        super::wait_for_terminal("messenger-late").await;
+        return;
+    }
     assert_eq!(text, "wait");
     super::wait_for_terminal("messenger-wait").await;
     super::respond(socket, "waited").await;

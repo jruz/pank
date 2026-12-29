@@ -1,21 +1,23 @@
 unset -nocomplain env(PANK_CONFIG_DIR) env(PANK_EXTENSIONS_DIR)
+set target target/docker
+if {[info exists env(SANDBOX_CARGO_TARGET)]} {set target $env(SANDBOX_CARGO_TARGET)}
 if {$argc == 0 || $argv in {rust benchmark}} {
     if {$argv eq "benchmark"} {
         exec sandbox cargo build --release --locked 2>@stderr
     }
     set artifacts [exec sandbox cargo test --locked --test chat --no-run --message-format=json 2>@stderr]
-    if {![regexp {"executable":"/app/(target/docker/[^" ]+/chat-[a-f0-9]+)"} $artifacts _ fixture]} {
+    if {![regexp {"executable":"/app/target/docker/([^" ]+/chat-[a-f0-9]+)"} $artifacts _ fixture]} {
         error "Missing chat test executable"
     }
-    set env(PANK_CHAT_FIXTURE) $fixture
+    set env(PANK_CHAT_FIXTURE) [file join $target $fixture]
     if {$argv eq "benchmark"} {
         exec expect tests/reload.exp performance >@stdout 2>@stderr
         exec env PANK_BENCHMARK=1 expect tests/reload.exp tools >@stdout 2>@stderr
         exit
     }
     exec nu --commands {
-        let failed = [startup completion logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger]
-            | par-each {|scenario|
+        let failed = [startup completion command-output logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger]
+            | par-each --threads 4 {|scenario|
                 try { ^expect tests/reload.exp $scenario out>> /dev/stdout; null } catch { $scenario }
             }
             | compact
@@ -33,9 +35,9 @@ if {$argc == 0 || $argv in {rust benchmark}} {
 if {$argv eq "command-output"} {set fixture ""} else {set fixture $env(PANK_CHAT_FIXTURE)}
 set benchmark [info exists env(PANK_BENCHMARK)]
 if {$argv eq "performance" || $benchmark} {
-    set binary target/docker/release/pank
+    set binary $target/release/pank
 } else {
-    set binary target/docker/debug/pank
+    set binary $target/debug/pank
 }
 if {$argv ni {command-output completion performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
@@ -377,13 +379,14 @@ try {
     }
     if {$argv in {startup completion}} {
     # Smoke-test the embedded UI outside the checkout with no configured project.
-    file copy target/docker/debug/pank $home/pank
+    file copy $binary $home/pank
     set launch "stty -g > '$home/before'; cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u HC_TERMINAL_ID -u CODEX_HOME HOME='$home' '$home/pank'"
     set finish "result=\$?; stty -g > '$home/after'"
     exec tmux send-keys -t $pane "($launch --continue; $finish; echo standalone-exited:\$result)" Enter
     screen "No saved conversation in this project. Starting fresh."
     set idle [screen "codex/gpt-6.3-astra:medium"]
-    if {[regexp {5h:|7d:|Cache:|Process:} $idle]} {error "Unexpected status fields: $idle"}
+    screen "Cache: ?"
+    if {[regexp {5h:|7d:|Cache: [^?]|Process:} $idle]} {error "Unexpected status fields: $idle"}
     screen "Status error: Cannot access authentication credentials"
     managed "0 of 0"
     if {$argv eq "completion"} {
@@ -649,7 +652,7 @@ pub fn render(viewport: l.Viewport) -> l.Layout { render(viewport) }}
     restored config
     file delete $directory/config.gleam
     } elseif {$argv eq "recovery"} {
-    file copy target/docker/debug/pank $home/pank
+    file copy $binary $home/pank
     set directory $home/.config/pank
     file mkdir $directory/providers
     proc used {} {
@@ -774,7 +777,7 @@ pub fn render() -> h.View { render() }}
     puts $busy
     quit
     } elseif {$argv eq "logs"} {
-    file copy target/docker/debug/pank $home/pank
+    file copy $binary $home/pank
     set directory $home/.config/pank/logs
     file mkdir [file dirname $directory]
     close [open $directory w]
@@ -795,7 +798,7 @@ pub fn render() -> h.View { render() }}
         restored $state
     }
     } elseif {$argv eq "claude"} {
-    file copy target/docker/debug/pank $home/pank
+    file copy $binary $home/pank
     set directory $home/.config/pank
     file mkdir $directory $home/bin $home/state
     file copy tests/fixtures/claude/claude $home/bin/claude
@@ -866,7 +869,8 @@ pub fn render() -> h.View { render() }}
     screen "Context compacted at budget limit"
     settled "Reply 1"
     starts 4
-    until {[string first "fixture pointer" [set sent [lindex [split [string trim [recorded received]] "\n"] end]]] >= 0} {Expected a fresh Claude context: $sent}
+    until {[llength [set pointers [lsearch -all -inline -glob [split [recorded received] "\n"] {*fixture pointer*}]]] == 2} {Expected two fresh Claude contexts: $pointers}
+    set sent [lindex $pointers end]
     if {[string first "example.txt" $sent] >= 0} {error "Claude replayed the previous context: $sent"}
     if {[string first "Session unchanged" [still]] >= 0} {error "Handoff policy failed: [capture]"}
     file delete $directory/context.gleam
@@ -957,7 +961,10 @@ pub fn handle(_event: tools.Event) -> d.Json {
 }}
     }
     exec tmux send-keys -t $pane "PANK_SCENARIO=$argv $fixture terminal_chat --nocapture --test-threads=1" Enter
-    if {$argv ne "presets"} {screen "codex/gpt-6.3-astra:medium"}
+    if {$argv ne "presets"} {
+        screen "codex/gpt-6.3-astra:medium"
+        if {$argv in {provider reload subagents delegation}} {herdr idle}
+    }
     if {$argv eq "presets"} {
     statusFile $home/extensions {import pank/status as s
 import pank/facts
@@ -1020,7 +1027,7 @@ pub fn render(data: s.Status) -> s.Rows {
     settled "second complete"
     screen "Input: 100000"
     binding C-p "codex/gpt-6.1-sol:medium"
-    screen "Input: 100000"
+    screen "Input: 200000"
     screen "first complete"
     screen "second complete"
     binding C-p "codex/gpt-6.3-astra:medium"
@@ -1032,13 +1039,14 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "Model: gpt-6.1-sol"
     screen "Thinking: medium"
     screen "5h: ━━━━────── 40%"
-    screen "Context: ━━──────── 20% (100k)"
+    screen "Context: ━━━━────── 40% (200k)"
     screen "Cache:   ━━━─────── 25% (50k)"
     binding C-p "Model: gpt-6.3-astra"
-    screen "Context: ━━━━────── 37% (100k)"
+    screen "Context: ────────── ..."
     absent "25% (50k)"
     binding C-p "Model: gpt-6.1-terra"
-    screen "MISS"
+    screen "Context: ━━──────── 20% (100k)"
+    screen "Cache:   ──────────  0%"
     binding C-p "Model: gpt-6.1-sol"
     screen "Cache:   ━━━─────── 25% (50k)"
     binding C-p "Model: gpt-6.3-astra"
@@ -1053,8 +1061,8 @@ pub fn render(data: s.Status) -> s.Rows {
     set dashboard [screen "7d: ━━━━━━━━━─ 90%"]
     puts $dashboard
     set dashboardColors [capture -e]
-    if {![regexp {(33|38;5;3)[^m]*m━━━━} $dashboardColors]} {error "Missing dashboard warning color: $dashboardColors"}
-    if {![regexp {(36|38;5;6)[^m]*m━━━━━━━━━} $dashboardColors]} {error "Missing cyan healthy bar: $dashboardColors"}
+    if {![regexp {38;2;255;153;0[^m]*m━━━━} $dashboardColors]} {error "Missing dashboard warning color: $dashboardColors"}
+    if {![regexp {38;2;138;190;183[^m]*m━━━━━━━━━} $dashboardColors]} {error "Missing cyan healthy bar: $dashboardColors"}
     file delete $home/extensions/statusline.gleam
     screen "codex/gpt-6.3-astra:persistent"
     set quotaRequests [llength [glob -nocomplain $home/status-*-started]]
@@ -1468,14 +1476,16 @@ pub fn render(data: s.Status) -> s.Rows {
     file delete $home/extensions/agent.gleam
     file mkdir $home/extensions/listeners
     gleam listeners/turns {import pank/listener as l
-pub fn register() { l.Registered("", [l.Turns]) }
+pub fn register() { l.Registered("", [l.Sessions, l.Turns]) }
 pub fn update(state: String, event: l.Event, _: l.Text) {
   case event {
+    l.Attached(_) -> l.Updated(state, [l.Notice("turn listener ready")])
     l.TurnStarted(_) -> l.Updated(state, [l.Notice("turn_start: working")])
     l.TurnFinished(l.Cancelled) -> l.Updated(state, [l.Notice("turn_end: cancelled")])
     _ -> l.Updated(state, [])
   }
 }}
+    screen "turn listener ready"
     exec tmux send-keys -t $pane hang Enter
     screen "turn_start: working"
     screen "changed: streaming tokens=123456"
@@ -1580,6 +1590,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "queued: cancel late"
     set pane $second
     exec tmux send-keys -t $pane Escape
+    touch messenger-late
     settled "urgent received: cancel late"
     puts [capture]
     absent "unread"
@@ -1899,7 +1910,13 @@ pub fn render(state: String) -> p.Preview { p.Card("custom card: " <> state) }}
     gleam commands [bundledView commands {{c.Send(draft)} {case draft {
     "hello" -> c.Notice("custom response")
     _ -> c.Send(draft)
-  }}}]
+  }} {"help" -> help_report()} {"help" -> "fixture commands ready"}}]
+    proc commandsReady {} {
+        global pane
+        exec tmux send-keys -t $pane /help Enter
+        return [string first "fixture commands ready" [still]] >= 0
+    }
+    until {[commandsReady]} {Commands did not reload: [capture]}
     exec tmux send-keys -t $pane hello Enter
     screen "custom response"
     file delete $home/extensions/commands.gleam
@@ -2006,7 +2023,7 @@ pub fn render(data: s.Status) -> s.Rows {
     file copy examples/plan/statusline.gleam $home/extensions/statusline.gleam
     puts [screen "Cache:   ────────── MISS"]
     set colors [capture -e]
-    if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red: $colors"}
+    if {![regexp {38;2;204;102;102[^m]*mMISS} $colors]} {error "Cache miss is not red: $colors"}
     exec tmux send-keys -t $pane /cache Enter
     puts [screen "Request 3: input 100000, cached 0, written --, changed: instructions ("]
     screen "fixture/.pank/AGENTS.md)"
@@ -2167,7 +2184,9 @@ pub fn render(data: s.Status) -> s.Rows {
     absent "alpha answered"
     exec tmux send-keys -t $pane "beta prompt" Enter
     settled "beta answered"
-    exec tmux send-keys -t $pane /resume Enter kept
+    exec tmux send-keys -t $pane kept C-Space "Resume session"
+    screen "› Resume session"
+    exec tmux send-keys -t $pane Enter
     screen "Sessions · 2"
     screen "› just now  beta prompt"
     exec tmux send-keys -t $pane Down
@@ -2311,9 +2330,9 @@ pub fn render(data: s.Status) -> s.Rows {
     absent "Working"
     if {[string first "Ctrl-C cancel" $working] >= 0} {error "Unexpected cancellation hint"}
     config {spinner: True, system_prompt: "Main fixture", load_agents_md: c.AllAgentsMd}
-    until {[regexp {[⠀-⣿]  Reasoning} [set view [capture]]]} {Spinner did not appear: $view}
+    until {[regexp {[⠀-⣿] Reasoning} [set view [capture]]]} {Spinner did not appear: $view}
     config {spinner: False, system_prompt: "Main fixture", load_agents_md: c.AllAgentsMd}
-    screen " Reasoning"
+    until {![regexp {[⠀-⣿] Reasoning} [set view [capture]]] && [string first " Reasoning" $view] >= 0} {Spinner did not disappear: $view}
     exec tmux send-keys -t $pane third
     # Kitty keyboard protocol: Shift+Enter.
     exec tmux send-keys -t $pane -H 1b 5b 31 33 3b 32 75
@@ -2630,6 +2649,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     file delete $home/extensions/context.gleam $home/extensions/interface.gleam $home/extensions/agent.gleam
     file copy -force examples/plan/facts.gleam $home/extensions/facts.gleam
     file copy -force examples/plan/statusline.gleam $home/extensions/statusline.gleam
+    screen "PLAN.md: ━━━━━━━━━━ 100% (0/0)"
+    file delete $home/fixture/PLAN.md
     screen "PLAN.md: ────────── not-available"
     exec tmux send-keys -t $pane /help Enter
     screen "/continue  /handoff"
@@ -2677,7 +2698,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     puts [screen "fresh reply"]
     puts [screen "Cache:   ────────── MISS"]
     set colors [capture -e]
-    if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red"}
+    if {![regexp {38;2;204;102;102[^m]*mMISS} $colors]} {error "Cache miss is not red"}
     file delete $home/extensions/statusline.gleam
     set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
     if {[string first "5h:" $weekly] < 0} {error "Lost same-account five-hour quota"}

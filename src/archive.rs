@@ -36,7 +36,7 @@ pub enum Error {
 struct Browse {
     #[serde(default)]
     all: bool,
-    limit: Option<NonZeroUsize>,
+    limit: Option<usize>,
     #[serde(default)]
     offset: usize,
     path: Option<String>,
@@ -249,10 +249,9 @@ async fn browse(
     default_limit: NonZeroUsize,
 ) -> Result<Event, Error> {
     let limit = match request.limit {
-        Some(limit) => limit,
-        None => default_limit,
-    }
-    .get();
+        Some(value) => NonZeroUsize::new(value),
+        None => Some(default_limit),
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(sessions::Error::Time)?
@@ -279,7 +278,7 @@ async fn browse(
                 current: record.current,
                 message: row,
             });
-            if page.len() == limit {
+            if limit.is_some_and(|size| page.len() == size.get()) {
                 return false;
             }
         }

@@ -89,7 +89,7 @@ def write-mocks [bin: path]: nothing -> nothing {
     '#!/usr/bin/env nu
         use std/assert
         def --wrapped main [...args: string] {
-            assert equal $args [develop --no-update-lock-file --command just check test]
+            assert equal $args [develop --no-update-lock-file --command just check test test-e2e]
             $"($env.REVISION)\n" | save --append $"($env.NU_RELEASE_TEST_STATE).checks"
         }
     ' | save $nix

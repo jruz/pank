@@ -94,20 +94,25 @@ pub fn selected(data: &Measurements, provider: &Provider) -> bool {
         .is_some_and(|owner| matches(owner, provider))
 }
 
+fn select(data: &mut Measurements, provider: &Provider) {
+    if !selected(data, provider) {
+        data.metrics = chat::Metrics::default();
+        let owner = Selection {
+            model: model_id(&provider.model),
+            provider: provider_id(&provider.name),
+        };
+        let selection = Arc::new(owner);
+        data.active = Some(selection);
+    }
+}
+
 pub fn refresh(
     data: &mut Measurements,
     client: reqwest::Client,
     port: Option<u16>,
     provider: Provider,
 ) -> futures_util::future::BoxFuture<'static, Response> {
-    if !selected(data, &provider) {
-        data.metrics = chat::Metrics::default();
-        let owner = Arc::new(Selection {
-            model: model_id(&provider.model),
-            provider: provider_id(&provider.name),
-        });
-        data.active = Some(owner);
-    }
+    select(data, &provider);
     let revision = Arc::new(provider);
     let pending = Arc::clone(&revision);
     data.status = Status::Pending(pending);
@@ -204,6 +209,9 @@ fn remember(data: &mut Measurements, record: &requests::Record, repeated: bool) 
 }
 
 pub fn begin(data: &mut Measurements, provider: &Provider) {
+    if data.active.is_none() {
+        select(data, provider);
+    }
     data.turn = data
         .active
         .as_ref()
@@ -217,10 +225,8 @@ pub fn answered(data: &mut Measurements, metrics: chat::Metrics) {
     else {
         return;
     };
-    if !Arc::ptr_eq(active, owner)
-        || record.provider != owner.provider.0
-        || record.model != owner.model.0
-    {
+    let current = Arc::ptr_eq(active, owner);
+    if record.provider != owner.provider.0 || record.model != owner.model.0 {
         return;
     }
     let provider = owner.provider.clone();
@@ -230,8 +236,10 @@ pub fn answered(data: &mut Measurements, metrics: chat::Metrics) {
         }
     }
 
-    limits(data, &provider, &metrics);
-    data.metrics = metrics;
+    if current {
+        limits(data, &provider, &metrics);
+        data.metrics = metrics;
+    }
 }
 
 pub fn expire(data: &mut Measurements, provider: &str) {

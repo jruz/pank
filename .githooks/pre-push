@@ -6,3 +6,4 @@ for name in $local_vars; do
 done
 just check
 just test
+just test-e2e

@@ -8,8 +8,20 @@ fn metrics(input: u32, cached: u32, short: Option<f64>, long: Option<f64>) -> ch
         used_percent,
     };
     let reported = serde_json::json!({"input_tokens": input, "input_tokens_details": {"cached_tokens": cached}});
-    let usage = serde_json::from_value(reported).expect("reported usage");
+    let counts = reported.clone();
+    let usage = serde_json::from_value(counts).expect("reported usage");
+    let record = pank::requests::Record {
+        changed: None,
+        fingerprint: None,
+        provider: "codex".to_owned(),
+        model: "gpt-6.3-astra".to_owned(),
+        received: None,
+        sent: None,
+        thinking_level: "medium".to_owned(),
+        usage: Some(reported),
+    };
     chat::Metrics {
+        cache: vec![record],
         usage: Some(usage),
         five_hour: short.map(window),
         missed: cached == 0,
@@ -19,7 +31,6 @@ fn metrics(input: u32, cached: u32, short: Option<f64>, long: Option<f64>) -> ch
 }
 
 async fn report(view: &mut super::View, metrics: chat::Metrics, expected: &str) -> String {
-    terminal::update(&mut view.screen, ui::Message::Reset);
     let provider = pank::provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let owner = ui::Message::Begin(&provider);
     terminal::update(&mut view.screen, owner);
@@ -99,6 +110,9 @@ pub async fn layouts() {
         .await
         .expect("personal statusline");
     super::interface::reload(&mut view, "Cache:").await;
+    let accent = ratatui::style::Color::Rgb(138, 190, 183);
+    let error = ratatui::style::Color::Rgb(204, 102, 102);
+    let warning_color = ratatui::style::Color::Rgb(255, 153, 0);
     let personal_metrics = metrics(100_000, 50_000, short, long);
     let personal = report(&mut view, personal_metrics, "100k").await;
     for value in [
@@ -110,19 +124,15 @@ pub async fn layouts() {
     ] {
         assert!(personal.contains(value), "{personal}");
     }
-    color(
-        &view,
-        "\u{2501}\u{2501}\u{2501}",
-        ratatui::style::Color::Cyan,
-    );
+    color(&view, "\u{2501}\u{2501}\u{2501}", accent);
     let miss_metrics = metrics(200_000, 0, warning, long);
     let miss = report(&mut view, miss_metrics, "MISS").await;
     assert!(miss.contains("MISS"));
-    color(&view, "MISS", ratatui::style::Color::Red);
+    color(&view, "MISS", error);
     color(
         &view,
         "\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}",
-        ratatui::style::Color::Yellow,
+        warning_color,
     );
     fs::remove_file(file).await.expect("remove replacement");
     let restored = super::interface::reload(&mut view, "codex/gpt-6.3-astra:medium").await;

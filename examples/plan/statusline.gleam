@@ -83,7 +83,8 @@ fn context(data: s.Status) -> String {
 
 fn cache(data: s.Status) -> String {
   case data.usage {
-    s.Present(s.Usage(_, s.Miss(_))) -> meter("Cache:  ", 0, error, "MISS")
+    s.Present(s.Usage(_, s.Miss(_))) ->
+      meter("Cache:  ", 0, error, error <> "MISS" <> plain)
     s.Present(s.Usage(_, s.Measured(hits, input))) -> {
       let amount = s.ratio(hits, input)
       let detail = token_portion(amount, hits)
