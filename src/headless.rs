@@ -1,4 +1,4 @@
-use crate::Arguments;
+use crate::cli::{self, Arguments};
 use pank::{config, context::Conversation, experiment, instructions, sessions};
 use pank::{
     events::Notice,
@@ -159,7 +159,7 @@ fn report(notices: &mut host::Notices, execution: &session::Execution) -> io::Re
 }
 
 pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
-    let opening = crate::opening(&args);
+    let opening = cli::opening(&args);
     let fresh = matches!(opening, sessions::Opening::Fresh);
     let bare = args.print.is_none() && !args.json && fresh;
     let message = prompt(args.print)?;

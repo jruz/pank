@@ -1,5 +1,5 @@
 use crate::{
-    Arguments,
+    cli::Arguments,
     headless::{self, Error},
 };
 use pank::{config, extensions, instructions, provider, runtime};
