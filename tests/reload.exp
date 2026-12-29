@@ -958,6 +958,14 @@ pub fn render() -> h.View { render() }}
         close $out
     }
     if {$argv in {provider reload}} {promptFile $home/extensions "repo: "}
+    if {$argv in {provider presets}} {
+        proc reloadPresets {presets} {
+            config {spinner: 0}
+            screen "Type mismatch"
+            models $presets
+            absent "Provider error:"
+        }
+    }
     if {$argv eq "presets"} {
 
         gleam agent {import pank/tools
@@ -1089,7 +1097,8 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     gleam keybindings [string map [list {e.Key("p")} {e.Key("l")}] $customBindings]
     absent "Keybindings error"
     codexProfile 1800 {[p.Model("gpt-6.3-astra",136000,["low","medium","high","xhigh","max","ultra","persistent","experimental"]), p.Model("gpt-6.1-sol",500000,["medium"]), p.Model("gpt-6.1-terra",500000,["high","xhigh"])]}
-    screen "Context: ━━━━━━━━━━ 100%"
+    reloadPresets {[c.preset("codex/gpt-6.3-astra:persistent"), c.preset("codex/gpt-6.3-astra:experimental")]}
+    binding BTab "Context: ━━━━━━━━━━ 100%"
     binding C-l "codex/gpt-6.3-astra:experimental"
     screen "Context: ━━━━━━━━━━ 100%"
     screen "5h: ━━━━────── 40%"
@@ -1098,6 +1107,8 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     screen "codex/gpt-6.3-astra:experimental"
     codexProfile 1800 {[p.Model("gpt-6.3-astra",272000,["low","medium","high","xhigh","max","ultra","persistent","experimental"]), p.Model("gpt-6.1-sol",500000,["medium"]), p.Model("gpt-6.1-terra",500000,["high","xhigh"])]}
     absent "Provider error:"
+    binding BTab "Context: ━━━━━───── 50%"
+    screen "codex/gpt-6.3-astra:experimental"
     exec tmux send-keys -t $pane fourth Enter
     settled "fourth complete"
     file copy examples/plan/statusline.gleam $home/extensions/statusline.gleam
@@ -1114,8 +1125,9 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     }
     file delete $home/extensions/providers/codex.gleam
     puts [screen "invalid reasoning effort experimental"]
-    binding C-p "codex/gpt-6.1-terra:high"
+    models {[c.preset("codex/gpt-6.1-terra:high"), c.preset("codex/gpt-6.1-sol:medium"), c.preset("codex/gpt-6.3-astra:medium")]}
     absent "Provider error:"
+    binding C-p "codex/gpt-6.1-terra:high"
     puts [screen "codex/gpt-6.1-terra:high"]
     binding C-p "codex/gpt-6.1-sol:medium"
     binding C-p "codex/gpt-6.3-astra:medium"
@@ -1162,33 +1174,35 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     models {[c.preset("codex/gpt-6.1-sol:medium"), c.preset("codex/gpt-6.3-astra:medium"), c.preset("codex/gpt-6.1-terra:high")]}
     absent "Provider error:"
     puts [screen "codex/gpt-6.3-astra:medium"]
-    models {[c.preset("codex/gpt-reserve:max"), c.preset("codex/gpt-6.3-astra:persistent")]}
-    screen "codex/gpt-reserve:max"
+    reloadPresets {[c.preset("codex/gpt-reserve:max"), c.preset("codex/gpt-6.3-astra:persistent")]}
+    binding C-p "codex/gpt-reserve:max"
     binding BTab "codex/gpt-reserve:low"
     binding C-p "codex/gpt-6.3-astra:persistent"
     binding BTab "codex/gpt-6.3-astra:low"
     binding C-p "codex/gpt-reserve:max"
     binding BTab "codex/gpt-reserve:low"
-    models {[c.preset("codex/gpt-6.1-sol:medium"), c.preset("codex/gpt-6.3-astra:medium"), c.preset("codex/gpt-6.1-terra:high")]}
-    screen "codex/gpt-6.1-sol:medium"
-    models {[c.preset("openai/gpt-6.1-sol:medium")]}
-    screen "openai/gpt-6.1-sol:medium"
+    reloadPresets {[c.preset("codex/gpt-6.1-sol:medium"), c.preset("codex/gpt-6.3-astra:medium"), c.preset("codex/gpt-6.1-terra:high")]}
+    binding C-p "codex/gpt-6.1-sol:medium"
+    reloadPresets {[c.preset("openai/gpt-6.1-sol:medium")]}
+    binding C-p "openai/gpt-6.1-sol:medium"
     absent "5h:"
     absent "7d:"
     screen "Context: ━───────── 6%"
     file mkdir $home/extensions/providers
     providerFile $home/extensions acme Acme 1800 {[p.Model("rocket",200000,["low","high"])]}
-    models {[c.preset("acme/rocket:low")]}
-    screen "acme/rocket:low"
+    reloadPresets {[c.preset("acme/rocket:low")]}
+    binding C-p "acme/rocket:low"
     screen "Context: ━━━━────── 34%"
     binding BTab "acme/rocket:high"
     providerFile $home/extensions acme Acme 1800 {[p.Model("rocket",100000,["low","high","turbo"])]}
-    screen "Context: ━━━━━━━─── 68%"
+    reloadPresets {[c.preset("acme/rocket:high")]}
+    binding C-p "Context: ━━━━━━━─── 68%"
     binding BTab "acme/rocket:turbo"
     file delete $home/extensions/providers/acme.gleam
     screen "unknown provider acme"
     models {[c.preset("codex/gpt-6.1-sol:medium")]}
-    screen "codex/gpt-6.1-sol:medium"
+    absent "Provider error:"
+    binding C-p "codex/gpt-6.1-sol:medium"
     screen "Context: ━━──────── 14%"
     screen "5h: ━━━━────── 40%"
     codexProfile 1800 {[p.Model("gpt-6.1-sol",0,["medium"])]}
@@ -1878,8 +1892,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "repo:"
     exec tmux send-keys -t $pane first
     screen "repo: first"
-    models {[c.preset("openai/gpt-6.1-sol:low")]}
-    screen "openai/gpt-6.1-sol:low"
+    reloadPresets {[c.preset("openai/gpt-6.1-sol:low")]}
+    binding C-p "openai/gpt-6.1-sol:low"
     models {[c.preset("invalid")]}
     screen "Provider error:"
     screen "expected provider/model:level"
@@ -1887,8 +1901,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "next"
     screen "repo: first"
     models {[c.preset("codex/gpt-6.3-astra:medium")]}
-    screen "codex/gpt-6.3-astra:medium"
     absent "Provider error:"
+    binding C-p "codex/gpt-6.3-astra:medium"
     screen "repo: first"
     screen "next"
     set states {idle clear}
