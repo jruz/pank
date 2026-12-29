@@ -1644,8 +1644,6 @@ async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
         resume::restarts(child, port).await;
     }
     if mode == "models" {
-        let local = port.to_string();
-        child.args(["--local-port", &local]);
         assert!(child.status().await.expect("local restart").success());
     }
     if mode == "notice" {
@@ -1749,18 +1747,16 @@ async fn play(server: &net::TcpListener, child: &mut process::Command, mode: &st
 
 fn provide(child: &mut process::Command, port: u16) {
     let scenario = std::env::var_os("PANK_SCENARIO");
-    let prepare = match scenario.as_deref().and_then(std::ffi::OsStr::to_str) {
-        Some("account") => accounts::prepare,
-        Some("models") => discovery::prepare,
-        Some(_) | None => {
-            let value = port.to_string();
-            child.args(["--local-port", &value]);
-            return;
-        }
-    };
-    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
-    let root = std::path::PathBuf::from(home);
-    prepare(&root, port);
+    let value = port.to_string();
+    child.args(["--local-port", &value]);
+    if matches!(
+        scenario.as_deref().and_then(std::ffi::OsStr::to_str),
+        Some("account" | "models")
+    ) {
+        let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+        let root = std::path::PathBuf::from(home);
+        accounts::prepare(&root);
+    }
 }
 
 fn configure_presets() {

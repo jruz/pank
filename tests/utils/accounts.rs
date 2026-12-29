@@ -23,7 +23,7 @@ fn login(account: &str, signature: &str) -> serde_json::Value {
     })
 }
 
-pub fn prepare(home: &path::Path, port: u16) {
+pub fn prepare(home: &path::Path) {
     let directory = home.join(".config/pank");
     std::fs::create_dir_all(&directory).expect("credentials directory");
     let mut credentials = login("home", "fresh");
@@ -34,29 +34,20 @@ pub fn prepare(home: &path::Path, port: u16) {
     let file = directory.join("auth.json");
     let content = credentials.to_string();
     std::fs::write(file, content).expect("credentials");
-    let providers = home.join("extensions/providers");
-    std::fs::create_dir_all(&providers).expect("providers");
-    let provider = include_str!("../../extensions/src/providers/codex.gleam")
-        .replace(
-            "https://chatgpt.com/backend-api/codex/responses",
-            &format!("http://127.0.0.1:{port}/responses"),
-        )
-        .replace(
-            "https://chatgpt.com/backend-api/wham/usage",
-            &format!("http://127.0.0.1:{port}/usage"),
-        );
-    let definition = providers.join("codex.gleam");
-    std::fs::write(definition, provider).expect("provider");
 }
 
-pub fn authorized(headers: &str) -> &'static str {
-    let account = ["home", "work"]
+pub fn active(headers: &str) -> &'static str {
+    assert!(!headers.contains("authorization:"));
+    assert!(!headers.contains("chatgpt-account-id:"));
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let file = path::PathBuf::from(home).join(".config/pank/auth.json");
+    let data = std::fs::read(file).expect("fixture login");
+    let saved: serde_json::Value = serde_json::from_slice(&data).expect("fixture JSON");
+    let active = saved.get("access_token").expect("fixture access token");
+    ["home", "work"]
         .into_iter()
-        .find(|name| headers.contains(&format!("chatgpt-account-id: {name}-id\r\n")))
-        .expect("account header");
-    let bearer = format!("authorization: Bearer {}\r\n", token(account, "fresh"));
-    assert!(headers.contains(&bearer), "stale login for {account}");
-    account
+        .find(|name| login(name, "fresh").get("access_token") == Some(active))
+        .expect("a fresh active fixture login")
 }
 
 pub fn quota(account: &str) -> String {
@@ -81,11 +72,14 @@ pub async fn body(reader: &mut BufReader<net::TcpStream>, headers: &str) -> serd
 }
 
 async fn reply(reader: &mut BufReader<net::TcpStream>, headers: &str) -> String {
-    let account = authorized(headers);
-    if headers.starts_with("GET /usage ") {
+    let account = active(headers);
+    if headers.starts_with("GET /backend-api/wham/usage ") {
         return format!("Content-Type: application/json\r\n\r\n{}", quota(account));
     }
-    assert!(headers.starts_with("POST /responses "), "{headers}");
+    assert!(
+        headers.starts_with("POST /backend-api/codex/responses "),
+        "{headers}"
+    );
     let request = body(reader, headers).await;
     let text = format!("{account} heard {}", super::messenger::latest(&request));
     let completed = json!({"type":"response.completed","response":{"output":[{"role":"assistant","content":text}]}});

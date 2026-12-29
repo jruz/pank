@@ -6,26 +6,6 @@ use tokio::{
     net,
 };
 
-pub fn prepare(home: &path::Path, port: u16) {
-    accounts::prepare(home, port);
-    let base = format!("http://127.0.0.1:{port}");
-    let release = format!("{base}/release");
-    let catalog = format!("{base}/models?client_version=");
-    let settings = include_str!("../../extensions/src/providers/codex/models.gleam")
-        .replace(
-            "https://api.github.com/repos/openai/codex/releases/latest",
-            &release,
-        )
-        .replace(
-            "https://chatgpt.com/backend-api/codex/models?client_version=",
-            &catalog,
-        );
-    let directory = home.join("extensions/providers/codex");
-    std::fs::create_dir_all(&directory).expect("provider handlers");
-    let file = directory.join("models.gleam");
-    std::fs::write(file, settings).expect("discovery settings");
-}
-
 fn model(slug: &str, window: u32, largest: u32, efforts: &[&str]) -> serde_json::Value {
     let levels = efforts
         .iter()
@@ -80,8 +60,8 @@ fn models(headers: &str) -> String {
         assert!(!headers.contains("authorization: "), "{headers}");
         assert!(!headers.contains("chatgpt-account-id: "), "{headers}");
     } else {
-        assert!(headers.starts_with("GET /models?client_version=0.177.1 "));
-        accounts::authorized(headers);
+        assert!(headers.starts_with("GET /backend-api/codex/models?client_version=0.177.1 "));
+        assert_eq!(accounts::active(headers), "home");
     }
     assert!(
         headers.contains("originator: codex_cli_rs\r\n"),
@@ -147,15 +127,17 @@ pub async fn fixture(server: &net::TcpListener) -> ! {
         while !headers.ends_with("\r\n\r\n") {
             assert_ne!(reader.read_line(&mut headers).await.expect("headers"), 0);
         }
-        let content = if headers.starts_with("GET /release ")
+        let content = if headers.starts_with("GET /repos/openai/codex/releases/latest ")
             || headers.starts_with("GET /local/release ")
         {
             let reply = release(&headers, releases);
             releases += 1;
             reply
-        } else if headers.starts_with("GET /models?") || headers.starts_with("GET /local/models?") {
+        } else if headers.starts_with("GET /backend-api/codex/models?")
+            || headers.starts_with("GET /local/models?")
+        {
             models(&headers)
-        } else if headers.starts_with("GET /usage ") {
+        } else if headers.starts_with("GET /backend-api/wham/usage ") {
             let quota = accounts::quota("home");
             format!("200 OK\r\nContent-Type: application/json\r\n\r\n{quota}")
         } else {
