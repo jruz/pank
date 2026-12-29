@@ -1,0 +1,12 @@
+{
+  "global": {
+    "pank-config": { "directory": ".config/pank" },
+    "pank": { "directory": ".pank" },
+    "codex": { "directory": ".codex", "variable": "CODEX_HOME" }
+  },
+  "project": {
+    "pank": ".pank",
+    "codex": ".codex",
+    "root": ""
+  }
+}

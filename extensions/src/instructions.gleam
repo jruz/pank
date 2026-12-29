@@ -1,10 +1,11 @@
 import pank/instructions
 
 pub fn order() -> instructions.Order {
-  instructions.Order(
-    global: [instructions.Pank, instructions.HomePank, instructions.Codex],
-    project: [instructions.DotPank, instructions.DotCodex, instructions.Root],
-  )
+  instructions.Order(global: ["pank-config", "pank", "codex"], project: [
+    "pank",
+    "codex",
+    "root",
+  ])
 }
 
 fn contains(items: List(String), target: String) -> Bool {

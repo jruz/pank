@@ -181,7 +181,7 @@ async fn keep_feature(cached: Cached) {
 async fn executable(directories: &[String], program: &str) -> Result<Option<PathBuf>, Error> {
     for directory in directories {
         let root = match directory.strip_prefix("~/") {
-            Some(relative) => config::instruction_roots()?.0.join(relative),
+            Some(relative) => config::home()?.join(relative),
             None => config::directory()?.join(directory),
         };
         if tokio::fs::try_exists(&root).await? {

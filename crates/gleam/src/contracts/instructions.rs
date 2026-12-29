@@ -8,24 +8,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GlobalSource {
-    Pank,
-    HomePank,
-    Codex,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProjectSource {
-    DotPank,
-    DotCodex,
-    Root,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
-    pub global: Vec<GlobalSource>,
-    pub project: Vec<ProjectSource>,
+    pub global: Vec<String>,
+    pub project: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,21 +82,8 @@ pub const INSTRUCTIONS: Contract<Request, Reply> = Contract {
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
     schema::variants(
         module,
-        "GlobalSource",
-        &[("Pank", &[]), ("HomePank", &[]), ("Codex", &[])],
-    )?;
-    schema::variants(
-        module,
-        "ProjectSource",
-        &[("DotPank", &[]), ("DotCodex", &[]), ("Root", &[])],
-    )?;
-    schema::variants(
-        module,
         "Order",
-        &[(
-            "Order",
-            &["global: List(GlobalSource)", "project: List(ProjectSource)"],
-        )],
+        &[("Order", &["global: List(String)", "project: List(String)"])],
     )?;
     schema::variants(
         module,
@@ -133,28 +106,13 @@ fn record(item: &Value) -> Result<(usize, &[Value]), String> {
     Ok((record.shape.index, &record.fields))
 }
 
-fn global_source(item: &Value) -> Result<GlobalSource, String> {
-    match record(item)? {
-        (0, []) => Ok(GlobalSource::Pank),
-        (1, []) => Ok(GlobalSource::HomePank),
-        (2, []) => Ok(GlobalSource::Codex),
-        _ => {
-            let reason = "Invalid global instruction source".into();
-            Err(reason)
-        }
-    }
-}
-
-fn project_source(item: &Value) -> Result<ProjectSource, String> {
-    match record(item)? {
-        (0, []) => Ok(ProjectSource::DotPank),
-        (1, []) => Ok(ProjectSource::DotCodex),
-        (2, []) => Ok(ProjectSource::Root),
-        _ => {
-            let reason = "Invalid project instruction source".into();
-            Err(reason)
-        }
-    }
+fn source(item: &Value) -> Result<String, String> {
+    let Value::Text(name) = item else {
+        let reason = "Expected an instruction source name".into();
+        return Err(reason);
+    };
+    let source = name.to_string();
+    Ok(source)
 }
 
 fn selected_skill(item: &Value) -> Result<SelectedSkill, String> {
@@ -186,10 +144,10 @@ pub(super) fn answer(
                 return Err(reason);
             };
             let global = run::items(global)
-                .map(global_source)
+                .map(source)
                 .collect::<Result<Vec<_>, _>>()?;
             let project = run::items(project)
-                .map(project_source)
+                .map(source)
                 .collect::<Result<Vec<_>, _>>()?;
             let order = Order { global, project };
             let output = Reply::Order(order);

@@ -1,17 +1,5 @@
-pub type GlobalSource {
-  Pank
-  HomePank
-  Codex
-}
-
-pub type ProjectSource {
-  DotPank
-  DotCodex
-  Root
-}
-
 pub type Order {
-  Order(global: List(GlobalSource), project: List(ProjectSource))
+  Order(global: List(String), project: List(String))
 }
 
 pub type Body {

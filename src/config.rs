@@ -320,19 +320,14 @@ pub fn directory() -> Result<path::PathBuf, env::VarError> {
     if let Some(config) = variable("PANK_CONFIG_DIR") {
         return Ok(config);
     }
-    let home = env::var("HOME")?;
-    let directory = path::PathBuf::from(home).join(".config/pank");
+    let directory = home()?.join(".config/pank");
     Ok(directory)
 }
 
-pub fn instruction_roots() -> Result<(path::PathBuf, path::PathBuf), env::VarError> {
+pub fn home() -> Result<path::PathBuf, env::VarError> {
     let root = env::var("HOME")?;
     let home = path::PathBuf::from(root);
-    let codex = match env::var_os("CODEX_HOME") {
-        Some(value) if !value.is_empty() => path::PathBuf::from(value),
-        _ => home.join(".codex"),
-    };
-    Ok((home, codex))
+    Ok(home)
 }
 
 #[must_use]

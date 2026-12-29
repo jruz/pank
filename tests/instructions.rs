@@ -24,14 +24,19 @@ async fn picks_one_nonblank_file_per_level_in_order() {
     fs::write(&ignored, "ignored").await.expect("root fallback");
     let blank = project.with_file_name("AGENTS.override.md");
     fs::write(&blank, " \n").await.expect("blank");
-    let load = || instructions::discover(instructions::Scope::All, &home, &codex, &cwd, &policy);
+    let variable = |name: &str| {
+        assert_eq!(name, "CODEX_HOME");
+        let root = codex.clone();
+        Some(root)
+    };
+    let load = || instructions::discover(instructions::Scope::All, &home, variable, &cwd, &policy);
     let snapshot = load().await.expect("discover");
     assert_eq!(snapshot.files, [global, parent, project, nested]);
     assert!(!snapshot.prompt.contains("ignored"));
     fs::write(
         &policy,
         "import pank/instructions as i
-pub fn order() -> i.Order { i.Order([i.Codex], [i.Root]) }
+pub fn order() -> i.Order { i.Order([\"codex\"], [\"root\"]) }
 pub fn skills(_: List(i.Skill), _: List(String)) -> List(i.SelectedSkill) { [] }",
     )
     .await

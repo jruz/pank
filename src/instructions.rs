@@ -1,12 +1,13 @@
 use crate::{
-    digest,
+    config, digest,
     instruction_files::{ancestors, evaluate},
     local_text::read,
     requests::Files,
     skills,
 };
-use pank_gleam::contracts::instructions::{GlobalSource, ProjectSource, Reply, Request};
+use pank_gleam::contracts::instructions::{Reply, Request};
 use std::{
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
 };
@@ -35,12 +36,26 @@ pub struct Snapshot {
     pub skills: Vec<skills::Source>,
 }
 
+#[derive(serde::Deserialize)]
+struct Grants {
+    global: BTreeMap<String, GlobalDirectory>,
+    project: BTreeMap<String, PathBuf>,
+}
+
+#[derive(serde::Deserialize)]
+struct GlobalDirectory {
+    directory: PathBuf,
+    variable: Option<String>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
     Config(#[from] std::env::VarError),
     #[error("{0}: {1}")]
     File(PathBuf, io::Error),
+    #[error("Invalid bundled instruction grants: {0}")]
+    Grants(#[from] serde_json::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("instructions.gleam: {0}")]
@@ -83,9 +98,9 @@ pub async fn load_in(profile: &Profile, policy: &Path, cwd: &Path) -> Result<Sna
             selected
         }
         Some(scope) => {
-            let (home, codex) = crate::config::instruction_roots()?;
+            let home = config::home()?;
             let selected = scope.clone();
-            discover(selected, &home, &codex, cwd, policy).await?
+            discover(selected, &home, config::variable, cwd, policy).await?
         }
     };
     snapshot.prompt.insert_str(0, &profile.prompt);
@@ -181,13 +196,31 @@ fn append(snapshot: &mut Snapshot, path: PathBuf, text: &str) {
     snapshot.files.push(path);
 }
 
-pub async fn discover(
+fn granted<'grants, T>(
+    names: &[String],
+    grants: &'grants BTreeMap<String, T>,
+) -> Result<Vec<&'grants T>, Error> {
+    names
+        .iter()
+        .map(|name| {
+            grants.get(name).ok_or_else(|| {
+                let reason = format!("Instruction source not granted: {name:?}");
+                Error::Policy(reason)
+            })
+        })
+        .collect()
+}
+
+pub async fn discover<F>(
     scope: Scope,
     home: &Path,
-    codex: &Path,
+    variable: F,
     cwd: &Path,
     policy: &Path,
-) -> Result<Snapshot, Error> {
+) -> Result<Snapshot, Error>
+where
+    F: Fn(&str) -> Option<PathBuf>,
+{
     let Reply::Order(order) = evaluate(policy, Request::Order)
         .await
         .map_err(Error::Policy)?
@@ -196,29 +229,28 @@ pub async fn discover(
         let error = Error::Policy(reason);
         return Err(error);
     };
-    let roots = order
-        .global
-        .into_iter()
-        .map(|source| match source {
-            GlobalSource::Pank => home.join(".config/pank"),
-            GlobalSource::HomePank => home.join(".pank"),
-            GlobalSource::Codex => codex.to_path_buf(),
-        })
-        .collect::<Vec<_>>();
+    let grants: Grants = serde_json::from_str(include_str!("instruction_grants.json"))?;
+    let global = granted(&order.global, &grants.global)?;
+    let project = granted(&order.project, &grants.project)?;
     let mut snapshot = Snapshot::default();
     if scope == Scope::All {
+        let roots = global
+            .into_iter()
+            .map(|source| {
+                let root = source.variable.as_deref().and_then(&variable);
+                match root {
+                    Some(path) => path,
+                    None => home.join(&source.directory),
+                }
+            })
+            .collect::<Vec<_>>();
         first(&mut snapshot, &roots).await?;
     }
     let ancestors = ancestors(home, cwd).await?;
     for dir in ancestors.into_iter().rev() {
-        let directories = order
-            .project
+        let directories = project
             .iter()
-            .map(|source| match source {
-                ProjectSource::DotPank => dir.join(".pank"),
-                ProjectSource::DotCodex => dir.join(".codex"),
-                ProjectSource::Root => dir.to_path_buf(),
-            })
+            .map(|path| dir.join(path))
             .collect::<Vec<_>>();
         first(&mut snapshot, &directories).await?;
     }

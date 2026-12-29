@@ -213,7 +213,7 @@ async fn roots(scope: &Discovery, cwd: &Path) -> Result<Vec<(&'static str, PathB
     if *scope == Discovery::Disabled {
         return Ok(roots);
     }
-    let (home, _) = config::instruction_roots()?;
+    let home = config::home()?;
     if *scope == Discovery::All {
         let base = config::directory()?;
         let global = cwd.join(base).join("skills");
