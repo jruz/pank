@@ -3,14 +3,14 @@ use pank_gleam::{
     Error,
     contracts::{
         self,
-        listener::{Effect, Event, Reply, Request, Scope, Subscription},
+        listener::{Effect, Event, Outcome, Reply, Request, Scope, Subscription},
     },
     domain, host,
 };
-use std::{collections::BTreeMap, future, time::Duration};
+use std::{collections::BTreeMap, future, pin::Pin, time::Duration};
 use tokio::{
     sync::{mpsc, watch},
-    time::{self, Instant},
+    time::{self, Sleep},
 };
 
 const CAPACITY: usize = 64;
@@ -25,36 +25,66 @@ pub struct Setup {
 }
 
 pub struct Actor {
-    events: mpsc::Sender<Event>,
+    events: mpsc::Sender<Lifecycle>,
     stop: watch::Sender<bool>,
+}
+
+pub type Turn = watch::Receiver<()>;
+
+#[derive(Clone)]
+pub enum Lifecycle {
+    Attached(Option<Turn>),
+    Closing,
+    Finished(Outcome),
+    Opened,
+    Started(Turn),
+}
+
+struct Delivery {
+    event: Event,
+    turn: Option<Turn>,
 }
 
 enum Pending {
     Denied,
-    Timer(Instant, Scope),
+    Timer(Pin<Box<Sleep>>, Option<Turn>),
 }
 
-type Action = (bool, Effect);
+type Action = (Option<Turn>, Effect);
 type Timers = BTreeMap<String, Pending>;
 
 pub struct Prepared {
-    active: bool,
     setup: Setup,
     timers: Timers,
 }
 
-pub async fn prepare(mut setup: Setup, event: Event) -> Result<Prepared, Error> {
+struct Changes {
+    facts: CustomFacts,
+    pending: Timers,
+}
+
+fn delivery(lifecycle: Lifecycle) -> Delivery {
+    let (event, turn) = match lifecycle {
+        Lifecycle::Opened => (Event::Opened, None),
+        Lifecycle::Attached(turn) => {
+            let active = turn.is_some();
+            (Event::Attached(active), turn)
+        }
+        Lifecycle::Started(turn) => (Event::TurnStarted, Some(turn)),
+        Lifecycle::Finished(outcome) => (Event::TurnFinished(outcome), None),
+        Lifecycle::Closing => (Event::Closing, None),
+    };
+    Delivery { event, turn }
+}
+
+pub async fn prepare(mut setup: Setup, initial: Lifecycle) -> Result<Prepared, Error> {
     let mut timers = Timers::new();
-    let active = track(&event, &mut timers, false);
-    if subscribed(&setup.subscriptions, &event) {
+    let input = delivery(initial);
+    if subscribed(&setup.subscriptions, &input.event) {
         let (_owner, stop) = watch::channel(false);
-        update(&mut setup, event, active, &mut timers, &stop).await?;
+        update(&mut setup, input, &mut timers, &stop).await?;
     }
-    Ok(Prepared {
-        active,
-        setup,
-        timers,
-    })
+    Ok(Prepared { setup, timers })
 }
 
 pub fn start(prepared: Prepared) -> Actor {
@@ -65,71 +95,60 @@ pub fn start(prepared: Prepared) -> Actor {
     Actor { events, stop }
 }
 
-pub fn send(actor: &Actor, event: Event) -> Result<(), String> {
-    if *actor.stop.borrow() {
-        let reason = String::from("Listener has closed");
-        return Err(reason);
+pub fn send(actor: &Actor, event: Lifecycle) -> Result<(), String> {
+    if matches!(event, Lifecycle::Closing) {
+        return actor.stop.send(true).map_err(|error| error.to_string());
     }
-    match event {
-        Event::Elapsed(_) | Event::Denied(_) => {
-            let reason = String::from("Listener replies are private");
-            Err(reason)
-        }
-        Event::Closing => actor.stop.send(true).map_err(|error| error.to_string()),
-        lifecycle @ (Event::Opened
-        | Event::Attached(_)
-        | Event::TurnStarted
-        | Event::TurnFinished(_)) => actor.events.try_send(lifecycle).map_err(|error| {
-            actor.stop.send_replace(false);
-            format!("Listener queue: {error}")
-        }),
-    }
+    actor
+        .events
+        .try_send(event)
+        .map_err(|error| format!("Listener queue: {error}"))
 }
 
-async fn completion(timers: &Timers) -> Event {
-    let deadlines = timers.iter().map(|(key, pending)| {
-        let deadline = match pending {
-            Pending::Timer(at, _) => Some(*at),
-            Pending::Denied => None,
-        };
-        (deadline, key)
+async fn completion(timers: &mut Timers) -> Delivery {
+    let first = timers.iter_mut().min_by_key(|(_, pending)| match pending {
+        Pending::Denied => None,
+        Pending::Timer(sleep, _) => {
+            let at = sleep.deadline();
+            Some(at)
+        }
     });
-    match deadlines.min() {
-        Some((Some(at), key)) => {
-            time::sleep_until(at).await;
-            let name = key.clone();
-            Event::Elapsed(name)
+    let Some((key, pending)) = first else {
+        return future::pending().await;
+    };
+    let key = key.clone();
+    let name = key.clone();
+    let (event, turn) = match pending {
+        Pending::Denied => (Event::Denied(name), None),
+        Pending::Timer(sleep, turn) => {
+            sleep.await;
+            (Event::Elapsed(name), turn.take())
         }
-        Some((None, key)) => {
-            let name = key.clone();
-            Event::Denied(name)
-        }
-        None => future::pending().await,
-    }
+    };
+    timers.remove(&key);
+    Delivery { event, turn }
 }
 
 async fn next(
-    inbox: &mut mpsc::Receiver<Event>,
+    inbox: &mut mpsc::Receiver<Lifecycle>,
     stop: &mut watch::Receiver<bool>,
     timers: &mut Timers,
-) -> Option<Event> {
-    tokio::select! {
+) -> Option<Delivery> {
+    let event = tokio::select! {
         biased;
         _ = stop.changed() => {
             if !*stop.borrow() {
                 return None;
             }
             inbox.close();
-            Some(inbox.recv().await.unwrap_or(Event::Closing))
+            inbox.recv().await.unwrap_or(Lifecycle::Closing)
         }
-        event = inbox.recv() => event.or_else(|| (*stop.borrow()).then_some(Event::Closing)),
-        reply = completion(timers) => {
-            if let Event::Elapsed(key) | Event::Denied(key) = &reply {
-                timers.remove(key);
-            }
-            Some(reply)
-        }
-    }
+        event = inbox.recv() => event.or_else(|| (*stop.borrow()).then_some(Lifecycle::Closing))?,
+        reply = completion(timers) => return Some(reply),
+    };
+    timers.retain(|_, pending| !matches!(pending, Pending::Timer(_, Some(_))));
+    let input = delivery(event);
+    Some(input)
 }
 
 fn subscribed(subscriptions: &[Subscription], event: &Event) -> bool {
@@ -144,18 +163,11 @@ fn subscribed(subscriptions: &[Subscription], event: &Event) -> bool {
     }
 }
 
-fn track(event: &Event, timers: &mut Timers, active: bool) -> bool {
-    let started = match event {
-        Event::Attached(active_turn) => *active_turn,
-        Event::TurnStarted => true,
-        Event::TurnFinished(_) | Event::Opened | Event::Closing => false,
-        Event::Elapsed(_) | Event::Denied(_) => return active,
-    };
-    timers.retain(|_, pending| !matches!(pending, Pending::Timer(_, Scope::Turn)));
-    started
-}
-
-async fn listen(prepared: Prepared, inbox: mpsc::Receiver<Event>, mut stop: watch::Receiver<bool>) {
+async fn listen(
+    prepared: Prepared,
+    inbox: mpsc::Receiver<Lifecycle>,
+    mut stop: watch::Receiver<bool>,
+) {
     let cancellation = stop.clone();
     let task = process(prepared, inbox, cancellation);
     tokio::select! {
@@ -167,19 +179,21 @@ async fn listen(prepared: Prepared, inbox: mpsc::Receiver<Event>, mut stop: watc
 
 async fn process(
     prepared: Prepared,
-    mut inbox: mpsc::Receiver<Event>,
+    mut inbox: mpsc::Receiver<Lifecycle>,
     mut stop: watch::Receiver<bool>,
 ) {
     let Prepared {
         mut setup,
-        mut active,
         mut timers,
     } = prepared;
-    while let Some(event) = next(&mut inbox, &mut stop, &mut timers).await {
-        active = track(&event, &mut timers, active);
-        let closing = matches!(event, Event::Closing);
-        if subscribed(&setup.subscriptions, &event)
-            && let Err(error) = update(&mut setup, event, active, &mut timers, &stop).await
+    while let Some(input) = next(&mut inbox, &mut stop, &mut timers).await {
+        let owner = input.turn.as_ref();
+        if matches!(input.event, Event::Elapsed(_)) && expired(owner) {
+            continue;
+        }
+        let closing = matches!(input.event, Event::Closing);
+        if subscribed(&setup.subscriptions, &input.event)
+            && let Err(error) = update(&mut setup, input, &mut timers, &stop).await
         {
             let reason = error.to_string();
             if let Err(disconnected) = setup.errors.send(reason).await {
@@ -193,13 +207,18 @@ async fn process(
     }
 }
 
+fn expired(turn: Option<&Turn>) -> bool {
+    turn.is_some_and(|generation| !matches!(generation.has_changed(), Ok(false)))
+}
+
 async fn update(
     setup: &mut Setup,
-    event: Event,
-    active: bool,
+    input: Delivery,
     timers: &mut Timers,
     stop: &watch::Receiver<bool>,
 ) -> Result<(), Error> {
+    let Delivery { event, turn } = input;
+    let timer = matches!(event, Event::Elapsed(_));
     let request = Request::Update {
         state: setup.state.clone(),
         event,
@@ -210,47 +229,68 @@ async fn update(
         let error = Error::Diagnostic(reason);
         return Err(error);
     };
-    if !*stop.borrow() && !effects.is_empty() {
-        let mut facts = setup.facts.borrow().clone();
-        let mut pending = Timers::new();
-        for effect in effects {
-            let scope = host::scope(&setup.caller, &permit, stop);
-            let operation = (active, effect);
-            match host::dispatch(&scope, operation, execute).await {
-                Ok(change) => apply(change, &mut pending, &mut facts),
-                Err(error) => {
-                    let Error::Denied(key) = error else {
-                        return Err(error);
-                    };
-                    pending.insert(key, Pending::Denied);
-                }
-            }
+    let owner = turn.as_ref();
+    let expiry = if timer { owner } else { None };
+    if !*stop.borrow() && !expired(expiry) {
+        let changes = stage(setup, owner, effects, timers, stop).await?;
+        let lease = expiry.map(Turn::borrow);
+        if !lease.as_ref().is_some_and(watch::Ref::has_changed) {
+            commit(setup, state, timers, changes);
         }
-        let added = pending
-            .keys()
-            .filter(|key| !timers.contains_key(*key))
-            .count();
-        if timers.len() + added > CAPACITY {
-            let reason = String::from("Listener timer capacity exceeded");
-            let error = Error::Effect(reason);
-            return Err(error);
-        }
-        timers.append(&mut pending);
-        setup.facts.send_if_modified(|previous| {
-            if *previous == facts {
-                return false;
-            }
-            *previous = facts;
-            true
-        });
     }
-    setup.state = state;
     Ok(())
+}
+
+async fn stage(
+    setup: &Setup,
+    turn: Option<&Turn>,
+    effects: Vec<Effect>,
+    timers: &Timers,
+    stop: &watch::Receiver<bool>,
+) -> Result<Changes, Error> {
+    let mut facts = setup.facts.borrow().clone();
+    let mut pending = Timers::new();
+    for effect in effects {
+        let scope = host::scope(&setup.caller, &permit, stop);
+        let operation = (turn.cloned(), effect);
+        match host::dispatch(&scope, operation, execute).await {
+            Ok(change) => apply(change, &mut pending, &mut facts),
+            Err(error) => {
+                let Error::Denied(key) = error else {
+                    return Err(error);
+                };
+                pending.insert(key, Pending::Denied);
+            }
+        }
+    }
+    let added = pending
+        .keys()
+        .filter(|key| !timers.contains_key(*key))
+        .count();
+    if timers.len() + added > CAPACITY {
+        let reason = String::from("Listener timer capacity exceeded");
+        let error = Error::Effect(reason);
+        return Err(error);
+    }
+    Ok(Changes { facts, pending })
+}
+
+fn commit(setup: &mut Setup, state: String, timers: &mut Timers, changes: Changes) {
+    let Changes { facts, mut pending } = changes;
+    timers.append(&mut pending);
+    setup.facts.send_if_modified(|previous| {
+        if *previous == facts {
+            return false;
+        }
+        *previous = facts;
+        true
+    });
+    setup.state = state;
 }
 
 async fn permit(_: &domain::ExtensionId, request: &Action) -> Result<(), Error> {
     if let (
-        false,
+        None,
         Effect::Timer {
             key,
             scope: Scope::Turn,
@@ -265,13 +305,15 @@ async fn permit(_: &domain::ExtensionId, request: &Action) -> Result<(), Error> 
         Ok(())
     }
 }
-async fn execute<P>(_: &host::Scope<'_, P>, (_, effect): Action) -> Result<Effect, Error>
+
+async fn execute<P>(_: &host::Scope<'_, P>, operation: Action) -> Result<Action, Error>
 where
     P: Sync,
 {
-    Ok(effect)
+    Ok(operation)
 }
-fn apply(effect: Effect, timers: &mut Timers, facts: &mut CustomFacts) {
+
+fn apply((turn, effect): Action, timers: &mut Timers, facts: &mut CustomFacts) {
     match effect {
         Effect::Timer {
             key,
@@ -279,8 +321,13 @@ fn apply(effect: Effect, timers: &mut Timers, facts: &mut CustomFacts) {
             scope,
         } => {
             let delay = Duration::from_millis(milliseconds);
-            let at = Instant::now() + delay;
-            let timer = Pending::Timer(at, scope);
+            let invocation = time::sleep(delay);
+            let invocation = Box::pin(invocation);
+            let owner = match scope {
+                Scope::Session => None,
+                Scope::Turn => turn,
+            };
+            let timer = Pending::Timer(invocation, owner);
             timers.insert(key, timer);
         }
         Effect::Publish { name, value } => {

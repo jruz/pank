@@ -1,4 +1,4 @@
-use super::actor;
+use super::actor::{self, Lifecycle};
 
 use crate::{config, local_text, watch};
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
@@ -7,7 +7,7 @@ use pank_gleam::{
     self as gleam,
     contracts::{
         self,
-        listener::{Event, LISTENER, Outcome, Reply, Request},
+        listener::{LISTENER, Outcome, Reply, Request},
     },
     domain,
 };
@@ -38,7 +38,8 @@ pub struct Factory {
 
 #[derive(Clone)]
 pub struct Link {
-    events: mpsc::Sender<Signal>,
+    boundary: channel::Sender<()>,
+    events: mpsc::Sender<Lifecycle>,
     view: View,
 }
 
@@ -69,8 +70,8 @@ struct Active {
 struct Registry {
     entries: BTreeMap<String, Active>,
     failures: BTreeMap<String, String>,
-    running: bool,
     sources: BTreeMap<String, String>,
+    turn: Option<actor::Turn>,
 }
 
 struct Candidate {
@@ -98,7 +99,11 @@ pub fn connect(factory: &Factory) -> Link {
     tokio::spawn(task);
     let current = Some(receiver);
     let view = View(current);
-    Link { events, view }
+    Link {
+        events,
+        view,
+        boundary: channel::Sender::new(()),
+    }
 }
 
 pub fn view(link: Option<&Link>) -> View {
@@ -133,17 +138,18 @@ pub async fn changed(view: &mut View) {
 }
 
 pub fn emit(link: &Link, signal: Signal) {
-    if let Err(error) = link.events.try_send(signal) {
+    link.boundary.send_replace(());
+    let event = match signal {
+        Signal::Open => Lifecycle::Opened,
+        Signal::Close => Lifecycle::Closing,
+        Signal::Start => {
+            let turn = link.boundary.subscribe();
+            Lifecycle::Started(turn)
+        }
+        Signal::Finish(result) => Lifecycle::Finished(result),
+    };
+    if let Err(error) = link.events.try_send(event) {
         tracing::error!(%error, "Cannot deliver listener event");
-    }
-}
-
-fn event(signal: Signal) -> Event {
-    match signal {
-        Signal::Open => Event::Opened,
-        Signal::Close => Event::Closing,
-        Signal::Start => Event::TurnStarted,
-        Signal::Finish(result) => Event::TurnFinished(result),
     }
 }
 
@@ -152,7 +158,7 @@ async fn prepare(
     name: &str,
     path: &Path,
     previous: Option<&String>,
-    event: Event,
+    event: Lifecycle,
 ) -> Result<Option<Candidate>, Error> {
     let source = local_text::read(path).await?;
     if previous == Some(&source) {
@@ -193,7 +199,7 @@ async fn prepare(
 async fn scan(
     factory: &Factory,
     sources: BTreeMap<String, String>,
-    attachment: Event,
+    attachment: Lifecycle,
 ) -> io::Result<Changes> {
     let paths = config::listeners(&factory.directory).await?;
     let mut session = factory.session.clone();
@@ -299,10 +305,19 @@ async fn output(registry: &mut Registry) {
     }
 }
 
-fn broadcast(registry: &mut Registry, signal: Signal) {
-    registry.running = matches!(signal, Signal::Start);
+fn broadcast(registry: &mut Registry, signal: &Lifecycle) {
+    registry.turn = match signal {
+        Lifecycle::Started(turn) => {
+            let current = turn.clone();
+            Some(current)
+        }
+        Lifecycle::Opened
+        | Lifecycle::Attached(_)
+        | Lifecycle::Finished(_)
+        | Lifecycle::Closing => None,
+    };
     registry.entries.retain(|name, active| {
-        let update = event(signal);
+        let update = signal.clone();
         match actor::send(&active.actor, update) {
             Ok(()) => true,
             Err(error) => {
@@ -317,10 +332,10 @@ fn broadcast(registry: &mut Registry, signal: Signal) {
 
 async fn follow(
     factory: Factory,
-    mut incoming: mpsc::Receiver<Signal>,
+    mut incoming: mpsc::Receiver<Lifecycle>,
     updates: channel::Sender<Snapshot>,
 ) {
-    if !matches!(incoming.recv().await, Some(Signal::Open)) {
+    if !matches!(incoming.recv().await, Some(Lifecycle::Opened)) {
         return;
     }
     let mut edits = match watch::listeners(&factory.directory) {
@@ -340,7 +355,7 @@ async fn follow(
             () = updates.closed() => return,
             () = watch::changed(&mut edits) => {
                 let sources = registry.sources.clone();
-                let initial = if opening { Event::Opened } else { Event::Attached(registry.running) };
+                let initial = if opening { Lifecycle::Opened } else { Lifecycle::Attached(registry.turn.clone()) };
                 let task = scan(&factory,sources,initial);
                 pending = Some(Box::pin(task));
             }
@@ -352,9 +367,12 @@ async fn follow(
             }
             next = incoming.recv(), if !opening => {
                 let Some(signal) = next else {return;};
-                broadcast(&mut registry,signal);
+                broadcast(&mut registry,&signal);
                 if pending.is_some() {edits.mark_changed();}
-                if matches!(signal,Signal::Close) {return;}
+                if matches!(signal,Lifecycle::Closing) {
+                    updates.send_replace(Snapshot::default());
+                    return;
+                }
             }
             () = output(&mut registry) => {}
         }
