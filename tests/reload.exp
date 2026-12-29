@@ -1866,9 +1866,9 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     set endpoint [open $home/mcp-address]
     set address [string trim [read $endpoint]]
     close $endpoint
-    set researcher [workerFields researcher "Tool task" codex/gpt-6.3-astra:medium {["read", "fixture_echo_text", "broken_search"]}]
+    set researcher [workerFields researcher "Tool task" codex/gpt-6.3-astra:medium {["read", "fixture_echo_text"]}]
     set declared [string map [list RESEARCHER $researcher SCRIPT [file normalize tests/fixtures/mcp.sh] ENDPOINT $address] {
-      RESEARCHER
+      RESEARCHER,
       mcp_servers: [
         c.McpServer("fixture", c.Process(["sh", "SCRIPT"], ["MCP_FIXTURE_KEY"])),
         c.McpServer("remote", c.Remote("ENDPOINT", c.Bearer("MCP_REMOTE_KEY"), [c.Header("x-team", "pank")])),
