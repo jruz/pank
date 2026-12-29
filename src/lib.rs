@@ -19,6 +19,7 @@ pub mod context;
 pub mod delay;
 pub mod delegation;
 pub mod diagnostics;
+mod diff;
 mod digest;
 pub mod edit;
 pub mod editor;

@@ -254,6 +254,30 @@ fn delegation_card(
   c.Column([tool_row(state, label, c.Text(detail), elapsed), msg, res])
 }
 
+fn diff_rows(lines: List(c.EditLine)) -> List(c.Node) {
+  case lines {
+    [] -> []
+    [line, ..rest] -> {
+      let row = case line {
+        c.Created(path) -> c.Target("tools.success", c.Text("+ " <> path))
+        c.Deleted(path) -> c.Target("tools.error", c.Text("- " <> path))
+        c.Updated(path) -> c.Style("accent", c.Text(path))
+        c.Moved(source, destination) ->
+          c.Style("accent", c.Text(source <> " → " <> destination))
+        c.Added(n, value) ->
+          c.Target(
+            "tools.success",
+            c.Text("+ " <> s.number(n) <> " │ " <> value),
+          )
+        c.Removed(n, value) ->
+          c.Target("tools.error", c.Text("- " <> s.number(n) <> " │ " <> value))
+        c.Truncated -> c.Style("muted", c.Text("… diff truncated"))
+      }
+      [row, ..diff_rows(rest)]
+    }
+  }
+}
+
 fn command_card(
   label: String,
   detail: c.CallDetail,
@@ -293,8 +317,8 @@ fn command_card(
     }
     _ -> tool_row(state, label, c.Empty, elapsed)
   }
-  let edits_json = case expanded, detail {
-    True, c.Edits(_, raw) -> c.Highlight("json", raw)
+  let diff = case expanded, detail {
+    True, c.Edits(_, lines) -> c.Column(diff_rows(lines))
     _, _ -> c.Empty
   }
   let result_block = case expanded, status_output(status), detail {
@@ -319,7 +343,7 @@ fn command_card(
       ])
     _, _, _ -> c.Empty
   }
-  c.Column([head, edits_json, result_block])
+  c.Column([head, diff, result_block])
 }
 
 fn worker_state_label(state: c.WorkerState) -> String {

@@ -1,5 +1,5 @@
-use crate::hashline;
-
+use crate::{diff, hashline};
+use pank_gleam::contracts::chat::EditLine;
 use std::{
     fs,
     io::{self, Read as _, Write as _},
@@ -10,6 +10,11 @@ use std::{
 
 const MAX_BATCH: usize = 64;
 static SERIAL: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+
+pub struct Applied {
+    pub lines: Vec<EditLine>,
+    pub summary: String,
+}
 
 #[derive(Clone, Copy)]
 pub struct BatchLimit(usize);
@@ -147,7 +152,11 @@ pub fn read(path: &path::Path) -> Result<(fs::File, String), Error> {
     Ok((file, text))
 }
 
-pub fn apply_in(edit: &Edit, cwd: Option<&path::Path>, limit: BatchLimit) -> Result<String, Error> {
+pub fn apply_in(
+    edit: &Edit,
+    cwd: Option<&path::Path>,
+    limit: BatchLimit,
+) -> Result<Applied, Error> {
     let count = match &edit.changes {
         Changes::Exact(edits) => edits.len(),
         Changes::Hashline(edits) => edits.len(),
@@ -167,7 +176,10 @@ pub fn apply_in(edit: &Edit, cwd: Option<&path::Path>, limit: BatchLimit) -> Res
     };
     if result == original {
         let unchanged = "No changes".to_owned();
-        return Ok(unchanged);
+        return Ok(Applied {
+            summary: unchanged,
+            lines: Vec::new(),
+        });
     }
     let serial = SERIAL.fetch_add(1, atomic::Ordering::Relaxed);
     let pid = process::id();
@@ -196,7 +208,12 @@ pub fn apply_in(edit: &Edit, cwd: Option<&path::Path>, limit: BatchLimit) -> Res
         fs::remove_file(temp)?;
         return Err(error);
     }
-    Ok(format!("Applied {count} edits"))
+    let mut lines = Vec::new();
+    diff::changes(&mut lines, &original, &result);
+    Ok(Applied {
+        summary: format!("Applied {count} edits"),
+        lines,
+    })
 }
 
 pub fn validate_count(BatchLimit(maximum): BatchLimit, count: usize) -> Result<(), Error> {

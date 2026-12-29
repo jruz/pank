@@ -250,6 +250,7 @@ pub fn apply(
         | chat::Update::Reasoning(_)
         | chat::Update::Switched(_) => {}
         chat::Update::Failed { .. }
+        | chat::Update::Edited { .. }
         | chat::Update::Finished { .. }
         | chat::Update::Progress(_)
         | chat::Update::Started { .. }

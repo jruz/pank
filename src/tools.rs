@@ -312,7 +312,9 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
                 return Err(Error::Registry);
             };
             let reserve = crate::hooks::Reserve::default();
-            edit_checked(checked, *limit, Strategy::Exact, &reserve, None).await
+            edit_checked(checked, *limit, Strategy::Exact, &reserve, None)
+                .await
+                .map(|edit| edit.summary)
         }
         "codemode" => {
             let (progress, steps) = mpsc::unbounded_channel();
@@ -342,7 +344,7 @@ pub async fn edit_checked(
     strategy: Strategy,
     reserve: &crate::hooks::Reserve,
     handlers: Option<&Path>,
-) -> Result<String, Error> {
+) -> Result<edit::Applied, Error> {
     let arguments = lifecycle::arguments(&checked);
     let edit = match strategy {
         Strategy::Exact => edit::parse_exact(arguments)?,

@@ -54,6 +54,11 @@ pub enum Row {
 pub fn tool(log: &mut tool_log::History, update: Update) {
     match update {
         Update::Failed { call, output } => tool_log::fail(log, &call, output),
+        Update::Edited {
+            call,
+            output,
+            lines,
+        } => tool_log::edited(log, &call, output, lines),
         Update::Finished { call, output } => tool_log::finish(log, &call, output),
         Update::Progress(change) => tool_log::progress(log, &change),
         Update::Started {
@@ -109,6 +114,7 @@ pub fn append(view: &mut Transcript, row: Update) {
             view.delay = Some(delay);
         }
         Update::Failed { .. }
+        | Update::Edited { .. }
         | Update::Finished { .. }
         | Update::Progress(_)
         | Update::Started { .. }

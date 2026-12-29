@@ -1,4 +1,6 @@
+use crate::diff;
 use crate::edit::{self, BatchLimit};
+use pank_gleam::contracts::chat::EditLine;
 use std::{
     collections::BTreeSet,
     fs,
@@ -470,7 +472,35 @@ fn rollback(actions: Vec<Undo<'_>>, cause: io::Error) -> Error {
     Error::Rollback(cause, failures)
 }
 
-pub fn apply(plan: &Plan, cwd: Option<&Path>) -> Result<String, Error> {
+fn preview(plan: &Plan, changes: &[Prepared]) -> Vec<EditLine> {
+    let mut lines = Vec::new();
+    for (change, prepared) in plan.0.iter().zip(changes) {
+        if diff::full(&mut lines) {
+            break;
+        }
+        let path = diff::path(&change.path);
+        let (header, before, after) = match prepared {
+            Prepared::Create(_, text) => (EditLine::Created(path), "", text.as_str()),
+            Prepared::Remove(source) => (EditLine::Deleted(path), source.original.as_str(), ""),
+            Prepared::Move(source, _, text) | Prepared::Replace(source, text) => {
+                let header = match destination(&change.action) {
+                    Some(to) => {
+                        let target = diff::path(to);
+                        EditLine::Moved(path, target)
+                    }
+                    None if source.original == *text => continue,
+                    None => EditLine::Updated(path),
+                };
+                (header, source.original.as_str(), text.as_str())
+            }
+        };
+        lines.push(header);
+        diff::changes(&mut lines, before, after);
+    }
+    lines
+}
+
+pub fn apply(plan: &Plan, cwd: Option<&Path>) -> Result<edit::Applied, Error> {
     let root = match cwd {
         Some(base) => fs::canonicalize(base)?,
         None => std::env::current_dir()?,
@@ -502,5 +532,9 @@ pub fn apply(plan: &Plan, cwd: Option<&Path>) -> Result<String, Error> {
             }
         }
     }
-    Ok(format!("Applied patch to {} files", changes.len()))
+    let lines = preview(plan, &changes);
+    Ok(edit::Applied {
+        summary: format!("Applied patch to {} files", changes.len()),
+        lines,
+    })
 }

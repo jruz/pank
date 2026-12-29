@@ -61,6 +61,7 @@ enum State {
 
 #[derive(Clone)]
 enum Completion {
+    Edited(String, Vec<chat::EditLine>),
     Error(String),
     Success(String),
 }
@@ -100,6 +101,7 @@ struct CallArgs {
     edits: Option<Value>,
     id: Option<String>,
     message: Option<String>,
+    patch: Option<String>,
     path: Option<String>,
     paths: Option<Vec<String>>,
     phase: Option<PhaseArgument>,
@@ -199,7 +201,9 @@ pub fn output(call: &Call) -> Option<&str> {
         State::Missing | State::Running(_) => return None,
     };
     match completion {
-        Completion::Success(text) | Completion::Error(text) => Some(text),
+        Completion::Edited(text, _) | Completion::Success(text) | Completion::Error(text) => {
+            Some(text)
+        }
     }
 }
 
@@ -284,6 +288,21 @@ fn launch_command(item: LaunchItemArgs) -> Option<chat::LaunchCommand> {
 
 #[must_use]
 pub fn call_detail(call: &Call) -> chat::CallDetail {
+    if let State::Settled {
+        result: Completion::Edited(output, lines),
+        ..
+    } = &call.entry.state
+    {
+        let path = call.entry.arguments.get("path").and_then(Value::as_str);
+        let summary = match path {
+            Some(path) => snippet(path),
+            None => snippet(output),
+        };
+        return chat::CallDetail::Edits {
+            summary,
+            lines: lines.clone(),
+        };
+    }
     let raw = snippet(&call.entry.raw);
     let value = call.entry.arguments.clone();
     let args: CallArgs = match serde_json::from_value(value) {
@@ -333,6 +352,10 @@ pub fn call_detail(call: &Call) -> chat::CallDetail {
             paths,
         };
     }
+    if args.patch.is_some() {
+        let summary = snippet("patch");
+        return chat::CallDetail::Generic(summary);
+    }
     let summary = args
         .action
         .or(args.path)
@@ -341,7 +364,7 @@ pub fn call_detail(call: &Call) -> chat::CallDetail {
     if args.edits.is_some() {
         return chat::CallDetail::Edits {
             summary,
-            raw: call.entry.raw.clone(),
+            lines: Vec::new(),
         };
     }
     chat::CallDetail::Generic(summary)
@@ -380,10 +403,12 @@ pub fn call_status(call: &Call) -> chat::CallStatus {
             elapsed, result, ..
         } => {
             let state = match result {
-                Completion::Success(text) => chat::LiveCallState::Succeeded {
-                    elapsed_ms: operation::elapsed_ms(*elapsed),
-                    output: snippet(text),
-                },
+                Completion::Edited(text, _) | Completion::Success(text) => {
+                    chat::LiveCallState::Succeeded {
+                        elapsed_ms: operation::elapsed_ms(*elapsed),
+                        output: snippet(text),
+                    }
+                }
                 Completion::Error(text) => chat::LiveCallState::Failed {
                     elapsed_ms: operation::elapsed_ms(*elapsed),
                     output: snippet(text),
@@ -419,10 +444,12 @@ pub fn call_status(call: &Call) -> chat::CallStatus {
         },
         State::Restored { elapsed, result } => {
             let state = match result {
-                Completion::Success(text) => chat::RestoredCallState::Succeeded {
-                    elapsed_ms: elapsed.map(operation::elapsed_ms),
-                    output: snippet(text),
-                },
+                Completion::Edited(text, _) | Completion::Success(text) => {
+                    chat::RestoredCallState::Succeeded {
+                        elapsed_ms: elapsed.map(operation::elapsed_ms),
+                        output: snippet(text),
+                    }
+                }
                 Completion::Error(text) => chat::RestoredCallState::Failed {
                     elapsed_ms: elapsed.map(operation::elapsed_ms),
                     output: snippet(text),
@@ -524,6 +551,13 @@ fn settle(entry: &mut Invocation, result: Completion) {
 pub fn fail(history: &mut History, call: &str, value: String) {
     if let Some(entry) = active(history, call) {
         let result = Completion::Error(value);
+        settle(entry, result);
+    }
+}
+
+pub fn edited(history: &mut History, call: &str, output: String, lines: Vec<chat::EditLine>) {
+    if let Some(entry) = active(history, call) {
+        let result = Completion::Edited(output, lines);
         settle(entry, result);
     }
 }

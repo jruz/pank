@@ -94,6 +94,11 @@ pub enum Error {
 pub enum Update {
     Accepted,
     Discarded(Vec<String>),
+    Edited {
+        call: String,
+        output: String,
+        lines: Vec<pank_gleam::contracts::chat::EditLine>,
+    },
     Failed {
         call: String,
         output: String,
@@ -261,6 +266,8 @@ struct Entry {
 struct Outcome {
     content: String,
     details: Option<String>,
+    #[serde(skip)]
+    diff: Vec<pank_gleam::contracts::chat::EditLine>,
     entries: Vec<Entry>,
     #[serde(skip)]
     images: Vec<crate::images::Image>,
@@ -998,17 +1005,23 @@ fn outcome(content: String, success: bool) -> Outcome {
         images: Vec::new(),
         content,
         details: None,
+        diff: Vec::new(),
         status,
         entries: Vec::new(),
     }
 }
 
-fn tool_update(call: String, result: &Outcome) -> Update {
+fn tool_update(call: String, result: &mut Outcome) -> Update {
     let output = match &result.details {
         Some(detail) => detail.clone(),
         None => result.content.clone(),
     };
     match result.status {
+        Status::Success if !result.diff.is_empty() => Update::Edited {
+            call,
+            output,
+            lines: std::mem::take(&mut result.diff),
+        },
         Status::Success => Update::Finished { call, output },
         Status::Error | Status::Cancelled => Update::Failed { call, output },
     }
@@ -1305,7 +1318,13 @@ async fn native_tool(
         }
         Some(Capability::Edit(limit)) => {
             let reserve = jobs::reserve(registry);
-            tools::edit_checked(checked, limit, strategy, reserve, handlers).await
+            return match tools::edit_checked(checked, limit, strategy, reserve, handlers).await {
+                Ok(edit) => Outcome {
+                    diff: edit.lines,
+                    ..outcome(edit.summary, true)
+                },
+                Err(error) => tool_failure(&error),
+            };
         }
         Some(Capability::Write) => tools::write_checked(checked).await,
         Some(Capability::Search(kind)) => {
@@ -1647,11 +1666,11 @@ async fn run(
 async fn finish_tool(
     runtime: &mut Runtime,
     id: String,
-    result: Outcome,
+    mut result: Outcome,
     output: &mpsc::Sender<Update>,
 ) -> Result<(serde_json::Value, Outcome), Error> {
     let identity = id.clone();
-    let finished = tool_update(identity, &result);
+    let finished = tool_update(identity, &mut result);
     output.send(finished).await?;
     let event = pank_gleam::contracts::provider::Event::ToolOutput {
         id: id.clone(),

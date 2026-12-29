@@ -354,6 +354,17 @@ pub enum DelegationKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum EditLine {
+    Created(String),
+    Deleted(String),
+    Updated(String),
+    Moved(String, String),
+    Added(usize, String),
+    Removed(usize, String),
+    Truncated,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum CallDetail {
     Delegation {
         kind: DelegationKind,
@@ -375,7 +386,7 @@ pub enum CallDetail {
     },
     Edits {
         summary: Snippet,
-        raw: String,
+        lines: Vec<EditLine>,
     },
     Generic(Snippet),
 }
@@ -698,6 +709,18 @@ fn encode_delegation_kind(kind: DelegationKind) -> Value {
     }
 }
 
+fn encode_edit_line(line: &EditLine) -> Value {
+    match line {
+        EditLine::Created(path) => variant(0, [text(path)]),
+        EditLine::Deleted(path) => variant(1, [text(path)]),
+        EditLine::Updated(path) => variant(2, [text(path)]),
+        EditLine::Moved(from, to) => variant(3, [text(from), text(to)]),
+        EditLine::Added(n, value) => variant(4, [size_val(*n), text(value)]),
+        EditLine::Removed(n, value) => variant(5, [size_val(*n), text(value)]),
+        EditLine::Truncated => variant(6, []),
+    }
+}
+
 fn encode_call_detail(detail: &CallDetail) -> Value {
     match detail {
         CallDetail::Delegation {
@@ -731,7 +754,10 @@ fn encode_call_detail(detail: &CallDetail) -> Value {
         CallDetail::Script { source, paths } => {
             variant(3, [encode_snippet(source), list_val(paths, encode_snippet)])
         }
-        CallDetail::Edits { summary, raw } => variant(4, [encode_snippet(summary), text(raw)]),
+        CallDetail::Edits { summary, lines } => variant(
+            4,
+            [encode_snippet(summary), list_val(lines, encode_edit_line)],
+        ),
         CallDetail::Generic(summary) => variant(5, [encode_snippet(summary)]),
     }
 }
@@ -1390,6 +1416,19 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     )?;
     schema::variants(
         module,
+        "EditLine",
+        &[
+            ("Created", &["path: String"]),
+            ("Deleted", &["path: String"]),
+            ("Updated", &["path: String"]),
+            ("Moved", &["source: String", "destination: String"]),
+            ("Added", &["line: Int", "value: String"]),
+            ("Removed", &["line: Int", "value: String"]),
+            ("Truncated", &[]),
+        ],
+    )?;
+    schema::variants(
+        module,
         "CallDetail",
         &[
             (
@@ -1413,7 +1452,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 ],
             ),
             ("Script", &["source: Snippet", "paths: List(Snippet)"]),
-            ("Edits", &["summary: Snippet", "raw: String"]),
+            ("Edits", &["summary: Snippet", "lines: List(EditLine)"]),
             ("Generic", &["summary: Snippet"]),
         ],
     )?;

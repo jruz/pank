@@ -128,6 +128,16 @@ pub type DelegationKind {
   SubagentsTerminate
 }
 
+pub type EditLine {
+  Created(path: String)
+  Deleted(path: String)
+  Updated(path: String)
+  Moved(source: String, destination: String)
+  Added(line: Int, value: String)
+  Removed(line: Int, value: String)
+  Truncated
+}
+
 pub type CallDetail {
   Delegation(
     kind: DelegationKind,
@@ -141,7 +151,7 @@ pub type CallDetail {
   Launch(commands: List(LaunchCommand))
   BashCommand(command: Snippet, shell: s.Optional(ShellOutput))
   Script(source: Snippet, paths: List(Snippet))
-  Edits(summary: Snippet, raw: String)
+  Edits(summary: Snippet, lines: List(EditLine))
   Generic(summary: Snippet)
 }
 
