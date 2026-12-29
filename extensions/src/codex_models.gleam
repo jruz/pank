@@ -161,7 +161,7 @@ fn valid(xs: List(document.Json)) {
 fn lookup(xs: List(document.Json), key: document.Json) {
   case xs {
     [] -> []
-    [document.Arr([k, ..values]), ..rest] if key == k -> values
+    [document.Arr([k, ..values]), ..] if key == k -> values
     [_, ..rest] -> lookup(rest, key)
   }
 }

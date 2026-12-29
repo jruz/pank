@@ -1,4 +1,5 @@
 mod rust '.just/rust.just'
+mod gleam '.just/gleam.just'
 mod just '.just/just.just'
 mod oxfmt '.just/oxfmt.just'
 mod git '.just/git.just'
@@ -10,11 +11,13 @@ mod worktrees '.just/worktrees.just'
 check:
     just just::fmt-check
     just oxfmt::fmt-check
+    just gleam::check
     just rust::check
 
 fix:
     just just::fmt-fix
     just oxfmt::fmt-fix
+    just gleam::fix
     just rust::fix
 
 setup:
@@ -38,7 +41,7 @@ install restart='no':
 
 test:
     nu --commands '\
-        let failed = [test-rust test-nushell test-e2e] \
+        let failed = [test-rust test-gleam test-nushell test-e2e] \
             | par-each {|suite| try { ^just $suite; null } catch { $suite } } \
             | compact; \
         if ($failed | is-not-empty) { \
@@ -47,6 +50,9 @@ test:
 
 test-rust:
     just rust::test
+
+test-gleam:
+    just gleam::test
 
 test-nushell:
     just nushell::test

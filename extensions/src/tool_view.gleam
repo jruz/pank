@@ -322,7 +322,7 @@ fn command_card(
     _, _ -> c.Empty
   }
   let result_block = case expanded, status_output(status), detail {
-    True, s.Present(output), c.BashCommand(_, s.Present(shell)) -> {
+    True, s.Present(_), c.BashCommand(_, s.Present(shell)) -> {
       let exit = case shell.status {
         s.Present(code) -> code
         s.Absent -> "signal"
