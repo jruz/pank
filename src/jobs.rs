@@ -169,6 +169,32 @@ struct Process {
 }
 
 #[derive(serde::Deserialize)]
+struct CommandFields {
+    #[serde(rename = "alert")]
+    _alert: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "arguments")]
+    _arguments: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "command")]
+    _command: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "cwd")]
+    _cwd: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "interactive")]
+    _interactive: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "ready")]
+    _ready: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "tool")]
+    _tool: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(serde::Deserialize)]
+struct BatchFields {
+    #[serde(rename = "commands")]
+    _commands: Vec<CommandFields>,
+    #[serde(rename = "timeout")]
+    _timeout: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(serde::Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Spec {
     Shell(ShellSpec),
@@ -1357,6 +1383,9 @@ where
         arguments,
     };
     let action = policy(file, request).await?;
+    if matches!(action, Action::Launch(_)) {
+        serde_json::from_str::<BatchFields>(args)?;
+    }
     if let Action::Notice { text } = action {
         return Ok(text);
     }
