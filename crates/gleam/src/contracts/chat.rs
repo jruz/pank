@@ -283,6 +283,7 @@ pub struct CacheWindow {
 pub struct MessagesSnapshot {
     pub feedback: Vec<String>,
     pub hints: Vec<String>,
+    pub copied: Vec<String>,
     pub errors: Vec<String>,
     pub cache: Option<CacheWindow>,
 }
@@ -645,9 +646,10 @@ const CACHE_WINDOW: [Field<CacheWindow>; 5] = [
     ("now: Int", |w| natural(w.now)),
 ];
 
-const MESSAGES_SNAPSHOT: [Field<MessagesSnapshot>; 4] = [
+const MESSAGES_SNAPSHOT: [Field<MessagesSnapshot>; 5] = [
     ("feedback: List(String)", |m| strings(&m.feedback)),
     ("hints: List(String)", |m| strings(&m.hints)),
+    ("copied: List(String)", |m| strings(&m.copied)),
     ("errors: List(String)", |m| strings(&m.errors)),
     ("cache: pank/status.Optional(CacheWindow)", |m| {
         optional_ref(&m.cache, |w| schema::encode(w, CACHE_WINDOW))

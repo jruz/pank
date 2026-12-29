@@ -79,6 +79,7 @@ pub type MessagesSnapshot {
   MessagesSnapshot(
     feedback: List(String),
     hints: List(String),
+    copied: List(String),
     errors: List(String),
     cache: s.Optional(CacheWindow),
   )

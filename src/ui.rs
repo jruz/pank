@@ -11,6 +11,7 @@ pub type CustomFacts = pank_gleam::contracts::sources::Facts;
 
 pub struct Model {
     pub agents: usize,
+    pub cancelled_until: Option<clock::Instant>,
     pub copied_until: Option<clock::Instant>,
     pub editor: editor::Editor,
     pub exit_until: Option<clock::Instant>,
@@ -57,7 +58,8 @@ pub enum Message<'data> {
     Agent(session::Event),
     Animate,
     Begin(&'data crate::provider::Provider),
-    Cancelled(String),
+    CancellationExpired,
+    Cancelled,
     ContextChanged(Vec<context::Turn>),
     ContextFailed(String),
     ContextOpened(Vec<context::Turn>),
@@ -127,6 +129,7 @@ pub fn init(cwd: &path::Path) -> Model {
         editor: editor::Editor::default(),
         palette: None,
         copied_until: None,
+        cancelled_until: None,
         exit_until: None,
         feedback: feedback::Feedback::default(),
         facts: CustomFacts::new(),
@@ -421,6 +424,7 @@ fn select(
 }
 
 fn begin(model: &mut Model, provider: &crate::provider::Provider) {
+    model.cancelled_until = None;
     measurements::begin(&mut model.measurements, provider);
     model.transcript.received = None;
     model.transcript.reasoning = false;
@@ -485,13 +489,13 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         Message::Agent(event) => return agent(model, event),
         Message::Animate => model.spinner = model.spinner.wrapping_add(1),
         Message::Begin(provider) => begin(model, provider),
-        Message::Cancelled(notice) => {
+        Message::Cancelled => {
             model.state = herdr::State::Idle;
             tool_log::cancel(&mut model.transcript.tools.log, "Cancelled");
-            let reason = notice.trim();
-            if !transcript::fail(&mut model.transcript, reason) {
-                feedback::prepend(&mut model.feedback, &notice);
-            }
+            transcript::settle(&mut model.transcript, &transcript::Delivery::Cancelled);
+            let deadline = clock::Instant::now() + time::Duration::from_secs(3);
+            model.cancelled_until = Some(deadline);
+            feedback::reveal(&mut model.feedback);
         }
         Message::Dequeue(text) => transcript::dequeue(&mut model.transcript, text),
         Message::Queue(message) => {
@@ -520,6 +524,7 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
         }
         Message::SessionsListed(listing) => modal::fill(&mut model.transcript.tools, listing),
         Message::SessionsOpened(command) => modal::browse(&mut model.transcript.tools, command),
+        Message::CancellationExpired => model.cancelled_until = None,
         Message::CopyExpired => model.copied_until = None,
         Message::ExitExpired => model.exit_until = None,
         Message::Key(pressed) => return key(model, pressed),

@@ -18,6 +18,7 @@ pub struct Scroll {
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub enum Delivery {
+    Cancelled,
     Failed(String),
     Queued,
     Sending,
@@ -200,11 +201,16 @@ pub fn accept(view: &mut Transcript) {
 }
 
 pub fn fail(view: &mut Transcript, reason: &str) -> bool {
+    let detail = reason.to_owned();
+    let failure = Delivery::Failed(detail);
+    settle(view, &failure)
+}
+
+pub fn settle(view: &mut Transcript, outcome: &Delivery) -> bool {
     let mut failed = false;
     for row in &mut view.rows {
         if let Row::User(_, delivery @ Delivery::Sending) = row {
-            let detail = reason.to_owned();
-            *delivery = Delivery::Failed(detail);
+            delivery.clone_from(outcome);
             failed = true;
         }
     }

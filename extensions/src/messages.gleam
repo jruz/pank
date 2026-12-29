@@ -9,5 +9,7 @@ pub fn render(data: c.MessagesSnapshot) -> List(c.MessageRow) {
   let errors = rows("messages.error", data.errors)
   let feedback = rows("messages.hint", data.feedback)
   let with_errors = c.append(errors, feedback)
-  c.append(hints, with_errors)
+  let copied = rows("messages.copied", data.copied)
+  let notices = c.append(copied, with_errors)
+  c.append(hints, notices)
 }

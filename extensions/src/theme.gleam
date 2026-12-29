@@ -66,6 +66,7 @@ pub fn render() -> List(t.Declaration) {
     t.Target("input.scrolled", [t.Foreground("warning")]),
     t.Target("input.working", [t.Foreground("accent")]),
     t.Target("messages.hint", [t.Foreground("yellow")]),
+    t.Target("messages.copied", [t.Foreground("white")]),
     t.Target("messages.cache", [t.Foreground("yellow")]),
     t.Target("messages.reference", [t.Foreground("text")]),
     t.Target("messages.error", [t.Foreground("red")]),

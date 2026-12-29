@@ -102,11 +102,11 @@ fn user(
             let text = labels.failed.replace("%reason%", reason);
             Some(text)
         }
-        Delivery::Queued | Delivery::Sending | Delivery::Sent => None,
+        Delivery::Cancelled | Delivery::Queued | Delivery::Sending | Delivery::Sent => None,
     };
     let decoration = match delivery {
         Delivery::Queued | Delivery::Sending => render::combined(&labels.pending, colors),
-        Delivery::Failed(_) | Delivery::Sent => Style::new(),
+        Delivery::Cancelled | Delivery::Failed(_) | Delivery::Sent => Style::new(),
     };
     let render::Document {
         mut lines,

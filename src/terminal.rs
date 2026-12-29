@@ -353,6 +353,7 @@ async fn start_messages(
         chat_view::MessagesSnapshot {
             feedback: Vec::new(),
             hints: Vec::new(),
+            copied: Vec::new(),
             errors: Vec::new(),
             cache: None,
         },
@@ -1043,10 +1044,14 @@ fn messages_snapshot(
         let hint = views.interface.selection.clone();
         hints.push(hint);
     }
-    if model.copied_until.is_some() {
-        let hint = views.interface.copied.clone();
+    if model.cancelled_until.is_some() {
+        let hint = views.interface.cancelled.trim().to_owned();
         hints.push(hint);
     }
+    let copied = match model.copied_until {
+        Some(_) => split_nonempty(&views.interface.copied),
+        None => Vec::new(),
+    };
     for (name, renderer) in views.blocks.iter().chain(&views.pending) {
         if let Some(reason) = live::error(renderer, "Panel") {
             errors.push(format!("Block error: {name}: {reason}"));
@@ -1058,6 +1063,7 @@ fn messages_snapshot(
     chat_view::MessagesSnapshot {
         feedback: split_nonempty(&model.feedback.text),
         hints: split_nonempty(&hints),
+        copied,
         errors: split_nonempty(&errors),
         cache,
     }
@@ -1693,6 +1699,7 @@ fn expiry(screen: &Screen) -> impl Future<Output = ui::Message<'static>> + use<>
     let model = &screen.model;
     let activity = after(screen.views.activity_until);
     let exit = after(model.exit_until);
+    let cancelled = after(model.cancelled_until);
     let copied = after(model.copied_until);
     let stop = after(model.stop_until);
     let next = ui::next_countdown(model);
@@ -1701,6 +1708,7 @@ fn expiry(screen: &Screen) -> impl Future<Output = ui::Message<'static>> + use<>
         tokio::select! {
             () = activity => ui::Message::Refresh,
             () = exit => ui::Message::ExitExpired,
+            () = cancelled => ui::Message::CancellationExpired,
             () = copied => ui::Message::CopyExpired,
             () = stop => ui::Message::StopExpired,
             () = countdown => ui::Message::Refresh,
@@ -3373,8 +3381,7 @@ fn dispatch(screen: &mut Screen, turn: Option<&mut session::Turn<'_>>, action: A
             screen.views.input_hook = None;
             screen.views.stop_hook = None;
             if turn.is_some() {
-                let notice = screen.views.interface.cancelled.clone();
-                let cancelled = ui::Message::Cancelled(notice);
+                let cancelled = ui::Message::Cancelled;
                 ui::update(&mut screen.model, cancelled);
                 return Outcome::End(ui::TurnOutcome::Cancelled);
             }

@@ -2631,6 +2631,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     exec tmux send-keys -t $pane Escape
     screen "cancelled"
     screen "changed: idle"
+    absent {[cancelled]}
     herdr idle
     set cancelledStates [states]
     if {[lrange $cancelledStates end-1 end] ne {working idle}} {error "Cancellation did not settle: $cancelledStates"}
