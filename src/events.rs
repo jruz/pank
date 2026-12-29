@@ -151,6 +151,7 @@ pub enum Command {
 #[derive(Clone)]
 pub struct Bus {
     pub commands: mpsc::UnboundedSender<Command>,
+    pub listeners: crate::listeners::registry::Factory,
     pub notices: mpsc::UnboundedSender<Notice>,
     pub renewals: watch::Sender<BTreeMap<String, u64>>,
 }
@@ -166,6 +167,7 @@ pub struct Emitter {
     agent: String,
     bus: Option<Bus>,
     cancelled: watch::Sender<Option<u64>>,
+    listeners: Option<crate::listeners::registry::Link>,
     model: watch::Sender<Option<Choice>>,
     session: String,
     steering: Steering,
@@ -186,9 +188,13 @@ pub fn known(name: &str) -> bool {
 
 #[must_use]
 pub fn emitter(bus: Option<Bus>, agent: String, session: String, steering: Steering) -> Emitter {
+    let listeners = bus
+        .as_ref()
+        .map(|bus| crate::listeners::registry::connect(&bus.listeners));
     Emitter {
         agent,
         bus,
+        listeners,
         session,
         steering,
         ..Emitter::default()
@@ -227,7 +233,46 @@ fn payload(emitter: &Emitter, event: &Event) -> serde_json::Result<(String, Valu
     Ok((name, data))
 }
 
+#[must_use]
+pub fn listener_view(emitter: &Emitter) -> crate::listeners::registry::View {
+    let link = emitter.listeners.as_ref();
+    crate::listeners::registry::view(link)
+}
+
+fn lifecycle(link: &crate::listeners::registry::Link, event: &Event) {
+    use crate::listeners::registry;
+    let signal = match event {
+        Event::SessionStart => registry::Signal::Open,
+        Event::TurnStart => registry::Signal::Start,
+        Event::TurnEnd { outcome } => {
+            let result = match outcome {
+                Outcome::Cancelled => pank_gleam::contracts::listener::Outcome::Cancelled,
+                Outcome::Done => pank_gleam::contracts::listener::Outcome::Done,
+                Outcome::Error => pank_gleam::contracts::listener::Outcome::Failed,
+            };
+            registry::Signal::Finish(result)
+        }
+        Event::SessionEnd => registry::Signal::Close,
+        Event::Command { .. }
+        | Event::JobEnd { .. }
+        | Event::JobStart { .. }
+        | Event::Message { .. }
+        | Event::ModelChange { .. }
+        | Event::PeerMessage { .. }
+        | Event::RequestAccepted
+        | Event::Response { .. }
+        | Event::Timer { .. }
+        | Event::ToolEnd { .. }
+        | Event::ToolStart { .. }
+        | Event::ToolProgress { .. } => return,
+    };
+    registry::emit(link, signal);
+}
+
 pub fn emit(emitter: &Emitter, event: &Event) {
+    if let Some(link) = &emitter.listeners {
+        lifecycle(link, event);
+    }
     let Some(bus) = &emitter.bus else {
         return;
     };

@@ -225,6 +225,20 @@ pub fn extensions(directory: &path::Path) -> Result<Changes, Error> {
     follow(targets)
 }
 
+pub fn listeners(root: &path::Path) -> Result<Changes, Error> {
+    let mut targets = Targets::default();
+    if config::discover() {
+        let root = path::absolute(root)?;
+        let directory = root.join(config::LISTENERS);
+        targets.directories.insert(directory, "gleam");
+    }
+    for (_, file) in config::selected_listeners() {
+        let selected = path::absolute(file)?;
+        targets.files.push(selected);
+    }
+    follow(targets)
+}
+
 pub fn files(paths: &[PathBuf]) -> Result<Changes, Error> {
     let files = paths.iter().map(path::absolute).collect::<Result<_, _>>()?;
     let targets = Targets {

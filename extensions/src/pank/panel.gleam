@@ -6,7 +6,12 @@ pub type Fact {
 }
 
 pub type Snapshot {
-  Snapshot(status: status.Status, height: Int, facts: List(Fact))
+  Snapshot(
+    status: status.Status,
+    height: Int,
+    facts: List(Fact),
+    published: List(Fact),
+  )
 }
 
 pub type Span {

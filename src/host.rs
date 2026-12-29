@@ -889,12 +889,18 @@ async fn report_logs(bus: Bus) {
 }
 
 #[must_use]
-pub fn start(directory: &path::Path, changes: &Changes, local_port: Option<u16>) -> (Bus, Notices) {
+pub fn start(
+    directory: &path::Path,
+    changes: &Changes,
+    local_port: Option<u16>,
+    session: &pank_gleam::Session,
+) -> (Bus, Notices) {
     let (commands, received) = mpsc::unbounded_channel();
     let (notices, reports) = mpsc::unbounded_channel();
     let stopped = notices.clone();
     let bus = Bus {
         commands,
+        listeners: crate::listeners::registry::factory(directory, session),
         notices,
         renewals: watch::Sender::default(),
     };

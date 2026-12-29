@@ -345,6 +345,19 @@ pub fn explicit(path: &path::Path) -> io::Result<String> {
                 .is_some_and(|kind| kind == "scm" || kind == "gleam")
         })
         .ok_or_else(invalid)?;
+    if path
+        .parent()
+        .is_some_and(|parent| parent.ends_with(config::LISTENERS))
+        && path.extension().is_some_and(|kind| kind == "gleam")
+    {
+        if config::listener_id(name).is_none() {
+            let reason = format!("Expected a snake_case listener name: {name}");
+            let error = io::Error::other(reason);
+            return Err(error);
+        }
+        let key = format!("{}{name}", config::LISTENERS);
+        return Ok(key);
+    }
     config::check_migration(name)?;
     if name == file(Extension::Config) {
         let error = io::Error::other("Use --config for config.scm");

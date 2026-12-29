@@ -2,6 +2,7 @@ pub mod editor;
 pub mod input;
 pub mod interface;
 pub mod layout;
+pub mod listener;
 pub mod panel;
 pub mod sources;
 pub mod status;
@@ -15,6 +16,7 @@ pub(crate) enum Request {
     Feedback(interface::Event),
     Interface(interface::Prompt),
     Layout(layout::Viewport),
+    Listener(listener::Request),
     Panel(Box<panel::Snapshot>),
     Sources(Vec<sources::File>),
     Theme,
@@ -40,6 +42,10 @@ pub(super) fn answer(
         }
         Request::Layout(size) => {
             let result = layout::render(program, modules, size);
+            worker::answer(result)
+        }
+        Request::Listener(request) => {
+            let result = listener::answer(program, modules, request);
             worker::answer(result)
         }
         Request::Panel(snapshot) => {
@@ -79,6 +85,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "pank/input" => input::validate(module),
         "pank/interface" => interface::validate(module),
         "pank/layout" => layout::validate(module),
+        "pank/listener" => listener::validate(module),
         "pank/panel" => panel::validate(module),
         "pank/sources" => sources::validate(module),
         "pank/theme" => theme::validate(module),

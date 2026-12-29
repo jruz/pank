@@ -98,6 +98,7 @@ pub async fn compose() {
     fs::write(
         &custom,
         r#"import pank/panel as p
+pub fn subscriptions() -> List(String) { [] }
 pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("custom-first")],[p.Plain("custom-second")]] }"#,
     )
     .await
@@ -108,7 +109,8 @@ pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("custom-first
     let hidden = root.join("hidden.gleam");
     fs::write(
         hidden,
-        "pub fn render(_data) { panic as \"hidden block evaluated\" }",
+        "pub fn subscriptions() -> List(String) { [] }
+pub fn render(_data) { panic as \"hidden block evaluated\" }",
     )
     .await
     .expect("hidden renderer");
@@ -138,6 +140,7 @@ pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("custom-first
     fs::write(
         custom,
         r#"import pank/panel as p
+pub fn subscriptions() -> List(String) { [] }
 pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("replaced-marker")]] }"#,
     )
     .await
@@ -279,6 +282,7 @@ pub async fn anchored() {
     fs::write(
         custom,
         r#"import pank/panel as p
+pub fn subscriptions() -> List(String) { [] }
 pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("custom-marker")]] }"#,
     )
     .await
@@ -312,6 +316,7 @@ pub async fn stateful() {
     fs::write(
         &custom,
         r#"import pank/panel as p
+pub fn subscriptions() -> List(String) { [] }
 pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("counter-marker")]] }"#,
     )
     .await
@@ -335,6 +340,7 @@ pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("counter-mark
     fs::write(
         custom,
         r#"import pank/panel as p
+pub fn subscriptions() -> List(String) { [] }
 pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { panic as "custom-sentinel-cause" }"#,
     )
     .await
@@ -384,16 +390,12 @@ pub fn render(data: s.Status) -> s.Rows { render(data) }";
         .expect("hidden renderer");
     }
     let layout = root.join("layout.gleam");
-    let source = HIDDEN;
-    fs::write(&layout, source).await.expect("hidden layout");
+    fs::write(&layout, HIDDEN).await.expect("hidden layout");
     let probe = root.join("probe.gleam");
-    fs::write(
-        &probe,
-        r#"import pank/panel as p
-pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("visible-probe-one")]] }"#,
-    )
-    .await
-    .expect("probe renderer");
+    let first = r#"import pank/panel as p
+pub fn subscriptions() -> List(String) { [] }
+pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("visible-probe-one")]] }"#;
+    fs::write(&probe, first).await.expect("probe renderer");
     let executable = env!("CARGO_BIN_EXE_pank").as_ref();
     let screen = terminal::new_screen(executable, &root, None)
         .await
@@ -406,6 +408,7 @@ pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("visible-prob
     fs::write(
         probe,
         r#"import pank/panel as p
+pub fn subscriptions() -> List(String) { [] }
 pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("visible-probe-two")]] }"#,
     )
     .await

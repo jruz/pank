@@ -204,6 +204,7 @@ struct Views {
     interface: interface::Interface,
     layout: appearance::Layout,
     layout_error: Option<String>,
+    listeners: crate::listeners::registry::View,
     messages: Renderer,
     mouse: prompt::Mouse,
     notices: Notices,
@@ -346,6 +347,12 @@ async fn prime_prompt(
     live::changed(prompt).await
 }
 
+fn listener_view(execution: &session::Execution) -> crate::listeners::registry::View {
+    let registry = session::registry(execution);
+    let emitter = crate::jobs::emitter(&registry);
+    crate::events::listener_view(emitter)
+}
+
 fn publish_initial(model: &ui::Model, settings: &Settings) {
     let provider = extensions::active(settings);
     let facts = crate::facts::snapshot(model, &provider, settings, None);
@@ -367,8 +374,8 @@ pub async fn new_screen(
     let settings = extensions::connected_settings(extensions, updates)?;
     let model = ui::init(&cwd);
     publish_initial(&model, &settings);
-    let (bus, notices) = host::start(extensions, &changes, port);
     let session = crate::handoff::session(worker);
+    let (bus, notices) = host::start(extensions, &changes, port, &session);
     let status = statusline::start(extensions, &session)?;
     let prompt_state = prompt_input(&model);
     let overlays = load_overlays(extensions, &changes);
@@ -405,6 +412,7 @@ pub async fn new_screen(
     let mut views = Views {
         accepted,
         layout_error: None,
+        listeners: crate::listeners::registry::View::default(),
         pending: Vec::new(),
         root,
         session,
@@ -827,6 +835,8 @@ fn system_line(
         let error = format!("Provider error: {reason}");
         errors.push(error);
     }
+    let listeners = crate::listeners::registry::errors(&views.listeners);
+    errors.extend(listeners);
     let diagnostics = renderer_errors(views);
     errors.extend(diagnostics);
     let keys = live::error(&views.bindings, "Keybindings");
@@ -1271,6 +1281,7 @@ fn update_views(
         && extensions::generation(&views.settings).is_some()
     {
         let status = statusline::snapshot(model, &views.settings, &provider, area.width)?;
+        let published = crate::listeners::registry::values(&views.listeners);
         for (_, panel) in views.blocks.iter().chain(&views.pending) {
             live::update(
                 panel,
@@ -1278,6 +1289,7 @@ fn update_views(
                     status: status.clone(),
                     height: area.height,
                     facts: model.facts.clone(),
+                    published: published.clone(),
                 },
             );
         }
@@ -1537,7 +1549,7 @@ async fn background(
             let event = ui::Message::Agent(result?);
             Ok(event)
         },
-        result=crate::facts::changed(&mut screen.views.facts)=>{let message=result?.map_or(refresh,ui::Message::Facts);Ok(message)}
+        result=crate::facts::changed(&mut screen.views.facts,&mut screen.views.listeners)=>{let message=result?.map_or(refresh,ui::Message::Facts);Ok(message)}
         event = extensions::settings_changed(&mut screen.views.settings) => Ok(settings_event(screen, execution, event)),
         result = requested(screen.views.status_request.as_mut()) => {
             screen.views.status_request = None;
@@ -2295,6 +2307,7 @@ async fn reset(
         extensions::new_conversation(&mut screen.views.settings);
         selection_changed(screen);
     }
+    screen.views.listeners = listener_view(&state.execution);
     ui::update(&mut screen.model, ui::Message::Reset);
     let session = ui::Message::Session(&state.id);
     ui::update(&mut screen.model, session);
@@ -3396,6 +3409,7 @@ pub async fn drive(
     let bus = screen.views.bus.clone();
     let role = extensions::role(&screen.views.settings);
     session::connect(&mut state, bus, role);
+    screen.views.listeners = listener_view(&state.execution);
     let result = async {
         while !matches!(screen.flow, Flow::Exit) {
             if !matches!(screen.flow, Flow::Continuation(_)) {

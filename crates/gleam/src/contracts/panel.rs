@@ -11,11 +11,13 @@ use crate::{
     schema,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub status: status::Status,
     pub height: u16,
-    pub facts: std::collections::BTreeMap<String, Fact>,
+    pub facts: BTreeMap<String, Fact>,
+    pub published: BTreeMap<String, Fact>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Span {
@@ -26,6 +28,7 @@ pub type Rows = Vec<Vec<Span>>;
 const SOURCE: &str = include_str!("../../../../extensions/src/pank/panel.gleam");
 const ENTRY: &str = "import panel
 import pank/panel as p
+pub fn subscriptions(_: Nil) -> List(String) { panel.subscriptions() }
 pub fn render(data:p.Snapshot)->List(List(p.Span)){panel.render(data)}";
 pub const VIEW: Contract<Snapshot, Option<Rows>> = Contract {
     modules: |source| {
@@ -53,18 +56,32 @@ fn fact((name, value): (&String, &Fact)) -> Value {
     };
     variant(0, [text(name), data])
 }
-const SNAPSHOT: [schema::Field<Snapshot>; 3] = [
-    ("status: pank/status.Status", |s| {
-        schema::encode(&s.status, status::STATUS)
-    }),
-    ("height: Int", |s| count(s.height)),
-    ("facts: List(Fact)", |s| {
-        let facts = s.facts.iter().map(fact);
-        run::list(facts, None)
-    }),
-];
+struct Panel<'a> {
+    snapshot: &'a Snapshot,
+    published: BTreeMap<&'a String, &'a Fact>,
+}
+fn fields<'a>() -> [schema::Field<Panel<'a>>; 4] {
+    [
+        ("status: pank/status.Status", |s| {
+            schema::encode(&s.snapshot.status, status::STATUS)
+        }),
+        ("height: Int", |s| count(s.snapshot.height)),
+        ("facts: List(Fact)", |s| {
+            let facts = s.snapshot.facts.iter().map(fact);
+            run::list(facts, None)
+        }),
+        ("published: List(Fact)", |s| {
+            let facts = s
+                .published
+                .iter()
+                .map(|(&name, &value)| fact((name, value)));
+            run::list(facts, None)
+        }),
+    ]
+}
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
-    schema::record(module, "Snapshot", SNAPSHOT)?;
+    let snapshot = fields();
+    schema::record(module, "Snapshot", snapshot)?;
     schema::variants(
         module,
         "Fact",
@@ -113,12 +130,36 @@ fn row(value: &Value) -> Result<Vec<Span>, String> {
     };
     run::items(items).map(span).collect()
 }
+fn select<'a>(snapshot: &'a Snapshot, subscriptions: &Value) -> Result<Panel<'a>, String> {
+    let Value::List(names) = subscriptions else {
+        let reason = "Expected a list of panel subscriptions".to_owned();
+        return Err(reason);
+    };
+    let mut published = BTreeMap::new();
+    for item in run::items(names) {
+        let Value::Text(name) = item else {
+            let reason = "Expected a panel fact name".to_owned();
+            return Err(reason);
+        };
+        let name: &str = name;
+        if let Some((key, value)) = snapshot.published.get_key_value(name) {
+            published.insert(key, value);
+        }
+    }
+    Ok(Panel {
+        snapshot,
+        published,
+    })
+}
 pub(super) fn render(
     program: &run::Program,
     modules: &[Module],
     data: &Snapshot,
 ) -> Result<Rows, String> {
-    let input = schema::encode(data, SNAPSHOT);
+    let subscriptions = boundary::enter(program, modules, "subscriptions", Value::Nil)?;
+    let panel = select(data, &subscriptions)?;
+    let snapshot = fields();
+    let input = schema::encode(&panel, snapshot);
     let Value::List(items) = boundary::enter(program, modules, "render", input)? else {
         return {
             let reason = "Expected panel rows".into();

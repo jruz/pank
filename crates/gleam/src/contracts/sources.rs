@@ -8,6 +8,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub type Facts = BTreeMap<String, Fact>;
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum State {
     Ready(String),

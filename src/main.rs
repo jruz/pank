@@ -45,7 +45,7 @@ struct Arguments {
         short = 'e',
         long,
         value_name = "PATH",
-        help = "Load a Gleam view such as theme.gleam or a trusted Scheme extension. Scheme files run in argument order."
+        help = "Load a Gleam view (theme.gleam), a listener (listeners/<id>.gleam), or a trusted Scheme extension. Scheme files run in argument order."
     )]
     extension: Vec<std::path::PathBuf>,
     #[arg(

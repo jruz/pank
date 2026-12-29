@@ -47,6 +47,7 @@ mod javascript_yield;
 pub mod jobs;
 pub mod journal;
 mod lifecycle;
+mod listeners;
 mod live;
 mod local_text;
 mod log_read;

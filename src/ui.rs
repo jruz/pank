@@ -7,7 +7,7 @@ use crate::{
 use std::{path, time};
 use tokio::time as clock;
 
-pub type CustomFacts = std::collections::BTreeMap<String, pank_gleam::contracts::sources::Fact>;
+pub type CustomFacts = pank_gleam::contracts::sources::Facts;
 
 pub struct Model {
     pub agents: usize,

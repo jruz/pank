@@ -190,7 +190,9 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
         Vec::new()
     };
     let mut state = session::new(root, project, conversation)?;
-    let (bus, mut notices) = host::start(&dir, &changes, args.local_port);
+    let worker = std::env::current_exe()?;
+    let session = pank::handoff::session(&worker);
+    let (bus, mut notices) = host::start(&dir, &changes, args.local_port, &session);
     let role = extensions::role(&settings);
     session::connect(&mut state, bus, role);
     let provider = extensions::active(&settings);

@@ -124,9 +124,13 @@ async fn refresh(subscription: &Subscription) {
     }
     live::update(&subscription.view, files);
 }
-pub async fn changed(subscription: &mut Subscription) -> io::Result<Option<ui::CustomFacts>> {
+pub async fn changed(
+    subscription: &mut Subscription,
+    listeners: &mut crate::listeners::registry::View,
+) -> io::Result<Option<ui::CustomFacts>> {
     let mut updates = subscription.updates.clone();
     tokio::select! {
+        () = crate::listeners::registry::changed(listeners) => return Ok(None),
         result = live::changed(&mut subscription.view) => result?,
         () = watch::changed(&mut updates) => {
             refresh(subscription).await;

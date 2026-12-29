@@ -12,6 +12,7 @@ use steel::{
 };
 use tokio::sync::watch;
 
+pub const LISTENERS: &str = "listeners/";
 pub const PROVIDERS: &str = "providers/";
 const EMPTY: BTreeMap<path::PathBuf, watch::Sender<Option<String>>> = BTreeMap::new();
 static STATE: std::sync::Mutex<BTreeMap<path::PathBuf, watch::Sender<Option<String>>>> =
@@ -261,6 +262,66 @@ pub fn gleam(name: &str) -> Option<&'static path::Path> {
         .get(name)?
         .last()
         .map(path::PathBuf::as_path)
+}
+
+#[must_use]
+pub fn listener_id(name: &str) -> Option<&str> {
+    let id = name.strip_suffix(".gleam")?;
+    let mut bytes = id.bytes();
+    let valid = bytes.next()?.is_ascii_lowercase()
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+    valid.then_some(id)
+}
+
+pub fn selected_listeners() -> impl Iterator<Item = (&'static str, &'static path::Path)> {
+    SOURCES
+        .get()
+        .into_iter()
+        .flat_map(|sources| &sources.files)
+        .filter_map(|(key, files)| {
+            let name = key.strip_prefix(LISTENERS)?;
+            let id = listener_id(name)?;
+            let file = files.last()?.as_path();
+            Some((id, file))
+        })
+}
+
+async fn listener_files(root: &path::Path) -> io::Result<BTreeMap<String, path::PathBuf>> {
+    let mut files = BTreeMap::new();
+    let directory = root.join(LISTENERS);
+    if !discover() || !tokio::fs::try_exists(&directory).await? {
+        return Ok(files);
+    }
+    let mut entries = tokio::fs::read_dir(directory).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        if let Some(id) = name.to_str().and_then(listener_id) {
+            let key = id.to_owned();
+            let file = entry.path();
+            files.insert(key, file);
+        }
+    }
+    Ok(files)
+}
+
+pub async fn listeners(root: &path::Path) -> io::Result<BTreeMap<String, path::PathBuf>> {
+    let mut files = listener_files(root).await?;
+    let selected = selected_listeners().map(|(id, file)| (id.to_owned(), file.to_owned()));
+    files.extend(selected);
+    let mut listeners = BTreeMap::new();
+    for (id, file) in files {
+        match tokio::fs::metadata(&file).await {
+            Ok(metadata) if metadata.is_file() => {
+                listeners.insert(id, file);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                tracing::debug!(%error, %id);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(listeners)
 }
 
 pub fn selected() -> io::Result<Vec<path::PathBuf>> {

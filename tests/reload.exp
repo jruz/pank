@@ -2340,8 +2340,10 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane PageUp PageUp PageUp PageUp
     screen " first"
     gleam custom {import pank/panel as p
+pub fn subscriptions() -> List(String) { [] }
 pub fn render(_data) { [[p.Plain("custom-one")], [p.Plain("custom-two")]] }}
-    gleam empty {pub fn render(_data) { [] }}
+    gleam empty {pub fn subscriptions() -> List(String) { [] }
+pub fn render(_data) { [] }}
     gleam layout {import pank/layout as l
 pub fn render(_size) { l.Layout(1,1,0,[l.Block("statusline",l.Auto,0,True), l.Block("conversation",l.Fill,0,True), l.Block("custom",l.Auto,1,True), l.Block("messages",l.Auto,1,False), l.Block("activityline",l.Auto,5,False), l.Block("empty",l.Auto,7,True), l.Block("input",l.Auto,0,True)]) }}
     set blocks [screen "custom-two"]
@@ -2360,6 +2362,7 @@ pub fn render(_size) { l.Layout(1,1,0,[l.Block("statusline",l.Auto,0,True), l.Bl
     puts [screen "custom-two"]
     screen "│ draft "
     gleam custom {import pank/panel as p
+pub fn subscriptions() -> List(String) { [] }
 pub fn render(_data) { [[p.Plain("custom-replaced")]] }}
     screen "custom-replaced"
     statusFile $home/extensions {import pank/status as s
