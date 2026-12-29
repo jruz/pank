@@ -19,7 +19,7 @@ pub struct Arguments {
         short = 'c',
         help = "Resume the latest conversation in this project, or start fresh if none exists"
     )]
-    continue_session: bool,
+    pub continue_session: bool,
     #[arg(
         short = 'e',
         long,
@@ -79,7 +79,7 @@ pub struct Arguments {
         conflicts_with_all = ["continue_session", "resume"],
         help = "Pick a saved conversation in this project and start a new one that can read it, or use the one with this ID"
     )]
-    reference: Option<String>,
+    pub reference: Option<String>,
     #[arg(
         long,
         value_name = "ID",
@@ -88,9 +88,9 @@ pub struct Arguments {
         conflicts_with = "continue_session",
         help = "Pick a saved conversation in this project, or resume the one with this ID"
     )]
-    resume: Option<String>,
+    pub resume: Option<String>,
     #[arg(long, value_name = "UUID", value_parser = sessions::identifier, conflicts_with_all = ["continue_session", "reference", "resume"], help = "Create or resume this exact conversation")]
-    session_id: Option<sessions::Identifier>,
+    pub session_id: Option<sessions::Identifier>,
     #[arg(long, group = "preview")]
     pub show_config: bool,
     #[arg(long, group = "preview")]
