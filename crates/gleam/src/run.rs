@@ -116,6 +116,14 @@ pub fn fault(message: impl Into<String>, start: u32) -> Error {
     }
 }
 
+const DEPTH: u32 = 1024;
+const STEPS: u32 = 10_000_000;
+
+enum Flow {
+    Done(Value),
+    Enter(Rc<Closure>, Vec<Value>),
+}
+
 struct Budget<'a> {
     program: &'a Program,
     steps: u32,
@@ -123,14 +131,15 @@ struct Budget<'a> {
     start: u32,
 }
 
-pub fn evaluate(program: &Program, entry: &Function, frame: Vec<Value>) -> Outcome {
+pub fn evaluate(program: &Program, entry: &Function, mut frame: Vec<Value>) -> Outcome {
     let mut budget = Budget {
         program,
-        steps: 100_000,
+        steps: STEPS,
         depth: 0,
         start: entry.start,
     };
-    enter(&mut budget, entry, frame)
+    frame.resize(entry.slots, Value::Nil);
+    run(&mut budget, &entry.body, &mut frame).map_err(|error| in_module(error, &entry.module))
 }
 
 pub fn list(values: impl DoubleEndedIterator<Item = Value>, tail: List) -> Value {
@@ -304,12 +313,6 @@ fn binary(
     let start = budget.start;
     let [left, right] = sides;
     let first = run(budget, left, frame)?;
-    match operator {
-        Operator::And if !truth(&first) => return Ok(first),
-        Operator::Or if truth(&first) => return Ok(first),
-        Operator::And | Operator::Or => return run(budget, right, frame),
-        _ => {}
-    }
     let second = run(budget, right, frame)?;
     Ok(match (operator, &first, &second) {
         (Operator::Eq, _, _) => {
@@ -341,21 +344,25 @@ fn record(shape: &Rc<Shape>, fields: Vec<Value>) -> Value {
     Value::Record(record)
 }
 
-fn enter(budget: &mut Budget<'_>, function: &Function, mut frame: Vec<Value>) -> Outcome {
+fn enter(budget: &mut Budget<'_>, closure: &Closure, arguments: Vec<Value>) -> Result<Flow, Error> {
+    let function = &closure.function;
+    let mut frame = Vec::with_capacity(function.slots);
+    frame.extend_from_slice(&closure.captured);
+    frame.extend(arguments);
     frame.resize(function.slots, Value::Nil);
-    run(budget, &function.body, &mut frame).map_err(|error| in_module(error, &function.module))
+    advance(budget, &function.body, &mut frame).map_err(|error| in_module(error, &function.module))
 }
 
-fn call(budget: &mut Budget<'_>, callee: &Value, arguments: Vec<Value>) -> Outcome {
+fn call(budget: &Budget<'_>, callee: Value, arguments: Vec<Value>) -> Result<Flow, Error> {
     match callee {
         Value::Constructor(shape) => {
-            let result = record(shape, arguments);
-            Ok(result)
+            let result = record(&shape, arguments);
+            let done = Flow::Done(result);
+            Ok(done)
         }
         Value::Function(closure) => {
-            let mut frame = closure.captured.clone();
-            frame.extend(arguments);
-            enter(budget, &closure.function, frame)
+            let next = Flow::Enter(closure, arguments);
+            Ok(next)
         }
         _ => {
             let result = fault("Expected a function", budget.start);
@@ -372,12 +379,12 @@ fn all(
     codes.iter().map(|code| run(budget, code, frame)).collect()
 }
 
-fn select(
+fn select<'code>(
     budget: &mut Budget<'_>,
     subjects: &[Code],
-    arms: &[Arm],
+    arms: &'code [Arm],
     frame: &mut Vec<Value>,
-) -> Outcome {
+) -> Result<&'code Code, Error> {
     let values = all(budget, subjects, frame)?;
     for arm in arms {
         for patterns in &arm.alternatives {
@@ -391,7 +398,7 @@ fn select(
                 }
             }
 
-            return run(budget, &arm.then, frame);
+            return Ok(&arm.then);
         }
     }
     let error = fault("No case matched", budget.start);
@@ -399,39 +406,83 @@ fn select(
 }
 
 fn run(budget: &mut Budget<'_>, code: &Code, frame: &mut Vec<Value>) -> Outcome {
-    if budget.depth >= 256 || budget.steps == 0 {
-        let result = fault("Evaluation limit exceeded", budget.start);
+    if budget.depth >= DEPTH {
+        let result = fault(
+            "Recursion limit exceeded: use a tail call with an accumulator",
+            budget.start,
+        );
         return Err(result);
     }
-    budget.steps -= 1;
+    let outer = budget.start;
     budget.depth += 1;
-    let result = step(budget, code, frame);
+    let result = settle(budget, code, frame);
     budget.depth -= 1;
+    budget.start = outer;
     result
+}
+
+fn settle(budget: &mut Budget<'_>, code: &Code, frame: &mut Vec<Value>) -> Outcome {
+    let mut flow = advance(budget, code, frame)?;
+    loop {
+        match flow {
+            Flow::Done(value) => return Ok(value),
+            Flow::Enter(closure, arguments) => flow = enter(budget, &closure, arguments)?,
+        }
+    }
+}
+
+fn advance(
+    budget: &mut Budget<'_>,
+    mut code: &Code,
+    frame: &mut Vec<Value>,
+) -> Result<Flow, Error> {
+    loop {
+        if budget.steps == 0 {
+            let result = fault("Evaluation limit exceeded", budget.start);
+            return Err(result);
+        }
+        budget.steps -= 1;
+        code = match code {
+            Code::Located(start, inner) => {
+                budget.start = *start;
+                inner
+            }
+            Code::Binary(operator @ (Operator::And | Operator::Or), sides) => {
+                let [left, right] = &**sides;
+                let first = run(budget, left, frame)?;
+                if truth(&first) == matches!(operator, Operator::Or) {
+                    let done = Flow::Done(first);
+                    return Ok(done);
+                }
+                right
+            }
+            Code::Block(codes) => {
+                let Some((last, codes)) = codes.split_last() else {
+                    let done = Flow::Done(Value::Nil);
+                    return Ok(done);
+                };
+                for code in codes {
+                    run(budget, code, frame)?;
+                }
+                last
+            }
+            Code::Call(callee, codes) => {
+                let function = run(budget, callee, frame)?;
+                let arguments = all(budget, codes, frame)?;
+                return call(budget, function, arguments);
+            }
+            Code::Case(subjects, arms) => select(budget, subjects, arms, frame)?,
+            _ => return step(budget, code, frame).map(Flow::Done),
+        };
+    }
 }
 
 fn step(budget: &mut Budget<'_>, code: &Code, frame: &mut Vec<Value>) -> Outcome {
     match code {
-        Code::Located(start, code) => {
-            let outer = std::mem::replace(&mut budget.start, *start);
-            let result = run(budget, code, frame);
-            budget.start = outer;
-            result
+        Code::Located(..) | Code::Block(_) | Code::Call(..) | Code::Case(..) => {
+            run(budget, code, frame)
         }
         Code::Binary(operator, sides) => binary(budget, operator, sides, frame),
-        Code::Block(codes) => {
-            let mut last = Value::Nil;
-            for code in codes {
-                last = run(budget, code, frame)?;
-            }
-            Ok(last)
-        }
-        Code::Call(callee, codes) => {
-            let function = run(budget, callee, frame)?;
-            let args = all(budget, codes, frame)?;
-            call(budget, &function, args)
-        }
-        Code::Case(subjects, arms) => select(budget, subjects, arms, frame),
         Code::Constant(value) => {
             let result = value.clone();
             Ok(result)
