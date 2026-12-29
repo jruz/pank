@@ -872,14 +872,15 @@ pub fn render() -> h.View { render() }}
     starts 2
     if {![string match "*--resume stand-in --resume-session-at=reply-3" [string trim [recorded arguments]]]} {error "Session was not resumed: [recorded arguments]"}
     if {[string first "conversation-history" [recorded received]] >= 0} {error "Resumed session replayed its history"}
-    contextFile $directory {400_000 3000 {Resume work from the saved conversation.} {fixture pointer}}
+    contextFile $directory {400_000 3000 {Continue the previous conversation.} {fixture pointer}}
     exec tmux send-keys -t $pane tools Enter
     screen "Context compacted at budget limit"
     settled "Reply 1"
     starts 4
     until {[llength [set pointers [lsearch -all -inline -glob [split [recorded received] "\n"] {*fixture pointer*}]]] == 2} {Expected two fresh Claude contexts: $pointers}
     set sent [lindex $pointers end]
-    if {[string first "example.txt" $sent] >= 0} {error "Claude replayed the previous context: $sent"}
+    if {[string first {## Conversation} $sent] < 0} {error "Missing latest conversation page: $sent"}
+    if {[string first {conversation-history} $sent] >= 0 || [string first "example.txt" $sent] >= 0} {error "Claude replayed the previous context: $sent"}
     if {[string first "Session unchanged" [still]] >= 0} {error "Handoff policy failed: [capture]"}
     file delete $directory/context.gleam
     exec tmux send-keys -t $pane signed-out Enter
