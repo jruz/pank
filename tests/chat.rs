@@ -1773,7 +1773,7 @@ fn configure_presets() {
     std::fs::write(config, source).expect("preset configuration");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_chat() {
     use std::io::IsTerminal as _;
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -1783,6 +1783,7 @@ async fn terminal_chat() {
         None => env!("CARGO_BIN_EXE_pank").into(),
     };
     let absolute = std::path::absolute(binary).expect("absolute path");
+    pank::runtime::initialize(&absolute);
     let mut child = process::Command::new(absolute);
     child
         .env_remove("EXA_API_KEY")

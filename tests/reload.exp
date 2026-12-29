@@ -179,7 +179,9 @@ proc models {presets {fields ""}} {
     config "models: $presets, $fields"
 }
 proc workerModels {} {
-    gleam models [bundledView models {gpt-6.2-astra builder-model gpt-6.2-sol review-model}]
+    global home
+    file mkdir $home/extensions/providers/codex
+    gleam providers/codex/catalog [bundledView providers/codex/catalog {gpt-6.2-astra builder-model gpt-6.2-sol review-model}]
 }
 proc workerFields {name prompt model tools} {
     return [string map [list NAME $name PROMPT $prompt MODEL $model TOOLS $tools] {
