@@ -368,6 +368,7 @@ em {
 [data-ansi="red"] {
   color: var(--red);
 }
+.pipeline,
 .messages:not(:empty),
 .activity {
   margin: 1lh 1ch 0;

@@ -208,7 +208,7 @@ shell<span v-bind="target('chat.table.border')"> │ </span>1.2s  <span v-bind="
                 Context budget reached. Continuing here with a fresh context;
                 the full conversation is kept.
               </div>
-              <div v-if="show('CI card')">
+              <div v-if="show('CI card')" class="pipeline">
                 <span v-bind="target('tools.name')">CI</span>&nbsp; jruz/clot ·
                 main · #7 ·
                 <span v-bind="target(pipelines[ui.pipeline])"
