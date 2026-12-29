@@ -45,14 +45,12 @@ pub enum StartReason {
     Startup,
     New,
     Resume,
-    Handoff,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnOrigin {
     User,
     Compact,
-    Summary,
     Continuation,
     WorkerNotice,
 }
@@ -186,12 +184,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     schema::variants(
         module,
         "StartReason",
-        &[
-            ("Startup", &[]),
-            ("New", &[]),
-            ("Resume", &[]),
-            ("Handoff", &[]),
-        ],
+        &[("Startup", &[]), ("New", &[]), ("Resume", &[])],
     )?;
     schema::variants(
         module,
@@ -199,7 +192,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         &[
             ("User", &[]),
             ("Compact", &[]),
-            ("Summary", &[]),
             ("Continuation", &[]),
             ("WorkerNotice", &[]),
         ],
@@ -300,7 +292,6 @@ fn encode_reason(reason: StartReason) -> Value {
         StartReason::Startup => 0,
         StartReason::New => 1,
         StartReason::Resume => 2,
-        StartReason::Handoff => 3,
     };
     variant(index, [])
 }
@@ -309,9 +300,8 @@ fn encode_origin(origin: TurnOrigin) -> Value {
     let index = match origin {
         TurnOrigin::User => 0,
         TurnOrigin::Compact => 1,
-        TurnOrigin::Summary => 2,
-        TurnOrigin::Continuation => 3,
-        TurnOrigin::WorkerNotice => 4,
+        TurnOrigin::Continuation => 2,
+        TurnOrigin::WorkerNotice => 3,
     };
     variant(index, [])
 }

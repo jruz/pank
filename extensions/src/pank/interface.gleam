@@ -46,11 +46,8 @@ pub type Event {
   Startup(String)
   Selection(String)
   Save(String)
-  Recovered(String)
-  Transferred(String)
+  Continued(Tokens)
   Oversized
-  Steered
-  Summary
   Handoff(String)
   Turn
   Manual(Tokens)

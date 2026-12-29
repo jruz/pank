@@ -51,6 +51,7 @@ pub enum Outcome {
 pub enum Trigger {
     Agent,
     Budget,
+    Handoff,
     Manual,
 }
 
@@ -64,7 +65,6 @@ pub enum CompactFailure {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartReason {
-    Handoff,
     New,
     Resume,
     Startup,
@@ -75,7 +75,6 @@ pub enum StartReason {
 pub enum TurnOrigin {
     Compact,
     Continuation,
-    Summary,
     User,
     WorkerNotice,
 }
@@ -386,7 +385,6 @@ fn listener_origin(origin: TurnOrigin) -> pank_gleam::contracts::listener::TurnO
     match origin {
         TurnOrigin::User => pank_gleam::contracts::listener::TurnOrigin::User,
         TurnOrigin::Compact => pank_gleam::contracts::listener::TurnOrigin::Compact,
-        TurnOrigin::Summary => pank_gleam::contracts::listener::TurnOrigin::Summary,
         TurnOrigin::Continuation => pank_gleam::contracts::listener::TurnOrigin::Continuation,
         TurnOrigin::WorkerNotice => pank_gleam::contracts::listener::TurnOrigin::WorkerNotice,
     }
@@ -397,7 +395,6 @@ fn listener_reason(reason: StartReason) -> pank_gleam::contracts::listener::Star
         StartReason::Startup => pank_gleam::contracts::listener::StartReason::Startup,
         StartReason::New => pank_gleam::contracts::listener::StartReason::New,
         StartReason::Resume => pank_gleam::contracts::listener::StartReason::Resume,
-        StartReason::Handoff => pank_gleam::contracts::listener::StartReason::Handoff,
     }
 }
 

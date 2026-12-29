@@ -72,8 +72,13 @@ pub type Rows(a) {
 
 pub type Event {
   Instructions
-  Summary(List(String))
-  Recovery(failure: String, id: String, reader: String, jobs: List(String))
+  RoleResume(role: String, id: String, jobs: List(String))
+  ResumeSaved(
+    id: String,
+    reader: String,
+    workers: List(Worker),
+    jobs: List(String),
+  )
   ReferencePrompt(id: String, message: String)
   Support(provider: String, model: String, editing: Bool)
   Project(

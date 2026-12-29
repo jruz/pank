@@ -61,7 +61,7 @@ async fn cancelled_tool_checkpoint_finishes_before_the_next_append() {
         futures_util::poll!(pending)
     };
     assert!(polled.is_pending());
-    assert!(saved.journal.pending.is_some());
+    assert!(saved.publication.is_some());
     drop(lock);
     sessions::complete(&mut saved)
         .await
@@ -662,7 +662,7 @@ async fn failed_replacement_activation_preserves_identity_and_conversation() {
         ..Conversation::default()
     };
     let result =
-        pank::session::replace(&mut state, replacement, pank::session::Transition::Handoff).await;
+        pank::session::replace(&mut state, replacement, pank::session::Transition::Switch).await;
     assert!(matches!(result, Err(pank::session::Error::Worker(_))));
     assert_eq!(state.id, id);
     assert_conversation(&state.conversation, &original);
@@ -670,14 +670,17 @@ async fn failed_replacement_activation_preserves_identity_and_conversation() {
 }
 
 #[tokio::test]
-async fn handoff_checkpoints_the_summary_before_replacing_the_session() {
+async fn handoff_keeps_the_saved_transcript_and_session_identity() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let root = root().await;
     let directory = root.clone();
     let project = "/project".to_owned();
     let conversation = Conversation {
-        history: vec![serde_json::json!({"role":"user","content":"original"})],
+        history: vec![
+            serde_json::json!({"role":"user","content":"original"}),
+            serde_json::json!({"role":"assistant","content":"answer"}),
+        ],
         ..Conversation::default()
     };
     let mut state = pank::session::new(directory, project, conversation).expect("session");
@@ -687,18 +690,22 @@ async fn handoff_checkpoints_the_summary_before_replacing_the_session() {
     let original = sessions::load(&root, "/project", &previous)
         .await
         .expect("original");
-    let summary = vec![serde_json::json!({"role":"user","content":"summary"})];
-    let replacement = || Conversation {
-        history: summary.clone(),
-        ..Conversation::default()
-    };
     let backup = root.with_extension("backup");
     fs::rename(&root, &backup).await.expect("move checkpoint");
     fs::write(&root, "blocked").await.expect("block saving");
-    let fresh = replacement();
-    let result =
-        pank::session::replace(&mut state, fresh, pank::session::Transition::Handoff).await;
-    assert!(matches!(result, Err(pank::session::Error::Sessions(_))));
+    let answered = context::unanswered(&state.conversation);
+    let roles = std::collections::BTreeSet::new();
+    let cut = context::projection(&state.conversation, answered, roles);
+    let pointer = serde_json::json!({"role":"developer","content":format!("Read sessions_read({{ id: \"{previous}\" }})")});
+    let candidate = cut.clone();
+    let message = pointer.clone();
+    let failed = sessions::publish_projection(&mut state.conversation, candidate, message).await;
+    failed.expect_err("blocked journal");
+    assert!(state.conversation.compaction.is_none());
+    assert_eq!(
+        context::working(&state.conversation),
+        context::working(&original)
+    );
     assert_eq!(state.id, previous);
     assert_conversation(&state.conversation, &original);
     fs::remove_file(&root).await.expect("unblock saving");
@@ -710,16 +717,15 @@ async fn handoff_checkpoints_the_summary_before_replacing_the_session() {
     fs::set_permissions(&checkpoints, restricted)
         .await
         .expect("prevent directory sync");
-    let partial = replacement();
+    let partial = Conversation {
+        history: original.history.clone(),
+        ..Conversation::default()
+    };
     sessions::save(&root, "/project", "post-rename", &partial)
         .await
         .expect_err("directory sync must fail after publication");
     let published = checkpoints.join("post-rename.jsonl");
     assert!(!fs::try_exists(published).await.expect("rolled back"));
-    let unsynced = replacement();
-    pank::session::replace(&mut state, unsynced, pank::session::Transition::Handoff)
-        .await
-        .expect_err("unsynced handoff");
     assert_eq!(state.id, previous);
     assert_conversation(&state.conversation, &original);
     let private = std::fs::Permissions::from_mode(0o700);
@@ -730,24 +736,21 @@ async fn handoff_checkpoints_the_summary_before_replacing_the_session() {
         .await
         .expect("continue original after failed publication");
     assert_conversation(&resumed, &original);
-    let retry = replacement();
-    pank::session::replace(&mut state, retry, pank::session::Transition::Handoff)
+    let retry = pointer.clone();
+    sessions::publish_projection(&mut state.conversation, cut, retry)
         .await
-        .expect("handoff");
-    assert_ne!(state.id, previous);
+        .expect("save projection");
+    assert_eq!(state.id, previous);
     assert_eq!(state.conversation.saved_id.as_ref(), Some(&state.id));
-    assert_eq!(state.conversation.history, summary);
-    let replacement_copy = sessions::load(&root, "/project", &state.id)
+    let replay = sessions::load(&root, "/project", &previous)
         .await
-        .expect("saved replacement");
-    assert_conversation(&replacement_copy, &state.conversation);
+        .expect("saved handoff");
+    assert_conversation(&replay, &state.conversation);
+    assert!(replay.history.starts_with(&original.history));
+    assert_eq!(context::working(&replay), [&pointer]);
     assert!(matches!(
         sessions::create(&root, "/project", &previous, &state.conversation).await,
         Err(sessions::Error::Exists(_))
     ));
-    let previous_copy = sessions::load(&root, "/project", &previous)
-        .await
-        .expect("saved original");
-    assert_conversation(&previous_copy, &original);
     fs::remove_dir_all(root).await.expect("cleanup");
 }

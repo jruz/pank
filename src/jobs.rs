@@ -82,13 +82,6 @@ pub struct Scope {
     shared: Arc<Mutex<Jobs>>,
 }
 
-#[derive(Default)]
-pub enum DeliveryMode {
-    Handoff,
-    #[default]
-    Open,
-}
-
 struct Report {
     id: u64,
     sequence: u64,
@@ -99,7 +92,6 @@ struct Report {
 struct Inbox {
     attempted: u64,
     delivery: VecDeque<Report>,
-    mode: DeliveryMode,
     notifications: VecDeque<(u64, Result<Notice, Error>)>,
     sequence: u64,
 }
@@ -1043,7 +1035,6 @@ pub async fn next_notice(registry: &Registry) -> Notice {
         let ready = {
             let mut jobs = registry.shared.lock().await;
             if let Some(inbox) = jobs.inboxes.get_mut(&registry.owner)
-                && matches!(inbox.mode, DeliveryMode::Open)
                 && let Some((_, notice)) = inbox.notifications.pop_front()
             {
                 return match notice {
@@ -1061,11 +1052,10 @@ pub async fn next_notice(registry: &Registry) -> Notice {
 }
 
 fn ready(inbox: &Inbox) -> bool {
-    matches!(inbox.mode, DeliveryMode::Open)
-        && inbox
-            .delivery
-            .back()
-            .is_some_and(|report| report.sequence > inbox.attempted)
+    inbox
+        .delivery
+        .back()
+        .is_some_and(|report| report.sequence > inbox.attempted)
 }
 
 pub async fn wake(registry: &Registry) -> bool {
@@ -1109,9 +1099,6 @@ pub async fn for_request(registry: &Registry) -> Option<(u64, String)> {
 }
 
 fn report(inbox: &Inbox) -> Option<(u64, String)> {
-    if matches!(inbox.mode, DeliveryMode::Handoff) {
-        return None;
-    }
     let through = inbox.delivery.back()?.sequence;
     let report = inbox
         .delivery
@@ -1126,16 +1113,6 @@ pub async fn acknowledge(registry: &Registry, through: u64) {
     let mut jobs = registry.shared.lock().await;
     if let Some(inbox) = jobs.inboxes.get_mut(&registry.owner) {
         inbox.delivery.retain(|report| report.sequence > through);
-    }
-}
-
-pub async fn set_delivery(registry: &Registry, mode: DeliveryMode) {
-    let mut jobs = registry.shared.lock().await;
-    let owner = registry.owner.clone();
-    let wake = matches!(mode, DeliveryMode::Open);
-    jobs.inboxes.entry(owner).or_default().mode = mode;
-    if wake {
-        jobs.ready.notify_waiters();
     }
 }
 

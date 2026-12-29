@@ -17,21 +17,32 @@ fn input(body: &Value) -> &Vec<Value> {
     body.get("input").and_then(Value::as_array).expect("input")
 }
 
-fn session(pointer: &str) -> &str {
+pub fn session(pointer: &str) -> &str {
     let (_, rest) = pointer
-        .split_once("missing tool details from session ")
-        .expect("saved session");
-    rest.split_once('.').expect("session ID").0
+        .split_once("sessions_read({ id: \"")
+        .expect("saved session reader");
+    rest.split_once("\" })").expect("session ID").0
 }
 
-async fn handed_off(server: &net::TcpListener, messages: [&str; 2]) -> (net::TcpStream, String) {
+async fn handed_off(server: &net::TcpListener, messages: &[&str]) -> (net::TcpStream, String) {
     let (socket, body, _) = super::capture(server).await;
     let (pointer, restored) = input(&body).split_last().expect("restored context");
-    let kept = messages.map(|text| json!({"role":"user","content":text}));
+    let kept: Vec<_> = messages
+        .iter()
+        .map(|text| json!({"role":"user","content":text}))
+        .collect();
     assert_eq!(restored, kept, "{body}");
     assert_eq!(pointer.get("role"), Some(&json!("developer")));
     let offered = body.get("tools").expect("tools").to_string();
-    assert!(offered.contains("sessions_read"), "{offered}");
+    if messages.contains(&"Phase 1") {
+        assert!(
+            !offered.contains("sessions_") && !offered.contains("subagents_"),
+            "{offered}"
+        );
+        assert!(offered.contains("read"));
+    } else {
+        assert!(offered.contains("sessions_read"), "{offered}");
+    }
     (socket, super::messenger::latest(&body))
 }
 
@@ -46,7 +57,7 @@ async fn recalled(
     let (next, body, _) = super::capture(server).await;
     let text = super::messenger::latest(&body);
     assert!(text.contains(expected), "{text}");
-    assert_eq!(input(&body).len(), 5, "{body}");
+    assert_eq!(input(&body).len(), 4, "{body}");
     next
 }
 
@@ -68,10 +79,10 @@ async fn main_agent(server: &net::TcpListener, parent: net::TcpStream) -> String
         .expect("main request marker");
     super::wait_for_terminal("main-steered").await;
     call(parent, "read", &example, BUDGET).await;
-    let (fresh, pointer) = handed_off(server, ["first prompt", "keep this steering"]).await;
+    let (fresh, pointer) = handed_off(server, &["keep this steering"]).await;
     let row = pointer
         .lines()
-        .find(|line| line.contains(" builder (running) in "))
+        .find(|line| line.contains(" worker (running) in "))
         .expect("active child");
     assert!(row.ends_with(": Phase 1"), "{row}");
     let id = row.split_whitespace().nth(1).expect("session").to_owned();
@@ -87,34 +98,39 @@ async fn main_agent(server: &net::TcpListener, parent: net::TcpStream) -> String
     id
 }
 
-async fn subagent(server: &net::TcpListener, worker: net::TcpStream) {
+async fn subagent(server: &net::TcpListener, worker: net::TcpStream, child: &str) {
     let example = json!({"path":"example.txt"});
     call(worker, "read", &example, BUDGET).await;
-    let (fresh, pointer) = handed_off(server, ["Phase 1", "check the lights"]).await;
-    let informed = recalled(server, fresh, &pointer, "Phase 1").await;
-    super::respond(informed, "stage inspected").await;
+    let (fresh, pointer) = handed_off(server, &["Phase 1", "check the lights"]).await;
+    assert!(pointer.contains(child), "{pointer}");
+    super::respond(fresh, "stage inspected").await;
 }
 
 pub async fn fixture(server: &net::TcpListener) {
     let (socket, _, _) = super::capture(server).await;
-    let spawn = json!({"role":"builder","phase":1_u8});
+    let spawn = json!({"role":"worker","phase":1_u8});
     call(socket, "subagents_spawn", &spawn, 100).await;
     let (parent, worker) = spawned(server).await;
     let child = main_agent(server, parent).await;
     super::wait_for_terminal("main-continued").await;
-    subagent(server, worker).await;
+    subagent(server, worker, &child).await;
     let (report, body, _) = super::capture(server).await;
     let notice = super::messenger::latest(&body);
     assert_eq!(
         notice,
-        format!("Subagent {child} (builder): stage inspected")
+        format!("Subagent {child} (worker): stage inspected")
     );
     super::respond(report, "both continued").await;
     let (resumed, continued, _) = super::capture(server).await;
     let kept = json!({"role":"user","content":"keep this steering"});
     let working = input(&continued);
-    let original = json!({"role":"user","content":"first prompt"});
-    assert_eq!(working.first(), Some(&original));
+    assert_eq!(working.first(), Some(&kept));
+    assert!(
+        working
+            .iter()
+            .any(|item| item.get("role") == Some(&json!("developer"))
+                && item.to_string().contains("sessions_read"))
+    );
     assert_eq!(working.iter().filter(|item| **item == kept).count(), 1);
     let reported = json!({"role":"assistant","content":"both continued"});
     assert!(working.contains(&reported), "{continued}");

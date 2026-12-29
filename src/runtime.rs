@@ -248,7 +248,6 @@ fn expand(runtime: &Runtime, names: &BTreeSet<String>) -> Result<BTreeSet<String
 pub fn select_tools(
     runtime: &mut Runtime,
     names: Option<&BTreeSet<String>>,
-    recall: bool,
     fresh: bool,
     options: &crate::config::Options,
 ) -> Result<(), Error> {
@@ -269,14 +268,6 @@ pub fn select_tools(
     if exact && let Some(role) = names {
         let permitted = expand(runtime, role)?;
         allowed.retain(|name| permitted.contains(name));
-    }
-    if recall && !exact {
-        for (name, capability) in &runtime.tools.actions {
-            if matches!(capability, tools::Capability::Sessions(tools::Query::Read)) {
-                let key = name.clone();
-                allowed.insert(key);
-            }
-        }
     }
     if !fresh {
         allowed.retain(|name| {

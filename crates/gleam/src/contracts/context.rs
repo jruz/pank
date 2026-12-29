@@ -212,11 +212,15 @@ const SESSION: [Field<Session>; 5] = [
 #[derive(Serialize, Deserialize)]
 pub enum Event {
     Instructions,
-    Summary(Vec<u64>),
-    Recovery {
-        failure: String,
+    RoleResume {
+        role: String,
+        id: String,
+        jobs: Vec<u64>,
+    },
+    ResumeSaved {
         id: String,
         reader: String,
+        workers: Vec<Worker>,
         jobs: Vec<u64>,
     },
     ReferencePrompt {
@@ -324,13 +328,21 @@ fn rows<T>(items: &[T], encode: fn(&T) -> Value) -> Value {
 fn event(data: &Event) -> Value {
     match data {
         Event::Instructions => variant(0, []),
-        Event::Summary(jobs) => variant(1, [ids(jobs)]),
-        Event::Recovery {
-            failure,
+        Event::RoleResume { role, id, jobs } => variant(1, [text(role), text(id), ids(jobs)]),
+        Event::ResumeSaved {
             id,
             reader,
+            workers,
             jobs,
-        } => variant(2, [text(failure), text(id), text(reader), ids(jobs)]),
+        } => variant(
+            2,
+            [
+                text(id),
+                text(reader),
+                list(workers, |w| schema::encode(w, WORKER)),
+                ids(jobs),
+            ],
+        ),
         Event::ReferencePrompt { id, message } => variant(3, [text(id), text(message)]),
         Event::Support {
             provider,
@@ -791,13 +803,16 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "Event",
         &[
             ("Instructions", &[]),
-            ("Summary", &["List(String)"]),
             (
-                "Recovery",
+                "RoleResume",
+                &["role: String", "id: String", "jobs: List(String)"],
+            ),
+            (
+                "ResumeSaved",
                 &[
-                    "failure: String",
                     "id: String",
                     "reader: String",
+                    "workers: List(Worker)",
                     "jobs: List(String)",
                 ],
             ),

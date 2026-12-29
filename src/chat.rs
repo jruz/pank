@@ -69,8 +69,6 @@ pub enum Error {
     #[error(transparent)]
     Reserve(#[from] mpsc::error::SendError<()>),
 
-    #[error("{0}")]
-    ResponseStream(#[source] Box<Self>, String),
     #[error(transparent)]
     Runtime(#[from] runtime::Error),
     #[error(transparent)]
@@ -194,6 +192,12 @@ struct Link<'turn> {
 struct Notes<'turn> {
     completion: Option<&'turn serde_json::Value>,
     reminder: Option<&'turn serde_json::Value>,
+}
+
+enum Projection {
+    Reference,
+    Role(handoff::Projection),
+    Transcript(Option<String>),
 }
 
 enum Source {
@@ -533,7 +537,6 @@ fn failed(provider: &Provider, reason: String, limit: Option<UsageLimit>) -> Err
 
 fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
     let failure = match error {
-        Error::ResponseStream(source, _) => return diagnose(source, stage),
         Error::Transport(failure) => return transport::diagnose(failure),
         Error::Http(failure) => return transport::rejected(failure, Stage::Response),
         Error::Rejected(_, status, _) | Error::Unexplained { status, .. } => {
@@ -593,9 +596,6 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
 }
 
 fn permanent(error: &Error) -> bool {
-    if let Error::ResponseStream(source, _) = error {
-        return permanent(source);
-    }
     if let Error::Unexplained { source, .. } = error {
         return !matches!(**source, Error::Http(_) | Error::Silent(_));
     }
@@ -630,9 +630,6 @@ fn transient(error: &Error) -> Option<Diagnosis> {
 }
 
 fn reset_time(error: &Error) -> Option<u64> {
-    if let Error::ResponseStream(source, _) = error {
-        return reset_time(source);
-    }
     if let Error::Rejected(rejection, ..) | Error::Failed(_, rejection) = error {
         return rejection.limit.as_ref()?.resets_at;
     }
@@ -819,24 +816,6 @@ async fn follow(
     }
 }
 
-fn stream_error(runtime: &Runtime, error: Error) -> Error {
-    let Some(reader) = runtime::transcript_reader(runtime) else {
-        return error;
-    };
-    let source = Box::new(error);
-    let reader = reader.to_owned();
-    Error::ResponseStream(source, reader)
-}
-
-#[must_use]
-pub fn stream_failure(error: &Error) -> Option<(Failure, &str)> {
-    let Error::ResponseStream(source, reader) = error else {
-        return None;
-    };
-    let diagnosis = diagnose(source, Stage::Stream);
-    Some((diagnosis.failure, reader))
-}
-
 fn broken(error: eventsource_stream::EventStreamError<Error>) -> Error {
     let failure = match error {
         eventsource_stream::EventStreamError::Transport(Error::Http(cause)) => {
@@ -866,9 +845,7 @@ async fn receive(
     match source {
         Source::Http(reply) => {
             let history = &mut input.history;
-            let items = stream(runtime, link, reply, metrics, history)
-                .await
-                .map_err(|error| stream_error(runtime, error))?;
+            let items = stream(runtime, link, reply, metrics, history).await?;
             let session = None;
             Ok(Round { items, session })
         }
@@ -1693,15 +1670,12 @@ pub async fn send(
 async fn assemble(
     directory: Option<&std::path::Path>,
     emitter: &Emitter,
-    input: &Conversation,
     turn: &Turn<'_>,
     provider: &Provider,
     strategy: crate::edit::Strategy,
 ) -> Result<Assembled, Error> {
     let restriction = handoff::restriction(directory, provider, false).await?;
     let mut runtime = runtime::runtime(provider, directory, strategy).await?;
-
-    let recall = input.compaction.is_some() || !input.omitted.is_empty();
     let (names, options) = match &turn.agent {
         Agent::Standalone(names) => (Some(*names), crate::config::options()),
         Agent::Delegated(names) => (Some(*names), &crate::config::Options::default()),
@@ -1734,7 +1708,7 @@ async fn assemble(
         }
     }
     let fresh = restriction.is_none();
-    runtime::select_tools(&mut runtime, names, recall, fresh, options)?;
+    runtime::select_tools(&mut runtime, names, fresh, options)?;
     let assembled = Assembled {
         restriction,
         runtime,
@@ -1782,15 +1756,33 @@ async fn hand_off(
             return Ok(false);
         }
     }
-    let (trigger, note) = match request {
-        Some(context::Compact::Manual) => (events::Trigger::Manual, None),
-        Some(context::Compact::Agent(args)) => (events::Trigger::Agent, args.note),
-        None => (events::Trigger::Budget, None),
+    let (trigger, projection) = match request {
+        Some(context::Compact::Manual) => (events::Trigger::Manual, Projection::Transcript(None)),
+        Some(context::Compact::Agent(args)) => {
+            (events::Trigger::Agent, Projection::Transcript(args.note))
+        }
+        requested @ (None | Some(context::Compact::Handoff)) => {
+            let trigger = if requested.is_none() {
+                events::Trigger::Budget
+            } else {
+                events::Trigger::Handoff
+            };
+            if matches!(turn.agent, Agent::Main(_)) {
+                (trigger, Projection::Reference)
+            } else if let Some(selected) = role_projection(directory, turn).await? {
+                (trigger, Projection::Role(selected))
+            } else if matches!(trigger, events::Trigger::Budget) {
+                return Ok(false);
+            } else {
+                let reason = "This role does not support handoff".to_owned();
+                let error = Error::Context(reason);
+                return Err(error);
+            }
+        }
     };
     let emitter = jobs::emitter(turn.registry);
     let tokens = input.last_input_tokens;
-    let note = note.as_deref();
-    let attempt = compact(active, directory, input, answered, turn, note);
+    let attempt = compact(active, directory, input, answered, turn, projection);
     let pending = Box::pin(attempt);
     events::compaction(emitter, trigger, tokens, pending).await?;
     if let Some(notice) = handoff::notice(directory, trigger, tokens).await? {
@@ -1800,30 +1792,97 @@ async fn hand_off(
     Ok(true)
 }
 
+async fn role_projection(
+    directory: Option<&std::path::Path>,
+    turn: &Turn<'_>,
+) -> Result<Option<handoff::Projection>, Error> {
+    let emitter = jobs::emitter(turn.registry);
+    let event = ContextEvent::RoleResume {
+        role: events::agent(emitter).to_owned(),
+        id: events::session(emitter).to_owned(),
+        jobs: jobs::running_ids(turn.registry).await,
+    };
+    let source = directory.map(|path| path.join(handoff::FILE));
+    let path = source.as_deref();
+    let selected = handoff::selection(path, event).await?;
+    if selected
+        .as_ref()
+        .is_some_and(|value| !value.roles.contains("user"))
+    {
+        let reason = "Worker handoff must retain the assignment and steering".to_owned();
+        let error = Error::Context(reason);
+        return Err(error);
+    }
+    Ok(selected)
+}
+
+async fn project(
+    active: &Assembled,
+    directory: Option<&std::path::Path>,
+    input: &Conversation,
+    turn: &Turn<'_>,
+    projection: Projection,
+) -> Result<handoff::Projection, Error> {
+    let target = input.journal.target.as_ref();
+    let reader = runtime::transcript_reader(&active.runtime);
+    if let Projection::Transcript(note) = projection {
+        let jobs = jobs::running_ids(turn.registry).await;
+        let facts = handoff::Facts {
+            note: note.as_deref(),
+            jobs,
+            session: target
+                .filter(|_| reader.is_some())
+                .map(|location| location.id.as_str()),
+            subagents: subagents(&active.runtime).await?,
+        };
+        let selected = handoff::projection(directory, facts).await?;
+        return Ok(selected);
+    }
+    let Some(location) = target else {
+        let reason = "Handoff requires a saved conversation".to_owned();
+        let error = Error::Context(reason);
+        return Err(error);
+    };
+    if let Projection::Role(selected) = projection {
+        return Ok(selected);
+    }
+    let id = location.id.clone();
+    let source = directory.map(|path| path.join(handoff::FILE));
+    let path = source.as_deref();
+    let jobs = jobs::running_ids(turn.registry).await;
+    let Some(reader) = reader else {
+        let reason = "Handoff requires permission to read the saved conversation".to_owned();
+        let error = Error::Context(reason);
+        return Err(error);
+    };
+    let roster = subagents(&active.runtime).await?;
+    let event = ContextEvent::ResumeSaved {
+        id,
+        reader: reader.to_owned(),
+        workers: serde_json::from_value(roster)?,
+        jobs,
+    };
+    let message = handoff::prompt(path, event).await?;
+    let reference = handoff::Projection {
+        message,
+        roles: std::collections::BTreeSet::new(),
+    };
+    Ok(reference)
+}
+
 async fn compact(
     active: &Assembled,
     directory: Option<&std::path::Path>,
     input: &mut Conversation,
     answered: usize,
     turn: &Turn<'_>,
-    note: Option<&str>,
+    projection: Projection,
 ) -> Result<(), Error> {
     if let Some(reason) = active.restriction.clone() {
         let error = Error::Context(reason);
         return Err(error);
     }
-    let session = input
-        .journal
-        .target
-        .as_ref()
-        .map(|target| target.id.clone());
-    let facts = handoff::Facts {
-        note,
-        jobs: jobs::running_ids(turn.registry).await,
-        session: session.as_deref(),
-        subagents: subagents(&active.runtime).await?,
-    };
-    let projection = handoff::projection(directory, facts).await?;
+    let projection = project(active, directory, input, turn, projection).await?;
     let message = serde_json::json!({"role":"developer","content":projection.message});
     let cut = context::projection(input, answered, projection.roles);
     let visible = context::projected(input, &cut).chain([&message]);
@@ -1841,8 +1900,7 @@ async fn compact(
         let error = Error::Context(reason);
         return Err(error);
     }
-    context::hand_off(input, cut, message);
-    crate::sessions::flush(input, false).await?;
+    crate::sessions::publish_projection(input, cut, message).await?;
     Ok(())
 }
 
@@ -2411,7 +2469,7 @@ async fn converse(
     events::settle(emitter).await?;
     let strategy = policy.strategy;
     let mut selected = provider.clone();
-    let mut active = assemble(directory, emitter, input, &turn, &selected, strategy).await?;
+    let mut active = assemble(directory, emitter, &turn, &selected, strategy).await?;
     let mut answered = context::unanswered(input);
     let mut note = reminder(input, handlers).await?;
     let worker = delegated(&turn.agent);
@@ -2419,7 +2477,6 @@ async fn converse(
     let text = loop {
         check_delivery(worker, registry).await?;
         if hand_off(&active, directory, input, answered, &turn, output).await? {
-            active = assemble(directory, emitter, input, &turn, &selected, strategy).await?;
             guard = None;
             note = None;
         }
@@ -2451,7 +2508,7 @@ async fn converse(
             Completion::Switched(choice) => {
                 turn.context = choice.context;
                 selected = choice.provider;
-                active = assemble(directory, emitter, input, &turn, &selected, strategy).await?;
+                active = assemble(directory, emitter, &turn, &selected, strategy).await?;
                 let selection = selected.clone();
                 let switched = Box::new(selection);
                 let update = Update::Switched(switched);

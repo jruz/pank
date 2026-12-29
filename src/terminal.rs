@@ -82,9 +82,8 @@ pub enum Error {
 #[derive(Debug)]
 enum Request {
     Compact,
-    Continue(String),
+    Handoff,
     Message(String),
-    Summarize(String),
     WorkerNotice,
 }
 
@@ -123,11 +122,9 @@ type AgentAction = futures_util::future::BoxFuture<'static, Result<Option<Submis
 type Notification = futures_util::future::BoxFuture<'static, Result<bool, crate::lifecycle::Error>>;
 
 enum Flow {
-    Continuation(String),
     Deciding(AgentAction),
     Exit,
     Idle,
-    Steered,
 }
 
 #[derive(Clone, Copy)]
@@ -2397,7 +2394,7 @@ async fn session_action(
             }
         }
         SessionStep::Handoff => {
-            return summary_request(terminal, events, screen, state).await;
+            return handoff_request(terminal, events, screen, state).await;
         }
     }
     Ok(None)
@@ -2492,7 +2489,7 @@ async fn reference_request(
     Ok(sent)
 }
 
-async fn summary_request(
+async fn handoff_request(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
     screen: &mut Screen,
@@ -2501,32 +2498,14 @@ async fn summary_request(
     if !sendable(terminal, events, screen, state).await? {
         return Ok(None);
     }
-    session::delivery(&state.execution, session::Transition::Handoff).await;
-    let Some(mut foreground) = retire_workers(
-        terminal,
-        events,
-        screen,
-        &mut state.execution,
-        Feedback::Checkpoint,
-    )
-    .await?
-    else {
+    if config::options().no_session || state.conversation.saved_id.is_none() {
+        let reason = "Handoff requires a saved conversation".to_owned();
+        let event = Feedback::Handoff(reason);
+        report_feedback(terminal, events, screen, &mut state.execution, event).await?;
         return Ok(None);
-    };
-    let file = screen.views.handoff.clone();
-    let handlers = screen.views.handlers.clone();
-    let preparation = prepare_summary(state, &file, &handlers);
-    match responsive(terminal, events, screen, &mut foreground, preparation).await? {
-        Ok(_) if matches!(screen.flow, Flow::Exit) => Ok(None),
-        Ok(request) => {
-            let next = Some(request);
-            Ok(next)
-        }
-        Err(notice) => {
-            show_text(screen, &notice);
-            Ok(None)
-        }
     }
+    let request = Some(Request::Handoff);
+    Ok(request)
 }
 
 async fn attend<T>(
@@ -2598,29 +2577,6 @@ async fn retire_workers(
             Ok(None)
         }
     }
-}
-
-async fn prepare_summary(
-    state: &mut session::Session,
-    file: &std::path::Path,
-    handlers: &std::path::Path,
-) -> Result<Request, String> {
-    if let Err(error) = session::finish_workers(state).await {
-        let notice = failure_notice(handlers, Feedback::Checkpoint, &error).await;
-        return Err(notice);
-    }
-    let ids = session::running_jobs(&state.execution).await;
-    let path = Some(file);
-    let event = Policy::Summary(ids);
-    let error = match handoff::prompt(path, event).await {
-        Ok(prompt) => {
-            let request = Request::Summarize(prompt);
-            return Ok(request);
-        }
-        Err(error) => error,
-    };
-    let notice = failure_notice(handlers, Feedback::Handoff, &error).await;
-    Err(notice)
 }
 
 async fn reset(
@@ -3389,7 +3345,6 @@ fn dispatch(screen: &mut Screen, turn: Option<&mut session::Turn<'_>>, action: A
         Action::Submit(message) => restore(screen, message),
         Action::Steer(message) => {
             if let Some(active) = turn {
-                screen.flow = Flow::Steered;
                 let queued = ui::Message::Queue(&message);
                 ui::update(&mut screen.model, queued);
                 session::steer(active, message);
@@ -3484,13 +3439,7 @@ async fn next_message(
 ) -> Result<Option<Submission>, Error> {
     let mut action = match std::mem::replace(&mut screen.flow, Flow::Idle) {
         Flow::Deciding(task) => Some(task),
-        Flow::Continuation(summary) => {
-            let request = Request::Continue(summary);
-            let queued = Submission::Prepared(request);
-            let submission = Some(queued);
-            return Ok(submission);
-        }
-        Flow::Exit | Flow::Idle | Flow::Steered => None,
+        Flow::Exit | Flow::Idle => None,
     };
     show_turns(screen, &state.conversation);
     loop {
@@ -3605,7 +3554,6 @@ fn stop_origin(origin: crate::events::TurnOrigin) -> pank_gleam::contracts::stop
     match origin {
         crate::events::TurnOrigin::User => pank_gleam::contracts::stop::Origin::User,
         crate::events::TurnOrigin::Compact => pank_gleam::contracts::stop::Origin::Compact,
-        crate::events::TurnOrigin::Summary => pank_gleam::contracts::stop::Origin::Summary,
         crate::events::TurnOrigin::Continuation => {
             pank_gleam::contracts::stop::Origin::Continuation
         }
@@ -3699,16 +3647,11 @@ async fn hook_update(
 
 fn display_request(screen: &mut Screen, request: &Request) -> Option<String> {
     let message = match request {
-        Request::Message(message) | Request::Summarize(message) | Request::Continue(message) => {
-            message
-        }
-        Request::Compact | Request::WorkerNotice => return None,
+        Request::Message(message) => message,
+        Request::Compact | Request::Handoff | Request::WorkerNotice => return None,
     };
     let sending = ui::Message::Sending(message);
     ui::update(&mut screen.model, sending);
-    if matches!(request, Request::Continue(_)) {
-        return None;
-    }
     let draft = message.clone();
     Some(draft)
 }
@@ -3719,80 +3662,18 @@ fn submit_request(
     draft: Option<String>,
 ) -> Option<session::Checkpoint> {
     let checkpoint = session::submit(state, draft);
-    if matches!(request, Request::Compact) {
-        state.conversation.compact = Some(context::Compact::Manual);
-        return None;
-    }
-    checkpoint
+    state.conversation.compact = Some(match request {
+        Request::Compact => context::Compact::Manual,
+        Request::Handoff => context::Compact::Handoff,
+        Request::Message(_) | Request::WorkerNotice => return checkpoint,
+    });
+    None
 }
 
-async fn recover_summary(
-    terminal: &mut Render<'_>,
-    events: &mut Input<'_>,
-    screen: &mut Screen,
-    state: &mut session::Session,
-    failure: crate::diagnostics::Failure,
-    reader: &str,
-) -> Result<Option<String>, Error> {
-    if config::options().no_session {
-        return Ok(None);
-    }
-    let Some(id) = state.conversation.saved_id.as_deref() else {
-        return Ok(None);
-    };
-    let file = screen.views.handoff.clone();
-    let ids = session::running_jobs(&state.execution).await;
-    let event = Policy::Recovery {
-        failure: crate::diagnostics::failure_name(failure).to_owned(),
-        id: id.to_owned(),
-        reader: reader.to_owned(),
-        jobs: ids,
-    };
-    let file = file.as_path();
-    let path = Some(file);
-    let policy = handoff::optional(path, event);
-    let execution = &mut state.execution;
-    match responsive(terminal, events, screen, execution, policy).await? {
-        Ok(prompt) => Ok(prompt),
-        Err(reason) => {
-            let error = Error::Policy(reason);
-            let detail = error.to_string();
-            let feedback = Feedback::Handoff(detail);
-            report_feedback(terminal, events, screen, execution, feedback).await?;
-            Ok(None)
-        }
-    }
-}
-
-async fn after_reply(
-    terminal: &mut Render<'_>,
-    events: &mut Input<'_>,
-    screen: &mut Screen,
-    state: &mut session::Session,
-    request: Request,
-    outcome: ui::TurnOutcome,
-) -> Result<Option<String>, Error> {
-    let continuation = match request {
-        Request::Continue(_) => true,
-        Request::Summarize(_) if matches!(screen.flow, Flow::Steered) => {
-            report_feedback(
-                terminal,
-                events,
-                screen,
-                &mut state.execution,
-                Feedback::Steered,
-            )
-            .await?;
-            return Ok(None);
-        }
-        Request::Summarize(_) => {
-            let handoff = transfer(terminal, events, screen, state, outcome);
-            return Box::pin(handoff).await;
-        }
-        Request::Message(_) | Request::WorkerNotice | Request::Compact => false,
-    };
+fn after_reply(screen: &mut Screen, request: &Request, outcome: ui::TurnOutcome) {
+    let continuation = matches!(request, Request::Handoff);
     let ui::TurnOutcome::Completed(text) = outcome else {
-        return Ok(None);
+        return;
     };
     let file = screen.views.handoff.clone();
     let task: AgentAction = Box::pin(async move {
@@ -3815,77 +3696,6 @@ async fn after_reply(
         Ok(submission)
     });
     screen.flow = Flow::Deciding(task);
-    Ok(None)
-}
-
-async fn transfer(
-    terminal: &mut Render<'_>,
-    events: &mut Input<'_>,
-    screen: &mut Screen,
-    state: &mut session::Session,
-    outcome: ui::TurnOutcome,
-) -> Result<Option<String>, Error> {
-    let (answer, recovered) = match outcome {
-        ui::TurnOutcome::Completed(text) => (Some(text), false),
-        ui::TurnOutcome::StreamFailed { failure, reader } => {
-            let prompt = recover_summary(terminal, events, screen, state, failure, &reader).await?;
-            if matches!(screen.flow, Flow::Exit) {
-                return Ok(None);
-            }
-            (prompt, true)
-        }
-        ui::TurnOutcome::Cancelled | ui::TurnOutcome::Failed => (None, false),
-    };
-    let response = answer
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty());
-    let Some(summary) = response else {
-        report_feedback(
-            terminal,
-            events,
-            screen,
-            &mut state.execution,
-            Feedback::Summary,
-        )
-        .await?;
-        return Ok(None);
-    };
-    let previous = state.id.clone();
-    let fresh = Conversation {
-        history: vec![serde_json::json!({"role":"user","content":summary})],
-        ..Conversation::default()
-    };
-    if !reset(
-        terminal,
-        events,
-        screen,
-        state,
-        fresh,
-        session::Transition::Handoff,
-    )
-    .await?
-    {
-        return Ok(None);
-    }
-    report_feedback(
-        terminal,
-        events,
-        screen,
-        &mut state.execution,
-        if recovered {
-            Feedback::Recovered(previous)
-        } else {
-            Feedback::Transferred(previous)
-        },
-    )
-    .await?;
-    if matches!(screen.flow, Flow::Exit) {
-        return Ok(None);
-    }
-    let message = summary.to_owned();
-    let continuation = Some(message);
-    Ok(continuation)
 }
 
 async fn select_request(
@@ -3902,7 +3712,7 @@ async fn select_request(
             }
             Some(request)
         }
-        Some(Submission::Handoff) => summary_request(terminal, events, screen, state).await?,
+        Some(Submission::Handoff) => handoff_request(terminal, events, screen, state).await?,
         Some(Submission::Command(invocation)) => {
             let task = handle_command(events, screen, state, &invocation, terminal);
             Box::pin(task).await?
@@ -3922,8 +3732,7 @@ async fn select_request(
 fn request_origin(request: &Request) -> (crate::events::TurnOrigin, &'static str) {
     match request {
         Request::Compact => (crate::events::TurnOrigin::Compact, "compact"),
-        Request::Summarize(_) => (crate::events::TurnOrigin::Summary, "summary"),
-        Request::Continue(_) => (crate::events::TurnOrigin::Continuation, "continuation"),
+        Request::Handoff => (crate::events::TurnOrigin::Continuation, "continuation"),
         Request::Message(_) => (crate::events::TurnOrigin::User, "message"),
         Request::WorkerNotice => (crate::events::TurnOrigin::WorkerNotice, "notice"),
     }
@@ -3933,9 +3742,7 @@ const fn turn_outcome(completed: &ui::TurnOutcome) -> crate::events::Outcome {
     match completed {
         ui::TurnOutcome::Completed(_) => crate::events::Outcome::Done,
         ui::TurnOutcome::Cancelled => crate::events::Outcome::Cancelled,
-        ui::TurnOutcome::Failed | ui::TurnOutcome::StreamFailed { .. } => {
-            crate::events::Outcome::Error
-        }
+        ui::TurnOutcome::Failed => crate::events::Outcome::Error,
     }
 }
 
@@ -3972,9 +3779,6 @@ pub async fn drive(
     screen.views.listeners = listener_view(&state.execution);
     let result = async {
         while !matches!(screen.flow, Flow::Exit) {
-            if !matches!(screen.flow, Flow::Continuation(_)) {
-                session::delivery(&state.execution, session::Transition::Switch).await;
-            }
             session::activate(&mut state).await?;
             let request = match select_request(terminal, events, &mut screen, &mut state).await? {
                 Selection::Exit => break,
@@ -4022,26 +3826,14 @@ pub async fn drive(
                 break;
             }
             let outcome = turn_outcome(&completed);
-            let settlement = after_reply(
-                terminal,
-                events,
-                &mut screen,
-                &mut state,
-                request,
-                completed,
-            );
-            if let Some(next) = Box::pin(settlement).await? {
-                screen.flow = Flow::Continuation(next);
-            } else {
-                let stop = pending_stop(origin, outcome);
-                screen.pending_stop = Some(stop);
-            }
+            after_reply(&mut screen, &request, completed);
+            let stop = pending_stop(origin, outcome);
+            screen.pending_stop = Some(stop);
         }
         Ok(())
     }
     .await;
     close_prompt(&mut screen, &state.execution);
-    session::delivery(&state.execution, session::Transition::Switch).await;
     let cleanup = session::shutdown(&mut state).await;
     outcome::finish(result, cleanup, Error::Multiple)?;
     Ok(state.conversation.saved_id)

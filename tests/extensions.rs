@@ -485,8 +485,8 @@ async fn role_request(
     name: &str,
     run: impl Future<Output = Output>,
 ) -> serde_json::Value {
-    let mut captured = Vec::new();
-    let mut recovered = false;
+    let mut captured = Vec::<serde_json::Value>::new();
+    let mut continued = false;
     let server = async {
         loop {
             let (socket, body) = capture(&fixture.server).await;
@@ -494,15 +494,22 @@ async fn role_request(
             let response = if message.contains("delegate") {
                 let args = serde_json::json!({"role":name,"phase":5_u8});
                 call("subagents_spawn", "spawn", &args)
-            } else if message.contains("Current runtime state supersedes earlier reports") {
+            } else if message.contains("Current runtime state supersedes earlier reports")
+                || (message.contains("function_call_output") && message.contains("rules"))
+            {
                 let input = body.get("input").expect("input").to_string();
                 assert_eq!(input.matches("Phase 5").count(), 1, "{input}");
-                assert!(!input.contains("function_call"), "{input}");
+                assert_eq!(
+                    input.contains("function_call"),
+                    name == "reviewer",
+                    "{input}"
+                );
+                assert_eq!(message.contains("Resume your assignment"), name == "worker");
+                let before = captured.first().expect("initial request");
+                assert_eq!(body.get("tools"), before.get("tools"));
                 let tools = tool_names(&body);
-                assert!(tools.contains("sessions_read"));
-                assert!(!tools.contains("sessions_list"));
-                assert!(!tools.contains("sessions_search"));
-                recovered = true;
+                assert!(!tools.iter().any(|tool| tool.starts_with("sessions_") || tool.starts_with("subagents_")));
+                continued = true;
                 reply("finished")
             } else if message.contains("Phase 5") {
                 captured.push(serde_json::json!({
@@ -522,7 +529,7 @@ async fn role_request(
     };
     let output = bounded(server, run).await;
     success(&output);
-    assert!(recovered, "expected handoff for {name}");
+    assert!(continued, "missing continuation for {name}");
     assert_eq!(captured.len(), 1);
     captured.pop().expect("role request")
 }
@@ -1321,6 +1328,9 @@ async fn terminated_worker_keeps_its_workspace_transcript() {
 async fn worker_hands_off_within_its_context_window() {
     let fixture = fixture("window", &[("shout.scm", SHOUT)]).await;
 
+    let settings = CONFIG.replace("builder", "worker");
+    let config = fixture.root.join("config.gleam");
+    fs::write(config, settings).await.expect("worker role");
     let file = fixture.root.join("large.txt");
     let large = "x".repeat(60_000);
     fs::write(&file, large).await.expect("file");
@@ -1337,14 +1347,14 @@ async fn worker_hands_off_within_its_context_window() {
                 assert_eq!(input.matches("Phase 1").count(), 1, "{input}");
                 respond(socket, &[reply("handed off")], 100).await;
             } else if message.contains("delegate") {
-                let arguments = serde_json::json!({"role":"builder","phase":1_u8});
+                let arguments = serde_json::json!({"role":"worker","phase":1_u8});
                 respond(socket, &[call("subagents_spawn", "spawn", &arguments)], 100).await;
             } else if message.contains("Phase 1") {
                 let arguments = serde_json::json!({"path":file});
                 let first = call("read", "first", &arguments);
                 let second = call("read", "second", &arguments);
                 respond(socket, &[first, second], 190_000).await;
-            } else if message.contains("(builder):") {
+            } else if message.contains("(worker):") {
                 assert!(message.contains("handed off"), "{message}");
                 respond(socket, &[reply("finished")], 100).await;
             } else {

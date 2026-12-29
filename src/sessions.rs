@@ -1,7 +1,7 @@
-use crate::context::{self, Conversation};
+use crate::context::{self, Conversation, Pending};
 use crate::digest;
 use crate::identity;
-use crate::journal::{self, Pending, Stamp, Target};
+use crate::journal::{self, Stamp, Target};
 use crate::operation::{self, Calls, Change, Operation};
 use crate::runtime;
 use serde_json::{Value, json};
@@ -829,7 +829,12 @@ pub fn extension(saved: &mut Conversation, namespace: &str, data: &Value) -> Res
     Ok(())
 }
 
-async fn batch(location: Target, saved: &Conversation, create: bool) -> Result<Batch, Error> {
+async fn batch(
+    location: Target,
+    saved: &Conversation,
+    create: bool,
+    projection: Option<&(context::Compaction, Value)>,
+) -> Result<Batch, Error> {
     if !valid_id(&location.id) {
         return Err(Error::InvalidId);
     }
@@ -868,7 +873,22 @@ async fn batch(location: Target, saved: &Conversation, create: bool) -> Result<B
         fields.insert(key, provider);
         entries.push(entry);
     }
-    let state = json!({"history":[],"cache_key":saved.cache_key,"compaction":saved.compaction,"pending_notices":saved.pending_notices,"omitted":saved.omitted,"notice_starts":saved.notice_starts,"last_input_tokens":saved.last_input_tokens});
+    let empty = std::collections::BTreeSet::new();
+    let mut starts = saved.notice_starts.clone();
+    let (compaction, omitted, tokens) = match projection {
+        None => (
+            saved.compaction.as_ref(),
+            &saved.omitted,
+            saved.last_input_tokens,
+        ),
+        Some((cut, pointer)) => {
+            let index = saved.history.len();
+            starts.insert(index);
+            entries.push(json!({"type":"message","provider":pointer}));
+            (Some(cut), &empty, None)
+        }
+    };
+    let state = json!({"history":[],"cache_key":saved.cache_key,"compaction":compaction,"pending_notices":saved.pending_notices,"omitted":omitted,"notice_starts":starts,"last_input_tokens":tokens});
     entries.push(json!({"type":"checkpoint","state":state}));
     let source = journal.source.clone();
     Ok(Batch {
@@ -998,7 +1018,7 @@ async fn write(
     saved: &Conversation,
     create: bool,
 ) -> Result<(String, Stamp), Error> {
-    let pending = batch(location, saved, create).await?;
+    let pending = batch(location, saved, create, None).await?;
     tokio::task::spawn_blocking(move || publish(pending)).await?
 }
 
@@ -1021,11 +1041,12 @@ pub async fn save(root: &Path, project: &str, id: &str, saved: &Conversation) ->
 
 pub async fn complete(saved: &mut Conversation) -> Result<(), Error> {
     let journal = &mut saved.journal;
-    if let Some(pending) = &mut journal.pending {
+    if let Some(pending) = &mut saved.publication {
         let result = (&mut pending.task).await;
         let length = pending.length;
         let events = pending.events;
-        journal.pending = None;
+        let projection = pending.projection.take();
+        saved.publication = None;
         let (tip, version) = result??;
         journal.stamp = Some(version);
         let revision = tip.clone();
@@ -1037,23 +1058,50 @@ pub async fn complete(saved: &mut Conversation) -> Result<(), Error> {
                 journal.extensions.push(event);
             }
         }
+        if let Some((cut, pointer)) = projection {
+            context::hand_off(saved, cut, pointer);
+        }
     }
     Ok(())
 }
 
 pub async fn flush(saved: &mut Conversation, create: bool) -> Result<(), Error> {
+    let write = commit(saved, create, None);
+    Box::pin(write).await
+}
+
+pub async fn publish_projection(
+    saved: &mut Conversation,
+    cut: context::Compaction,
+    pointer: Value,
+) -> Result<(), Error> {
+    let projection = Some((cut, pointer));
+    commit(saved, false, projection).await
+}
+
+async fn commit(
+    saved: &mut Conversation,
+    create: bool,
+    projection: Option<(context::Compaction, Value)>,
+) -> Result<(), Error> {
     complete(saved).await?;
     if let Some(location) = saved.journal.target.clone()
         && !crate::config::options().no_session
     {
-        let batch = batch(location, saved, create).await?;
+        let staged = projection.as_ref();
+        let batch = batch(location, saved, create, staged).await?;
         let task = tokio::task::spawn_blocking(move || publish(batch));
-        saved.journal.pending = Some(Pending {
+        let added = projection.is_some();
+        saved.publication = Some(Pending {
             task,
-            length: saved.history.len(),
+            length: saved.history.len() + usize::from(added),
             events: saved.journal.events.len(),
+            projection,
         });
-        complete(saved).await?;
+        return complete(saved).await;
+    }
+    if let Some((cut, pointer)) = projection {
+        context::hand_off(saved, cut, pointer);
     }
     Ok(())
 }

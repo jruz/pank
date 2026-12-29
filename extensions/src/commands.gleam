@@ -140,7 +140,7 @@ pub fn registry() -> List(c.Command) {
       name: "/handoff",
       title: "Hand off session",
       shortcut: "",
-      help: "Summarize the conversation for a fresh session.",
+      help: "Continue from the saved conversation with fresh context.",
       group: "Sessions",
       usage: "",
       arguments: c.NoArgs,

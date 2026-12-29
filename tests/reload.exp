@@ -899,9 +899,9 @@ pub fn render(data: i.Facts) -> i.View { render(data) }}
     starts 2
     if {![string match "*--resume stand-in --resume-session-at=reply-3" [string trim [recorded arguments]]]} {error "Session was not resumed: [recorded arguments]"}
     if {[string first "conversation-history" [recorded received]] >= 0} {error "Resumed session replayed its history"}
-    contextFile $directory {400_000 3000 {c.Projection(continuation(session, note, workers, jobs),} {c.Projection("fixture pointer",}}
+    contextFile $directory {400_000 3000 {Resume work from the saved conversation.} {fixture pointer}}
     exec tmux send-keys -t $pane tools Enter
-    screen "Context budget reached."
+    screen "Context compacted at budget limit"
     settled "Reply 1"
     starts 4
     until {[string first "fixture pointer" [set sent [lindex [split [string trim [recorded received]] "\n"] end]]] >= 0} {Expected a fresh Claude context: $sent}
@@ -1221,17 +1221,10 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     statuses {idle working}
     exec tmux send-keys -t $pane Escape
     statuses {idle working idle}
-    set savedDir [glob $home/.config/pank/sessions/project-*]
-    file rename $savedDir $savedDir.bak
-    close [open $savedDir w]
+    contextFile $home/extensions {{-> workflow(command, empty)} {-> decide(event)}}
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /handoff Enter
-    puts [screen "Could not checkpoint; session unchanged:"]
-    file delete $savedDir
-    file rename $savedDir.bak $savedDir
-    contextFile $home/extensions {{c.Summary(jobs) ->} {c.Summary([]) -> decide(event)
-    c.Summary(jobs) ->}}
-    exec tmux send-keys -t $pane /handoff Enter
     screen "Evaluation limit exceeded"
+    file delete $home/extensions/context.gleam
     models {[c.preset("invalid")]}
     screen "Provider error:"
     quit
@@ -2133,14 +2126,14 @@ pub fn render(data: s.Status) -> s.Rows {
     }
     set states {idle working done working done working done clear idle working done clear}
     } elseif {$argv eq "handoff"} {
-    configured [workerFields builder "Build fixture" codex/gpt-6.3-astra:medium {["read"]}]
+    configured [workerFields worker "Build fixture" codex/gpt-6.3-astra:medium {["read"]}]
     exec tmux send-keys -t $pane "first prompt" Enter
     screen "Agents: 1"
     marker main-requested
     exec tmux send-keys -t $pane "keep this steering" Enter
     screen "keep this steering"
     touch main-steered
-    puts [screen "Context budget reached."]
+    puts [screen "Context compacted at budget limit"]
     puts [screen "main continued"]
     screen "Agents: 1"
     touch main-continued
@@ -2598,37 +2591,31 @@ pub fn update(state: String, event: l.Event) -> l.Update {
     exec tmux send-keys -t $pane draft
     puts [screen "Session unchanged: context.gleam:"]
     screen "│ draft "
-    contextFile $home/extensions {{c.Summary(jobs) ->} {c.Summary([]) -> decide(event)
-    c.Summary(jobs) ->}}
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /handoff Enter
-    exec tmux send-keys -t $pane probe
+    contextFile $home/extensions {{c.ResumeSaved(id, reader, workers, jobs) ->} {c.ResumeSaved(_, _, _, [_, ..]) -> decide(event)
+    c.ResumeSaved(id, reader, workers, jobs) ->}}
+    exec tmux send-keys -t $pane C-u /handoff Enter probe
     screen "│ probe "
-    exec tmux send-keys -t $pane C-c
-    screen "Press Ctrl-C again to exit"
-    absent "Press Ctrl-C again to exit"
-    puts [screen "Session unchanged: context.gleam:"]
+    screen "Evaluation limit exceeded"
     file delete $home/extensions/context.gleam
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /handoff Enter
-    puts [screen "Handoff failed. Session unchanged."]
     set savedDir [glob $home/.config/pank/sessions/project-*]
     set previous [glob $savedDir/*.jsonl]
-    set expected [file rootname [file tail $previous]]
-    file rename $savedDir $savedDir.bak
-    close [open $savedDir w]
-    gleam interface [bundledView interface {{Could not checkpoint; session unchanged:} {Cannot save conversation:}}]
-    exec tmux send-keys -t $pane /handoff Enter
-    types saving "interface.gleam"
-    puts [screen "Cannot save conversation:"]
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
-    file delete $home/extensions/interface.gleam
-    file delete $savedDir
-    file rename $savedDir.bak $savedDir
+    set original [file rootname [file tail $previous]]
+    touch reference-$original
+    exec tmux send-keys -t $pane C-u /handoff Enter
+    screen "cancel continuation"
+    exec tmux send-keys -t $pane Escape
+    screen "cancelled"
+    screen "changed: idle"
+    herdr idle
+    set cancelledStates [states]
+    if {[lrange $cancelledStates end-1 end] ne {working idle}} {error "Cancellation did not settle: $cancelledStates"}
     exec tmux send-keys -t $pane /handoff Enter
     screen "changed: streaming"
     exec tmux send-keys -t $pane "change direction" Enter pending
     screen "│ pending "
-    touch summary-steered
-    puts [screen "Handoff cancelled by steering. Session unchanged."]
+    touch continuation-steered
+    settled "unrelated answer"
+    screen "│ pending "
     extension hook {(on "job_end" (lambda (event)
         (action-tool-notice (string-append "Delivered " (ui-field event "notice")))))}
     launchJobs {{while ! test -f ../release-job; do sleep 0.05; done}} single 20
@@ -2645,22 +2632,10 @@ pub fn update(state: String, event: l.Event) -> l.Update {
     puts [screen "Delivered Background job 2"]
     exec tmux send-keys -t $pane Escape
     touch job-completed
-    marker summary-checkpoint-locked
-    absent "changed: streaming"
-    exec tmux send-keys -t $pane locked
-    puts [screen "│ locked "]
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
-    absent "│ locked "
-    touch release-summary-checkpoint
-    screen "Previous session:"
-    types typed "interface.gleam"
-    if {[persisted {"provider":\{"content":"continue from user summary","role":"user"\}}] != 1} {error "Handoff summary was not checkpointed before feedback"}
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace
     settled "handled transferred job"
-    set manual [screen "manual handoff resumed"]
-    if {[string first "Previous session: $expected" $manual] < 0} {error "Session changed on failure: $manual"}
-    if {![regexp {Previous session: ([0-9a-f-]+)} $manual _ original]} {error "Missing handoff ID: $manual"}
-    puts $manual
+    puts [screen "manual handoff resumed"]
+    if {[glob $savedDir/*.jsonl] ne $previous} {error "Manual handoff changed the session"}
+    if {[persisted {sessions_read.*Running job IDs: 1, 2}] != 1} {error "Missing saved continuation"}
     puts [screen "Feedback: context.gleam: expected Skip or Handoff"]
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
     set delivered [screen "Background job 2 finished"]
@@ -2703,18 +2678,17 @@ pub fn update(state: String, event: l.Event) -> l.Update {
     screen " transfer\n"
     config {spinner: True}
     touch automatic-handoff
-    settled "/handoff"
+    screen "/handoff"
     apart "Preparing the next session" "/handoff"
     exec tmux send-keys -t $pane auto-draft
     screen "│ auto-draft "
     exec tmux send-keys -t $pane C-u
     absent "│ auto-draft "
     config {spinner: False}
+    touch automatic-reference
     settled "fresh reply"
-    set automatic [screen "fresh reply"]
-
-    if {![regexp {Previous session: ([0-9a-f-]+)} $automatic _ second] || $second eq $original} {error "Expected distinct handoffs: $automatic"}
-    puts $automatic
+    if {[glob $savedDir/*.jsonl] ne $previous} {error "Automatic handoff changed the session"}
+    puts [screen "fresh reply"]
     puts [screen "Cache:   ────────── MISS"]
     set colors [capture -e]
     if {![regexp {(31|38;5;1)[^m]*mMISS} $colors]} {error "Cache miss is not red"}
@@ -2729,7 +2703,7 @@ pub fn update(state: String, event: l.Event) -> l.Update {
     statusRow {"changed: " <> data.phase}
     exec tmux send-keys -t $pane "/resume $original" Enter
     screen "unrelated answer"
-    screen "user summary"
+    screen "manual handoff resumed"
     exec tmux send-keys -t $pane C-Home
     screen " alpha"
     exec tmux send-keys -t $pane C-End
@@ -2766,7 +2740,7 @@ pub fn update(state: String, event: l.Event) -> l.Update {
     file delete $home/extensions/instructions.gleam
     models {[c.preset("invalid")]} $workerFields
     screen "Provider error:"
-    managed "5 of 5"
+    managed "3 of 3"
     exec tmux send-keys -t $pane /sessions Enter
     screen "/resume "
     models {[c.preset("codex/gpt-6.3-astra:medium")]} $workerFields
@@ -2805,7 +2779,7 @@ pub fn update(state: String, event: l.Event) -> l.Update {
     touch draft-submitted
     screen "delegation complete"
     screen "│ draft "
-    set states {idle working done working done working done working done idle working done working done working done working done idle working done idle working done idle working done clear}
+    set states [concat $cancelledStates {working done working done working done working done idle working done idle working done idle working done clear}]
     }
     statuses [lrange $states 0 end-1]
     quit

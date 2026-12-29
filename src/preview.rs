@@ -131,7 +131,7 @@ pub async fn run(args: &Arguments) -> Result<String, Error> {
     let options = config::options();
     let restriction = pank::handoff::restriction(directory, &provider, false).await?;
     let unrestricted = restriction.is_none();
-    runtime::select_tools(&mut engine, names, false, unrestricted, options)?;
+    runtime::select_tools(&mut engine, names, unrestricted, options)?;
     if args.show_config {
         let tools = runtime::definitions(&engine);
         let text = report(&settings, &profile, &snapshot, tools)?;

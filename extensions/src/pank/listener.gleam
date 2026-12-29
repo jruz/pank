@@ -18,13 +18,11 @@ pub type StartReason {
   Startup
   New
   Resume
-  Handoff
 }
 
 pub type TurnOrigin {
   User
   Compact
-  Summary
   Continuation
   WorkerNotice
 }

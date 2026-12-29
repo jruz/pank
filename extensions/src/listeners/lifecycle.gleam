@@ -16,7 +16,6 @@ fn reason_name(reason: l.StartReason) -> String {
     l.Startup -> "startup"
     l.New -> "new"
     l.Resume -> "resume"
-    l.Handoff -> "handoff"
   }
 }
 
@@ -24,7 +23,6 @@ fn origin_name(origin: l.TurnOrigin) -> String {
   case origin {
     l.User -> "user"
     l.Compact -> "compact"
-    l.Summary -> "summary"
     l.Continuation -> "continuation"
     l.WorkerNotice -> "worker_notice"
   }

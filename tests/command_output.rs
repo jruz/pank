@@ -66,7 +66,7 @@ async fn investigate() {
 }
 
 #[tokio::test]
-async fn long_unicode_line_resumes_across_handoff() {
+async fn long_unicode_line_resumes_from_cursor() {
     let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
     pank::runtime::initialize(binary);
     let owner = jobs::Registry::default();
@@ -90,8 +90,6 @@ async fn long_unicode_line_resumes_across_handoff() {
         }
         assert!(cursor.starts_with("1+"), "{cursor}");
         assert_ne!(after.as_deref(), Some(cursor));
-        jobs::set_delivery(&owner, jobs::DeliveryMode::Handoff).await;
-        jobs::set_delivery(&owner, jobs::DeliveryMode::Open).await;
         let next = cursor.to_owned();
         after = Some(next);
     }
@@ -144,8 +142,6 @@ async fn wake_and_continue() {
     let first = read(&owner, json!({"path":"job://1"})).await;
     let (_, cursor) = first.split_once("after: ").expect("cursor");
     assert_eq!(cursor, "1");
-    jobs::set_delivery(&owner, jobs::DeliveryMode::Handoff).await;
-    jobs::set_delivery(&owner, jobs::DeliveryMode::Open).await;
     for expected in ["ready:", "alert:", "finished"] {
         let pending = jobs::next_notice(&owner);
         let notice = timeout(deadline, pending).await.expect("notice").text;

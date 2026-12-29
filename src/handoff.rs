@@ -151,11 +151,22 @@ pub async fn projection(directory: Option<&Path>, facts: Facts<'_>) -> Result<Pr
         workers,
         jobs: facts.jobs,
     };
-    let Decision::Projection(message, roles) = decide(path, event).await? else {
-        let error = Error::Policy("expected projection");
-        return Err(error);
-    };
-    Ok(Projection { message, roles })
+    let missing = Error::Policy("expected projection");
+    selection(path, event).await?.ok_or(missing)
+}
+
+pub async fn selection(path: Option<&Path>, event: Event) -> Result<Option<Projection>, Error> {
+    match decide(path, event).await? {
+        Decision::Skip => Ok(None),
+        Decision::Projection(message, roles) => {
+            let selected = Some(Projection { message, roles });
+            Ok(selected)
+        }
+        Decision::Text(_) | Decision::Step(_) | Decision::Sizes(..) => {
+            let error = Error::Policy("expected projection or Skip");
+            Err(error)
+        }
+    }
 }
 
 pub async fn notice(
@@ -164,6 +175,7 @@ pub async fn notice(
     tokens: Option<u32>,
 ) -> Result<Option<String>, Error> {
     let event = match trigger {
+        Trigger::Handoff => Feedback::Continued(tokens),
         Trigger::Manual => Feedback::Manual(tokens),
         Trigger::Agent => Feedback::Agent(tokens),
         Trigger::Budget => Feedback::Budget(tokens),

@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 pub enum Origin {
     User,
     Compact,
-    Summary,
     Continuation,
     WorkerNotice,
 }
@@ -92,7 +91,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         &[
             ("User", &[]),
             ("Compact", &[]),
-            ("Summary", &[]),
             ("Continuation", &[]),
             ("WorkerNotice", &[]),
         ],
@@ -110,9 +108,8 @@ fn encode_origin(origin: Origin) -> Value {
     let index = match origin {
         Origin::User => 0,
         Origin::Compact => 1,
-        Origin::Summary => 2,
-        Origin::Continuation => 3,
-        Origin::WorkerNotice => 4,
+        Origin::Continuation => 2,
+        Origin::WorkerNotice => 3,
     };
     variant(index, [])
 }

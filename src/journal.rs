@@ -51,7 +51,6 @@ pub struct Journal {
     pub extensions: Vec<Value>,
     pub length: usize,
     pub operations: Calls,
-    pub pending: Option<Pending>,
     pub records: collections::BTreeMap<usize, Value>,
     pub requests: Vec<requests::Record>,
     pub restored: usize,
@@ -64,10 +63,3 @@ pub struct Journal {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stamp(pub u64, pub u64, pub u64, pub i64, pub i64);
-
-#[derive(Debug)]
-pub struct Pending {
-    pub events: usize,
-    pub length: usize,
-    pub task: tokio::task::JoinHandle<Result<(String, Stamp), Error>>,
-}

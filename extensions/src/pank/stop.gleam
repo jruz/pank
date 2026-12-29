@@ -11,7 +11,6 @@ pub type Reminder {
 pub type Origin {
   User
   Compact
-  Summary
   Continuation
   WorkerNotice
 }

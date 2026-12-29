@@ -12,10 +12,7 @@ const cache_rows = 10
 const session_page_bytes = 32_000
 
 const instructions =
-  "To start a fresh session when necessary, announce the transition by replying with exactly /handoff and nothing else."
-
-const summary =
-  "Summarize this conversation for a fresh session. Return only the self-contained continuation message. Include the goal, constraints, decisions, completed work, verification, blockers and next action. Tell the next agent to continue automatically. Do not call tools or include credentials."
+  "To continue with fresh context when necessary, reply with exactly /handoff and nothing else."
 
 pub fn budget(window) {
   case window {
@@ -88,28 +85,22 @@ fn joined(items, separator, acc) {
   }
 }
 
-fn job_note(jobs, suffix) {
-  case jobs {
+fn resume(id, reader, workers, jobs) {
+  let agents = case workers {
     [] -> ""
-    _ -> " Running background job IDs: [" <> join(jobs, ", ") <> "]" <> suffix
+    _ ->
+      "\nInspect existing subagents with subagents_list before starting more work."
   }
-}
-
-fn recover(failure, id, reader, jobs) {
-  case failure {
-    "protocol" | "streaming" | "timeout" | "provider" ->
-      c.Text(
-        "The handoff summary stream failed. Read saved session "
-        <> id
-        <> " with "
-        <> reader
-        <> " before doing anything else. Read its pages until you know the goal, decisions and state. "
-        <> "Ignore the final handoff summary request and any partial summary. "
-        <> "Continue the original work automatically without requesting another handoff."
-        <> job_note(jobs, ". Inspect them before restarting work."),
-      )
-    _ -> c.Skip
-  }
+  c.Text(
+    "Resume work from the saved conversation. Read "
+    <> reader
+    <> "({ id: \""
+    <> id
+    <> "\" }) and follow its pages to recover the task and decisions. Ignore the handoff command. "
+    <> agents
+    <> "\n"
+    <> continuation(s.Absent, s.Absent, workers, jobs),
+  )
 }
 
 fn reference(id, message) {
@@ -376,15 +367,17 @@ fn page(id, turn, number, pages, entries) {
 pub fn decide(event: c.Event) -> c.Decision {
   case event {
     c.Instructions -> c.Text(instructions)
-    c.Summary(jobs) ->
-      c.Text(
-        summary
-        <> job_note(
-          jobs,
-          ". Include relevant job IDs and their purpose. These jobs survive handoff. Inspect them with background_list or background_status before restarting anything.",
-        ),
+    c.RoleResume("worker", id, jobs) ->
+      c.Projection(
+        "Resume your assignment in saved conversation "
+          <> id
+          <> ". Follow the retained assignment and steering. "
+          <> continuation(s.Absent, s.Absent, [], jobs),
+        ["user"],
       )
-    c.Recovery(failure, id, reader, jobs) -> recover(failure, id, reader, jobs)
+    c.RoleResume(_, _, _) -> c.Skip
+    c.ResumeSaved(id, reader, workers, jobs) ->
+      resume(id, reader, workers, jobs)
     c.ReferencePrompt(id, message) -> reference(id, message)
     c.Support(provider, model, editing) -> support(provider, model, editing)
     c.Project(session, note, workers, jobs) ->

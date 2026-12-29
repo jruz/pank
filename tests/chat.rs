@@ -1001,97 +1001,49 @@ async fn scripted(server: &net::TcpListener, scenario: &str) {
     conversation_fixture(server, scenario).await;
 }
 
-async fn failed_handoffs(server: &net::TcpListener) {
-    let (empty, history, _) = capture(server).await;
-    assert_eq!(
-        history.pointer("/input/1/content"),
-        Some(&serde_json::json!("alpha"))
-    );
-    assert!(
-        history
-            .pointer("/input/2/content")
-            .expect("summary prompt")
-            .to_string()
-            .contains("Running background job IDs: [1]")
-    );
-    respond(empty, " ").await;
-    let (failed, retained, _) = capture(server).await;
-    assert_eq!(
-        retained.pointer("/input/2/content"),
-        history.pointer("/input/2/content")
-    );
-    respond(failed, "unsaved summary").await;
-    let (pending, _, _) = capture(server).await;
-    wait_for_terminal("summary-steered").await;
-    respond(pending, "discarded summary").await;
-    let (steered, body, _) = capture(server).await;
-    assert!(
-        body.get("input")
-            .expect("steering")
-            .to_string()
-            .contains("change direction")
-    );
-    respond(steered, "unrelated answer").await;
+async fn reference_request(server: &net::TcpListener, jobs: &str) -> (net::TcpStream, String) {
+    let (socket, body, _) = capture(server).await;
+    let items = body
+        .get("input")
+        .and_then(serde_json::Value::as_array)
+        .expect("input");
+    assert_eq!(items.len(), 1, "expected only a reference: {items:?}");
+    let pointer = items.first().expect("reference");
+    assert_eq!(pointer.get("role"), Some(&serde_json::json!("developer")));
+    let text = pointer
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .expect("reference");
+    assert!(text.contains(jobs), "{text}");
+    let id = handoff::session(text).to_owned();
+    (socket, id)
 }
 
 async fn handoffs(server: &net::TcpListener) {
-    failed_handoffs(server).await;
-    let (mut summary, first, _) = capture(server).await;
-    assert!(
-        first
-            .get("input")
-            .expect("history")
-            .to_string()
-            .contains("unrelated answer")
-    );
-    assert_eq!(
-        first.pointer("/input/5/content"),
-        Some(&serde_json::json!("unsaved summary"))
-    );
-    assert_eq!(
-        first.pointer("/input/1/content"),
-        Some(&serde_json::json!("alpha"))
-    );
-    assert!(
-        first
-            .pointer("/input/2/content")
-            .expect("prompt")
-            .to_string()
-            .contains("Summarize this conversation")
-    );
-    let parts = serde_json::json!([
-        {"type":"output_text","text":"continue from "},
-        {"type":"output_text","text":"user summary"}
-    ]);
-    let complete = serde_json::json!({"type":"response.completed","response":{"output":[{"role":"assistant","content":parts}]}});
-    let stream = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {complete}\n\n"
-    );
-    let bytes = stream.as_bytes();
+    let (mut cancelled, original) = reference_request(server, "Running job IDs: 1").await;
+    let marker = format!("reference-{original}");
+    wait_for_terminal(&marker).await;
+    cancelled.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"cancel continuation\"}\n\n").await.expect("stream");
+    let closed = cancelled.read(&mut [0]).await.expect("disconnect");
+    assert_eq!(closed, 0);
+    let (pending, id) = reference_request(server, "Running job IDs: 1").await;
+    assert_eq!(id, original);
+    wait_for_terminal("continuation-steered").await;
+    respond(pending, "continuation answer").await;
+    let (steered, body, _) = capture(server).await;
+    let messages = body.get("input").expect("steering").to_string();
+    assert_eq!(messages.matches("change direction").count(), 1);
+    assert!(!messages.contains("cancel continuation"));
+    respond(steered, "unrelated answer").await;
+    let (manual, manual_id) = reference_request(server, "Running job IDs: 1, 2").await;
+    assert_eq!(manual_id, original);
     let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
-    let home = std::path::PathBuf::from(home);
-    let release = home.join("release-job");
+    let release = std::path::PathBuf::from(home).join("release-job");
     tokio::fs::write(release, "").await.expect("release job");
     wait_for_terminal("job-completed").await;
-    let root = home.join(".config/pank/sessions");
-    let checkpoint_lock = tokio::task::spawn_blocking(move || {
-        let file = std::fs::File::open(root).expect("session directory");
-        file.lock().expect("checkpoint lock");
-        file
-    })
-    .await
-    .expect("checkpoint lock task");
-    let locked = home.join("summary-checkpoint-locked");
-    tokio::fs::write(locked, "")
-        .await
-        .expect("checkpoint locked");
-    summary.write_all(bytes).await.expect("multipart summary");
-    wait_for_terminal("release-summary-checkpoint").await;
-    drop(checkpoint_lock);
-    let fresh = serde_json::json!([{"role":"user","content":"continue from user summary"}]);
-    answer(server, &fresh, "manual handoff resumed").await;
+    respond(manual, "manual handoff resumed").await;
     transferred_job(server).await;
-    automatic_handoff(server).await;
+    automatic_handoff(server, &original).await;
 }
 
 async fn transferred_job(server: &net::TcpListener) {
@@ -1110,14 +1062,17 @@ async fn transferred_job(server: &net::TcpListener) {
     respond(wake, "handled transferred job").await;
 }
 
-async fn automatic_handoff(server: &net::TcpListener) {
-    let expected = serde_json::json!([
-        {"role":"user","content":"continue from user summary"},
-        {"role":"assistant","content":"manual handoff resumed"},
-        {"role":"assistant","content":"handled transferred job"},
-        {"role":"user","content":"transfer"}
-    ]);
-    let mut initiator = request(server, &expected).await;
+async fn automatic_handoff(server: &net::TcpListener, original: &str) {
+    let (mut initiator, body, _) = capture(server).await;
+    let history = body.get("input").expect("working history").to_string();
+    for message in [
+        original,
+        "manual handoff resumed",
+        "handled transferred job",
+        "transfer",
+    ] {
+        assert!(history.contains(message), "{history}");
+    }
     wait_for_terminal("automatic-handoff").await;
     let commentary = serde_json::json!({"role":"assistant","phase":"commentary","content":"Preparing the next session"});
     let action =
@@ -1129,19 +1084,9 @@ async fn automatic_handoff(server: &net::TcpListener) {
     );
     let bytes = stream.as_bytes();
     initiator.write_all(bytes).await.expect("handoff action");
-    let (automatic, second, _) = capture(server).await;
-    assert_eq!(second.pointer("/input/4"), Some(&commentary));
-    assert_eq!(second.pointer("/input/5"), Some(&action));
-    assert!(
-        second
-            .pointer("/input/6/content")
-            .expect("automatic prompt")
-            .to_string()
-            .contains("Summarize this conversation")
-    );
-    respond(automatic, "continue from agent summary").await;
-    let continuation = serde_json::json!([{"role":"user","content":"continue from agent summary"}]);
-    let fresh_socket = request(server, &continuation).await;
+    let (fresh_socket, id) = reference_request(server, "Running job IDs: 1").await;
+    assert_eq!(id, original);
+    wait_for_terminal("automatic-reference").await;
     inspect_server(server, fresh_socket).await;
 }
 

@@ -35,6 +35,7 @@ pub struct Compaction {
 #[derive(Debug)]
 pub enum Compact {
     Agent(CompactArgs),
+    Handoff,
     Manual,
 }
 
@@ -69,9 +70,20 @@ pub struct Conversation {
     #[serde(default)]
     pub pending_notices: Vec<String>,
     #[serde(skip)]
+    pub publication: Option<Pending>,
+    #[serde(skip)]
     pub saved_id: Option<String>,
     #[serde(skip)]
     pub scripts: crate::javascript::Scripts,
+}
+
+#[derive(Debug)]
+pub struct Pending {
+    pub events: usize,
+    pub length: usize,
+    pub projection: Option<(Compaction, Value)>,
+    pub task:
+        tokio::task::JoinHandle<Result<(String, crate::journal::Stamp), crate::journal::Error>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
@@ -192,6 +204,7 @@ fn visible(cut: &Compaction, index: usize, item: &Value) -> bool {
     }
     match item.get("role").and_then(Value::as_str) {
         Some("developer") => index >= cut.notices_from && !cut.superseded.contains(&index),
+        Some("user") if index >= cut.notices_from => true,
         Some(role) => cut.roles.contains(role),
         None => false,
     }

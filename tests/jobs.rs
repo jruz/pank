@@ -83,11 +83,10 @@ async fn invalid_launch_is_not_executed() {
 }
 
 #[tokio::test]
-async fn bounded_output_and_deferred_delivery() {
+async fn bounded_output_and_immediate_delivery() {
     let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
     pank::runtime::initialize(binary);
     let registry = jobs::Registry::default();
-    jobs::set_delivery(&registry, jobs::DeliveryMode::Handoff).await;
     let request =
         serde_json::json!({"commands":[{"command":"printf '%06000d' 1; printf tail; exit 7"}]});
     let started = call(&registry, "background_start", request).await;
@@ -108,9 +107,6 @@ async fn bounded_output_and_deferred_delivery() {
     };
     assert!(status.ends_with("1tail"));
     assert!(status.contains("job://1/1") && status.len() < 4096);
-    assert!(!jobs::wake(&registry).await);
-    assert!(jobs::pending(&registry).await.is_none());
-    jobs::set_delivery(&registry, jobs::DeliveryMode::Open).await;
     assert!(jobs::wake(&registry).await);
     let report = notice(&registry).await;
     assert!(report.starts_with("Background job 1 finished\n\n1. Exited (7) ("));
@@ -197,7 +193,6 @@ async fn forgetting_a_completed_job_preserves_other_notices() {
     let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
     pank::runtime::initialize(binary);
     let registry = jobs::Registry::default();
-    jobs::set_delivery(&registry, jobs::DeliveryMode::Handoff).await;
     let mut changes = jobs::subscribe(&registry);
     for _index in 0_u8..2 {
         let request = serde_json::json!({"commands":[{"command":"true"}]});
@@ -227,7 +222,6 @@ async fn forgetting_a_completed_job_preserves_other_notices() {
         call(&registry, "background_status", id).await,
         "unknown background job: 1"
     );
-    jobs::set_delivery(&registry, jobs::DeliveryMode::Open).await;
     let (sequence, report) = jobs::pending(&registry).await.expect("remaining report");
     assert!(report.starts_with("Background job 2 finished"));
     assert!(!report.contains("Background job 1"));

@@ -64,17 +64,12 @@ pub fn feedback(event: i.Event) -> String {
     i.Startup(detail) -> detail <> ". Starting fresh.\n"
     i.Selection(detail) -> "Cannot save selection: " <> detail <> "\n"
     i.Save(detail) -> "\nCannot save conversation: " <> detail
-    i.Recovered(detail) ->
-      "Summary interrupted. Continuing from saved session: " <> detail <> "\n"
-    i.Transferred(detail) ->
-      "Handoff complete. Previous session: " <> detail <> "\n"
+    i.Continued(tokens) -> compact("via /handoff", tokens)
     i.Manual(tokens) -> compact("via /compact", tokens)
     i.Agent(tokens) -> compact("by agent", tokens)
     i.Budget(tokens) -> compact("at budget limit", tokens)
     i.Oversized ->
       "Message text and current state exceed the context budget. Nothing was removed. Use /reference-this to continue in a new session that can read this one."
-    i.Steered -> "Handoff cancelled by steering. Session unchanged.\n"
-    i.Summary -> "Handoff failed. Session unchanged.\n"
     i.Turn -> "Choose a completed turn: /omit N or /restore N."
   }
 }

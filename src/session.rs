@@ -67,7 +67,6 @@ pub struct Checkpoint {
 
 #[derive(Clone, Copy)]
 pub enum Transition {
-    Handoff,
     New,
     Switch,
 }
@@ -355,18 +354,10 @@ pub async fn replace(
     let name = events::agent(emitter);
     identify(&mut replacement.execution, bus, &replacement.id, name);
     activate(&mut replacement).await?;
-    if matches!(transition, Transition::Handoff) && !crate::config::options().no_session {
-        let source = session.id.clone();
-        replacement.conversation.journal.source = Some(source);
-        sessions::flush(&mut replacement.conversation, true).await?;
-        mark_saved(&mut replacement.conversation, &replacement.id);
-    }
-    delivery(&replacement.execution, transition).await;
     emit(&session.execution, &events::Event::SessionEnd);
     let reason = match transition {
         Transition::New => events::StartReason::New,
         Transition::Switch => events::StartReason::Resume,
-        Transition::Handoff => events::StartReason::Handoff,
     };
     emit(
         &replacement.execution,
@@ -667,18 +658,6 @@ pub async fn activity(execution: &mut Execution, agents: bool) -> Activity {
 pub fn stop_workers(execution: &mut Execution) {
     let stopped = workers::cancel_running(&mut execution.workers);
     tracing::debug!(?stopped);
-}
-
-pub async fn delivery(execution: &Execution, transition: Transition) {
-    let mode = match transition {
-        Transition::New | Transition::Switch => jobs::DeliveryMode::Open,
-        Transition::Handoff => jobs::DeliveryMode::Handoff,
-    };
-    jobs::set_delivery(&execution.workers.jobs, mode).await;
-}
-
-pub async fn running_jobs(execution: &Execution) -> Vec<u64> {
-    jobs::running_ids(&execution.workers.jobs).await
 }
 
 pub async fn stop_jobs(execution: &Execution) {
