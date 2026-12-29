@@ -201,6 +201,23 @@ fn duration(value: Int, unit: String, rest: Int, smaller: String) -> String {
   }
 }
 
+pub type Timing {
+  Timing(
+    provider: String,
+    cached: Bool,
+    sent: Int,
+    lifetime: Int,
+    now: Int,
+    received: Optional(Int),
+  )
+}
+
+pub type CacheNotice {
+  Hidden
+  Countdown(target: String, text: String)
+  Expired(target: String, text: String)
+}
+
 pub fn elapsed_age(minutes: Int) -> String {
   case minutes {
     0 -> "just now"

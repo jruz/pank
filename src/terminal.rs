@@ -27,9 +27,9 @@ use crate::{
     theme,
 };
 use crate::{handoff, live, statusline};
-use pank_gleam::contracts::chat as chat_view;
 use pank_gleam::contracts::commands::{self, InputDecision, PreviewResult, ResolvedTarget};
 use pank_gleam::contracts::{
+    cache, chat as chat_view,
     context::{self as policy, Decision, Event as Policy, Step as SessionStep},
     interface::{self, Destination, Event as Feedback},
     layout as composition, panel,
@@ -53,6 +53,8 @@ pub enum Error {
     Config(#[from] std::env::VarError),
     #[error("Terminal disconnected")]
     Disconnected,
+    #[error(transparent)]
+    Gleam(#[from] pank_gleam::Error),
     #[error(transparent)]
     Http(#[from] reqwest::Error),
     #[error(transparent)]
@@ -175,6 +177,7 @@ struct Views {
     blocks: Vec<(String, appearance::Panel)>,
     budget: BudgetView,
     bus: Bus,
+    cache: live::View<Option<cache::Timing>, cache::Notice>,
     colors: theme::Palette,
     commands: command_host::Registry,
     completion: completion::Menu,
@@ -501,6 +504,9 @@ pub async fn new_screen(
     publish_initial(&model, &settings);
     let (bus, notices) = host::start(extensions, &changes, port, &session);
     let status = statusline::start(extensions, &session)?;
+    let cache_source = appearance::source(extensions, Extension::Cache);
+    let cache = live::start(&session, cache_source, &cache::VIEW)?;
+    live::update(&cache, None);
     let prompt_state = prompt_input(&model);
     let overlays = load_overlays(&session, extensions);
     let (
@@ -542,6 +548,7 @@ pub async fn new_screen(
         theme_error: None,
         facts,
         bus,
+        cache,
         notices,
         refresh: tokio::time::interval(REFRESH),
         activity,
@@ -935,6 +942,27 @@ fn cache_window(
     })
 }
 
+fn cache_timing(
+    window: Option<chat_view::CacheWindow>,
+    model: &ui::Model,
+) -> Option<cache::Timing> {
+    let window = window?;
+    let received = model.transcript.received;
+    Some(cache::Timing { window, received })
+}
+
+pub fn expired_reference(screen: &Screen) -> impl Future<Output = Result<bool, Error>> + use<> {
+    let views = &screen.views;
+    let provider = extensions::active(&views.settings);
+    let window = cache_window(views, &screen.model, &provider);
+    let timing = cache_timing(window, &screen.model);
+    let query = live::query(&views.cache, timing);
+    async move {
+        let notice = query.await?;
+        Ok(matches!(notice, cache::Notice::Expired(_)))
+    }
+}
+
 fn messages_snapshot(
     views: &Views,
     model: &ui::Model,
@@ -946,6 +974,7 @@ fn messages_snapshot(
         hints.push(hint);
     }
     let mut errors = [
+        live::error(&views.cache, "Cache"),
         live::error(&views.commands, "Commands"),
         live::error(&views.preview, "Preview"),
         live::error(&views.overlays.help, "Help"),
@@ -1034,9 +1063,13 @@ fn messages_snapshot(
 }
 
 fn system_line(views: &Views, colors: &theme::Palette) -> Vec<ratatui::text::Line<'static>> {
-    let Some(rows) = live::value(&views.messages) else {
+    let Some(mut rows) = live::value(&views.messages) else {
         return Vec::new();
     };
+    match live::value(&views.cache) {
+        cache::Notice::Hidden => {}
+        cache::Notice::Countdown(row) | cache::Notice::Expired(row) => rows.push(row),
+    }
     message_rows(&rows, colors)
 }
 
@@ -1485,11 +1518,17 @@ fn update_views(
     let window_list = windows.into_iter().collect::<Vec<_>>();
     live::update(&views.budget, window_list);
     if is_visible(views, Extension::Conversation) {
-        let snapshot = layout::conversation_snapshot(&model.transcript, area, &prepared.spacing);
+        let show_age = !is_visible(views, Extension::Messages)
+            || !matches!(live::value(&views.cache), cache::Notice::Expired(_));
+        let snapshot =
+            layout::conversation_snapshot(&model.transcript, area, &prepared.spacing, show_age);
         live::update(&views.responses, snapshot);
     }
     if is_visible(views, Extension::Messages) {
         let snapshot = messages_snapshot(views, model, &provider);
+        let cache_window = snapshot.cache.clone();
+        let timing = cache_timing(cache_window, model);
+        live::update(&views.cache, timing);
         live::update(&views.messages, snapshot);
     }
     if is_visible(views, Extension::Activityline) {
@@ -1809,6 +1848,7 @@ async fn background(
             report_notice(screen, notice);
             Ok(refresh)
         },
+        result = live::changed(&mut screen.views.cache), if show_chat.0 => {result?; Ok(refresh)},
         result = chat_views_changed(
             (
                 &mut screen.views.messages,

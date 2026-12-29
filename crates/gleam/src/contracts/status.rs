@@ -210,6 +210,16 @@ pub(super) const STATUS: [Field<Status>; 22] = [
 ];
 
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
+    schema::record(module, "Timing", super::cache::TIMING)?;
+    schema::variants(
+        module,
+        "CacheNotice",
+        &[
+            ("Hidden", &[]),
+            ("Countdown", &["target: String", "text: String"]),
+            ("Expired", &["target: String", "text: String"]),
+        ],
+    )?;
     schema::record(module, "Status", STATUS)?;
     schema::record(module, "Window", WINDOW)?;
     schema::variants(

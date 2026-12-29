@@ -1,5 +1,6 @@
 pub mod account;
 pub mod accounts;
+pub mod cache;
 pub mod chat;
 pub mod commands;
 pub mod config;
@@ -25,6 +26,7 @@ use std::marker::PhantomData;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
+    Cache(Option<cache::Timing>),
     Chat(Box<chat::Input>),
     Context(Box<context::Input>),
     Accounts(accounts::Request),
@@ -56,6 +58,10 @@ pub(super) fn answer(
     request: Request,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match request {
+        Request::Cache(input) => {
+            let result = cache::render(program, modules, input);
+            worker::answer(result)
+        }
         Request::Chat(input) => chat::answer(program, modules, *input),
         Request::Context(input) => context::answer(program, modules, *input),
         Request::Accounts(request) => {

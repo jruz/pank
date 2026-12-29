@@ -5,7 +5,10 @@ use pank_gleam::{
 };
 use serde::de::DeserializeOwned;
 use std::{io, path};
-use tokio::sync::watch as channel;
+use tokio::sync::{mpsc, oneshot, watch as channel};
+
+type Query<I, O> = (I, oneshot::Sender<Result<O, gleam::Error>>);
+
 #[derive(Default)]
 struct Frame<O> {
     error: Option<String>,
@@ -16,6 +19,7 @@ struct Frame<O> {
 pub struct View<I, O> {
     input: channel::Sender<Option<I>>,
     output: channel::Receiver<Frame<O>>,
+    queries: mpsc::Sender<Query<I, O>>,
 }
 
 pub enum Source {
@@ -86,6 +90,7 @@ async fn follow<I, O>(
     mut edits: watch::Changes,
     mut input: channel::Receiver<Option<I>>,
     output: channel::Sender<Frame<O>>,
+    mut queries: mpsc::Receiver<Query<I, O>>,
 ) where
     I: Clone + Send + Sync,
     O: DeserializeOwned + Send + Sync,
@@ -115,6 +120,21 @@ async fn follow<I, O>(
                     }
                 }
             },
+            Some((data, reply)) = queries.recv() => {
+                let result = if let Some(active) = view.as_mut() {
+                    contracts::request(active, data).await
+                } else {
+                    let rejection = output.borrow().rejection.clone();
+                    match rejection {
+                        Some(reason) => Err(gleam::Error::Diagnostic(reason)),
+                        None => Err(gleam::Error::Stopped),
+                    }
+                };
+                if reply.send(result).is_err() {
+                    tracing::debug!("View query cancelled");
+                }
+                continue;
+            }
             change = input.changed() => if change.is_err() {return;},
         }
         let Some(active) = view.as_mut() else {
@@ -155,9 +175,28 @@ where
     let initial = Frame::default();
     let (frames, output) = channel::channel(initial);
     let session = session.clone();
-    let task = follow(session, source, contract, edits, requests, frames);
+    let (queries, queue) = mpsc::channel(1);
+    let task = follow(session, source, contract, edits, requests, frames, queue);
     tokio::spawn(task);
-    Ok(View { input, output })
+    Ok(View {
+        input,
+        output,
+        queries,
+    })
+}
+
+pub fn query<I, O>(
+    view: &View<I, O>,
+    data: I,
+) -> impl Future<Output = Result<O, gleam::Error>> + use<I, O> {
+    let queries = view.queries.clone();
+    async move {
+        let (reply, result) = oneshot::channel();
+        let request = (data, reply);
+        let permit = queries.reserve().await.map_err(io::Error::other)?;
+        permit.send(request);
+        result.await.map_err(io::Error::other)?
+    }
 }
 
 pub fn update<I, O>(view: &View<I, O>, facts: I)

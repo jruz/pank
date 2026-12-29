@@ -357,6 +357,7 @@ pub fn conversation_snapshot(
     view: &Transcript,
     area: ratatui::layout::Size,
     spacing: &Spacing,
+    show_age: bool,
 ) -> chat::ConversationSnapshot {
     let limit_x = area.width.saturating_sub(1).midpoint(0);
     let horizontal = spacing.margin.min(limit_x);
@@ -382,7 +383,8 @@ pub fn conversation_snapshot(
             }
             Row::Assistant(value) => {
                 let blocks = render::markdown_blocks(value);
-                let elapsed_minutes = if id + 1 == view.rows.len() && view.queued.is_empty() {
+                let latest = id + 1 == view.rows.len() && view.queued.is_empty();
+                let elapsed_minutes = if show_age && latest {
                     view.received.and_then(|received| {
                         let elapsed = crate::facts::clock()?.checked_sub(received)?;
                         elapsed.checked_div(60)
