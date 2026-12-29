@@ -110,7 +110,7 @@ pub type Settings {
 pub fn defaults() -> Settings {
   Settings(
     models: [preset("codex/gpt-6.3-astra:medium")],
-    edit_strategy: "exact",
+    edit_strategy: "all",
     request_retries: 6,
     response_timeout: 300,
     resume_after_limit: True,

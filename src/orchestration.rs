@@ -60,7 +60,7 @@ pub fn parent(
 ) -> Result<Parent, Error> {
     let directory = config::directory()?;
     let launch = model::Launch {
-        edit_strategy: crate::edit::Strategy::Exact,
+        edit_strategy: crate::edit::Strategy::All,
         experiment: None,
         client: client.clone(),
         port,

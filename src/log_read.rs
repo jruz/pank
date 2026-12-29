@@ -11,6 +11,8 @@ const PAGE: usize = 60 * 1024;
 pub struct Query {
     after: Option<String>,
     #[serde(default)]
+    anchors: bool,
+    #[serde(default)]
     context: usize,
     end: Option<usize>,
     pattern: Option<String>,
@@ -191,8 +193,9 @@ pub fn file(file: File, name: String, query: &Query, strategy: Strategy) -> Resu
     let file = Arc::new(file);
     let mut log = Log::default();
     let mut snapshot = match strategy {
+        Strategy::All if query.anchors => Some(digest::SEED),
         Strategy::Hashline => Some(digest::SEED),
-        Strategy::Exact | Strategy::Patch => None,
+        Strategy::All | Strategy::Exact | Strategy::Patch => None,
     };
     if snapshot.is_none() && *query == Query::default() {
         let mut buffer = Vec::new();

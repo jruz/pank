@@ -150,7 +150,7 @@ async fn tools_contract() {
                 .as_array()
                 .expect("definitions")
                 .len(),
-            18
+            20
         );
         files().await;
         edits().await;

@@ -4,6 +4,7 @@ pub type Strategy {
   Exact
   Hashline
   Patch
+  All
 }
 
 pub type Event {

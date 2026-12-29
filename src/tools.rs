@@ -109,7 +109,7 @@ struct Write {
 pub enum Capability {
     Codemode,
     Compact,
-    Edit(#[serde(deserialize_with = "crate::edit::batch_limit")] crate::edit::BatchLimit),
+    Edit(edit::Operation),
     #[serde(skip)]
     Extension(crate::events::Registration),
     Jobs,
@@ -139,7 +139,7 @@ pub struct Registry {
 }
 
 pub async fn registry(path: Option<&Path>) -> Result<Registry, Error> {
-    let (registry, _diagnostic) = catalog(path, Strategy::Exact).await?;
+    let (registry, _diagnostic) = catalog(path, Strategy::All).await?;
     Ok(registry)
 }
 pub async fn catalog(
@@ -159,6 +159,7 @@ pub async fn catalog(
         Strategy::Patch => {
             tool_policy::refresh(slot, Extension::Tools, &path, patch_registry).await
         }
+        Strategy::All => tool_policy::refresh(slot, Extension::Tools, &path, all).await,
         Strategy::Exact => tool_policy::refresh(slot, Extension::Tools, &path, exact).await,
         Strategy::Hashline => tool_policy::refresh(slot, Extension::Tools, &path, hashline).await,
     };
@@ -168,6 +169,10 @@ pub async fn catalog(
 
 async fn patch_registry(source: &str) -> io::Result<Registry> {
     prepare(source, contract::Strategy::Patch).await
+}
+
+async fn all(source: &str) -> io::Result<Registry> {
+    prepare(source, contract::Strategy::All).await
 }
 
 async fn exact(source: &str) -> io::Result<Registry> {
@@ -298,7 +303,10 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
     let call = Tool {
         arguments,
         cwd,
-        name,
+        name: match name {
+            "hashline" | "apply_patch" => "edit",
+            _ => name,
+        },
     };
     let paths = match name {
         "codemode" => code_paths(arguments)?,
@@ -308,11 +316,11 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
     match lifecycle::tool(&checked) {
         "edit" => {
             let bundled = registry(None).await?;
-            let Some(Capability::Edit(limit)) = bundled.actions.get(name) else {
+            let Some(Capability::Edit(operation)) = bundled.actions.get(name) else {
                 return Err(Error::Registry);
             };
             let reserve = crate::hooks::Reserve::default();
-            edit_checked(checked, *limit, Strategy::Exact, &reserve, None)
+            edit_checked(checked, *operation, &reserve, None)
                 .await
                 .map(|edit| edit.summary)
         }
@@ -322,7 +330,7 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
             drop(steps);
             result
         }
-        "read" => read_checked(checked, None, "", None, Strategy::Exact)
+        "read" => read_checked(checked, None, "", None, Strategy::All)
             .await
             .map(images::display),
         "bash" => {
@@ -340,16 +348,16 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
 
 pub async fn edit_checked(
     checked: lifecycle::Checked<'_>,
-    limit: crate::edit::BatchLimit,
-    strategy: Strategy,
+    operation: edit::Operation,
     reserve: &crate::hooks::Reserve,
     handlers: Option<&Path>,
 ) -> Result<edit::Applied, Error> {
     let arguments = lifecycle::arguments(&checked);
-    let edit = match strategy {
-        Strategy::Exact => edit::parse_exact(arguments)?,
-        Strategy::Hashline => edit::parse_hashline(arguments)?,
-        Strategy::Patch => {
+    let limit = operation.limit;
+    let edit = match operation.method {
+        edit::Method::Exact => edit::parse_exact(arguments)?,
+        edit::Method::Hashline => edit::parse_hashline(arguments)?,
+        edit::Method::Patch => {
             let request = serde_json::from_str(arguments)?;
             let plan = patch::parse(&request, limit)?;
             let cwd = lifecycle::directory(&checked);
@@ -454,7 +462,7 @@ async fn read_input(
         name: "read",
     };
     let checked = check(registry, None, tool, &[]).await?;
-    read_checked(checked, observer, call, registry, Strategy::Exact).await
+    read_checked(checked, observer, call, registry, Strategy::All).await
 }
 
 pub async fn read_checked(
@@ -552,7 +560,7 @@ async fn read_only(
         call,
         registry,
         access,
-        Strategy::Exact,
+        Strategy::All,
     )
     .await?;
     let output = images::details(&report.text, &report.images);

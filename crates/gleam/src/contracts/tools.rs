@@ -14,6 +14,7 @@ pub enum Strategy {
     Exact,
     Hashline,
     Patch,
+    All,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -129,7 +130,12 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     schema::variants(
         module,
         "Strategy",
-        &[("Exact", &[]), ("Hashline", &[]), ("Patch", &[])],
+        &[
+            ("Exact", &[]),
+            ("Hashline", &[]),
+            ("Patch", &[]),
+            ("All", &[]),
+        ],
     )?;
     schema::variants(
         module,
@@ -210,6 +216,7 @@ fn encode(event: Event) -> Result<Value, String> {
                 Strategy::Exact => variant(0, []),
                 Strategy::Hashline => variant(1, []),
                 Strategy::Patch => variant(2, []),
+                Strategy::All => variant(3, []),
             };
             variant(0, [choice])
         }

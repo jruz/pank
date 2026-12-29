@@ -1316,9 +1316,9 @@ async fn native_tool(
                 Err(error) => tool_failure(&error),
             };
         }
-        Some(Capability::Edit(limit)) => {
+        Some(Capability::Edit(operation)) => {
             let reserve = jobs::reserve(registry);
-            return match tools::edit_checked(checked, limit, strategy, reserve, handlers).await {
+            return match tools::edit_checked(checked, operation, reserve, handlers).await {
                 Ok(edit) => Outcome {
                     diff: edit.lines,
                     ..outcome(edit.summary, true)
@@ -2128,7 +2128,7 @@ pub async fn send_with_handlers(
         response_timeout: None,
         resume: false,
         retries: 0,
-        strategy: crate::edit::Strategy::Exact,
+        strategy: crate::edit::Strategy::All,
     };
     let task = run_turn(client, local_port, provider, input, output, turn, policy);
     let reply = Box::pin(task).await?;

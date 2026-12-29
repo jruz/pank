@@ -43,9 +43,26 @@ enum Changes {
     Hashline(Vec<hashline::Change>),
 }
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    Exact,
+    Hashline,
+    Patch,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Operation {
+    #[serde(deserialize_with = "batch_limit")]
+    pub limit: BatchLimit,
+    pub method: Method,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Strategy {
+    All,
     Exact,
     Hashline,
     Patch,
@@ -91,7 +108,7 @@ pub fn parse_hashline(input: &str) -> Result<Edit, serde_json::Error> {
     })
 }
 
-pub fn batch_limit<'de, D>(input: D) -> Result<BatchLimit, D::Error>
+fn batch_limit<'de, D>(input: D) -> Result<BatchLimit, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
