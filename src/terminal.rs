@@ -2047,7 +2047,9 @@ async fn execute_notice(
     };
     let id = commands::invocation_id(invocation).clone();
     let args = commands::invocation_args(invocation).to_owned();
-    let text = match command_host::execute(&screen.views.session, &active, id, args, ctx).await {
+    let runtime = screen.views.session.clone();
+    let task = command_host::execute(&runtime, &active, id, args, ctx);
+    let text = match responsive(terminal, events, screen, execution, task).await? {
         Ok(text) => text,
         Err(error) => format!("commands.gleam: {error}"),
     };
