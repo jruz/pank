@@ -7,7 +7,7 @@ pub fn register() {
   ])
 }
 
-pub fn update(state: String, event: l.Event) {
+pub fn update(state: String, event: l.Event, _: l.Text) {
   case event {
     l.Invoke(_, _, _, _) ->
       l.Updated(state, [l.Respond("custom read", "details", "[]")])

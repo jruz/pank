@@ -1,4 +1,5 @@
 import pank/facts
+import pank/sources
 
 pub type Optional(a) {
   Absent
@@ -26,8 +27,16 @@ pub type Usage {
   Usage(input: Optional(Int), cache: Cache)
 }
 
-pub type Plan {
-  Plan(state: String, completed: Optional(Int), total: Optional(Int))
+pub type Fact {
+  Fact(name: String, value: sources.Fact)
+}
+
+pub fn lookup(items: List(Fact), key: String) -> Optional(sources.Fact) {
+  case items {
+    [] -> Absent
+    [Fact(name, value), ..] if name == key -> Present(value)
+    [_, ..rest] -> lookup(rest, key)
+  }
 }
 
 pub type Status {
@@ -51,9 +60,8 @@ pub type Status {
     agents: Int,
     hook: Hook,
     account: Optional(String),
-    unread: Optional(Int),
-    watches: List(Bool),
-    plan: Optional(Plan),
+    files: List(Fact),
+    published: List(Fact),
     model_parts: List(String),
   )
 }

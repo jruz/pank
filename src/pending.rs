@@ -1,46 +1,14 @@
 use crate::{
     diagnostics::{self, Failure},
     events::{self, Emitter, Event},
-    transport,
+    exchange::{Reply, failure, request},
 };
-use reqwest::header;
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
 use tokio::{task, time};
-
-const LIMIT: usize = 0x0040_0000;
-const TIMEOUT: Duration = Duration::from_secs(15);
-
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error(transparent)]
-    Http(#[from] reqwest::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-    #[error("Response exceeds 4 MiB")]
-    Limit,
-    #[error(transparent)]
-    Transport(#[from] transport::Error),
-}
-
-#[derive(Clone, Copy)]
-pub enum Route {
-    Direct,
-    Provider,
-}
-
-pub struct Fetch {
-    pub body: Option<String>,
-    pub key: String,
-    pub route: Route,
-    pub transport: transport::Transport,
-}
-
-struct Reply {
-    body: Value,
-    retry_after: Option<u64>,
-    status: reqwest::StatusCode,
-}
+pub type Error = crate::exchange::Error;
+pub type Fetch = crate::exchange::Fetch;
+pub type Route = crate::exchange::Route;
 
 pub struct Pending {
     client: Option<reqwest::Client>,
@@ -55,75 +23,6 @@ pub const fn new(local_port: Option<u16>) -> Pending {
         local_port,
         tasks: BTreeMap::new(),
     }
-}
-
-fn failure(error: &Error) -> Failure {
-    match error {
-        Error::Http(cause) => diagnostics::network(cause),
-        Error::Json(_) | Error::Limit => Failure::Protocol,
-        Error::Transport(cause) => transport::diagnose(cause).failure,
-    }
-}
-
-fn is_json(headers: &header::HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"))
-}
-
-async fn read(mut response: reqwest::Response) -> Result<Value, Error> {
-    let headers = response.headers();
-    let json = is_json(headers);
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if bytes.len() + chunk.len() > LIMIT {
-            return Err(Error::Limit);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    if json {
-        let parsed = serde_json::from_slice(&bytes)?;
-        return Ok(parsed);
-    }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    let body = Value::String(text);
-    Ok(body)
-}
-
-async fn request(
-    client: &reqwest::Client,
-    local_port: Option<u16>,
-    fetch: &Fetch,
-) -> Result<Reply, Error> {
-    let url = transport::address(&fetch.transport.endpoint, local_port)?;
-    let request = |headers| {
-        let target = url.clone();
-        match &fetch.body {
-            Some(json) => {
-                let content = json.clone();
-                client
-                    .post(target)
-                    .headers(headers)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(content)
-            }
-            None => client.get(target).headers(headers),
-        }
-    };
-    let response = transport::send(client, local_port, &fetch.transport, None, request).await?;
-    let status = response.status();
-    let headers = response.headers();
-    let delay = transport::retry_after(headers).map(u64::from);
-    let body = if status.is_success() {
-        read(response).await?
-    } else {
-        Value::Null
-    };
-    Ok(Reply {
-        body,
-        retry_after: delay,
-        status,
-    })
 }
 
 fn answered(key: String, result: Result<Reply, Error>) -> Event {
@@ -159,11 +58,7 @@ fn client(pending: &mut Pending) -> Result<reqwest::Client, Error> {
         let shared = existing.clone();
         return Ok(shared);
     }
-    let policy = reqwest::redirect::Policy::none();
-    let created = reqwest::Client::builder()
-        .redirect(policy)
-        .timeout(TIMEOUT)
-        .build()?;
+    let created = crate::exchange::client()?;
     let shared = created.clone();
     pending.client = Some(shared);
     Ok(created)

@@ -13,8 +13,17 @@ async fn handlers_reload_and_fail_closed() {
     let registration = contracts::request(&mut active, Request::Register)
         .await
         .expect("register");
-    assert!(matches!(registration,Reply::Registered{subscriptions,..} if subscriptions.len()==2));
-    let initial = String::from("initial");
+    let result = match registration {
+        Reply::Registered {
+            initial,
+            subscriptions,
+        } => {
+            assert_eq!(subscriptions.len(), 2);
+            Some(initial)
+        }
+        Reply::Updated { .. } => None,
+    };
+    let initial = result.expect("registration");
     let bad = source.replace("l.Respond", "l.Invalid");
     let rejected = contracts::load(&mut session, &LISTENER, &bad).await;
     assert!(rejected.is_err());

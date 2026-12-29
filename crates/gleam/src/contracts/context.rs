@@ -21,6 +21,7 @@ pub fn card(data: c.Card) -> List(c.Span) { context.card(data) }";
 fn modules(source: &str) -> Vec<Module> {
     vec![
         host::module("pank/facts", host::FACTS),
+        host::module("pank/sources", super::sources::SOURCE),
         host::module("pank/status", STATUS),
         host::module("pank/context", TYPES),
         host::module("context", source),

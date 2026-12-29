@@ -16,6 +16,8 @@ pub enum Value {
     Text(Rc<str>),
     Tuple(Rc<[Value]>),
     ContainsIgnoreCase,
+    Split,
+    Bytes,
 }
 
 pub type List = Option<Rc<Cell>>;
@@ -356,6 +358,50 @@ fn enter(budget: &mut Budget<'_>, closure: &Closure, arguments: Vec<Value>) -> R
 
 fn call(budget: &Budget<'_>, callee: Value, arguments: Vec<Value>) -> Result<Flow, Error> {
     match callee {
+        Value::Split => {
+            let [Value::Text(text), Value::Text(separator)] = arguments.as_slice() else {
+                let error = fault("Expected two strings", budget.start);
+                return Err(error);
+            };
+            let parts: Vec<_> = if separator.is_empty() {
+                text.chars()
+                    .map(|c| {
+                        let data = c.to_string().into();
+                        Value::Text(data)
+                    })
+                    .collect()
+            } else {
+                let delimiter: &str = separator;
+                text.split(delimiter)
+                    .map(|part| {
+                        let data = part.into();
+                        Value::Text(data)
+                    })
+                    .collect()
+            };
+            let iter = parts.into_iter();
+            let result = list(iter, None);
+            {
+                let done = Flow::Done(result);
+                Ok(done)
+            }
+        }
+        Value::Bytes => {
+            let [Value::Text(text)] = arguments.as_slice() else {
+                let error = fault("Expected a string", budget.start);
+                return Err(error);
+            };
+            let bytes = text.len();
+            let size = i64::try_from(bytes).map_err(|error| {
+                let reason = error.to_string();
+                fault(reason, budget.start)
+            })?;
+            let result = Value::Integer(size);
+            {
+                let done = Flow::Done(result);
+                Ok(done)
+            }
+        }
         Value::ContainsIgnoreCase => {
             let [Value::Text(text), Value::Text(query)] = arguments.as_slice() else {
                 let error = fault("Expected two strings", budget.start);

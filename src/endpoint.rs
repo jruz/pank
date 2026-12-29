@@ -1,5 +1,4 @@
 use crate::{
-    events::{self, Emitter, Event},
     identity,
     peers::{self, Agent, Message, Request, Response, Status},
 };
@@ -7,7 +6,7 @@ use std::{io, os::unix::fs::DirBuilderExt as _, path, sync::Arc, time::Duration}
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{UnixListener, UnixStream},
-    sync::watch,
+    sync::{mpsc, watch},
     task, time,
 };
 
@@ -28,17 +27,22 @@ pub enum Error {
 }
 
 struct Owner {
-    agent: watch::Receiver<Agent>,
-    emitter: Emitter,
+    route: watch::Receiver<Route>,
 }
 
+#[derive(Clone)]
+struct Route {
+    agent: Agent,
+    inbox: mpsc::Sender<serde_json::Value>,
+}
 pub struct Endpoint {
-    agent: watch::Sender<Agent>,
     inode: Option<u64>,
+    route: watch::Sender<Route>,
     server: task::AbortHandle,
     socket: path::PathBuf,
 }
 
+pub type Lease = scopeguard::ScopeGuard<Endpoint, fn(Endpoint)>;
 fn claim(name: &str, id: &peers::Id) -> Result<path::PathBuf, Error> {
     let directory = peers::directory(name)?;
     let created = std::fs::DirBuilder::new()
@@ -57,29 +61,33 @@ fn claim(name: &str, id: &peers::Id) -> Result<path::PathBuf, Error> {
 }
 
 fn receive(owner: &Owner, instance: &peers::Id, message: &Message) -> Result<(), &'static str> {
-    let agent = owner.agent.borrow().clone();
+    let route = owner.route.borrow();
+    let agent = &route.agent;
+    if let Err(error) = owner.route.has_changed() {
+        tracing::debug!(%error);
+        return Err("Session closed");
+    }
     if agent.instance_id != *instance {
         return Err("The session restarted");
     }
     if agent.id != *peers::recipient(message) {
         return Err("The message is for another session");
     }
-    let event = match serde_json::to_value(message) {
-        Ok(content) => Event::PeerMessage { message: content },
-        Err(error) => {
-            tracing::error!(%error);
-            return Err("Cannot read the message");
-        }
-    };
-    events::emit(&owner.emitter, &event);
-    Ok(())
+    let data = serde_json::to_value(message).map_err(|error| {
+        tracing::error!(%error);
+        "Cannot read the message"
+    })?;
+    route.inbox.try_send(data).map_err(|error| {
+        tracing::warn!(%error);
+        "Mailbox unavailable"
+    })
 }
 
 fn respond(owner: &Owner, frame: &str) -> Response {
     let refused = |message: String| Response::Error { message };
     match serde_json::from_str(frame) {
         Ok(Request::Me) => Response::Identity {
-            agent: owner.agent.borrow().clone(),
+            agent: owner.route.borrow().agent.clone(),
         },
         Ok(Request::Receive {
             instance_id,
@@ -135,50 +143,61 @@ async fn serve(listener: UnixListener, owner: Arc<Owner>) {
     }
 }
 
-pub async fn listen(
-    emitter: &Emitter,
-    directory: String,
-    status: Status,
-) -> Result<Endpoint, Error> {
-    let session = events::session(emitter).to_owned();
+pub fn identity(session: String, status: Status) -> Result<Agent, Error> {
     let id = peers::id(session)?;
     let instance = identity::create()?;
     let instance_id = peers::id(instance)?;
-    let claimed = id.clone();
+    let project = std::env::current_dir().map_err(peers::Error::Io)?;
+    Ok(Agent {
+        id,
+        instance_id,
+        project_path: project.display().to_string(),
+        status,
+    })
+}
+pub async fn listen(
+    agent: Agent,
+    inbox: mpsc::Sender<serde_json::Value>,
+    directory: String,
+) -> Result<Endpoint, Error> {
+    let claimed = agent.id.clone();
     let socket = task::spawn_blocking(move || claim(&directory, &claimed)).await??;
     let failed = |error| {
         let file = socket.clone();
         Error::Listen(file, error)
     };
-    let project = std::env::current_dir().map_err(failed)?;
+
     let listener =
         peers::with_socket_path(&socket, |file| UnixListener::bind(file)).map_err(failed)?;
-    let (agent, identity) = watch::channel(Agent {
-        id,
-        instance_id,
-        project_path: project.display().to_string(),
-        status,
-    });
-    let owner = Arc::new(Owner {
-        agent: identity,
-        emitter: emitter.clone(),
-    });
+
+    let target = Route { agent, inbox };
+    let (route, receiver) = watch::channel(target);
+    let owner = Arc::new(Owner { route: receiver });
     let service = serve(listener, owner);
     let server = tokio::spawn(service).abort_handle();
     let inode = peers::inode(&socket)?;
     Ok(Endpoint {
-        agent,
         inode,
+        route,
         server,
         socket,
     })
 }
 
 pub fn report(endpoint: &Endpoint, status: Status) {
-    endpoint.agent.send_modify(|agent| agent.status = status);
+    endpoint
+        .route
+        .send_modify(|target| target.agent.status = status);
 }
 
-pub fn close(endpoint: Endpoint) -> Result<(), Error> {
+pub fn transfer(endpoint: &Endpoint, inbox: mpsc::Sender<serde_json::Value>, agent: Agent) {
+    let target = Route { agent, inbox };
+    endpoint.route.send_replace(target);
+}
+pub fn lease(endpoint: Endpoint) -> Lease {
+    scopeguard::guard(endpoint, close)
+}
+fn close(endpoint: Endpoint) {
     let Endpoint {
         inode,
         server,
@@ -186,8 +205,9 @@ pub fn close(endpoint: Endpoint) -> Result<(), Error> {
         ..
     } = endpoint;
     server.abort();
-    if let Some(owned) = inode {
-        peers::remove(&socket, owned)?;
+    if let Some(owned) = inode
+        && let Err(error) = peers::remove(&socket, owned)
+    {
+        tracing::error!(%error);
     }
-    Ok(())
 }

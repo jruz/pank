@@ -5,11 +5,10 @@ use crate::{
         render,
     },
     config::{self, Script},
-    diagnostics, endpoint,
+    diagnostics,
     events::{self, Action, Bus, Command, Delivery, Notice, Offer},
     extensions, logs,
     modules::{self, Extension},
-    peers::Status,
     pending::{self, Fetch, Pending, Route},
     servers::{self, Servers},
     settings_policy,
@@ -46,8 +45,6 @@ enum Error {
     #[error("Invalid request: {0}")]
     Arguments(#[from] serde_json::Error),
 
-    #[error(transparent)]
-    Endpoint(#[from] endpoint::Error),
     #[error("Expected text")]
     Output,
     #[error(transparent)]
@@ -82,10 +79,7 @@ struct AccountsUnit {
 }
 
 enum Request {
-    Close,
     Fetch(Fetch),
-    Listen { directory: String, status: Status },
-    Report(Status),
     Session(Action),
     Timer { delay: Duration, key: String },
 }
@@ -100,7 +94,6 @@ enum Call {
 }
 
 struct Resources {
-    endpoint: Option<endpoint::Endpoint>,
     pending: Pending,
 }
 
@@ -124,7 +117,6 @@ const fn failure(error: &Error) -> &'static str {
     match error {
         Error::Action => "invalid action",
         Error::Arguments(_) | Error::Request => "invalid request",
-        Error::Endpoint(_) => "peer endpoint failed",
         Error::Output | Error::RemoteOutput => "invalid output",
         Error::Pending(_) => "request failed",
         Error::Script(_) => "script failed",
@@ -361,13 +353,6 @@ async fn invoke(
     }
 }
 
-fn presence(name: &str) -> Result<Status, Error> {
-    clap::ValueEnum::from_str(name, false).map_err(|reason| {
-        tracing::error!(%reason);
-        Error::Action
-    })
-}
-
 fn fields(value: &SteelVal) -> Option<Vec<&str>> {
     let SteelVal::ListV(items) = value else {
         return None;
@@ -388,17 +373,6 @@ fn action(value: &SteelVal) -> Result<Request, Error> {
     let fields = fields(value).ok_or(Error::Action)?;
     let parsed = match *fields {
         ["cancel"] => Action::Cancel,
-        ["peer-close"] => return Ok(Request::Close),
-        ["peer-listen", directory, name] => {
-            let status = presence(name)?;
-            let directory = directory.to_owned();
-            return Ok(Request::Listen { directory, status });
-        }
-        ["peer-status", name] => {
-            let status = presence(name)?;
-            let request = Request::Report(status);
-            return Ok(request);
-        }
         [name @ ("fetch" | "request"), key, raw] => {
             let route = if name == "request" {
                 Route::Provider
@@ -485,34 +459,13 @@ fn actions(value: &SteelVal) -> Result<Vec<Request>, Error> {
     items.iter().map(action).collect()
 }
 
-async fn perform(
-    resources: &mut Resources,
-    delivery: &Delivery,
-    request: Request,
-) -> Result<(), Error> {
+fn perform(resources: &mut Resources, delivery: &Delivery, request: Request) -> Result<(), Error> {
     match request {
-        Request::Close => {
-            if let Some(current) = resources.endpoint.take() {
-                endpoint::close(current)?;
-            }
-        }
-        Request::Listen { directory, status } => {
-            if let Some(previous) = resources.endpoint.take() {
-                endpoint::close(previous)?;
-            }
-            let current = endpoint::listen(&delivery.source, directory, status).await?;
-            resources.endpoint = Some(current);
-        }
         Request::Fetch(fetch) => {
             pending::fetch(&mut resources.pending, &delivery.source, fetch)?;
         }
         Request::Timer { delay, key } => {
             pending::timer(&mut resources.pending, &delivery.source, key, delay);
-        }
-        Request::Report(status) => {
-            if let Some(current) = &resources.endpoint {
-                endpoint::report(current, status);
-            }
         }
         Request::Session(action) => events::apply(delivery, action),
     }
@@ -528,7 +481,7 @@ async fn handle(
     let payload = render::data(&delivery.payload);
     let value = invoke(unit, function, payload).await?;
     for requested in actions(&value)? {
-        perform(resources, delivery, requested).await?;
+        perform(resources, delivery, requested)?;
     }
     Ok(())
 }
@@ -1069,7 +1022,6 @@ pub fn start(
         directory: directory.to_owned(),
 
         resources: Resources {
-            endpoint: None,
             pending: pending::new(local_port),
         },
         servers,

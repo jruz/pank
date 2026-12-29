@@ -1258,8 +1258,8 @@ pub fn handle(event:t.Event){case event { t.Registry -> d.Arr([]) _ -> d.Null }}
     let listener = listeners.join("echo.gleam");
     tokio::fs::write(listener,r#"import pank/listener as l
 pub fn register(){ l.Registered("",[l.Tool("echo","live","{\"type\":\"object\"}")]) }
-pub fn update(state:String,event:l.Event){case event {
-l.Invoke(_,_,args,_) -> l.Updated(state,[l.Respond("live " <> args,"ui-only","[{\"namespace\":\"echo.count\",\"data\":1}]")])
+pub fn update(state:String,event:l.Event,_:l.Text){case event {
+l.Invoke(_,_,_,_) -> l.Updated(state,[l.Respond("live {}","ui-only","[{\"namespace\":\"echo.count\",\"data\":1}]")])
 _->l.Updated(state,[])}}"#).await.expect("tool");
     let agent = dir.join("agent.gleam");
     let schedule = include_str!("../extensions/src/agent.gleam")
@@ -1634,7 +1634,7 @@ async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
 async fn search(server: &net::TcpListener, child: &mut process::Command, port: u16) {
     let listener = net::TcpListener::bind("127.0.0.1:0").await.expect("exa");
     let address = listener.local_addr().expect("exa address");
-    exa::prepare(address);
+    child.env("EXA_SERVER", format!("http://{address}"));
     child.env("EXA_API_KEY", exa::KEY);
     let sessions = async {
         interactive(child, "exa", port).await;

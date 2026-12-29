@@ -1,4 +1,7 @@
-use super::{Contract, Request};
+use super::{
+    Contract, Request,
+    sources::{self, Fact},
+};
 use crate::{
     Module,
     boundary::{self, count, optional, text, variant},
@@ -83,16 +86,8 @@ pub struct Status {
     pub agents: i64,
     pub hook: Option<Hook>,
     pub account: Option<String>,
-    pub unread: Option<i64>,
-    pub watches: Vec<bool>,
-    pub plan: Option<Plan>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Plan {
-    pub state: String,
-    pub completed: Option<i64>,
-    pub total: Option<i64>,
+    pub files: sources::Facts,
+    pub published: sources::Facts,
 }
 
 pub(super) const SOURCE: &str = include_str!("../../../../extensions/src/pank/status.gleam");
@@ -104,6 +99,7 @@ pub const VIEW: Contract<Status, Rows> = Contract {
     modules: |source| {
         vec![
             host::module("pank/facts", host::FACTS),
+            host::module("pank/sources", sources::SOURCE),
             host::module("pank/status", SOURCE),
             host::module("statusline", source),
             host::module("pank_entry", ENTRY),
@@ -146,15 +142,19 @@ const WINDOW: [Field<Window>; 2] = [
     }),
     ("minutes: Optional(Int)", |w| optional(w.minutes, count)),
 ];
-const PLAN: [Field<Plan>; 3] = [
-    ("state: String", |p| text(&p.state)),
-    ("completed: Optional(Int)", |p| optional(p.completed, count)),
-    ("total: Optional(Int)", |p| optional(p.total, count)),
-];
+pub(super) fn fact((name, value): (&String, &Fact)) -> Value {
+    let data = match value {
+        Fact::Missing => variant(0, []),
+        Fact::Invalid => variant(1, []),
+        Fact::Ready { completed, total } => variant(2, [count(*completed), count(*total)]),
+        Fact::Text { value } => variant(3, [text(value)]),
+    };
+    variant(0, [text(name), data])
+}
 fn window(w: &Window) -> Value {
     schema::encode(w, WINDOW)
 }
-pub(super) const STATUS: [Field<Status>; 23] = [
+pub(super) const STATUS: [Field<Status>; 22] = [
     ("facts: pank/facts.Facts", |s| boundary::facts(&s.facts)),
     ("label: String", |s| text(&s.label)),
     ("effort: String", |s| text(&s.effort)),
@@ -195,14 +195,13 @@ pub(super) const STATUS: [Field<Status>; 23] = [
         let data = s.account.as_deref();
         optional(data, text)
     }),
-    ("unread: Optional(Int)", |s| optional(s.unread, count)),
-    ("watches: List(Bool)", |s| {
-        let items = s.watches.iter().copied().map(Value::Boolean);
-        run::list(items, None)
+    ("files: List(Fact)", |s| {
+        let values = s.files.iter().map(fact);
+        run::list(values, None)
     }),
-    ("plan: Optional(Plan)", |s| {
-        let data = s.plan.as_ref();
-        optional(data, |p| schema::encode(p, PLAN))
+    ("published: List(Fact)", |s| {
+        let values = s.published.iter().map(fact);
+        run::list(values, None)
     }),
     ("model_parts: List(String)", |s| {
         let items = domain::model_name(&s.facts.model).split('-').map(text);
@@ -213,7 +212,11 @@ pub(super) const STATUS: [Field<Status>; 23] = [
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
     schema::record(module, "Status", STATUS)?;
     schema::record(module, "Window", WINDOW)?;
-    schema::record(module, "Plan", PLAN)?;
+    schema::variants(
+        module,
+        "Fact",
+        &[("Fact", &["name: String", "value: pank/sources.Fact"])],
+    )?;
     schema::record(module, "Usage", USAGE)?;
     schema::variants(
         module,

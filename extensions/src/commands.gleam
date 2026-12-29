@@ -1,4 +1,5 @@
 import pank/commands as c
+import pank/document as d
 import pank/editor as e
 
 pub fn registry() -> List(c.Command) {
@@ -456,47 +457,64 @@ fn peer_rows(peers: List(c.Peer), session: String) -> String {
   }
 }
 
-fn indent_rows(rows: List(String), prefix: String) -> String {
-  case rows {
+fn rows(items: List(d.Json), prefix: String) -> String {
+  case items {
     [] -> ""
-    [row, ..rest] -> prefix <> row <> indent_rows(rest, prefix)
+    [d.Str(row), ..rest] -> prefix <> row <> rows(rest, prefix)
+    _ -> prefix <> "Invalid report row"
   }
 }
 
-fn messenger_report(status: c.Optional(c.Messenger)) -> String {
-  case status {
-    c.Absent -> "Messenger has not started."
-    c.Present(data) -> {
-      let state = case has_self(data.peers, data.session) {
-        True -> "online"
-        False -> "offline"
+fn messenger_report(ctx: c.Environment) -> String {
+  let data = ctx.report
+  let session = ctx.session_id
+  case ctx.mailbox, data {
+    c.Absent, _ | _, d.Null -> "Messenger has not started."
+    c.Present(c.Mailbox(directory, peers)), _ ->
+      case
+        d.get(data, "unread"),
+        d.get(data, "received"),
+        d.get(data, "sent"),
+        d.get(data, "acknowledged"),
+        d.get(data, "recent")
+      {
+        d.Num(unread),
+          d.Num(received),
+          d.Num(sent),
+          d.Num(acknowledged),
+          d.Arr(items)
+        -> {
+          let state = case has_self(peers, session) {
+            True -> "online"
+            False -> "offline"
+          }
+          let sessions = case peers {
+            [] -> " none"
+            _ -> peer_rows(peers, session)
+          }
+          let recent = case items {
+            [] -> " none"
+            _ -> rows(items, "\n  ")
+          }
+          "Messenger: "
+          <> state
+          <> " in "
+          <> directory
+          <> "\nMailbox: "
+          <> c.number(unread)
+          <> " unread, "
+          <> c.number(received)
+          <> " received, "
+          <> c.number(sent)
+          <> " sent, "
+          <> c.number(acknowledged)
+          <> " acknowledged\nSessions:"
+          <> sessions
+          <> "\nRecent:"
+          <> recent
+        }
+        _, _, _, _, _ -> "Invalid messenger report"
       }
-      let sessions = case data.peers {
-        [] -> " none"
-        _ -> peer_rows(data.peers, data.session)
-      }
-      let recent = case data.recent {
-        [] -> " none"
-        rows -> indent_rows(rows, "\n  ")
-      }
-      "Messenger: "
-      <> state
-      <> " in "
-      <> data.directory
-      <> "\nMailbox: "
-      <> data.unread
-      <> " unread, "
-      <> data.received
-      <> " received, "
-      <> data.sent
-      <> " sent, "
-      <> data.acknowledged
-      <> " acknowledged"
-      <> "\nSessions:"
-      <> sessions
-      <> "\nRecent:"
-      <> recent
-    }
   }
 }
 
@@ -508,51 +526,65 @@ fn elapsed(now: Int, time: Int) -> String {
   c.number(seconds) <> "s ago"
 }
 
-fn watch_rows(watches: List(c.Watch), now: Int) -> String {
+fn watch_rows(watches: List(d.Json), now: Int) -> String {
   case watches {
     [] -> ""
-    [watch, ..rest] -> {
-      let checked = case watch.checked {
-        c.Present(time) -> "  checked " <> elapsed(now, time)
-        c.Absent -> ""
+    [watch, ..rest] ->
+      case
+        d.get(watch, "label"),
+        d.get(watch, "state"),
+        d.get(watch, "pipelines")
+      {
+        d.Str(label), d.Str(state), d.Arr(pipelines) -> {
+          let checked = case d.get(watch, "checked") {
+            d.Num(time) -> "  checked " <> elapsed(now, time)
+            d.Null -> ""
+            _ -> "  invalid timestamp"
+          }
+          "\n  "
+          <> label
+          <> "  "
+          <> state
+          <> checked
+          <> rows(pipelines, "\n    ")
+          <> watch_rows(rest, now)
+        }
+        _, _, _ -> "\n  Invalid watch report"
       }
-      "\n  "
-      <> watch.label
-      <> "  "
-      <> watch.state
-      <> checked
-      <> indent_rows(watch.pipelines, "\n    ")
-      <> watch_rows(rest, now)
-    }
   }
 }
 
-fn recent_events(events: List(c.RecentEvent), now: Int) -> String {
+fn recent_events(events: List(d.Json), now: Int) -> String {
   case events {
     [] -> ""
     [event, ..rest] ->
-      "\n  "
-      <> elapsed(now, event.time)
-      <> "  "
-      <> event.text
-      <> recent_events(rest, now)
+      case d.get(event, "time"), d.get(event, "text") {
+        d.Num(time), d.Str(text) ->
+          "\n  "
+          <> elapsed(now, time)
+          <> "  "
+          <> text
+          <> recent_events(rest, now)
+        _, _ -> "\n  Invalid event report"
+      }
   }
 }
 
-fn woodpecker_report(status: c.Optional(c.Woodpecker), now: Int) -> String {
-  case status {
-    c.Absent -> "Woodpecker watches: none\nRecent: none"
-    c.Present(data) -> {
-      let watches = case data.watches {
+fn woodpecker_report(data: d.Json, now: Int) -> String {
+  case data, d.get(data, "watches"), d.get(data, "recent") {
+    d.Null, _, _ -> "Woodpecker watches: none\nRecent: none"
+    _, d.Arr(watches), d.Arr(recent) -> {
+      let current = case watches {
         [] -> " none"
         items -> watch_rows(items, now)
       }
-      let recent = case data.recent {
+      let events = case recent {
         [] -> " none"
         items -> recent_events(items, now)
       }
-      "Woodpecker watches:" <> watches <> "\nRecent:" <> recent
+      "Woodpecker watches:" <> current <> "\nRecent:" <> events
     }
+    _, _, _ -> "Invalid Woodpecker report"
   }
 }
 
@@ -627,8 +659,8 @@ pub fn execute(id: String, _args: String, ctx: c.Environment) -> String {
   case id {
     "help" -> help_report()
     "config" -> config_report(ctx.model)
-    "messenger" -> messenger_report(ctx.messenger)
-    "woodpecker" -> woodpecker_report(ctx.woodpecker, ctx.now)
+    "messenger" -> messenger_report(ctx)
+    "woodpecker" -> woodpecker_report(ctx.report, ctx.now)
     _ -> "Unhandled command: " <> id
   }
 }

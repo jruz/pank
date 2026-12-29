@@ -1,4 +1,5 @@
 import pank/facts
+import pank/sources
 import pank/status
 
 fn meter(label: String, amount: Int, color: String) -> String {
@@ -74,22 +75,19 @@ fn activity(data: status.Status) -> String {
     status.Present(name) ->
       "  [[status.label]]Account:[[status.value]] " <> name
   }
-  let messages = case data.unread {
-    status.Present(n) if n > 0 ->
-      "  [[status.warning]]Messages: "
-      <> status.number(n)
-      <> " unread[[status.value]]"
+  let messages = case status.lookup(data.published, "messenger.unread") {
+    status.Present(sources.Text(n)) if n != "0" ->
+      "  [[status.warning]]Messages: " <> n <> " unread[[status.value]]"
     _ -> ""
   }
-  let pipelines = case data.watches, status.contains(data.watches, True) {
-    [], _ -> ""
-    _, True -> "  [[status.error]]CI: retrying[[status.value]]"
-    watches, False -> {
-      let count = status.size(watches)
+  let pipelines = case status.lookup(data.published, "woodpecker.watches") {
+    status.Present(sources.Progress(problems, _)) if problems > 0 ->
+      "  [[status.error]]CI: retrying[[status.value]]"
+    status.Present(sources.Progress(_, total)) if total > 0 ->
       "  [[status.label]]CI:[[status.value]] "
-      <> status.number(count)
+      <> status.number(total)
       <> " watched"
-    }
+    _ -> ""
   }
   cache <> agents <> account <> messages <> pipelines
 }

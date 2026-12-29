@@ -965,12 +965,20 @@ pub fn render(data: i.Facts) -> i.View { render(data) }}
     }
     if {$argv eq "woodpecker"} {
         pipeline running
-        extension woodpecker {
-            (define woodpecker-poll 100)
-            (define woodpecker-retries '(4000 4000))}
+        file mkdir $home/extensions/listeners
+        set src [open extensions/src/listeners/woodpecker.gleam]
+        set out [open $home/extensions/listeners/woodpecker.gleam w]
+        puts $out [string map {{poll = 5000} {poll = 100} {[1000, 2000, 4000, 8000]} {[4000, 4000]}} [read $src]]
+        close $src
+        close $out
     }
     if {$argv eq "messenger"} {
-        extension messenger {(define messenger-directory "team")}
+        file mkdir $home/extensions/listeners
+        set src [open extensions/src/listeners/messenger.gleam]
+        set out [open $home/extensions/listeners/messenger.gleam w]
+        puts $out [string map {{directory = "messenger"} {directory = "team"}} [read $src]]
+        close $src
+        close $out
         extension hook "(on \"message\" (lambda (event)
             (when (equal? (ui-field event \"text\") \"hold late\") [held late-cancelled])
             #f))"
@@ -2497,10 +2505,10 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     screen "│ y "
     file mkdir $home/extensions/listeners
     gleam listeners/probe {import pank/listener as l
-pub fn register() -> l.Registration {
+pub fn register() -> l.Registration(String) {
   l.Registered("", [l.Tool("fixture_read", "Read a fixture", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}")])
 }
-pub fn update(state: String, event: l.Event) -> l.Update {
+pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
   case event {
     l.Invoke(_, "fixture_read", _, _) -> l.Updated(state, [l.Respond("custom read", "", "[]")])
     _ -> l.Updated(state, [])
@@ -2653,8 +2661,10 @@ pub fn update(state: String, event: l.Event) -> l.Update {
     set file [open examples/plan/statusline.gleam]
     set dashboard [read $file]
     close $file
-    statusFile $home/extensions [string map [list {let hook = hooks(data.hook)} {let hook = case data.plan {
-        s.Present(current) -> "progress: " <> current.state
+    statusFile $home/extensions [string map [list {let hook = hooks(data.hook)} {let hook = case s.lookup(data.files, "plan") {
+        s.Present(sources.Unavailable) -> "progress: missing"
+        s.Present(sources.Malformed) | s.Present(sources.Text(_)) -> "progress: invalid"
+        s.Present(sources.Progress(_, _)) -> "progress: ready"
         s.Absent -> "progress: off"
       }}] $dashboard]
     screen "progress: missing"

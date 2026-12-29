@@ -72,6 +72,7 @@ pub fn feedback(event:i.Event)->String{interface.feedback(event)}";
 fn modules(source: &str) -> Vec<Module> {
     vec![
         host::module("pank/facts", host::FACTS),
+        host::module("pank/sources", super::sources::SOURCE),
         host::module("pank/status", status::SOURCE),
         host::module("pank/interface", SOURCE),
         host::module("interface", source),

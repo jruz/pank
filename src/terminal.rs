@@ -1452,7 +1452,14 @@ fn update_views(
         }
     }
     if is_visible(views, Extension::Statusline) {
-        statusline::update(&views.status, model, &views.settings, &provider, area.width)?;
+        statusline::update(
+            &views.status,
+            &views.listeners,
+            model,
+            &views.settings,
+            &provider,
+            area.width,
+        )?;
     }
     let input = measurements::usage(&model.measurements, &provider).and_then(|usage| usage.input);
     let window = extensions::model_details(&views.settings).context;
@@ -1956,18 +1963,17 @@ async fn execute_notice(
     let seconds = elapsed.as_secs();
     let now = i64::try_from(seconds).map_err(io::Error::other)?;
     let session = screen.model.session.as_deref();
-    let target = commands::invocation_target(invocation);
     let ctx = command_host::context(
-        target,
+        invocation,
         session,
-        &screen.model.published,
+        &screen.views.listeners,
         now,
         &screen.views.settings,
     );
     let ctx = match responsive(terminal, events, screen, execution, ctx).await? {
         Ok(context) => context,
         Err(error) => {
-            let notice = format!("Cannot load messenger peers: {error}");
+            let notice = format!("Cannot load command context: {error}");
             return Ok(notice);
         }
     };

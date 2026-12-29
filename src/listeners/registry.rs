@@ -8,7 +8,8 @@ use pank_gleam::{
     contracts::{
         self,
         listener::{
-            LISTENER, Outcome, PromptKind, Reply, Request, StartReason, TurnOrigin, WorkerState,
+            LISTENER, Outcome, PromptKind, Reply, Request, StartReason, Subscription, TurnOrigin,
+            WorkerState,
         },
     },
     domain,
@@ -20,10 +21,24 @@ use std::{
 };
 use tokio::sync::{mpsc, watch as channel};
 
-const BUNDLED: [(&str, &str); 1] = [(
-    "lifecycle",
-    include_str!("../../extensions/src/listeners/lifecycle.gleam"),
-)];
+const BUNDLED: [(&str, &str); 4] = [
+    (
+        "messenger",
+        include_str!("../../extensions/src/listeners/messenger.gleam"),
+    ),
+    (
+        "woodpecker",
+        include_str!("../../extensions/src/listeners/woodpecker.gleam"),
+    ),
+    (
+        "exa",
+        include_str!("../../extensions/src/listeners/exa.gleam"),
+    ),
+    (
+        "lifecycle",
+        include_str!("../../extensions/src/listeners/lifecycle.gleam"),
+    ),
+];
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -35,10 +50,13 @@ enum Error {
     Read(#[from] io::Error),
     #[error("Expected listener registration")]
     Registration,
+    #[error("Service: {0}")]
+    Service(String),
 }
 
 #[derive(Clone)]
 pub struct Factory {
+    destination: Option<Session>,
     directory: PathBuf,
     session: gleam::Session,
 }
@@ -58,6 +76,7 @@ pub struct View(Option<channel::Receiver<Snapshot>>);
 #[derive(Clone, Default, PartialEq)]
 struct Snapshot {
     errors: Vec<String>,
+    mailboxes: BTreeMap<String, String>,
     values: CustomFacts,
 }
 
@@ -69,6 +88,7 @@ enum Source {
 
 #[derive(Clone)]
 pub enum Signal {
+    Accepted,
     Attempt(Outcome),
     Close,
     Finish(Outcome),
@@ -77,6 +97,7 @@ pub enum Signal {
     PromptOpened(PromptKind),
     Settled(TurnOrigin, Outcome),
     Start(TurnOrigin),
+    Submitted(String),
     ToolSettled {
         call: String,
         name: String,
@@ -91,6 +112,7 @@ pub enum Signal {
 }
 
 pub type Endpoint = actor::Endpoint;
+pub type Session = actor::Session;
 
 type Definitions = BTreeMap<String, serde_json::Value>;
 type Catalog = Vec<(String, serde_json::Value, Endpoint)>;
@@ -136,13 +158,20 @@ pub fn reserve(link: &Link, names: BTreeSet<String>) {
 }
 pub async fn tools(link: &Link) -> Result<Catalog, String> {
     let mut current = link.catalog.clone();
-    let result = current
+    let catalog = current
         .wait_for(Option::is_some)
         .await
-        .map_err(|error| error.to_string())?;
-    result
+        .map_err(|error| error.to_string())?
         .clone()
-        .ok_or_else(|| String::from("Listener registry closed"))
+        .ok_or_else(|| String::from("Listener registry closed"))?;
+
+    let mut offers = Catalog::new();
+    for entry in catalog {
+        if actor::available(&entry.2).await? {
+            offers.push(entry);
+        }
+    }
+    Ok(offers)
 }
 pub async fn invoke(
     endpoint: &Endpoint,
@@ -154,14 +183,16 @@ pub fn factory(directory: &Path, session: &gleam::Session) -> Factory {
     Factory {
         directory: directory.to_owned(),
         session: session.clone(),
+        destination: None,
     }
 }
 
-pub fn connect(factory: &Factory) -> Link {
+pub fn connect(factory: &Factory, destination: Session) -> Link {
     let (events, incoming) = mpsc::channel(128);
     let initial = Snapshot::default();
     let (updates, receiver) = channel::channel(initial);
-    let runtime = factory.clone();
+    let mut runtime = factory.clone();
+    runtime.destination = Some(destination);
     let (offers, catalog) = channel::channel(None);
     let (reserved, names) = channel::channel(None);
     let task = follow(runtime, incoming, updates, offers, names);
@@ -182,6 +213,21 @@ pub fn view(link: Option<&Link>) -> View {
         Some(value) => value.view.clone(),
         None => View::default(),
     }
+}
+
+pub fn report(
+    view: &View,
+    owner: &str,
+) -> (Option<String>, Option<pank_gleam::contracts::sources::Fact>) {
+    let Some(current) = &view.0 else {
+        return (None, None);
+    };
+    let snapshot = current.borrow();
+    let directory = snapshot.mailboxes.get(owner).cloned();
+    let key = format!("{owner}.status");
+    let value = snapshot.values.get(&key).cloned();
+    drop(snapshot);
+    (directory, value)
 }
 
 pub fn values(view: &View) -> CustomFacts {
@@ -227,6 +273,8 @@ pub fn emit(link: &Link, signal: Signal) {
             outcome,
         },
         Signal::Open(reason) => Lifecycle::Opened(reason),
+        Signal::Submitted(text) => Lifecycle::Submitted(text),
+        Signal::Accepted => Lifecycle::Accepted,
         Signal::Close => Lifecycle::Closing,
         Signal::Start(origin) => {
             let turn = link.boundary.subscribe();
@@ -260,6 +308,7 @@ async fn prepare(
     source_input: Source,
     previous: Option<&String>,
     event: Lifecycle,
+    destination: Session,
 ) -> Result<Option<Candidate>, Error> {
     let source = match source_input {
         Source::Bundled(code) => code.to_owned(),
@@ -278,6 +327,23 @@ async fn prepare(
     else {
         return Err(Error::Registration);
     };
+    if subscriptions
+        .iter()
+        .filter(|item| matches!(item, Subscription::Mailbox(_)))
+        .count()
+        > 1
+    {
+        return Err(Error::Registration);
+    }
+    if subscriptions
+        .iter()
+        .any(|sub| matches!(sub, Subscription::Mailbox(_)))
+        && !destination.main
+    {
+        return Ok(None);
+    }
+    let service = super::service::resolve(&caller).map_err(Error::Service)?;
+    let available = service.is_some() || !subscriptions.contains(&Subscription::NeedsService);
     let (errors, reports) = mpsc::channel(1);
     let empty = CustomFacts::new();
     let (facts, values) = channel::channel(empty);
@@ -295,7 +361,15 @@ async fn prepare(
             }
         }
     }
+    if !available {
+        tools.clear();
+    }
     let setup = actor::Setup {
+        active: None,
+        submitted: BTreeSet::new(),
+        session: destination,
+        service,
+        mailbox: None,
         caller,
         errors,
         facts,
@@ -330,10 +404,9 @@ fn scan(factory: &Factory) -> Pending {
 fn schedule(
     registry: &mut Registry,
     paths: BTreeMap<String, PathBuf>,
-    session: &gleam::Session,
+    factory: &Factory,
     initial: &Lifecycle,
     pending: &Pending,
-    reserved: &channel::Receiver<Option<BTreeSet<String>>>,
 ) {
     let mut sources: BTreeMap<String, Source> = BUNDLED
         .iter()
@@ -353,21 +426,16 @@ fn schedule(
         .failures
         .retain(|name, _| sources.contains_key(name));
     for (name, source_input) in sources {
-        let mut names = reserved.clone();
-        let mut runtime = session.clone();
+        let mut runtime = factory.session.clone();
+        let Some(destination) = factory.destination.clone() else {
+            return;
+        };
         let event = initial.clone();
         let previous = registry.sources.get(&name).cloned();
         let task = async move {
             let known = previous.as_ref();
-            let result = prepare(&mut runtime, &name, source_input, known, event).await;
-            if matches!(&result,Ok(Some(candidate)) if !candidate.tools.is_empty())
-                && let Err(error) = names.wait_for(Option::is_some).await
-            {
-                tracing::debug!(%error);
-                let failed = Err(Error::Registration);
-                let rejection = Box::new(failed);
-                return Change::Prepared(name, rejection);
-            }
+            let result =
+                prepare(&mut runtime, &name, source_input, known, event, destination).await;
             let change = Box::new(result);
             Change::Prepared(name, change)
         };
@@ -376,7 +444,7 @@ fn schedule(
     }
 }
 
-fn activate(
+async fn activate(
     registry: &mut Registry,
     name: String,
     result: Result<Option<Candidate>, Error>,
@@ -405,7 +473,11 @@ fn activate(
             return;
         }
     }
-    let actor = match actor::start(candidate.prepared, backlog) {
+    let owner = registry
+        .entries
+        .get_mut(&name)
+        .map(|active| &mut active.actor);
+    let actor = match actor::start(candidate.prepared, backlog, owner).await {
         Ok(actor) => actor,
         Err(reason) => {
             registry.failures.insert(name, reason);
@@ -425,7 +497,13 @@ fn activate(
 
 fn publish(registry: &Registry, updates: &channel::Sender<Snapshot>) {
     let mut values = CustomFacts::new();
+    let mut mailboxes = BTreeMap::new();
     for (owner, active) in &registry.entries {
+        if let Some(directory) = actor::mailbox(&active.actor) {
+            let name = owner.clone();
+            let dir = directory.to_owned();
+            mailboxes.insert(name, dir);
+        }
         for (key, value) in active.facts.borrow().iter() {
             let name = format!("{owner}.{key}");
             let data = value.clone();
@@ -437,7 +515,11 @@ fn publish(registry: &Registry, updates: &channel::Sender<Snapshot>) {
         .iter()
         .map(|(name, reason)| format!("Listener {name}: {reason}"))
         .collect();
-    let next = Snapshot { errors, values };
+    let next = Snapshot {
+        errors,
+        mailboxes,
+        values,
+    };
     updates.send_if_modified(|current| {
         if *current == next {
             return false;
@@ -489,7 +571,9 @@ fn broadcast(registry: &mut Registry, signal: &Lifecycle) {
         | Lifecycle::Closing => {
             registry.turn = None;
         }
-        Lifecycle::ToolSettled { .. }
+        Lifecycle::Accepted
+        | Lifecycle::Submitted(_)
+        | Lifecycle::ToolSettled { .. }
         | Lifecycle::AttemptFinished(_)
         | Lifecycle::Settled(_, _)
         | Lifecycle::WorkerTransition { .. }
@@ -515,7 +599,7 @@ async fn follow(
     mut incoming: mpsc::Receiver<Lifecycle>,
     updates: channel::Sender<Snapshot>,
     offers: channel::Sender<Option<Catalog>>,
-    reserved: channel::Receiver<Option<BTreeSet<String>>>,
+    mut reserved: channel::Receiver<Option<BTreeSet<String>>>,
 ) {
     let Some(Lifecycle::Opened(open_reason)) = incoming.recv().await else {
         return;
@@ -536,6 +620,7 @@ async fn follow(
         tokio::select! {
             biased;
             () = updates.closed() => return,
+            result=reserved.changed()=>{if let Err(error)=result{tracing::debug!(%error);break;}}
             () = watch::changed(&mut edits) => {
                 if !pending.is_empty() {
                     opening = false;
@@ -563,7 +648,7 @@ async fn follow(
                         } else {
                             Lifecycle::Attached(registry.turn.clone())
                         };
-                        schedule(&mut registry,paths,&factory.session,&initial,&pending,&reserved);
+                        schedule(&mut registry,paths,&factory,&initial,&pending);
                     }
                     Change::Discovered(Err(error)) => {
                         let name = String::new();
@@ -571,9 +656,9 @@ async fn follow(
                         registry.failures.insert(name, message);
                     }
                     Change::Prepared(name, result) => {
-                        let names = reserved.borrow();
+                        let names = reserved.borrow().clone();
                         let taken = names.as_ref();
-                        activate(&mut registry, name, *result, &backlog, taken);
+                        activate(&mut registry, name, *result, &backlog, taken).await;
                         drop(names);
                     }
                 }
@@ -584,7 +669,20 @@ async fn follow(
             }
             () = output(&mut registry) => {}
         }
-        if pending.is_empty() && !opening {
+        if pending.is_empty()
+            && !opening
+            && let Some(names) = reserved.borrow().as_ref()
+        {
+            registry.entries.retain(|name, active| {
+                if let Some(key) = active.tools.keys().find(|key| names.contains(*key)) {
+                    let id = name.clone();
+                    let reason = format!("Tool already registered: {key}");
+                    registry.failures.insert(id, reason);
+                    registry.sources.remove(name);
+                    return false;
+                }
+                true
+            });
             let catalog = registry
                 .entries
                 .values()

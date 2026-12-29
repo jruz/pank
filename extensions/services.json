@@ -1,0 +1,15 @@
+{
+  "exa": {
+    "server": "EXA_SERVER",
+    "origin": "https://api.exa.ai",
+    "post": "/search",
+    "authentication": {
+      "header": { "name": "x-api-key", "variable": "EXA_API_KEY" }
+    }
+  },
+  "woodpecker": {
+    "server": "WOODPECKER_SERVER",
+    "get": "/api/repos/",
+    "authentication": { "bearer": "WOODPECKER_TOKEN" }
+  }
+}

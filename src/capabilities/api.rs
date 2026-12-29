@@ -1,5 +1,5 @@
 use super::{json, render};
-use crate::{catalogs, config, events, peers, provider_endpoints, transport::Authentication};
+use crate::{catalogs, config, events, provider_endpoints, transport::Authentication};
 use serde_json::Value;
 use std::{
     io,
@@ -137,43 +137,6 @@ fn register_tools(engine: &mut Engine, registrations: &watch::Sender<Registratio
     );
 }
 
-fn local_peers(name: &str) -> Result<SteelVal, peers::Error> {
-    let directory = peers::directory(name)?;
-    let found = peers::list(&directory)?;
-    let value = serde_json::to_value(found)?;
-    let data = render::data(&value);
-    Ok(data)
-}
-
-fn local_peer(name: &str, session: String) -> Result<SteelVal, peers::Error> {
-    let directory = peers::directory(name)?;
-    let id = peers::id(session)?;
-    let found = peers::find(&directory, &id)?;
-    let value = serde_json::to_value(found)?;
-    let data = render::data(&value);
-    Ok(data)
-}
-
-fn send_peer(name: &str, draft: &str) -> Result<SteelVal, peers::Error> {
-    let directory = peers::directory(name)?;
-    let message = peers::send(&directory, draft)?;
-    let value = serde_json::to_value(message)?;
-    let data = render::data(&value);
-    Ok(data)
-}
-
-fn register_peers(engine: &mut Engine) {
-    engine.register_fn("peer-list", |directory: String| {
-        local_peers(&directory).map_err(|error| error.to_string())
-    });
-    engine.register_fn("peer-find", |directory: String, session: String| {
-        local_peer(&directory, session).map_err(|error| error.to_string())
-    });
-    engine.register_fn("peer-send", |directory: String, draft: String| {
-        send_peer(&directory, &draft).map_err(|error| error.to_string())
-    });
-}
-
 fn saved_models(provider: &str) -> Result<SteelVal, catalogs::Error> {
     let models = catalogs::read(provider)?;
     let value = serde_json::json!(models);
@@ -214,7 +177,7 @@ pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>
     render::register(engine);
     register_catalogs(engine);
     register_endpoints(engine);
-    register_peers(engine);
+
     engine.register_fn("ui-measurements", facts);
     engine.register_fn("ui-snapshot", facts);
     let empty = Registrations::default();

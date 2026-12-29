@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const NAMES: [&str; 24] = [
+const NAMES: [&str; 23] = [
     "agent_settled",
     "attempt_end",
     "command",
@@ -20,7 +20,6 @@ const NAMES: [&str; 24] = [
     "message",
     "model_change",
     "thinking_level_select",
-    "peer_message",
     "prompt_closed",
     "prompt_opened",
     "request_accepted",
@@ -131,9 +130,7 @@ pub enum Event {
         provider: String,
         thinking: String,
     },
-    PeerMessage {
-        message: Value,
-    },
+
     PromptClosed {
         kind: PromptKind,
     },
@@ -201,14 +198,7 @@ pub enum Event {
     },
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub enum Notice {
-    Fact(String, Value),
-    Feedback(String),
-    Quotas(String),
-    Submit(String),
-    Tool(String),
-}
+pub type Notice = crate::exchange::Notice;
 
 pub enum Action {
     Cancel,
@@ -322,15 +312,24 @@ pub fn channel(
 
 #[must_use]
 pub fn emitter(bus: Option<Bus>, agent: String, session: String, steering: Steering) -> Emitter {
-    let listeners = bus
-        .as_ref()
-        .map(|bus| crate::listeners::registry::connect(&bus.listeners));
+    let turn = watch::Sender::default();
+    let listeners = bus.as_ref().map(|bus| {
+        let destination = crate::listeners::registry::Session {
+            main: agent == "main",
+            id: session.clone(),
+            notices: bus.notices.clone(),
+            steering: steering.clone(),
+            turn: turn.subscribe(),
+        };
+        crate::listeners::registry::connect(&bus.listeners, destination)
+    });
     Emitter {
         agent,
         bus,
         listeners,
         session,
         steering,
+        turn,
         ..Emitter::default()
     }
 }
@@ -478,6 +477,11 @@ fn lifecycle(link: &crate::listeners::registry::Link, event: &Event) {
                 outcome: listener_outcome(outcome),
             }
         }
+        Event::RequestAccepted => registry::Signal::Accepted,
+        Event::Message { role: "user", text } => {
+            let body = text.clone();
+            registry::Signal::Submitted(body)
+        }
         Event::SessionEnd => registry::Signal::Close,
         Event::SessionCompact { .. }
         | Event::SessionCompactFailed { .. }
@@ -487,8 +491,6 @@ fn lifecycle(link: &crate::listeners::registry::Link, event: &Event) {
         | Event::Message { .. }
         | Event::ModelChange { .. }
         | Event::ThinkingLevelSelect { .. }
-        | Event::PeerMessage { .. }
-        | Event::RequestAccepted
         | Event::Response { .. }
         | Event::Timer { .. }
         | Event::ToolStart { .. }

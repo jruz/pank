@@ -39,7 +39,9 @@ async fn copies_bundled_sources_without_overwriting_edits() {
     ] {
         let output = eject(&home, name).await;
         assert!(output.status.success(), "{output:?}");
-        let (directory, file) = if matches!(
+        let (directory, file) = if matches!(name, "messenger" | "woodpecker" | "exa") {
+            ("extensions/src", format!("listeners/{name}.gleam"))
+        } else if matches!(
             name,
             "tools"
                 | "agent"

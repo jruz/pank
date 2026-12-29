@@ -75,6 +75,7 @@ pub fn render(data: c.ToolsSnapshot) -> c.ToolsOutput {
 fn feature_modules(name: &'static str, source: &str, entry: &'static str) -> Vec<Module> {
     vec![
         host::module("pank/facts", host::FACTS),
+        host::module("pank/sources", super::sources::SOURCE),
         host::module("pank/status", status::SOURCE),
         host::module("pank/chat", SOURCE),
         host::module(name, source),
@@ -88,6 +89,7 @@ pub const EFFECTIVE_BUDGET: Contract<Vec<Option<u32>>, Option<BudgetMap>> = Cont
     modules: |source| {
         vec![
             host::module("pank/facts", host::FACTS),
+            host::module("pank/sources", super::sources::SOURCE),
             host::module("pank/status", status::SOURCE),
             host::module("pank/context", super::context::TYPES),
             host::module("pank/chat", SOURCE),

@@ -430,38 +430,6 @@ pub enum Peer {
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct Messenger {
-    pub session: String,
-    pub directory: String,
-    pub unread: String,
-    pub received: String,
-    pub sent: String,
-    pub acknowledged: String,
-    pub peers: Vec<Peer>,
-    pub recent: Vec<String>,
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct Watch {
-    pub label: String,
-    pub state: String,
-    pub checked: Option<i64>,
-    pub pipelines: Vec<String>,
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct RecentEvent {
-    pub time: i64,
-    pub text: String,
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct Woodpecker {
-    pub watches: Vec<Watch>,
-    pub recent: Vec<RecentEvent>,
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub provider: String,
     pub name: String,
@@ -475,12 +443,18 @@ pub struct ModelInfo {
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mailbox {
+    pub directory: String,
+    pub peers: Vec<Peer>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Context {
     pub session_id: String,
     pub now: i64,
     pub model: ModelInfo,
-    pub messenger: Option<Messenger>,
-    pub woodpecker: Option<Woodpecker>,
+    pub report: serde_json::Value,
+    pub mailbox: Option<Mailbox>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -573,6 +547,10 @@ pub fn render(state: String) -> p.Preview { preview.render(state) }";
 fn command_modules(source: &str) -> Vec<Module> {
     vec![
         host::module("pank/editor", editor::SOURCE),
+        host::module(
+            "pank/document",
+            include_str!("../../../../extensions/src/pank/document.gleam"),
+        ),
         host::module("pank/commands", COMMANDS_SOURCE),
         host::module("commands", source),
         host::module("pank_entry", COMMANDS_ENTRY),
@@ -747,49 +725,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     )?;
     schema::variants(
         module,
-        "Messenger",
-        &[(
-            "Messenger",
-            &[
-                "session: String",
-                "directory: String",
-                "unread: String",
-                "received: String",
-                "sent: String",
-                "acknowledged: String",
-                "peers: List(Peer)",
-                "recent: List(String)",
-            ],
-        )],
-    )?;
-    schema::variants(
-        module,
-        "Watch",
-        &[(
-            "Watch",
-            &[
-                "label: String",
-                "state: String",
-                "checked: Optional(Int)",
-                "pipelines: List(String)",
-            ],
-        )],
-    )?;
-    schema::variants(
-        module,
-        "RecentEvent",
-        &[("RecentEvent", &["time: Int", "text: String"])],
-    )?;
-    schema::variants(
-        module,
-        "Woodpecker",
-        &[(
-            "Woodpecker",
-            &["watches: List(Watch)", "recent: List(RecentEvent)"],
-        )],
-    )?;
-    schema::variants(
-        module,
         "ModelInfo",
         &[(
             "ModelInfo",
@@ -808,6 +743,11 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     )?;
     schema::variants(
         module,
+        "Mailbox",
+        &[("Mailbox", &["directory: String", "peers: List(Peer)"])],
+    )?;
+    schema::variants(
+        module,
         "Environment",
         &[(
             "Environment",
@@ -815,8 +755,8 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "session_id: String",
                 "now: Int",
                 "model: ModelInfo",
-                "messenger: Optional(Messenger)",
-                "woodpecker: Optional(Woodpecker)",
+                "report: pank/document.Json",
+                "mailbox: Optional(Mailbox)",
             ],
         )],
     )?;
@@ -1056,55 +996,6 @@ fn encode_peer(peer: &Peer) -> Value {
     }
 }
 
-fn encode_messenger(data: &Messenger) -> Value {
-    let peer_values = data.peers.iter().map(encode_peer);
-    let peers = run::list(peer_values, None);
-    let recent_values = data.recent.iter().map(|row| text(row));
-    let recent = run::list(recent_values, None);
-    let session = text(&data.session);
-    let directory = text(&data.directory);
-    let unread = text(&data.unread);
-    let received = text(&data.received);
-    let sent = text(&data.sent);
-    let acknowledged = text(&data.acknowledged);
-    variant(
-        0,
-        [
-            session,
-            directory,
-            unread,
-            received,
-            sent,
-            acknowledged,
-            peers,
-            recent,
-        ],
-    )
-}
-
-fn encode_watch(watch: &Watch) -> Value {
-    let pipeline_values = watch.pipelines.iter().map(|row| text(row));
-    let pipelines = run::list(pipeline_values, None);
-    let label = text(&watch.label);
-    let state = text(&watch.state);
-    let checked = optional(watch.checked, Value::Integer);
-    variant(0, [label, state, checked, pipelines])
-}
-
-fn encode_recent(event: &RecentEvent) -> Value {
-    let time = Value::Integer(event.time);
-    let body = text(&event.text);
-    variant(0, [time, body])
-}
-
-fn encode_woodpecker(data: &Woodpecker) -> Value {
-    let watch_values = data.watches.iter().map(encode_watch);
-    let watches = run::list(watch_values, None);
-    let recent_values = data.recent.iter().map(encode_recent);
-    let recent = run::list(recent_values, None);
-    variant(0, [watches, recent])
-}
-
 fn encode_model(model: &ModelInfo) -> Value {
     let provider = text(&model.provider);
     let name = text(&model.name);
@@ -1137,15 +1028,22 @@ fn encode_model(model: &ModelInfo) -> Value {
     )
 }
 
-fn encode_context(ctx: &Context) -> Value {
+fn encode_mailbox(mailbox: &Mailbox) -> Value {
+    let directory = text(&mailbox.directory);
+    let values = mailbox.peers.iter().map(encode_peer);
+    let peers = run::list(values, None);
+    variant(0, [directory, peers])
+}
+
+fn encode_context(ctx: &Context) -> Result<Value, String> {
     let session_id = text(&ctx.session_id);
     let now = Value::Integer(ctx.now);
     let model = encode_model(&ctx.model);
-    let msg = ctx.messenger.as_ref();
-    let messenger = optional(msg, encode_messenger);
-    let wp = ctx.woodpecker.as_ref();
-    let woodpecker = optional(wp, encode_woodpecker);
-    variant(0, [session_id, now, model, messenger, woodpecker])
+    let report = super::document::encode(&ctx.report)?;
+    let listing = ctx.mailbox.as_ref();
+    let mailbox = optional(listing, encode_mailbox);
+    let data = variant(0, [session_id, now, model, report, mailbox]);
+    Ok(data)
 }
 
 fn run_execute(
@@ -1156,7 +1054,7 @@ fn run_execute(
     let id_text = id_str(&request.id);
     let id = text(id_text);
     let args = text(&request.args);
-    let ctx = encode_context(&request.context);
+    let ctx = encode_context(&request.context)?;
     let tuple = [id, args, ctx].into();
     let payload = Value::Tuple(tuple);
     let value = boundary::enter(program, modules, "execute", payload)?;

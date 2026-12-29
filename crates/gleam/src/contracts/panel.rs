@@ -2,10 +2,11 @@ use super::{
     Contract, Request,
     sources::{self, Fact},
     status,
+    status::fact,
 };
 use crate::{
     Module,
-    boundary::{self, count, text, variant},
+    boundary::{self, count},
     host,
     run::{self, Value},
     schema,
@@ -34,8 +35,8 @@ pub const VIEW: Contract<Snapshot, Option<Rows>> = Contract {
     modules: |source| {
         vec![
             host::module("pank/facts", host::FACTS),
-            host::module("pank/status", status::SOURCE),
             host::module("pank/sources", sources::SOURCE),
+            host::module("pank/status", status::SOURCE),
             host::module("pank/panel", SOURCE),
             host::module("panel", source),
             host::module("pank_entry", ENTRY),
@@ -47,15 +48,7 @@ pub const VIEW: Contract<Snapshot, Option<Rows>> = Contract {
     },
     reply: std::marker::PhantomData,
 };
-fn fact((name, value): (&String, &Fact)) -> Value {
-    let data = match value {
-        Fact::Missing => variant(0, []),
-        Fact::Invalid => variant(1, []),
-        Fact::Ready { completed, total } => variant(2, [count(*completed), count(*total)]),
-        Fact::Text { value } => variant(3, [text(value)]),
-    };
-    variant(0, [text(name), data])
-}
+
 struct Panel<'a> {
     snapshot: &'a Snapshot,
     published: BTreeMap<&'a String, &'a Fact>,

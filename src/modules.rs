@@ -1,21 +1,6 @@
-use crate::config::{self, Script, embedded};
+use crate::config::{self, Script};
 use clap::ValueEnum as _;
 use std::{ffi, io, path};
-
-const DISPATCHERS: [(Extension, &str); 3] = [
-    (
-        Extension::Exa,
-        include_str!("../extensions/exa-dispatch.scm"),
-    ),
-    (
-        Extension::Messenger,
-        include_str!("../extensions/messenger-dispatch.scm"),
-    ),
-    (
-        Extension::Woodpecker,
-        include_str!("../extensions/woodpecker-dispatch.scm"),
-    ),
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Extension {
@@ -59,7 +44,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Commands => "commands.gleam",
         Extension::Conversation => "conversation.gleam",
         Extension::Config => "config.gleam",
-        Extension::Exa => "exa.scm",
+        Extension::Exa => "listeners/exa.gleam",
         Extension::Facts => "facts.gleam",
         Extension::Help => "help.gleam",
         Extension::Input => "input.gleam",
@@ -70,7 +55,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Layout => "layout.gleam",
         Extension::Mcp => "mcp.gleam",
         Extension::Messages => "messages.gleam",
-        Extension::Messenger => "messenger.scm",
+        Extension::Messenger => "listeners/messenger.gleam",
         Extension::Models => "models.gleam",
         Extension::Mouse => "mouse.gleam",
         Extension::Preview => "preview.gleam",
@@ -79,7 +64,7 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Theme => "theme.gleam",
         Extension::ToolView => "tool_view.gleam",
         Extension::Tools => "tools.gleam",
-        Extension::Woodpecker => "woodpecker.scm",
+        Extension::Woodpecker => "listeners/woodpecker.gleam",
     }
 }
 
@@ -93,7 +78,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Commands => include_str!("../extensions/src/commands.gleam"),
         Extension::Conversation => include_str!("../extensions/src/conversation.gleam"),
         Extension::Config => include_str!("../extensions/src/config.gleam"),
-        Extension::Exa => include_str!("../extensions/exa.scm"),
+        Extension::Exa => include_str!("../extensions/src/listeners/exa.gleam"),
         Extension::Facts => include_str!("../extensions/src/facts.gleam"),
         Extension::Help => include_str!("../extensions/src/help.gleam"),
         Extension::Input => include_str!("../extensions/src/input.gleam"),
@@ -104,7 +89,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Layout => include_str!("../extensions/src/layout.gleam"),
         Extension::Mcp => include_str!("../extensions/src/mcp.gleam"),
         Extension::Messages => include_str!("../extensions/src/messages.gleam"),
-        Extension::Messenger => include_str!("../extensions/messenger.scm"),
+        Extension::Messenger => include_str!("../extensions/src/listeners/messenger.gleam"),
         Extension::Models => include_str!("../extensions/src/models.gleam"),
         Extension::Mouse => include_str!("../extensions/src/mouse.gleam"),
         Extension::Preview => include_str!("../extensions/src/preview.gleam"),
@@ -113,7 +98,7 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Theme => include_str!("../extensions/src/theme.gleam"),
         Extension::ToolView => include_str!("../extensions/src/tool_view.gleam"),
         Extension::Tools => include_str!("../extensions/src/tools.gleam"),
-        Extension::Woodpecker => include_str!("../extensions/woodpecker.scm"),
+        Extension::Woodpecker => include_str!("../extensions/src/listeners/woodpecker.gleam"),
     }
 }
 
@@ -142,14 +127,7 @@ pub fn location(extension: Extension, directory: &path::Path) -> io::Result<path
 
 fn assemble(extension: Extension, local: Vec<Script>) -> Vec<Script> {
     let bundled = source(extension);
-    let mut scripts = config::layers(bundled, local);
-    for (module, dispatch) in DISPATCHERS {
-        if module == extension {
-            let dispatcher = embedded(dispatch);
-            scripts.push(dispatcher);
-        }
-    }
-    scripts
+    config::layers(bundled, local)
 }
 
 #[must_use]

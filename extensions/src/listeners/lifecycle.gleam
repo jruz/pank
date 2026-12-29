@@ -1,7 +1,7 @@
 import pank/listener as l
 import pank/sources
 
-pub fn register() -> l.Registration {
+pub fn register() -> l.Registration(String) {
   l.Registered("idle", [
     l.Sessions,
     l.Turns,
@@ -60,7 +60,7 @@ fn publish(name: String, value: String) -> l.Effect {
   l.Publish(name, sources.Text(value))
 }
 
-pub fn update(state: String, event: l.Event) -> l.Update {
+pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
   case event {
     l.Opened(reason) -> {
       let label = reason_name(reason)
@@ -97,9 +97,6 @@ pub fn update(state: String, event: l.Event) -> l.Update {
       l.Updated(state, [publish("prompt", label)])
     }
     l.PromptClosed(_) -> l.Updated(state, [l.Withdraw("prompt")])
-    l.Invoke(_, _, _, _)
-    | l.ToolSettled(_, _, _)
-    | l.Elapsed(_)
-    | l.Denied(_) -> l.Updated(state, [])
+    _ -> l.Updated(state, [])
   }
 }

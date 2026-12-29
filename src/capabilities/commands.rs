@@ -15,17 +15,6 @@ pub type Registry = live::View<(), Option<Arc<commands::Active>>>;
 pub type Help = live::View<(), Option<Arc<commands::HelpView>>>;
 pub type Preview = live::View<(), Option<Arc<commands::PreviewActive>>>;
 
-#[derive(serde::Deserialize)]
-struct Mailbox {
-    acknowledged: u64,
-    directory: String,
-    received: u64,
-    recent: Vec<String>,
-    sent: u64,
-    session: String,
-    unread: u64,
-}
-
 fn missing(error: Option<String>) -> io::Error {
     match error {
         Some(reason) => io::Error::other(reason),
@@ -185,32 +174,6 @@ fn optional_text_field(value: &Value, key: &str) -> Option<String> {
     }
 }
 
-fn optional_int_field(value: &Value, key: &str) -> Option<i64> {
-    match value.get(key) {
-        Some(Value::Number(number)) => number.as_i64(),
-        Some(Value::String(text)) => match text.parse::<i64>() {
-            Ok(parsed) => Some(parsed),
-            Err(error) => {
-                tracing::warn!(%error);
-                None
-            }
-        },
-        _ => None,
-    }
-}
-
-fn string_list_field(value: &Value, key: &str) -> Vec<String> {
-    value
-        .get(key)
-        .and_then(Value::as_array)
-        .map_or_default(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_owned))
-                .collect()
-        })
-}
-
 fn parse_subagent(entry: &Value) -> commands::Subagent {
     commands::Subagent {
         id: text_field(entry, "id"),
@@ -266,95 +229,58 @@ fn peer_info(peer: peers::Peer) -> commands::Peer {
     }
 }
 
-fn messenger_info(status: Value) -> io::Result<commands::Messenger> {
-    let mailbox: Mailbox = serde_json::from_value(status)?;
-    if mailbox.directory.is_empty() {
-        let error = io::Error::other("Missing messenger directory");
-        return Err(error);
-    }
-    let path = peers::directory(&mailbox.directory).map_err(io::Error::other)?;
+fn peer_list(directory: &str) -> io::Result<Vec<commands::Peer>> {
+    let path = peers::directory(directory).map_err(io::Error::other)?;
     let found = peers::list(&path).map_err(io::Error::other)?;
-    let messenger = commands::Messenger {
-        session: mailbox.session,
-        directory: mailbox.directory,
-        unread: mailbox.unread.to_string(),
-        received: mailbox.received.to_string(),
-        sent: mailbox.sent.to_string(),
-        acknowledged: mailbox.acknowledged.to_string(),
-        peers: found.into_iter().map(peer_info).collect(),
-        recent: mailbox.recent,
-    };
-    Ok(messenger)
-}
-
-fn woodpecker_info(status: &Value) -> Option<commands::Woodpecker> {
-    if status.is_null() {
-        return None;
-    }
-    let watches = status
-        .get("watches")
-        .and_then(Value::as_array)
-        .map_or_default(|items| {
-            items
-                .iter()
-                .map(|watch| commands::Watch {
-                    label: text_field(watch, "label"),
-                    state: text_field(watch, "state"),
-                    checked: optional_int_field(watch, "checked"),
-                    pipelines: string_list_field(watch, "pipelines"),
-                })
-                .collect()
-        });
-    let recent = status
-        .get("recent")
-        .and_then(Value::as_array)
-        .map_or_default(|items| {
-            items
-                .iter()
-                .filter_map(|row| {
-                    let time = optional_int_field(row, "time")?;
-                    Some(commands::RecentEvent {
-                        time,
-                        text: text_field(row, "text"),
-                    })
-                })
-                .collect()
-        });
-    Some(commands::Woodpecker { watches, recent })
+    let peers = found.into_iter().map(peer_info).collect();
+    Ok(peers)
 }
 
 pub fn context(
-    target: &commands::ResolvedTarget,
+    invocation: &commands::Invocation,
     session_id: Option<&str>,
-    published: &serde_json::Map<String, Value>,
+    listeners: &crate::listeners::registry::View,
     now: i64,
     settings: &extensions::Settings,
 ) -> impl std::future::Future<Output = io::Result<commands::Context>> + use<> {
-    let status = published
-        .get("messenger")
-        .filter(|value| matches!(target, commands::ResolvedTarget::PeerNotice) && !value.is_null())
-        .cloned();
-    let woodpecker = published.get("woodpecker").and_then(woodpecker_info);
+    use pank_gleam::contracts::sources::Fact;
+    let id = commands::invocation_id(invocation);
+    let owner = commands::id_str(id);
+    let target = commands::invocation_target(invocation);
+    let read_peers = matches!(target, commands::ResolvedTarget::PeerNotice);
+    let (directory, status) = crate::listeners::registry::report(listeners, owner);
     let model = model_info(settings);
     let session_id = match session_id {
         Some(value) => value.to_owned(),
         None => String::new(),
     };
     async move {
-        let messenger = match status {
-            Some(value) => {
-                let worker = tokio::task::spawn_blocking(move || messenger_info(value));
-                let info = worker.await.map_err(io::Error::other)??;
-                Some(info)
+        let report = match status {
+            None => Value::Null,
+            Some(Fact::Text { value }) => serde_json::from_str(&value)?,
+            Some(_) => {
+                let error = io::Error::other("Expected a command report");
+                return Err(error);
             }
-            None => None,
+        };
+        let mailbox = match directory {
+            Some(directory) if read_peers => {
+                let worker = tokio::task::spawn_blocking(move || {
+                    let peers = peer_list(&directory)?;
+                    let mailbox = commands::Mailbox { directory, peers };
+                    io::Result::Ok(mailbox)
+                });
+                let listing = worker.await.map_err(io::Error::other)??;
+                Some(listing)
+            }
+            _ => None,
         };
         let context = commands::Context {
             session_id,
             now,
             model,
-            messenger,
-            woodpecker,
+            report,
+            mailbox,
         };
         Ok(context)
     }

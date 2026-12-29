@@ -1,5 +1,5 @@
 use serde_json::json;
-use std::path;
+
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net,
@@ -7,13 +7,6 @@ use tokio::{
 
 pub const KEY: &str = "fixture-exa-key";
 const SAVED: &str = "fixture-saved-key";
-
-pub fn prepare(address: std::net::SocketAddr) {
-    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
-    let file = path::PathBuf::from(home).join("extensions/exa.scm");
-    let source = format!(r#"(define exa-url "http://{address}/search")"#);
-    std::fs::write(file, source).expect("exa endpoint");
-}
 
 fn found(query: &str) -> serde_json::Value {
     json!({"requestId":"fixture","results":[

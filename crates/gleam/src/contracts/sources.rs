@@ -22,7 +22,7 @@ pub struct File {
     pub path: String,
     pub state: State,
 }
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum Fact {
     Missing,

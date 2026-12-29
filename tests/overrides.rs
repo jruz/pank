@@ -77,13 +77,62 @@ async fn helpers_reach_bundled_functions() {
 
 #[tokio::test]
 async fn woodpecker_poll_sets_the_timer() {
-    let code = r#"(define woodpecker-poll 42)
-        (define (scheduled)
-          (define watch (requested-watch '(("repo" "owner/repo") ("branch" "main"))))
-          (define timer (assoc "timer" (receive-pipelines watch '())))
-          (caddr timer))"#;
-    let delay = result("poll", Extension::Woodpecker, code, "scheduled", &[]).await;
-    assert_eq!(delay.as_deref(), Some("42"));
+    use pank_gleam::contracts::{
+        self,
+        listener::{Effect, Event, LISTENER, Reply, Request, Response},
+    };
+    let worker = path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    let mut session = pank::handoff::session(worker);
+    let source =
+        modules::source(Extension::Woodpecker).replace("const poll = 5000", "const poll = 42");
+    let mut handler = contracts::load(&mut session, &LISTENER, &source)
+        .await
+        .expect("load");
+    let registration = contracts::request(&mut handler, Request::Register)
+        .await
+        .expect("registration");
+    let initial = match registration {
+        Reply::Registered { initial, .. } => Some(initial),
+        Reply::Updated { .. } => None,
+    };
+    let mut state = initial.expect("registered");
+    let key = String::from("owner/repo branch main");
+    let call = Event::Invoke {
+        call: String::from("watch"),
+        name: String::from("woodpecker_watch"),
+        arguments: String::from(r#"{"repo":"owner/repo","branch":"main"}"#),
+        entries: String::from("{}"),
+    };
+    let lookup = Event::Fetched {
+        key: key.clone(),
+        result: Response::Received(serde_json::json!({"id":7_u32})),
+        now: 10,
+    };
+    let baseline = Event::Fetched {
+        key: key.clone(),
+        result: Response::Received(serde_json::json!([])),
+        now: 11,
+    };
+    let mut effects = Vec::new();
+    for event in [call, lookup, baseline] {
+        let update = Request::Update { state, event };
+        let response = contracts::request(&mut handler, update)
+            .await
+            .expect("watch");
+        let outcome = match response {
+            Reply::Updated {
+                state: next,
+                effects: changes,
+            } => Some((next, changes)),
+            Reply::Registered { .. } => None,
+        };
+        (state, effects) = outcome.expect("updated");
+    }
+    assert!(
+        effects.iter().any(
+            |effect| matches!(effect,Effect::Timer{milliseconds:42,key:label,..}if *label==key)
+        )
+    );
 }
 
 #[tokio::test]

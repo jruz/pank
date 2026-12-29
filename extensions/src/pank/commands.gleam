@@ -1,3 +1,4 @@
+import pank/document
 import pank/editor
 
 pub type Optional(a) {
@@ -73,36 +74,6 @@ pub type Peer {
   Unreachable(id: String, error: String)
 }
 
-pub type Messenger {
-  Messenger(
-    session: String,
-    directory: String,
-    unread: String,
-    received: String,
-    sent: String,
-    acknowledged: String,
-    peers: List(Peer),
-    recent: List(String),
-  )
-}
-
-pub type Watch {
-  Watch(
-    label: String,
-    state: String,
-    checked: Optional(Int),
-    pipelines: List(String),
-  )
-}
-
-pub type RecentEvent {
-  RecentEvent(time: Int, text: String)
-}
-
-pub type Woodpecker {
-  Woodpecker(watches: List(Watch), recent: List(RecentEvent))
-}
-
 pub type ModelInfo {
   ModelInfo(
     provider: String,
@@ -117,13 +88,17 @@ pub type ModelInfo {
   )
 }
 
+pub type Mailbox {
+  Mailbox(directory: String, peers: List(Peer))
+}
+
 pub type Environment {
   Environment(
     session_id: String,
     now: Int,
     model: ModelInfo,
-    messenger: Optional(Messenger),
-    woodpecker: Optional(Woodpecker),
+    report: document.Json,
+    mailbox: Optional(Mailbox),
   )
 }
 

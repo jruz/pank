@@ -370,6 +370,14 @@ fn explicit(provider: bool) -> impl Iterator<Item = String> {
 }
 
 pub fn check_migration(name: &str) -> io::Result<()> {
+    if let Some(stem) = name.strip_suffix(".scm") {
+        let module = stem.trim_end_matches("-dispatch");
+        if matches!(module, "exa" | "woodpecker" | "messenger") {
+            let reason = format!("Replace {name} with listeners/{module}.gleam");
+            let error = io::Error::other(reason);
+            return Err(error);
+        }
+    }
     if let Some(stem) = name.strip_suffix(".scm")
         && matches!(
             stem,

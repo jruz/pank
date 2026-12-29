@@ -1,4 +1,5 @@
 import pank/facts
+import pank/sources
 import pank/status as s
 
 const plain = "[[reset]]"
@@ -93,9 +94,9 @@ fn cache(data: s.Status) -> String {
 }
 
 fn plan(data: s.Status) -> String {
-  case data.plan {
+  case s.lookup(data.files, "plan") {
     s.Absent -> meter("PLAN.md:", 0, accent, "...")
-    s.Present(s.Plan("ready", s.Present(done), s.Present(total))) -> {
+    s.Present(sources.Progress(done, total)) -> {
       let amount = case total {
         0 -> 100_000_000
         _ -> s.ratio(done, total)
@@ -104,7 +105,7 @@ fn plan(data: s.Status) -> String {
       let detail = portion(amount, fraction)
       meter("PLAN.md:", amount, accent, detail)
     }
-    s.Present(s.Plan("missing", _, _)) ->
+    s.Present(sources.Unavailable) ->
       meter("PLAN.md:", 0, accent, "not-available")
     _ -> meter("PLAN.md:", 0, accent, error <> "err")
   }
@@ -234,16 +235,15 @@ fn count(n: Int) -> String {
 }
 
 fn alerts(data: s.Status) -> String {
-  let messages = case data.unread {
-    s.Present(n) if n > 0 -> {
-      let unread = count(n)
-      "  " <> field("Messages:", unread)
-    }
+  let messages = case s.lookup(data.published, "messenger.unread") {
+    s.Present(sources.Text(n)) if n != "0" ->
+      "  " <> field("Messages:", warning <> n)
     _ -> ""
   }
-  let ci = case s.contains(data.watches, True) {
-    True -> "  " <> field("CI:", error <> "retrying")
-    False -> ""
+  let ci = case s.lookup(data.published, "woodpecker.watches") {
+    s.Present(sources.Progress(problems, _)) if problems > 0 ->
+      "  " <> field("CI:", error <> "retrying")
+    _ -> ""
   }
   messages <> ci
 }
@@ -267,7 +267,11 @@ fn narrow(parts: List(String)) -> s.Rows {
 pub fn render(data: s.Status) -> s.Rows {
   let effort = s.thinking(data)
   let thinking = field("Thinking:", effort)
-  let jobs = count(data.processes + data.worker_jobs + s.size(data.watches))
+  let local = data.processes + data.worker_jobs
+  let jobs = case s.lookup(data.published, "woodpecker.watches") {
+    s.Present(sources.Progress(_, total)) -> count(local + total)
+    _ -> count(local)
+  }
   let process = field("Process:", jobs)
   let active = count(data.agents)
   let notices = alerts(data)

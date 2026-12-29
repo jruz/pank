@@ -1,4 +1,4 @@
-use super::{Contract, sources};
+use super::{Contract, document, sources};
 use crate::{
     Module,
     boundary::{self, count, text, variant},
@@ -7,21 +7,22 @@ use crate::{
     schema,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum Request {
     Register,
-    Update { state: String, event: Event },
+    Update { state: State, event: Event },
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum Reply {
     Registered {
-        initial: String,
+        initial: State,
         subscriptions: Vec<Subscription>,
     },
     Updated {
-        state: String,
+        state: State,
         effects: Vec<Effect>,
     },
 }
@@ -34,6 +35,8 @@ pub enum Subscription {
     Workers,
     Prompts,
     ToolOutcomes,
+    Mailbox(String),
+    NeedsService,
     Tool {
         name: String,
         definition: serde_json::Value,
@@ -105,6 +108,18 @@ pub enum Event {
         arguments: String,
         entries: String,
     },
+    Fetched {
+        key: String,
+        result: Response,
+        now: i64,
+    },
+    Inbox(Json),
+    Identity(Json),
+    Peers(Json),
+    Queued(Json),
+    PeerError(String),
+    Submitted(String),
+    Accepted,
     ToolSettled {
         call: String,
         name: String,
@@ -125,6 +140,23 @@ pub enum Effect {
     },
     Withdraw(String),
     Respond(Result<serde_json::Value, String>),
+    Fetch {
+        key: String,
+        request: Operation,
+    },
+    CancelFetch(String),
+    CancelTimer(String),
+    Exchange(Operation),
+    ListPeers,
+    Send {
+        recipient: String,
+        message: String,
+        urgent: bool,
+        reply_to: String,
+    },
+    Submit(String),
+    Steer(String),
+    Notice(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,19 +165,38 @@ pub enum Scope {
     Turn,
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum Response {
+    Received(Json),
+    Refused { status: u16, retry_after: u32 },
+    Unavailable(String),
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum Operation {
+    Get(String),
+    Post { path: String, body: Json },
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct State(String);
+
 const SOURCE: &str = include_str!("../../../../extensions/src/pank/listener.gleam");
 const ENTRY: &str = "import handler
 import pank/listener
 
-pub fn register(_: Bool) -> listener.Registration { handler.register() }
-
-pub fn update(input: #(String, listener.Event)) -> listener.Update {
-  handler.update(input.0, input.1)
+fn checked(reg:listener.Registration(a), _: fn(a,listener.Event,listener.Text)->listener.Update(a)){ reg }
+pub fn register(_: Bool) { checked(handler.register(),handler.update) }
+pub fn update(input) {
+ let #(state,event,tools) = input
+ handler.update(state,event,tools)
 }";
 
 pub const LISTENER: Contract<Request, Reply> = Contract {
     modules: |source| {
         vec![
+            host::module(
+                "pank/document",
+                include_str!("../../../../extensions/src/pank/document.gleam"),
+            ),
             host::module("pank/sources", sources::SOURCE),
             host::module("pank/listener", SOURCE),
             host::module("handler", source),
@@ -167,6 +218,8 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Workers", &[]),
             ("Prompts", &[]),
             ("ToolOutcomes", &[]),
+            ("Mailbox", &["directory: String"]),
+            ("NeedsService", &[]),
             (
                 "Tool",
                 &["name: String", "description: String", "parameters: String"],
@@ -178,7 +231,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "Registration",
         &[(
             "Registered",
-            &["initial: String", "subscriptions: List(Subscription)"],
+            &["initial: a", "subscriptions: List(Subscription)"],
         )],
     )?;
     schema::variants(
@@ -252,14 +305,39 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 &[
                     "call: String",
                     "name: String",
-                    "arguments: String",
+                    "arguments: pank/document.Json",
                     "entries: String",
                 ],
             ),
+            ("Fetched", &["key: String", "result: Response", "now: Int"]),
+            ("Inbox", &["pank/document.Json"]),
+            ("Identity", &["pank/document.Json"]),
+            ("Peers", &["pank/document.Json"]),
+            ("Queued", &["pank/document.Json"]),
+            ("PeerError", &["String"]),
+            ("Submitted", &["String"]),
+            ("Accepted", &[]),
             (
                 "ToolSettled",
                 &["call: String", "name: String", "outcome: Outcome"],
             ),
+        ],
+    )?;
+    schema::variants(
+        module,
+        "Response",
+        &[
+            ("Received", &["pank/document.Json"]),
+            ("Refused", &["status: Int", "retry_after: Int"]),
+            ("Unavailable", &["String"]),
+        ],
+    )?;
+    schema::variants(
+        module,
+        "Operation",
+        &[
+            ("Get", &["path: String"]),
+            ("Post", &["path: String", "body: pank/document.Json"]),
         ],
     )?;
     schema::variants(module, "Scope", &[("Session", &[]), ("Turn", &[])])?;
@@ -278,12 +356,30 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 &["content: String", "details: String", "entries: String"],
             ),
             ("Reject", &["String"]),
+            ("Report", &["name: String", "data: pank/document.Json"]),
+            ("Fetch", &["key: String", "request: Operation"]),
+            ("CancelFetch", &["String"]),
+            ("CancelTimer", &["String"]),
+            ("Exchange", &["Operation"]),
+            ("ListPeers", &[]),
+            (
+                "Send",
+                &[
+                    "recipient: String",
+                    "message: String",
+                    "urgent: Bool",
+                    "reply_to: String",
+                ],
+            ),
+            ("Submit", &["String"]),
+            ("Steer", &["String"]),
+            ("Notice", &["String"]),
         ],
     )?;
     schema::variants(
         module,
         "Update",
-        &[("Updated", &["state: String", "effects: List(Effect)"])],
+        &[("Updated", &["state: a", "effects: List(Effect)"])],
     )
 }
 
@@ -337,8 +433,8 @@ fn encode_prompt(kind: PromptKind) -> Value {
     variant(index, [])
 }
 
-fn encode(event: &Event) -> Value {
-    match event {
+fn encode(event: &Event) -> Result<Value, String> {
+    let encoded = match event {
         Event::Opened(reason) => variant(0, [encode_reason(*reason)]),
         Event::Attached(active) => variant(1, [Value::Boolean(*active)]),
         Event::Closing => variant(2, []),
@@ -369,13 +465,43 @@ fn encode(event: &Event) -> Value {
             name,
             arguments,
             entries,
-        } => variant(12, [text(call), text(name), text(arguments), text(entries)]),
+        } => {
+            let input = serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            variant(
+                12,
+                [
+                    text(call),
+                    text(name),
+                    document::encode(&input)?,
+                    text(entries),
+                ],
+            )
+        }
         Event::ToolSettled {
             call,
             name,
             outcome,
-        } => variant(13, [text(call), text(name), encode_outcome(*outcome)]),
-    }
+        } => variant(21, [text(call), text(name), encode_outcome(*outcome)]),
+        Event::Fetched { key, result, now } => {
+            let response = match result {
+                Response::Received(data) => variant(0, [document::encode(data)?]),
+                Response::Refused {
+                    status,
+                    retry_after,
+                } => variant(1, [count(*status), count(*retry_after)]),
+                Response::Unavailable(reason) => variant(2, [text(reason)]),
+            };
+            variant(13, [text(key), response, count(*now)])
+        }
+        Event::Inbox(data) => variant(14, [document::encode(data)?]),
+        Event::Identity(data) => variant(15, [document::encode(data)?]),
+        Event::Peers(data) => variant(16, [document::encode(data)?]),
+        Event::Queued(data) => variant(17, [document::encode(data)?]),
+        Event::PeerError(reason) => variant(18, [text(reason)]),
+        Event::Submitted(body) => variant(19, [text(body)]),
+        Event::Accepted => variant(20, []),
+    };
+    Ok(encoded)
 }
 
 fn record(item: &Value) -> Result<(usize, &[Value]), String> {
@@ -394,8 +520,10 @@ fn subscription(item: &Value) -> Result<Subscription, String> {
         (3, []) => Ok(Subscription::Workers),
         (4, []) => Ok(Subscription::Prompts),
         (5, []) => Ok(Subscription::ToolOutcomes),
+        (6, [Value::Text(directory)]) => fact_name(directory).map(Subscription::Mailbox),
+        (7, []) => Ok(Subscription::NeedsService),
         (
-            6,
+            8,
             [
                 Value::Text(name),
                 Value::Text(description),
@@ -475,6 +603,23 @@ fn fact(item: &Value) -> Result<sources::Fact, String> {
     }
 }
 
+fn operation(value: &Value) -> Result<Operation, String> {
+    match record(value)? {
+        (0, [Value::Text(path)]) => {
+            let name = path.to_string();
+            let operation = Operation::Get(name);
+            Ok(operation)
+        }
+        (1, [Value::Text(path), body]) => Ok(Operation::Post {
+            path: path.to_string(),
+            body: document::decode(body)?,
+        }),
+        _ => {
+            let reason = "Expected a request".into();
+            Err(reason)
+        }
+    }
+}
 fn effect(item: &Value) -> Result<Effect, String> {
     match record(item)? {
         (0, [Value::Text(key), Value::Integer(delay), scope]) => timer(key, *delay, scope),
@@ -509,6 +654,58 @@ fn effect(item: &Value) -> Result<Effect, String> {
                 Ok(effect)
             }
         }
+        (5, [Value::Text(name), data]) => {
+            let value = document::decode(data)?.to_string();
+            Ok(Effect::Publish {
+                name: fact_name(name)?,
+                value: sources::Fact::Text { value },
+            })
+        }
+        (6, [Value::Text(key), request]) if !key.trim().is_empty() => Ok(Effect::Fetch {
+            key: key.to_string(),
+            request: operation(request)?,
+        }),
+        (7, [Value::Text(key)]) => {
+            let name = key.to_string();
+            let operation = Effect::CancelFetch(name);
+            Ok(operation)
+        }
+        (8, [Value::Text(key)]) => {
+            let name = key.to_string();
+            let operation = Effect::CancelTimer(name);
+            Ok(operation)
+        }
+        (9, [request]) => operation(request).map(Effect::Exchange),
+        (10, []) => Ok(Effect::ListPeers),
+        (
+            11,
+            [
+                Value::Text(recipient),
+                Value::Text(message),
+                Value::Boolean(urgent),
+                Value::Text(reply_to),
+            ],
+        ) => Ok(Effect::Send {
+            recipient: recipient.to_string(),
+            message: message.to_string(),
+            urgent: *urgent,
+            reply_to: reply_to.to_string(),
+        }),
+        (12, [Value::Text(body)]) => {
+            let name = body.to_string();
+            let operation = Effect::Submit(name);
+            Ok(operation)
+        }
+        (13, [Value::Text(body)]) => {
+            let name = body.to_string();
+            let operation = Effect::Steer(name);
+            Ok(operation)
+        }
+        (14, [Value::Text(body)]) => {
+            let name = body.to_string();
+            let operation = Effect::Notice(name);
+            Ok(operation)
+        }
         _ => {
             let reason = "Invalid listener effect".into();
             Err(reason)
@@ -524,24 +721,30 @@ pub(super) fn answer(
     let (entry, input) = match &request {
         Request::Register => ("register", Value::Boolean(true)),
         Request::Update { state, event } => {
-            let fields = [text(state), encode(event)];
+            let mut decoder = serde_json::Deserializer::from_str(&state.0);
+            decoder.disable_recursion_limit();
+            let state = Value::deserialize(&mut decoder).map_err(|error| error.to_string())?;
+            let helpers = variant(0, [Value::Split, Value::ContainsIgnoreCase, Value::Bytes]);
+            let fields = [state, encode(event)?, helpers];
             let tuple = fields.into();
             ("update", Value::Tuple(tuple))
         }
     };
     let reply = boundary::enter(program, modules, entry, input)?;
-    let (0, [Value::Text(state), Value::List(items)]) = record(&reply)? else {
+    let (0, [state, Value::List(items)]) = record(&reply)? else {
         let reason = format!("Invalid reply from listener {entry}");
         return Err(reason);
     };
+    let serialized = serde_json::to_string(state).map_err(|error| error.to_string())?;
+    let state = State(serialized);
     let items = run::items(items);
     match request {
         Request::Register => Ok(Reply::Registered {
-            initial: state.to_string(),
+            initial: state,
             subscriptions: items.map(subscription).collect::<Result<_, _>>()?,
         }),
         Request::Update { .. } => Ok(Reply::Updated {
-            state: state.to_string(),
+            state,
             effects: items.map(effect).collect::<Result<_, _>>()?,
         }),
     }
