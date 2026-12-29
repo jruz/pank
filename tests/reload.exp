@@ -1827,18 +1827,23 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     puts [screen "https://steel.example/guide"]
     exec tmux send-keys -t $pane "/tools 0" Enter
     exec tmux send-keys -t $pane "search limited" Enter
-    settled "noted: Tool failed: "
+    settled "noted: exa: search failed: HTTP 429"
+    exec tmux send-keys -t $pane "/tools 1" Enter
     screen "✗ exa_search: tools.gleam  limited"
     puts [screen "exa: search failed: HTTP 429"]
+    exec tmux send-keys -t $pane Escape
     configured $researcher
     exec tmux send-keys -t $pane "delegate search worker" Enter
     puts [screen "(researcher): found: About worker"]
     settled "(researcher): found: About worker"
     quit
-    screen "Session ID:"
+    until {[string first "Session ID:" [output]] >= 0} {Missing Exa session ID}
     screen "codex/gpt-6.3-astra:medium"
     exec tmux send-keys -t $pane offered Enter
     settled "exa offered: false"
+    exec tmux send-keys -t $pane "delegate offered" Enter
+    settled "Unknown subagent tool: exa_search"
+    configured [workerFields researcher "Search task" codex/gpt-6.3-astra:medium {["read"]}]
     exec tmux send-keys -t $pane "delegate offered" Enter
     settled "(researcher): exa offered: false"
     file mkdir $home/.config/pank
