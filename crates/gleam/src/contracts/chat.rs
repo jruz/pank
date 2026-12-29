@@ -28,14 +28,15 @@ const VALID_ROLES: &[&str] = &[
 ];
 
 const BUDGET_ENTRY: &str = "import context
-import pank/chat as c
+import pank/list
 import pank/status as s
 pub fn render(windows: List(s.Optional(Int))) -> List(Int) {
-  c.map(windows, context.budget)
+  list.map(windows, context.budget)
 }";
 
 const CONVERSATION_ENTRY: &str = "import conversation
 import pank/chat as c
+import pank/list
 fn render_item(item: c.ConversationItem) -> c.RenderedItem {
   case item {
     c.UserMessage(id, blocks) -> c.RenderedUser(id, conversation.markdown(blocks))
@@ -50,7 +51,7 @@ fn render_item(item: c.ConversationItem) -> c.RenderedItem {
   }
 }
 pub fn render(data: c.ConversationSnapshot) -> #(c.ResponseFrame, List(c.RenderedItem)) {
-  #(conversation.response(80), c.map(data.items, render_item))
+  #(conversation.response(80), list.map(data.items, render_item))
 }";
 
 const MESSAGES_ENTRY: &str = "import messages
@@ -76,6 +77,7 @@ fn feature_modules(name: &'static str, source: &str, entry: &'static str) -> Vec
         host::module("pank/facts", host::FACTS),
         host::module("pank/sources", super::sources::SOURCE),
         host::module("pank/status", status::SOURCE),
+        super::list_module(),
         host::module("pank/chat", SOURCE),
         host::module(name, source),
         host::module("pank_entry", entry),
@@ -91,7 +93,7 @@ pub const EFFECTIVE_BUDGET: Contract<Vec<Option<u32>>, Option<BudgetMap>> = Cont
             host::module("pank/sources", super::sources::SOURCE),
             host::module("pank/status", status::SOURCE),
             host::module("pank/context", super::context::TYPES),
-            host::module("pank/chat", SOURCE),
+            super::list_module(),
             host::module("context", source),
             host::module("pank_entry", BUDGET_ENTRY),
         ]

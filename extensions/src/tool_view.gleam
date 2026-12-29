@@ -1,4 +1,5 @@
 import pank/chat as c
+import pank/list
 import pank/status as s
 
 pub fn panel(mode: c.ToolMode) -> c.ToolPanel {
@@ -167,7 +168,7 @@ fn launch_rows(
   acc: List(c.Node),
 ) -> List(c.Node) {
   case commands {
-    [] -> c.reverse(acc)
+    [] -> list.reverse(acc)
     [item, ..rest] -> {
       let info = op_info(status, index)
       let main = case item {
@@ -213,7 +214,7 @@ fn script_rows(
   acc: List(c.Node),
 ) -> List(c.Node) {
   case paths {
-    [] -> c.reverse(acc)
+    [] -> list.reverse(acc)
     [path, ..rest] -> {
       let info = op_info(status, index)
       let row = source_row(info.state, "read", "text", path, info.elapsed)
@@ -417,7 +418,7 @@ fn worker_card(worker: c.WorkerCard, expanded: Bool) -> c.Node {
             failure_line("Save failed: ", info.save_error),
             failure_line("Cleanup failed: ", info.cleanup_error),
             c.Column(
-              c.map(info.rejected, fn(item) {
+              list.map(info.rejected, fn(item) {
                 c.Style("error", c.Text("Rejected steering: " <> item))
               }),
             ),
@@ -459,6 +460,6 @@ fn card(item: c.ToolCardItem, expanded: Bool) -> c.Node {
 pub fn render(data: c.ToolsSnapshot) -> c.ToolsOutput {
   c.ToolsOutput(
     panel: panel(data.mode),
-    cards: c.map(data.items, fn(item) { card(item, data.expanded) }),
+    cards: list.map(data.items, fn(item) { card(item, data.expanded) }),
   )
 }

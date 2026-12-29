@@ -1,4 +1,5 @@
 import pank/chat as c
+import pank/list
 
 fn card(item) {
   case item {
@@ -21,6 +22,6 @@ fn card(item) {
 pub fn render(data: c.ToolsSnapshot) {
   c.ToolsOutput(
     c.ToolPanel("Custom tools", "Close", "Empty", 2, 1),
-    c.map(data.items, card),
+    list.map(data.items, card),
   )
 }

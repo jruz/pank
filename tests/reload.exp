@@ -89,8 +89,9 @@ proc gleam {name code} {
 }
 proc messageFile {directory label} {
     gleamFile $directory messages [format {import pank/chat as c
+import pank/list
 pub fn render(data: c.MessagesSnapshot) {
-  let errors = c.map(data.errors, fn(line) { c.MessageRow("messages.error", line) })
+  let errors = list.map(data.errors, fn(line) { c.MessageRow("messages.error", line) })
   [c.MessageRow("messages.hint", "%s"), ..errors]
 }} $label]
 }

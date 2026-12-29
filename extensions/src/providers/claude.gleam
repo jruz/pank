@@ -1,7 +1,7 @@
 import pank/document
+import pank/list
 import pank/provider as p
 import providers/responses
-import providers/responses/history
 
 fn action(s: p.State, kind: String, fields: List(document.Field)) {
   p.Activity(
@@ -338,7 +338,7 @@ fn input(
 ) {
   let results = remember(history, s.results)
   let tail = note(last, [])
-  let reversed = history.reverse(history, [])
+  let reversed = list.reverse(history)
   let spoken = prompts(reversed, restore, False, [], tail)
   let parts = note(first, spoken)
   let state = p.State(..s, results: results, waiting: [])
@@ -410,7 +410,7 @@ fn round(s: p.State, kind: String, extra: List(document.Field)) {
   let next =
     p.State(..s, items: [], usage: document.Null, tokens: document.Null)
   action(next, kind, [
-    document.Field("output", document.Arr(history.reverse(s.items, []))),
+    document.Field("output", document.Arr(list.reverse(s.items))),
     document.Field("usage", usage(s)),
     ..extra
   ])
@@ -418,7 +418,7 @@ fn round(s: p.State, kind: String, extra: List(document.Field)) {
 
 fn tool_list(xs: List(document.Json), acc: List(document.Json)) {
   case xs {
-    [] -> document.Arr(history.reverse(acc, []))
+    [] -> document.Arr(list.reverse(acc))
     [x, ..rest] -> {
       let tool =
         document.Obj([
@@ -565,7 +565,7 @@ fn keep(
   acc: List(document.Json),
 ) {
   case xs {
-    [] -> history.reverse(acc, [])
+    [] -> list.reverse(acc)
     [x, ..rest] -> {
       let id = document.get(x, "call_id")
       case id != document.Null && echoed(id, settled) {

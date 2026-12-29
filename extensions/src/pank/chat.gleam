@@ -301,40 +301,6 @@ pub type ToolsOutput {
   ToolsOutput(panel: ToolPanel, cards: List(Node))
 }
 
-pub fn reverse(items: List(a)) -> List(a) {
-  reverse_loop(items, [])
-}
-
-fn reverse_loop(items: List(a), acc: List(a)) -> List(a) {
-  case items {
-    [] -> acc
-    [head, ..tail] -> reverse_loop(tail, [head, ..acc])
-  }
-}
-
-pub fn map(items: List(a), f: fn(a) -> b) -> List(b) {
-  map_loop(items, f, [])
-}
-
-fn map_loop(items: List(a), f: fn(a) -> b, acc: List(b)) -> List(b) {
-  case items {
-    [] -> reverse(acc)
-    [head, ..tail] -> map_loop(tail, f, [f(head), ..acc])
-  }
-}
-
-pub fn append(left: List(a), right: List(a)) -> List(a) {
-  let reversed = reverse(left)
-  append_loop(reversed, right)
-}
-
-fn append_loop(reversed_left: List(a), acc: List(a)) -> List(a) {
-  case reversed_left {
-    [] -> acc
-    [head, ..tail] -> append_loop(tail, [head, ..acc])
-  }
-}
-
 pub fn first_line(snippet: Snippet) -> String {
   case snippet {
     SingleLine(line) -> line

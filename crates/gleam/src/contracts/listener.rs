@@ -216,6 +216,7 @@ pub const LISTENER: Contract<Request, Reply> = Contract {
                 include_str!("../../../../extensions/src/pank/document.gleam"),
             ),
             host::module("pank/sources", sources::SOURCE),
+            super::list_module(),
             host::module("pank/listener", SOURCE),
             host::module("handler", source),
             host::module("pank_entry", ENTRY),

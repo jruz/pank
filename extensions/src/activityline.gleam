@@ -1,4 +1,5 @@
 import pank/chat as c
+import pank/list
 import pank/status as s
 
 const activityline_seconds = 5
@@ -244,19 +245,20 @@ pub fn render(data: c.ActivitySnapshot) -> c.ActivityOutput {
     _ -> activityline_seconds
   }
   let pauses =
-    c.map(data.pauses, fn(p) {
+    list.map(data.pauses, fn(p) {
       let text = pause_text(p)
       delay_row(p.agent, text)
     })
   let retries =
-    c.map(data.retries, fn(r) {
+    list.map(data.retries, fn(r) {
       let text = retry_text(r)
       delay_row(r.agent, text)
     })
-  let delays = c.append(pauses, retries)
+  let delays = list.append(pauses, retries)
   let rows = case delays, data.call {
     [], _ -> [activity_row(data.session, data.call)]
-    _, s.Present(_) -> c.append(delays, [activity_row(data.session, data.call)])
+    _, s.Present(_) ->
+      list.append(delays, [activity_row(data.session, data.call)])
     _, s.Absent -> delays
   }
   c.ActivityOutput(linger_seconds: linger, rows: rows)

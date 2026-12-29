@@ -1,4 +1,5 @@
 import pank/document as d
+import pank/list
 import pank/listener as l
 import pank/sources as s
 
@@ -61,13 +62,6 @@ fn sent(entry: Entry) {
   entry.stage == Sent
 }
 
-fn reverse(rows, acc) {
-  case rows {
-    [] -> acc
-    [x, ..xs] -> reverse(xs, [x, ..acc])
-  }
-}
-
 fn reply_label(entry, sep) {
   case field(entry, "replyTo") {
     "" -> ""
@@ -111,7 +105,7 @@ fn matches(entries, matches_entry) {
 }
 
 fn deliver(state: State, rows, prefix, stage, effect, t) {
-  let ordered = reverse(rows, [])
+  let ordered = list.reverse(rows)
   let batch = fit(ordered, message, 60_000, t)
   let introduce =
     !state.introduced
@@ -120,10 +114,10 @@ fn deliver(state: State, rows, prefix, stage, effect, t) {
     True -> introduction
     False -> ""
   }
-  let formatted = l.map(batch, message)
+  let formatted = list.map(batch, message)
   let body = prefix <> intro <> d.join(formatted, "\n\n")
   let history =
-    l.map(state.history, fn(item) {
+    list.map(state.history, fn(item) {
       case matches(batch, fn(other) { id(item) == id(other) }) {
         True -> Entry(item.data, stage(body))
         False -> item
@@ -137,7 +131,7 @@ fn deliver(state: State, rows, prefix, stage, effect, t) {
 
 fn waiting(state: State, t) {
   let rows =
-    l.filter(state.history, fn(item) {
+    list.filter(state.history, fn(item) {
       item.stage == Waiting
       && { !state.busy || field(item, "priority") == "urgent" }
     })
@@ -211,18 +205,18 @@ fn summary(entry, history) {
 
 fn finish(state: State, effects) {
   let rows = state.history
-  let pending = l.filter(rows, unread)
-  let count = l.length(pending)
-  let outgoing = l.filter(rows, sent)
-  let replied = l.filter(outgoing, fn(entry) { acknowledged(entry, rows) })
-  let latest = l.take(rows, 5)
-  let recent = l.map(latest, fn(entry) { d.Str(summary(entry, rows)) })
+  let pending = list.filter(rows, unread)
+  let count = list.length(pending)
+  let outgoing = list.filter(rows, sent)
+  let replied = list.filter(outgoing, fn(entry) { acknowledged(entry, rows) })
+  let latest = list.take(rows, 5)
+  let recent = list.map(latest, fn(entry) { d.Str(summary(entry, rows)) })
   let status =
     d.Obj([
       d.Field("unread", d.Num(count)),
-      d.Field("sent", d.Num(l.length(outgoing))),
-      d.Field("received", d.Num(l.length(rows) - l.length(outgoing))),
-      d.Field("acknowledged", d.Num(l.length(replied))),
+      d.Field("sent", d.Num(list.length(outgoing))),
+      d.Field("received", d.Num(list.length(rows) - list.length(outgoing))),
+      d.Field("acknowledged", d.Num(list.length(replied))),
       d.Field("recent", d.Arr(recent)),
     ])
   l.Updated(state, [
@@ -248,11 +242,13 @@ fn peer(agent) {
 fn peers(state: State, data) {
   let items = d.items(data)
   let others =
-    l.filter(items, fn(row) { d.field(row, "id") != d.field(state.agent, "id") })
+    list.filter(items, fn(row) {
+      d.field(row, "id") != d.field(state.agent, "id")
+    })
   case others {
     [] -> "No online peers."
     _ -> {
-      let descriptions = l.map(others, peer)
+      let descriptions = list.map(others, peer)
       d.join(descriptions, "\n\n")
     }
   }
@@ -278,11 +274,11 @@ fn history(rows, args, t) {
     summary(item, rows) <> "\n" <> field(item, "message") <> "\n\n"
   }
   let remaining = skip(rows, offset)
-  let batch = l.take(remaining, limit)
+  let batch = list.take(remaining, limit)
   let page = fit(batch, render, 60_000, t)
-  let formatted = l.map(page, render)
-  let count = l.length(page)
-  let total = l.length(rows)
+  let formatted = list.map(page, render)
+  let count = list.length(page)
+  let total = list.length(rows)
   d.join(formatted, "")
   <> "Showing "
   <> d.decimal(count)
@@ -300,7 +296,7 @@ fn send(state: State, call, args, t) {
     "reply" -> d.field(args, "replyTo")
     _ -> ""
   }
-  let pending = l.filter(state.history, unread)
+  let pending = list.filter(state.history, unread)
   case recipient, body, pending {
     "", _, _ -> reject(state, "to is required")
     _, "", _ -> reject(state, "message is required")
@@ -383,7 +379,7 @@ pub fn update(state: State, event: l.Event, t: l.Text) {
     }
     l.TurnFinished(_) | l.ToolSettled(_, _, _) | l.Submitted(_) | l.Accepted -> {
       let rows =
-        l.map(state.history, fn(item) {
+        list.map(state.history, fn(item) {
           Entry(item.data, transition(item.stage, event))
         })
       case event {

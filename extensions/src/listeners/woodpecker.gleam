@@ -1,4 +1,5 @@
 import pank/document as d
+import pank/list
 import pank/listener as l
 import pank/sources as s
 
@@ -112,7 +113,7 @@ fn label(repo, target) {
 
 fn valid_repo(repo, t: l.Text) {
   let parts = t.split(repo, "/")
-  l.length(parts) >= 2
+  list.length(parts) >= 2
   && !any(parts, fn(x) { x == "" || x == "." })
   && !any(
     [" ", "?", "#", "%", "&", "'", "\"", "\\", ";", "$", "..", "\n", "`"],
@@ -122,7 +123,7 @@ fn valid_repo(repo, t: l.Text) {
 
 fn valid_sha(text, t: l.Text) {
   let chars = t.split(text, "")
-  l.length(chars) == 40
+  list.length(chars) == 40
   && !any(chars, fn(c) {
     case c {
       "0"
@@ -199,7 +200,7 @@ fn card(repo, p, t: l.Text) {
   }
   let commit = d.field(p, "commit")
   let chars = t.split(commit, "")
-  let short = l.take(chars, 7)
+  let short = list.take(chars, 7)
   let sha = d.join(short, "")
   l.Badge(
     "CI  " <> repo <> " · " <> target <> " · #" <> d.field(p, "number") <> " · ",
@@ -214,14 +215,14 @@ fn cards(pending) {
     [] -> []
     [#(_, rows), ..rest] -> {
       let tail = cards(rest)
-      l.append(rows, tail)
+      list.append(rows, tail)
     }
   }
 }
 
 fn pipelines(w: Watch) {
   case w.phase {
-    Watching(_, _, rows) -> l.map(rows, fn(p) { pipeline(w.repo, p) })
+    Watching(_, _, rows) -> list.map(rows, fn(p) { pipeline(w.repo, p) })
     _ -> []
   }
 }
@@ -231,7 +232,7 @@ fn checking(w: Watch, state: State) {
 }
 
 fn status(w: Watch, state) {
-  let limit = l.length(retries)
+  let limit = list.length(retries)
   case w.attempt, w.phase {
     Retrying(n, reason), _ ->
       "retrying "
@@ -267,14 +268,14 @@ fn report(w: Watch, state) {
     d.Field("label", d.Str(w.label)),
     d.Field("state", d.Str(status(w, state))),
     d.Field("checked", checked),
-    d.Field("pipelines", d.Arr(l.map(lines, fn(text) { d.Str(text) }))),
+    d.Field("pipelines", d.Arr(list.map(lines, fn(text) { d.Str(text) }))),
   ])
 }
 
 fn finish(state: State, effects) {
-  let reports = l.map(state.watches, fn(w) { report(w, state) })
-  let problems = l.filter(state.watches, fn(w) { w.attempt != Ready })
-  let values = s.Progress(l.length(problems), l.length(reports))
+  let reports = list.map(state.watches, fn(w) { report(w, state) })
+  let problems = list.filter(state.watches, fn(w) { w.attempt != Ready })
+  let values = s.Progress(list.length(problems), list.length(reports))
   let summary =
     d.Obj([
       d.Field("watches", d.Arr(reports)),
@@ -287,7 +288,7 @@ fn finish(state: State, effects) {
   ]
   case state.busy, state.pending {
     False, [_, ..] -> {
-      let messages = l.map(state.pending, fn(entry) { entry.0 })
+      let messages = list.map(state.pending, fn(entry) { entry.0 })
       l.Updated(State(..state, pending: []), [
         l.SubmitWith(d.join(messages, "\n\n"), cards(state.pending)),
         ..changes
@@ -302,8 +303,8 @@ fn announce(state: State, summary, text, rows, at) {
     d.Obj([d.Field("time", d.Num(at)), d.Field("text", d.Str(summary))])
   State(
     ..state,
-    recent: l.take([recent, ..state.recent], 5),
-    pending: l.append(state.pending, [#(text, rows)]),
+    recent: list.take([recent, ..state.recent], 5),
+    pending: list.append(state.pending, [#(text, rows)]),
   )
 }
 
@@ -342,14 +343,14 @@ fn fetch(w: Watch, t: l.Text) {
 }
 
 fn remove(state: State, key, effects) {
-  let watches = l.filter(state.watches, fn(w) { w.label != key })
-  let jobs = l.filter(state.diagnoses, fn(job) { job.label == key })
-  let remaining = l.filter(state.diagnoses, fn(job) { job.label != key })
-  let cancel = l.map(jobs, fn(job) { l.CancelFetch(job.key) })
+  let watches = list.filter(state.watches, fn(w) { w.label != key })
+  let jobs = list.filter(state.diagnoses, fn(job) { job.label == key })
+  let remaining = list.filter(state.diagnoses, fn(job) { job.label != key })
+  let cancel = list.map(jobs, fn(job) { l.CancelFetch(job.key) })
   finish(State(..state, watches: watches, diagnoses: remaining), [
     l.CancelTimer(key),
     l.CancelFetch(key),
-    ..l.append(cancel, effects)
+    ..list.append(cancel, effects)
   ])
 }
 
@@ -370,7 +371,7 @@ fn tool(state: State, name, repo, target, t) {
           <> key
           <> ". A message arrives when a pipeline finishes or changes status, or if watching fails.",
         )
-      finish(State(..state, watches: l.append(state.watches, [w])), [
+      finish(State(..state, watches: list.append(state.watches, [w])), [
         fetch(w, t),
         reply,
       ])
@@ -385,7 +386,7 @@ fn invoke(state: State, name, args, t) {
       let text = case state.watches {
         [] -> "No active Woodpecker CI watches."
         ws -> {
-          let rows = l.map(ws, fn(w) { describe(w, state) })
+          let rows = list.map(ws, fn(w) { describe(w, state) })
           d.join(rows, "\n\n")
         }
       }
@@ -401,7 +402,7 @@ fn invoke(state: State, name, args, t) {
 
 fn replace(state: State, watch: Watch) {
   let watches =
-    l.map(state.watches, fn(w) {
+    list.map(state.watches, fn(w) {
       case w.label == watch.label {
         True -> watch
         False -> w
@@ -602,7 +603,7 @@ fn scan(lines, n, previous, remaining, count, report, t) {
       }
       let next = case show {
         True -> []
-        False -> l.take([#(n, line), ..previous], 2)
+        False -> list.take([#(n, line), ..previous], 2)
       }
       let #(left, total) = case found {
         True -> #(3, count + 1)
@@ -642,10 +643,11 @@ fn failed(workflows) {
     [w, ..ws] -> {
       let items = d.array(w, "children")
       let children =
-        l.filter(items, fn(child) { d.field(child, "state") == "failure" })
-      let steps = l.map(children, fn(child) { Step(d.field(w, "name"), child) })
+        list.filter(items, fn(child) { d.field(child, "state") == "failure" })
+      let steps =
+        list.map(children, fn(child) { Step(d.field(w, "name"), child) })
       let rest = failed(ws)
-      l.append(steps, rest)
+      list.append(steps, rest)
     }
   }
 }
@@ -668,13 +670,13 @@ fn failed_steps(response, command) {
             "No failed steps reported; this may be a pipeline-level failure.",
           )
         [step, ..rest] -> {
-          let extra = l.length(steps) - step_limit
+          let extra = list.length(steps) - step_limit
           let omitted = case extra > 0 {
             True ->
               d.decimal(extra) <> " more failed steps: " <> command <> "\n"
             False -> ""
           }
-          Download(step, l.take(rest, step_limit - 1), omitted)
+          Download(step, list.take(rest, step_limit - 1), omitted)
         }
       }
     }
@@ -732,7 +734,8 @@ fn diagnosis(state: State, job: Diagnosis, details, now) {
 }
 
 fn diagnose(state: State, job: Diagnosis, response, now, t) {
-  let remaining = l.filter(state.diagnoses, fn(other) { other.key != job.key })
+  let remaining =
+    list.filter(state.diagnoses, fn(other) { other.key != job.key })
   let next = State(..state, diagnoses: remaining)
   case analyze(job.task, response, job.command, t) {
     Complete(report) -> diagnosis(next, job, report, now)
@@ -827,7 +830,7 @@ fn finished(p) {
 
 fn receive(state, w: Watch, id, rows, now, t) {
   let selected =
-    l.filter(rows, fn(p) {
+    list.filter(rows, fn(p) {
       case w.target {
         Branch(name) ->
           d.field(p, "event") != "tag" && d.field(p, "branch") == name
@@ -840,7 +843,7 @@ fn receive(state, w: Watch, id, rows, now, t) {
   case w.phase {
     Watching(_, _, old) -> {
       let changed =
-        l.filter(selected, fn(p) {
+        list.filter(selected, fn(p) {
           !any(old, fn(item) {
             d.get(item, "id") == d.get(p, "id")
             && d.get(item, "status") == d.get(p, "status")
@@ -866,7 +869,7 @@ fn receive(state, w: Watch, id, rows, now, t) {
             "",
           ),
         ]
-        _ -> l.map(selected, fn(p) { card(w.repo, p, t) })
+        _ -> list.map(selected, fn(p) { card(w.repo, p, t) })
       }
       case any(selected, finished) {
         True -> {
@@ -917,7 +920,7 @@ pub fn update(state: State, event: l.Event, t: l.Text) {
       case find(state.watches, key) {
         Ok(w) -> response(state, w, result, now, t)
         Error(Nil) ->
-          case l.filter(state.diagnoses, fn(job) { job.key == key }) {
+          case list.filter(state.diagnoses, fn(job) { job.key == key }) {
             [job, ..] -> diagnose(state, job, result, now, t)
             [] -> l.Updated(state, [])
           }

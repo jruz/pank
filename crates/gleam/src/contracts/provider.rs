@@ -187,6 +187,7 @@ pub const POLICY: Contract<Event, Reply> = Contract {
                 "pank/document",
                 include_str!("../../../../extensions/src/pank/document.gleam"),
             ),
+            super::list_module(),
             host::module(
                 "pank/provider",
                 include_str!("../../../../extensions/src/pank/provider.gleam"),

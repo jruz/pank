@@ -1,4 +1,5 @@
 import pank/chat as c
+import pank/list
 import pank/status as s
 
 pub fn reply(
@@ -40,7 +41,7 @@ fn inline(node: c.Inline) -> c.Node {
 }
 
 fn prose(items: List(c.Inline)) -> c.Node {
-  c.Row(c.map(items, inline))
+  c.Row(list.map(items, inline))
 }
 
 fn block(node: c.MarkdownBlock) -> c.Node {
@@ -82,12 +83,12 @@ fn block(node: c.MarkdownBlock) -> c.Node {
         rule: "─",
         cross: "─┼─",
         end: ": ",
-        rows: c.map(rows, fn(row) { c.map(row, prose) }),
+        rows: list.map(rows, fn(row) { list.map(row, prose) }),
       )
     c.Paragraph(content) -> prose(content)
   }
 }
 
 pub fn markdown(blocks: List(c.MarkdownBlock)) -> c.Node {
-  c.Column(c.map(blocks, block))
+  c.Column(list.map(blocks, block))
 }

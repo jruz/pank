@@ -208,6 +208,11 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     }
 }
 
+fn list_module() -> Module {
+    let source = include_str!("../../../extensions/src/pank/list.gleam");
+    crate::host::module("pank/list", source)
+}
+
 pub struct Contract<I, O> {
     modules: fn(&str) -> Vec<Module>,
     request: fn(I) -> Request,

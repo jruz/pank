@@ -1,7 +1,7 @@
 import pank/document
+import pank/list
 import pank/provider as p
 import providers/responses
-import providers/responses/history
 import providers/responses/rejection
 import providers/responses/request
 
@@ -28,8 +28,8 @@ fn order(
 ) -> List(document.Json) {
   case xs {
     [] -> {
-      let tail = history.reverse(held, [])
-      history.reverse(acc, tail)
+      let tail = list.reverse(held)
+      list.reverse_onto(acc, tail)
     }
     [x, ..rest] -> {
       let id = document.get(x, "call_id")
@@ -46,8 +46,8 @@ fn order(
         document.Str("function_call_output"), _, _ ->
           case settle(waiting, id, []) {
             [] -> {
-              let released = history.reverse(held, [])
-              let next = history.reverse(released, [x, ..acc])
+              let released = list.reverse(held)
+              let next = list.reverse_onto(released, [x, ..acc])
               order(rest, [], [], next)
             }
             remaining -> order(rest, remaining, held, [x, ..acc])
