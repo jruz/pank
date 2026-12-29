@@ -1117,7 +1117,8 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     binding C-p "codex/gpt-6.1-sol:medium"
     binding C-p "codex/gpt-6.3-astra:medium"
     set terra [list {"gpt-6.1-terra", 500_000} {"gpt-6.1-terra", 68_000}]
-    gleam models [bundledView models $terra]
+    file mkdir $home/extensions/providers/codex
+    gleam providers/codex/catalog [bundledView providers/codex/catalog $terra]
     exec tmux send-keys -t $pane responsive
     screen "│ responsive "
     binding C-p "codex/gpt-6.1-terra:high"
@@ -1129,6 +1130,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     binding C-p "codex/gpt-6.3-astra:medium"
     exec tmux send-keys -t $pane C-u
     screen "│  "
+    file delete $home/extensions/providers/codex/catalog.gleam
     set rejected [list {let next = next_preset_index} {let _next = next_preset_index} {c.SelectPreset(index: next)} {c.RejectSelection(reason: "preset-choice-failed")} ]
     gleam models [bundledView models $rejected]
     binding C-p "preset-choice-failed"
@@ -1619,6 +1621,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane /account Enter
     screen "Account switched: home -> work"
     settled "work heard continue"
+    screen "home heard hello"
     puts [screen "5h: ━━━━────── 40%  Account: work"]
     if {[file attributes $credentials -permissions] != 0o600} {error "Credentials are readable by others"}
     exec tmux send-keys -t $pane "/account missing" Enter
@@ -1705,13 +1708,13 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "maximum 300k -> 400k"
     puts [screen "effort swift -> deep"]
     screen "codex/gpt-7-nova:swift"
-    set source [open extensions/src/providers/codex/models.gleam]
-    set custom [string map {https://api.github.com/repos/openai/codex/releases/latest https://release.invalid/local/release https://chatgpt.com/backend-api/codex/models https://catalog.invalid/local/models} [read $source]]
-    close $source
+    set custom [bundledView providers/codex/models {
+        https://api.github.com/repos/openai/codex/releases/latest https://release.invalid/local/release
+        https://chatgpt.com/backend-api/codex/models https://catalog.invalid/local/models
+        p.Chatgpt p.Anonymous
+    }]
     file mkdir $home/extensions/providers/codex
-    set file [open $home/extensions/providers/codex/models.gleam w]
-    puts $file $custom
-    close $file
+    gleam providers/codex/models $custom
     quit
     statuses {idle working done working done working done working done clear idle working done clear idle}
     screen "codex/gpt-7-nova:swift"
@@ -1874,11 +1877,15 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "openai/gpt-6.1-sol:low"
     models {[c.preset("invalid")]}
     screen "Provider error:"
+    screen "expected provider/model:level"
     exec tmux send-keys -t $pane Enter next
     screen "next"
     screen "repo: first"
     models {[c.preset("codex/gpt-6.3-astra:medium")]}
     screen "codex/gpt-6.3-astra:medium"
+    absent "Provider error:"
+    screen "repo: first"
+    screen "next"
     set states {idle clear}
     } elseif {$argv eq "reload"} {
     screen "repo:"
@@ -1937,10 +1944,10 @@ pub fn render(state: String) -> p.Preview { p.Card("custom card: " <> state) }}
     screen "Instructions reloaded"
     screen "fixture/.pank/AGENTS.md"
     screen "skills/sample/SKILL.md"
-    gleam instructions {pub fn order() { missing }}
+    gleam instructions [bundledView instructions {{"root"} {"ungranted"}}]
     exec tmux send-keys -t $pane /reload Enter
     screen "Reload failed; instructions unchanged"
-    screen "instructions.gleam:"
+    screen {Instruction source not granted: "ungranted"}
     file delete $home/extensions/instructions.gleam
     rule $home/fixture/.pank/AGENTS.md fixture-edited-not-reloaded
     screen "╭─"
