@@ -112,13 +112,16 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     let (keys, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut stream = futures_util::stream::poll_fn(|cx| receiver.poll_recv(cx));
     let mut submitted = false;
-    let mut display = super::display(160, 36);
+    let mut display = super::display(160, 60);
     let mut verified: usize = 0;
     let mut initialized = false;
-    let mut joined = "feedback-continuity".to_owned();
+    let mut replies = vec!["feedback-continuity".to_owned()];
     let mut advance = |text: &str, screen: &mut terminal::Screen| {
         if !resume && !text.contains("turns active") {
-            assert!(text.contains(&joined), "{text}");
+            let mut lines = text.lines().map(str::trim);
+            for reply in &replies {
+                assert!(lines.any(|line| line == reply), "{text}");
+            }
         }
         if verified == commands.len() {
             return;
@@ -141,8 +144,9 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
                 assert!(text.contains("Sample pipeline"));
             }
             if !resume {
-                append_response(screen, "-next");
-                joined.push_str("-next");
+                let reply = format!("reply-{verified}");
+                append_response(screen, &reply);
+                replies.push(reply);
             }
             verified += 1;
         }
@@ -204,7 +208,7 @@ fn activity(
     view: &mut super::View,
     agents: usize,
     processes: usize,
-    worker_processes: usize,
+    worker_jobs: usize,
     workers: Vec<tool_log::Snapshot>,
 ) {
     let running = operation::start();
@@ -225,8 +229,8 @@ fn activity(
         jobs,
         processes,
         worker_calls: Vec::new(),
-        worker_jobs: 0,
-        worker_tools: worker_processes,
+        worker_jobs,
+        worker_tools: 0,
         workers,
     };
     let message = ui::Message::Activity(snapshot);
@@ -284,7 +288,11 @@ pub async fn workers() {
         worker(2, "review", "task-b", "interrupted-second", "running"),
     ];
     activity(&mut view, 2, 0, 3, running);
-    assert!(super::draw(&mut view).contains("Agents: 2"));
+    let status = super::draw(&mut view);
+    assert!(
+        status.contains("Agents: 2") && status.contains("Cache: ?"),
+        "{status}"
+    );
     let roster = super::shortcut(&mut view, '2');
     assert!(
         roster.contains("builder-model")
@@ -375,7 +383,8 @@ pub async fn jobs() {
             arguments: args.to_string(),
         };
         super::update(&mut view, started);
-        assert!(super::draw(&mut view).contains("Process: 4"));
+        let active = super::draw(&mut view);
+        assert!(active.contains("Process: 3"), "{active}");
         let output = format!(
             "Background job {id}\n\n1. Started \u{2014} {command}\n\nYou will receive a message when all commands finish."
         );
@@ -439,7 +448,9 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     assert!(matches!(super::escape(view).0, ui::Effect::StopWorkers));
     let empty = Vec::new();
     activity(view, 0, 0, 0, empty);
-    assert!(!super::draw(view).contains("Process: 3"));
+    let idle = super::draw(view);
+    let (_, count) = idle.split_once("Process:").expect("process field");
+    assert!(count.trim_start().starts_with("Agents:"), "{idle}");
     let reset = ui::Message::Reset;
     terminal::update(&mut view.screen, reset);
     let items = [
@@ -473,21 +484,27 @@ pub async fn reload(view: &mut super::View, expected: &str) -> String {
 }
 
 pub async fn settle(view: &mut super::View, ready: impl Fn(&str) -> bool + Send + Sync) -> String {
+    let mut last_frame = String::new();
     let next = async {
         let mut keys = futures_util::stream::pending();
         let mut execution = session::execution(false);
+        let quiet = time::Duration::from_millis(20);
         loop {
-            let message = terminal::input(&mut keys, &mut view.screen, &mut execution, None)
-                .await
-                .expect("UI input");
+            last_frame = super::draw_frame(view);
+            let input = terminal::input(&mut keys, &mut view.screen, &mut execution, None);
+            let message = if ready(&last_frame) {
+                let Ok(message) = tokio::time::timeout(quiet, input).await else {
+                    return;
+                };
+                message
+            } else {
+                input.await
+            };
+            let message = message.expect("UI input");
             terminal::update(&mut view.screen, message);
-            let text = super::draw(view);
-            if ready(&text) {
-                return text;
-            }
         }
     };
-    tokio::time::timeout(COMMAND_TIMEOUT, next)
-        .await
-        .expect("renderer did not settle")
+    let result = tokio::time::timeout(COMMAND_TIMEOUT, next).await;
+    assert!(result.is_ok(), "renderer did not settle:\n{last_frame}");
+    last_frame
 }

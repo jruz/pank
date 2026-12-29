@@ -69,7 +69,7 @@ fn paste(text: &str) -> event::Event {
 }
 
 async fn view() -> View {
-    let extensions = path::Path::new("extensions");
+    let extensions = path::Path::new("tests/utils");
     let executable = env!("CARGO_BIN_EXE_pank").as_ref();
     let screen = terminal::new_screen(executable, extensions, None)
         .await
@@ -79,6 +79,15 @@ async fn view() -> View {
 }
 
 fn draw(view: &mut View) -> String {
+    tokio::task::block_in_place(|| {
+        let runtime = tokio::runtime::Handle::current();
+        let rendered = interface::settle(view, |_| true);
+        let frame = Box::pin(rendered);
+        runtime.block_on(frame)
+    })
+}
+
+fn draw_frame(view: &mut View) -> String {
     let previous = view.display.get_frame().count();
     terminal::draw(&mut view.display, &mut view.screen, false).expect("draw");
     assert!(view.display.get_frame().count() > previous);
@@ -115,55 +124,55 @@ fn update(view: &mut View, delta: chat::Update) {
     terminal::update(&mut view.screen, message);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn statusline_layouts() {
     let layouts = statusline::layouts();
     Box::pin(layouts).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn standalone_statusline() {
     let standalone = statusline::standalone();
     Box::pin(standalone).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn long_messages_show_every_word() {
     drafts::wrapping().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn message_delivery_states() {
     drafts::delivery().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn accepted_failures_stay_visible() {
     let failure = drafts::accepted_failure();
     Box::pin(failure).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn multiline_drafts() {
     drafts::editing().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn mouse_selection() {
     selection::copy().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn mouse_selection_survives_layout_changes() {
     selection::interruptions().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn mouse_selection_keeps_indentation() {
     selection::indentation().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn streaming_navigation() {
     let mut view = view().await;
     let submission = submit(&mut view, "submit");
@@ -181,7 +190,7 @@ async fn streaming_navigation() {
     Box::pin(navigation).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn gleam_blocks() {
     let blocks = blocks::compose();
     Box::pin(blocks).await;
@@ -193,19 +202,19 @@ async fn gleam_blocks() {
     Box::pin(hidden).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn scrolling_reaches_every_line() {
     let reachable = blocks::reachable();
     Box::pin(reachable).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn scroll_anchors_survive_layout_changes() {
     let anchored = blocks::anchored();
     Box::pin(anchored).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn oversized_feedback() {
     let oversized = feedback::oversized();
     Box::pin(oversized).await;
@@ -233,18 +242,18 @@ async fn session_commands() {
     interface::commands("session_commands", true).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn worker_views() {
     interface::workers().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn job_views() {
     let jobs = interface::jobs();
     Box::pin(jobs).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn replay() {
     let mut view = view().await;
     let items: Vec<serde_json::Value> =
