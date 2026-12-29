@@ -3,11 +3,9 @@ import pank/tools
 
 pub fn handle(event: tools.Event) -> d.Json {
   case event {
-    tools.Registry ->
+    tools.Registry(strategy) ->
       d.Arr([
-        d.Parsed(
-          "[{\"edit\":64},{\"type\":\"function\",\"name\":\"edit\",\"description\":\"Atomically replace 1-64 exact text spans in one UTF-8 file. Each nonempty old must occur exactly once in the original. Spans cannot overlap. Use empty new to delete.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"edits\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"old\":{\"type\":\"string\"},\"new\":{\"type\":\"string\"}},\"required\":[\"old\",\"new\"],\"additionalProperties\":false}}},\"required\":[\"path\",\"edits\"],\"additionalProperties\":false}}]",
-        ),
+        edit(strategy),
         d.Parsed(
           "[\"codemode\",{\"type\":\"function\",\"name\":\"codemode\",\"description\":\"JavaScript: supply paths and source (async function body). Use await yieldNow() to pause after outstanding calls settle and return new output. Up to four paused scripts per live session. Call codemode with only resume or stop set to the returned single-use handle. Each yield gives a fresh handle; execution and capture limits are cumulative. Return text or a JSON value, or emit with text() and console.log(). Use store(key, value) and load(key) for JSON snapshots by string key in this live session only (private to each agent, missing returns undefined). Pass paths: [] for dynamic tools. When enabled, await tools.read({path}) for text or an image, tools.find({pattern,path?}) for paths, tools.grep({pattern,path?}) for matches, or await tools.bash({command, timeout?}) for {output, exit_code, wall_time_seconds, truncated, full_output_path} including nonzero exits. Outputs up to 1 MiB; read full_output_path via job://. ALL_TOOLS lists enabled names. api() returns descriptions and signatures; api('query') ranks matches by name and description. Await tools.edit, write, sessions_list/search/read, background_start/list/status/stop, bash_input, usage_status, chat_preview and extension/MCP methods with their direct argument objects for text. Direct hooks and overrides apply. No recursive codemode, compaction or delegation. Calls reject on denial or failure. Use Promise.allSettled for independent calls. Preload any number of paths in order (text: 64 KiB per read, 16 MiB total; images: 4 MiB raw total). Dynamic calls run up to eight at a time, 2 MiB per argument object. Arrays files (strings, JS image blocks or null for failed reads) and paths (path strings) follow request order. Preloaded read errors are reported separately. Return only useful output. Return an image directly or call image({mimeType,data}) with base64 PNG or JPEG (4 MiB decoded total, OpenAI only). JS text capture up to 16 MiB; oversized reports include a job:// path to read more. No direct filesystem or module access. Paths also accept job://ID[/N] or read query objects {path,start,end,tail,pattern,context,after}.\",\"strict\":false,\"parameters\":{\"type\":\"object\",\"properties\":{\"resume\":{\"type\":\"string\"},\"stop\":{\"type\":\"string\"},\"language\":{\"type\":\"string\",\"enum\":[\"javascript\"]},\"paths\":{\"type\":\"array\",\"items\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\",\"minimum\":1},\"end\":{\"type\":\"integer\",\"minimum\":1},\"tail\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\"},\"context\":{\"type\":\"integer\",\"minimum\":0},\"after\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}]}},\"timeout_ms\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":60000,\"default\":2000,\"description\":\"Cumulative execution milliseconds excluding tool waits.\"},\"max_output_bytes\":{\"type\":\"integer\",\"minimum\":128,\"maximum\":65536,\"default\":65536,\"description\":\"Inline UTF-8 text bytes excluding images, including any retained output notice.\"},\"source\":{\"type\":\"string\",\"maxLength\":65536,\"description\":\"Script source, at most 65536 UTF-8 bytes.\"}},\"additionalProperties\":false}}]",
         ),
@@ -38,7 +36,7 @@ pub fn handle(event: tools.Event) -> d.Json {
         d.Parsed(
           "[\"shell\",{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a Bash command from the current directory with the user environment. Returns a report and retained job://ID/1 readable with read or codemode.\",\"strict\":false,\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"timeout\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Seconds per command at launch. Omit for the configured deadline, 0 for unlimited.\"}},\"required\":[\"command\"],\"additionalProperties\":false}}]",
         ),
-        read(),
+        read(strategy),
         d.Parsed(
           "[\"write\",{\"type\":\"function\",\"name\":\"write\",\"description\":\"Write a regular file by absolute or relative path. Parent directories must exist.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"],\"additionalProperties\":false}}]",
         ),
@@ -62,8 +60,28 @@ pub fn handle(event: tools.Event) -> d.Json {
   }
 }
 
-fn read() -> d.Json {
+fn edit(strategy: tools.Strategy) -> d.Json {
+  case strategy {
+    tools.Hashline ->
+      d.Parsed(
+        "[{\"edit\":64},{\"type\":\"function\",\"name\":\"edit\",\"description\":\"Atomically edit 1-64 distinct original lines in one UTF-8 file. Copy NUMBER#HASH anchors from read. Use before/after to insert, replace to overwrite, delete with lines: [] to remove. Supply unprefixed lines without line breaks. Any file change invalidates all anchors; read again.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"edits\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"anchor\":{\"type\":\"string\"},\"op\":{\"type\":\"string\",\"enum\":[\"before\",\"after\",\"replace\",\"delete\"]},\"lines\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"anchor\",\"op\",\"lines\"],\"additionalProperties\":false}}},\"required\":[\"path\",\"edits\"],\"additionalProperties\":false}}]",
+      )
+    tools.Exact ->
+      d.Parsed(
+        "[{\"edit\":64},{\"type\":\"function\",\"name\":\"edit\",\"description\":\"Atomically replace 1-64 exact text spans in one UTF-8 file. Each nonempty old must occur exactly once in the original. Spans cannot overlap. Use empty new to delete.\",\"strict\":true,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"edits\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"old\":{\"type\":\"string\"},\"new\":{\"type\":\"string\"}},\"required\":[\"old\",\"new\"],\"additionalProperties\":false}}},\"required\":[\"path\",\"edits\"],\"additionalProperties\":false}}]",
+      )
+  }
+}
+
+fn read(strategy: tools.Strategy) -> d.Json {
+  let anchors = case strategy {
+    tools.Hashline ->
+      "File rows use NUMBER#HASH|text. Copy the anchor before | for edit. +offset denotes a continued line. "
+    tools.Exact -> ""
+  }
   d.Parsed(
-    "[\"read\",{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a regular file (absolute or relative path, including PNG or JPEG images up to 4 MiB without text filters; image output requires OpenAI) or retained job://ID[/N] (1-based command). Up to 64 KiB per text page (including SVG). Filter before paging with inclusive 1-based start/end or tail, regex pattern and context (0-64 lines). Filtered or large files show numbered lines. Resume on the same path with after instead of start or tail; repeat pattern, context and end.\",\"strict\":false,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\",\"minimum\":1},\"end\":{\"type\":\"integer\",\"minimum\":1},\"tail\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\"},\"context\":{\"type\":\"integer\",\"minimum\":0},\"after\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}}]",
+    "[\"read\",{\"type\":\"function\",\"name\":\"read\",\"description\":\""
+    <> anchors
+    <> "Read a regular file (absolute or relative path, including PNG or JPEG images up to 4 MiB without text filters; image output requires OpenAI) or retained job://ID[/N] (1-based command). Up to 64 KiB per text page (including SVG). Filter before paging with inclusive 1-based start/end or tail, regex pattern and context (0-64 lines). Filtered or large files show numbered lines. Resume on the same path with after instead of start or tail; repeat pattern, context and end.\",\"strict\":false,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start\":{\"type\":\"integer\",\"minimum\":1},\"end\":{\"type\":\"integer\",\"minimum\":1},\"tail\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\"},\"context\":{\"type\":\"integer\",\"minimum\":0},\"after\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}}]",
   )
 }

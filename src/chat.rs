@@ -1120,9 +1120,19 @@ async fn nested(
                 .map_err(|error| error.to_string());
         }
         _ => {
+            let strategy = runtime::strategy(session.runtime);
             drop(session);
             let observer = dispatch.observer.as_ref();
-            native_tool(checked, registry, turn.handlers, action, &call, observer).await
+            native_tool(
+                checked,
+                registry,
+                turn.handlers,
+                action,
+                &call,
+                observer,
+                strategy,
+            )
+            .await
         }
     };
     nested_output(result)
@@ -1140,6 +1150,7 @@ async fn codemode(
     let registry = turn.registry;
     let (progress, mut steps) = mpsc::unbounded_channel();
     let emitter = jobs::emitter(registry);
+    let strategy = runtime::strategy(runtime);
     let enabled = runtime::script_tools(runtime);
     let recorder = input.experiment.clone();
     let scripts = input.scripts.clone();
@@ -1162,7 +1173,16 @@ async fn codemode(
         };
         let observer = dispatch.observer.as_ref();
         let jobs = Some(registry);
-        tools::code_checked(checked, &progress, observer, &call.call_id, jobs, access).await
+        tools::code_checked(
+            checked,
+            &progress,
+            observer,
+            &call.call_id,
+            jobs,
+            access,
+            strategy,
+        )
+        .await
     };
     let report = async {
         let mut operations = Operations::new();
@@ -1268,11 +1288,13 @@ async fn native_tool(
     action: Option<Capability>,
     call: &Invocation,
     observer: Option<&crate::experiment::Recorder>,
+    strategy: crate::edit::Strategy,
 ) -> Outcome {
     let result = match action {
         Some(Capability::Read) => {
             let jobs = Some(registry);
-            return match tools::read_checked(checked, observer, &call.call_id, jobs).await {
+            return match tools::read_checked(checked, observer, &call.call_id, jobs, strategy).await
+            {
                 Ok(crate::images::Input::Image(image)) => {
                     let text = String::new();
                     image_outcome(text, vec![image])
@@ -1281,7 +1303,7 @@ async fn native_tool(
                 Err(error) => tool_failure(&error),
             };
         }
-        Some(Capability::Edit(limit)) => tools::edit_checked(checked, limit).await,
+        Some(Capability::Edit(limit)) => tools::edit_checked(checked, limit, strategy).await,
         Some(Capability::Write) => tools::write_checked(checked).await,
         Some(Capability::Search(kind)) => {
             let file = handlers.map(|path| path.with_file_name("agent.gleam"));
@@ -1452,13 +1474,16 @@ async fn prepare_job(
         }),
         _ => {
             let registry = std::sync::Arc::clone(turn.registry);
+            let strategy = runtime::strategy(session.runtime);
             let observer = session.input.experiment.clone();
             Box::pin(async move {
                 let checked = crate::lifecycle::checked(&approval);
                 let handlers = file.as_deref();
                 let recorder = observer.as_ref();
-                let result =
-                    native_tool(checked, &registry, handlers, action, &call, recorder).await;
+                let result = native_tool(
+                    checked, &registry, handlers, action, &call, recorder, strategy,
+                )
+                .await;
                 job_text(result)
             })
         }
@@ -1605,7 +1630,10 @@ async fn run(
             }
             _ => {
                 let observer = input.experiment.as_ref();
-                let work = native_tool(checked, registry, handlers, action, &call, observer);
+                let strategy = runtime::strategy(runtime);
+                let work = native_tool(
+                    checked, registry, handlers, action, &call, observer, strategy,
+                );
                 Box::pin(work).await
             }
         }

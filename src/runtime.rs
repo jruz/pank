@@ -173,6 +173,7 @@ pub struct Runtime {
     delegation: Option<Requests>,
     diagnostics: Vec<String>,
     listeners: std::collections::BTreeMap<String, crate::listeners::registry::Endpoint>,
+    strategy: crate::edit::Strategy,
     tools: tools::Registry,
 }
 
@@ -437,6 +438,11 @@ pub fn capability<'runtime>(
     runtime.tools.actions.get(name)
 }
 
+#[must_use]
+pub const fn strategy(runtime: &Runtime) -> crate::edit::Strategy {
+    runtime.strategy
+}
+
 pub fn initialize(worker: &std::path::Path) {
     providers::initialize(|| crate::gleam_session::shared(worker));
 }
@@ -455,10 +461,7 @@ pub async fn runtime(
     let path = directory.map(|root| root.join("tools.gleam"));
     let file = path.as_deref();
     let (agent, agent_error) = tool_policy::agent(file).await?;
-    let registry = match strategy {
-        crate::edit::Strategy::Exact => tools::catalog(file).await,
-    };
-    let (tools, tool_error) = registry?;
+    let (tools, tool_error) = tools::catalog(file, strategy).await?;
     let diagnostics = agent_error.into_iter().chain(tool_error).collect();
     Ok(Runtime {
         delegation: None,
@@ -466,6 +469,7 @@ pub async fn runtime(
         listeners: std::collections::BTreeMap::new(),
         adapter,
         agent,
+        strategy,
         tools,
     })
 }

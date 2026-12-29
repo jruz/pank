@@ -6,7 +6,7 @@ pub fn extend(hash: u64, text: &str) -> u64 {
     extend_bytes(hash, bytes)
 }
 
-fn extend_bytes(hash: u64, data: &[u8]) -> u64 {
+pub fn extend_bytes(hash: u64, data: &[u8]) -> u64 {
     data.iter().copied().fold(hash, |current, byte| {
         (current ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })

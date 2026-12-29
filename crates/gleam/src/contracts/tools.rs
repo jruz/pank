@@ -10,8 +10,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 #[derive(Serialize, Deserialize)]
+pub enum Strategy {
+    Exact,
+    Hashline,
+}
+
+#[derive(Serialize, Deserialize)]
 pub enum Event {
-    Registry,
+    Registry(Strategy),
     Phase(String),
     Roles(Json),
     Delegation(Json),
@@ -119,11 +125,12 @@ pub const POLICY: Contract<Event, Json> = Contract {
 };
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
     const JSON: &str = "pank/document.Json";
+    schema::variants(module, "Strategy", &[("Exact", &[]), ("Hashline", &[])])?;
     schema::variants(
         module,
         "Event",
         &[
-            ("Registry", &[]),
+            ("Registry", &["strategy: Strategy"]),
             ("Phase", &["String"]),
             ("Roles", &[JSON]),
             ("Delegation", &[JSON]),
@@ -193,7 +200,13 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
 fn encode(event: Event) -> Result<Value, String> {
     use document::encode as json;
     let data = match event {
-        Event::Registry => variant(0, []),
+        Event::Registry(strategy) => {
+            let choice = match strategy {
+                Strategy::Exact => variant(0, []),
+                Strategy::Hashline => variant(1, []),
+            };
+            variant(0, [choice])
+        }
         Event::Phase(label) => variant(1, [text(&label)]),
         Event::Roles(names) => variant(2, [json(&names)?]),
         Event::Delegation(roles) => variant(3, [json(&roles)?]),

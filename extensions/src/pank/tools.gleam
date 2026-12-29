@@ -1,7 +1,12 @@
 import pank/document
 
+pub type Strategy {
+  Exact
+  Hashline
+}
+
 pub type Event {
-  Registry
+  Registry(strategy: Strategy)
   Phase(String)
   Roles(document.Json)
   Delegation(document.Json)

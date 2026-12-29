@@ -1,5 +1,6 @@
 use crate::{
     bounded, code_budget, command_output,
+    edit::Strategy,
     images::{self, Input, Report},
     javascript, jobs,
     lifecycle::{self, Tool},
@@ -8,6 +9,7 @@ use crate::{
     shell, tool_policy,
 };
 use futures_util::StreamExt as _;
+use pank_gleam::contracts::tools as contract;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -135,30 +137,44 @@ pub struct Registry {
 }
 
 pub async fn registry(path: Option<&Path>) -> Result<Registry, Error> {
-    let (registry, _diagnostic) = catalog(path).await?;
+    let (registry, _diagnostic) = catalog(path, Strategy::Exact).await?;
     Ok(registry)
 }
-pub async fn catalog(file: Option<&Path>) -> io::Result<(Registry, Option<String>)> {
+pub async fn catalog(
+    file: Option<&Path>,
+    strategy: Strategy,
+) -> io::Result<(Registry, Option<String>)> {
     use std::collections::BTreeMap;
     use tokio::sync::Mutex;
-    static SLOTS: Mutex<BTreeMap<PathBuf, tool_policy::Revision<Registry>>> = {
-        const MAP: BTreeMap<PathBuf, tool_policy::Revision<Registry>> = BTreeMap::new();
-        Mutex::const_new(MAP)
-    };
+    type Slots = BTreeMap<(PathBuf, Strategy), tool_policy::Revision<Registry>>;
+    const EMPTY: Slots = BTreeMap::new();
+    static SLOTS: Mutex<Slots> = Mutex::const_new(EMPTY);
     let path = tool_policy::location(Extension::Tools, file);
-    let key = path.clone();
+    let key = (path.clone(), strategy);
     let mut slots = SLOTS.lock().await;
     let slot = slots.entry(key).or_insert_with(tool_policy::empty);
-    let result = tool_policy::refresh(slot, Extension::Tools, &path, prepare).await;
+    let result = match strategy {
+        Strategy::Exact => tool_policy::refresh(slot, Extension::Tools, &path, exact).await,
+        Strategy::Hashline => tool_policy::refresh(slot, Extension::Tools, &path, hashline).await,
+    };
     drop(slots);
     result
 }
-async fn prepare(source: &str) -> io::Result<Registry> {
+
+async fn exact(source: &str) -> io::Result<Registry> {
+    prepare(source, contract::Strategy::Exact).await
+}
+
+async fn hashline(source: &str) -> io::Result<Registry> {
+    prepare(source, contract::Strategy::Hashline).await
+}
+
+async fn prepare(source: &str, choice: contract::Strategy) -> io::Result<Registry> {
     let mut policy = tool_policy::load(source).await?;
-    let json =
-        pank_gleam::contracts::request(&mut policy, pank_gleam::contracts::tools::Event::Registry)
-            .await
-            .map_err(io::Error::other)?;
+    let event = contract::Event::Registry(choice);
+    let json = pank_gleam::contracts::request(&mut policy, event)
+        .await
+        .map_err(io::Error::other)?;
     decode(json).map_err(io::Error::other)
 }
 fn decode(json: serde_json::Value) -> Result<Registry, Error> {
@@ -286,7 +302,7 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
             let Some(Capability::Edit(limit)) = bundled.actions.get(name) else {
                 return Err(Error::Registry);
             };
-            edit_checked(checked, *limit).await
+            edit_checked(checked, *limit, Strategy::Exact).await
         }
         "codemode" => {
             let (progress, steps) = mpsc::unbounded_channel();
@@ -294,7 +310,7 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
             drop(steps);
             result
         }
-        "read" => read_checked(checked, None, "", None)
+        "read" => read_checked(checked, None, "", None, Strategy::Exact)
             .await
             .map(images::display),
         "bash" => {
@@ -313,9 +329,10 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
 pub async fn edit_checked(
     checked: lifecycle::Checked<'_>,
     limit: crate::edit::BatchLimit,
+    strategy: Strategy,
 ) -> Result<String, Error> {
     let arguments = lifecycle::arguments(&checked);
-    let edit = serde_json::from_str(arguments)?;
+    let edit = crate::edit::parse(arguments, strategy)?;
     let workspace = lifecycle::directory(&checked).map(Path::to_owned);
     let result = tokio::task::spawn_blocking(move || {
         let directory = workspace.as_deref();
@@ -347,7 +364,11 @@ async fn track<T, E>(
     Ok(result)
 }
 
-async fn load(path: &Path, query: crate::log_read::Query) -> Result<Input, Error> {
+async fn load(
+    path: &Path,
+    query: crate::log_read::Query,
+    strategy: Strategy,
+) -> Result<Input, Error> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
         let mut file = open_file(&path, false)?;
@@ -357,7 +378,7 @@ async fn load(path: &Path, query: crate::log_read::Query) -> Result<Input, Error
             return Ok(input);
         }
         let name = path.display().to_string();
-        let text = crate::log_read::file(file, name, &query)?;
+        let text = crate::log_read::file(file, name, &query, strategy)?;
         let input = Input::Text(text);
         Ok(input)
     })
@@ -389,7 +410,7 @@ async fn read_input(
         name: "read",
     };
     let checked = check(registry, None, tool, &[]).await?;
-    read_checked(checked, observer, call, registry).await
+    read_checked(checked, observer, call, registry, Strategy::Exact).await
 }
 
 pub async fn read_checked(
@@ -397,11 +418,12 @@ pub async fn read_checked(
     observer: Option<&crate::experiment::Recorder>,
     call: &str,
     registry: Option<&jobs::Registry>,
+    strategy: Strategy,
 ) -> Result<Input, Error> {
     let raw = lifecycle::arguments(&checked);
     let cwd = lifecycle::directory(&checked);
     let arguments: Read = serde_json::from_str(raw)?;
-    source(arguments, cwd, observer, call, registry).await
+    source(arguments, cwd, observer, call, registry, strategy).await
 }
 
 async fn source(
@@ -410,6 +432,7 @@ async fn source(
     observer: Option<&crate::experiment::Recorder>,
     call: &str,
     registry: Option<&jobs::Registry>,
+    strategy: Strategy,
 ) -> Result<Input, Error> {
     if let Some(path) = arguments.path.to_str()
         && path.starts_with("job://")
@@ -421,7 +444,7 @@ async fn source(
         return Ok(input);
     }
     let path = resolve(cwd, arguments.path);
-    let input = load(&path, arguments.query).await?;
+    let input = load(&path, arguments.query, strategy).await?;
     if let Input::Text(text) = &input {
         crate::experiment::read(observer, call, &path, text).await;
     }
@@ -478,7 +501,16 @@ async fn read_only(
         scripts: None,
         store: crate::javascript_store::Store::default(),
     };
-    let report = code_checked(checked, progress, observer, call, registry, access).await?;
+    let report = code_checked(
+        checked,
+        progress,
+        observer,
+        call,
+        registry,
+        access,
+        Strategy::Exact,
+    )
+    .await?;
     let output = images::details(&report.text, &report.images);
     Ok(output)
 }
@@ -500,6 +532,7 @@ pub async fn code_checked<R, F>(
     call: &str,
     registry: Option<&jobs::Registry>,
     access: javascript::Access<R>,
+    strategy: Strategy,
 ) -> Result<Report, Error>
 where
     R: Fn(javascript::Tool, String) -> F + Send + Sync,
@@ -546,7 +579,7 @@ where
             .map(|(index, (request, decision))| {
                 let task = async move {
                     decision.map_err(Error::Denied)?;
-                    source(request, cwd, observer, call, registry).await
+                    source(request, cwd, observer, call, registry, strategy).await
                 };
                 track(progress, index, task)
             });

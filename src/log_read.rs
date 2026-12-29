@@ -1,4 +1,6 @@
 use crate::command_output::{self, Error, Fragment, Log, Position};
+use crate::digest;
+use crate::edit::Strategy;
 use regex::Regex;
 use std::{collections::BTreeSet, fs::File, io::Read as _, sync::Arc};
 
@@ -20,6 +22,7 @@ struct Page {
     body: String,
     cursors: Vec<String>,
     pattern: Option<Regex>,
+    snapshot: Option<u64>,
 }
 
 fn position(cursor: &str) -> Result<Position, Error> {
@@ -53,7 +56,7 @@ fn start(query: &Query, total: usize, after: Position) -> Result<Position, Error
     Ok(Position { line, offset: 0 })
 }
 
-fn row(name: &str, piece: &Fragment<'_>) -> String {
+fn row(name: &str, piece: &Fragment<'_>, snapshot: Option<u64>) -> String {
     let number = piece.position.line + 1;
     let offset = piece.position.offset;
     let suffix = if offset == 0 {
@@ -62,6 +65,10 @@ fn row(name: &str, piece: &Fragment<'_>) -> String {
         format!("+{offset}")
     };
     let text = piece.text.trim_end_matches('\n');
+    if let Some(snapshot) = snapshot {
+        let anchor = crate::hashline::anchor(snapshot, number);
+        return format!("{anchor}{suffix}|{text}\n");
+    }
     format!("{name}:{number}{suffix}: {text}\n")
 }
 
@@ -138,7 +145,7 @@ fn section(
                 return true;
             }
         }
-        let line = row(name, &piece);
+        let line = row(name, &piece, page.snapshot);
         if page.body.len() + line.len() > PAGE {
             last = point;
             return false;
@@ -155,7 +162,7 @@ fn section(
     Ok(())
 }
 
-fn render(logs: Vec<(String, Log)>, query: &Query) -> Result<String, Error> {
+fn render(logs: Vec<(String, Log)>, query: &Query, snapshot: Option<u64>) -> Result<String, Error> {
     let pattern = query.pattern.as_deref().map(Regex::new).transpose()?;
     let positions = match &query.after {
         Some(after) => after
@@ -169,6 +176,7 @@ fn render(logs: Vec<(String, Log)>, query: &Query) -> Result<String, Error> {
     }
     let mut page = Page {
         body: String::new(),
+        snapshot,
         cursors: Vec::new(),
         pattern,
     };
@@ -179,10 +187,14 @@ fn render(logs: Vec<(String, Log)>, query: &Query) -> Result<String, Error> {
     Ok(format!("{}after: {after}", page.body))
 }
 
-pub fn file(file: File, name: String, query: &Query) -> Result<String, Error> {
+pub fn file(file: File, name: String, query: &Query, strategy: Strategy) -> Result<String, Error> {
     let file = Arc::new(file);
     let mut log = Log::default();
-    if *query == Query::default() {
+    let mut snapshot = match strategy {
+        Strategy::Hashline => Some(digest::SEED),
+        Strategy::Exact => None,
+    };
+    if snapshot.is_none() && *query == Query::default() {
         let mut buffer = Vec::new();
         file.as_ref()
             .take(crate::bounded::LIMIT + 1)
@@ -195,26 +207,35 @@ pub fn file(file: File, name: String, query: &Query) -> Result<String, Error> {
         }
         command_output::publish(&mut log, &file, &buffer);
     } else {
-        index(&file, &mut log, query.end)?;
+        let digest = snapshot.as_mut();
+        index(&file, &mut log, query.end, digest)?;
     }
     command_output::end(&mut log, false);
-    render(vec![(name, log)], query)
+    render(vec![(name, log)], query, snapshot)
 }
 
-fn index(file: &Arc<File>, log: &mut Log, end: Option<usize>) -> Result<(), Error> {
+fn index(
+    file: &Arc<File>,
+    log: &mut Log,
+    end: Option<usize>,
+    mut snapshot: Option<&mut u64>,
+) -> Result<(), Error> {
     let mut reader = file.as_ref();
     let mut buffer = vec![0; PAGE];
-    while end.is_none_or(|line| command_output::lines(log, false) < line) {
+    while snapshot.is_some() || end.is_none_or(|line| command_output::lines(log, false) < line) {
         let size = reader.read(&mut buffer)?;
         if size == 0 {
             break;
         }
         let bytes = buffer.get(..size).ok_or(Error::Range)?;
+        if let Some(hash) = snapshot.as_deref_mut() {
+            *hash = digest::extend_bytes(*hash, bytes);
+        }
         command_output::publish(log, file, bytes);
     }
     Ok(())
 }
 
 pub async fn read(logs: Vec<(String, Log)>, query: Query) -> Result<String, Error> {
-    tokio::task::spawn_blocking(move || render(logs, &query)).await?
+    tokio::task::spawn_blocking(move || render(logs, &query, None)).await?
 }

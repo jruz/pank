@@ -34,6 +34,7 @@ mod fixture;
 mod footer;
 mod gleam_session;
 pub mod handoff;
+mod hashline;
 mod herdr;
 mod highlight;
 pub mod hook_activity;

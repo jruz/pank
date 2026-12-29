@@ -1,3 +1,5 @@
+use crate::hashline;
+
 use std::{
     fs,
     io::{self, Read as _, Write as _},
@@ -14,8 +16,8 @@ pub struct BatchLimit(usize);
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Edit {
-    edits: Vec<Replacement>,
+struct Batch<T> {
+    edits: Vec<T>,
     path: path::PathBuf,
 }
 
@@ -26,10 +28,21 @@ struct Replacement {
     old: String,
 }
 
-#[derive(Clone, Copy, Debug, clap::ValueEnum, serde::Serialize)]
+pub struct Edit {
+    changes: Changes,
+    path: path::PathBuf,
+}
+
+enum Changes {
+    Exact(Vec<Replacement>),
+    Hashline(Vec<hashline::Change>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Strategy {
     Exact,
+    Hashline,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +56,8 @@ pub enum Error {
     #[error("Edit {0} needs nonempty old text")]
     Empty(usize),
     #[error(transparent)]
+    Hashline(#[from] hashline::Error),
+    #[error(transparent)]
     Io(#[from] io::Error),
     #[error("Edit {0} did not match the original file")]
     Missing(usize),
@@ -50,6 +65,20 @@ pub enum Error {
     NotFile,
     #[error("Edits overlap in the original file")]
     Overlap,
+}
+
+pub fn parse(input: &str, strategy: Strategy) -> Result<Edit, serde_json::Error> {
+    let (path, changes) = match strategy {
+        Strategy::Exact => {
+            let batch: Batch<Replacement> = serde_json::from_str(input)?;
+            (batch.path, Changes::Exact(batch.edits))
+        }
+        Strategy::Hashline => {
+            let batch: Batch<hashline::Change> = serde_json::from_str(input)?;
+            (batch.path, Changes::Hashline(batch.edits))
+        }
+    };
+    Ok(Edit { changes, path })
 }
 
 pub fn batch_limit<'de, D>(input: D) -> Result<BatchLimit, D::Error>
@@ -118,7 +147,10 @@ pub fn apply_in(
     cwd: Option<&path::Path>,
     BatchLimit(maximum): BatchLimit,
 ) -> Result<String, Error> {
-    let count = edit.edits.len();
+    let count = match &edit.changes {
+        Changes::Exact(edits) => edits.len(),
+        Changes::Hashline(edits) => edits.len(),
+    };
     if !(1..=maximum).contains(&count) {
         let error = Error::Count(maximum);
         return Err(error);
@@ -131,7 +163,10 @@ pub fn apply_in(
         None => fs::canonicalize(&edit.path)?,
     };
     let (file, original) = read(&path)?;
-    let result = replace(&original, &edit.edits)?;
+    let result = match &edit.changes {
+        Changes::Exact(edits) => replace(&original, edits)?,
+        Changes::Hashline(edits) => hashline::apply(&original, edits)?,
+    };
     if result == original {
         let unchanged = "No changes".to_owned();
         return Ok(unchanged);
