@@ -55,15 +55,15 @@ async fn invalid_launch_is_not_executed() {
     let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
     pank::runtime::initialize(binary);
     let registry = jobs::Registry::default();
-    for request in [
-        r#"{"commands":[],"commands":[]}"#,
-        r#"{"commands":[],"extra":0}"#,
-        r#"{"command":"false"}"#,
+    for (request, expected) in [
+        (r#"{"commands":[],"extra":0}"#, "unknown field `extra`"),
+        (r#"{"command":"false"}"#, "unknown field `command`"),
     ] {
         let result = jobs::dispatch(&registry, None, "background_start", request).await;
-        assert_eq!(result, "Invalid background arguments");
+        assert!(result.contains(expected), "{result}");
     }
     for request in [
+        r#"{"commands":[],"commands":[]}"#,
         r#"{"commands":[{"command":"true"},{"command":"false","command":"true"}]}"#,
         r#"{"commands":[{"command":"true","cwd":"/","c\u0077d":"/tmp"}],"timeout":1}"#,
         r#"{"commands":[{"command":"true","comm\u0061nd":"false"}]}"#,

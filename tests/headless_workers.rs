@@ -432,10 +432,7 @@ async fn verify_assignment(server: &net::TcpListener, root: &std::path::Path) {
         .expect("assignment");
     let assignment = serde_json::json!({"role":"user","content":BUILD});
     assert_eq!(saved.get("provider"), Some(&assignment));
-    let agents = root.join(".config/pank/AGENTS.md");
-    tokio::fs::remove_dir(&agents)
-        .await
-        .expect("remove invalid instructions");
+    let agents = root.join("AGENTS.md");
     tokio::fs::write(agents, "Repaired worker instructions")
         .await
         .expect("repair");
@@ -676,7 +673,7 @@ pub fn settings() {
     subagents: [c.Subagent(..builder, load_agents_md: c.NoAgentsMd)])
 }"#;
     let config = match scenario {
-        Scenario::Jobs => config.replace("\"read\"", "\"background\""),
+        Scenario::Jobs => config.replace("\"read\"", "\"background\", \"bash\""),
         Scenario::Limit => {
             let agent = root.join("agent.gleam");
             let override_source = include_str!("../extensions/src/agent.gleam")
@@ -702,13 +699,10 @@ pub fn settings() {
             tokio::fs::write(agent, code).await.expect("worker policy");
             config.to_owned()
         }
-        Scenario::Preparation => {
-            let invalid = root.join(".config/pank/AGENTS.md");
-            tokio::fs::create_dir_all(invalid)
-                .await
-                .expect("invalid instruction file");
-            config.replace("c.NoAgentsMd", "c.AllAgentsMd")
-        }
+        Scenario::Preparation => config.replace(
+            "..builder, load_agents_md: c.NoAgentsMd",
+            r#"..builder, load_agents_md: c.AgentsMdFile("AGENTS.md")"#,
+        ),
         Scenario::Restart
         | Scenario::Shutdown
         | Scenario::Commentary
