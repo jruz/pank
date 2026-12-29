@@ -34,8 +34,13 @@ fn remaining(size, used) {
   }
 }
 
-fn limit(input, added, window) {
-  case input + added / bytes_per_token >= budget(window) {
+fn limit(input, added, window, reset_threshold) {
+  let shared = budget(window)
+  let threshold = case reset_threshold {
+    s.Present(tokens) if tokens < shared -> tokens
+    _ -> shared
+  }
+  case input + added / bytes_per_token >= threshold {
     True -> c.Compact
     False -> c.Skip
   }
@@ -468,8 +473,9 @@ pub fn decide(event: c.Event) -> c.Decision {
     c.Workflow(command, _, empty) -> workflow(command, empty)
     c.Answer(False, "/handoff") -> c.Handoff
     c.Answer(_, _) -> c.Skip
-    c.Limit(input, added, window) -> limit(input, added, window)
-    c.Projected(bytes, window) -> limit(0, bytes, window)
+    c.Limit(input, added, window, threshold) ->
+      limit(input, added, window, threshold)
+    c.Projected(bytes, window, threshold) -> limit(0, bytes, window, threshold)
     c.Cache(rows) -> c.Text(cache(rows))
     c.Usage(summary, input, window, rows) ->
       c.Text(report(summary, input, window, rows))

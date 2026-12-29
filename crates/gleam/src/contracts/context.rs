@@ -261,10 +261,12 @@ pub enum Event {
         input: u32,
         added: usize,
         window: Option<u32>,
+        reset_threshold: Option<std::num::NonZeroU32>,
     },
     Projected {
         bytes: usize,
         window: Option<u32>,
+        reset_threshold: Option<std::num::NonZeroU32>,
     },
     Cache(Vec<Report>),
     Usage {
@@ -306,6 +308,11 @@ fn natural(n: u64) -> Value {
     let bounded = n.min(i64::MAX as u64) as i64;
     count(bounded)
 }
+fn threshold(tokens: std::num::NonZeroU32) -> Value {
+    let raw = tokens.get();
+    count(raw)
+}
+
 fn size(n: usize) -> Value {
     natural(n as u64)
 }
@@ -415,8 +422,28 @@ fn event(data: &Event) -> Value {
             input,
             added,
             window,
-        } => variant(8, [count(*input), size(*added), optional(*window, count)]),
-        Event::Projected { bytes, window } => variant(9, [size(*bytes), optional(*window, count)]),
+            reset_threshold,
+        } => variant(
+            8,
+            [
+                count(*input),
+                size(*added),
+                optional(*window, count),
+                optional(*reset_threshold, threshold),
+            ],
+        ),
+        Event::Projected {
+            bytes,
+            window,
+            reset_threshold,
+        } => variant(
+            9,
+            [
+                size(*bytes),
+                optional(*window, count),
+                optional(*reset_threshold, threshold),
+            ],
+        ),
         Event::Cache(rows) => variant(10, [reports(rows)]),
         Event::Usage {
             summary,
@@ -872,11 +899,16 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                     "input: Int",
                     "added: Int",
                     "window: pank/status.Optional(Int)",
+                    "reset_threshold: pank/status.Optional(Int)",
                 ],
             ),
             (
                 "Projected",
-                &["bytes: Int", "window: pank/status.Optional(Int)"],
+                &[
+                    "bytes: Int",
+                    "window: pank/status.Optional(Int)",
+                    "reset_threshold: pank/status.Optional(Int)",
+                ],
             ),
             ("Cache", &["List(Request)"]),
             (

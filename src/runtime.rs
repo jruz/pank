@@ -796,6 +796,19 @@ pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<E
         Stream::Ignore => Ok(Event::Metadata),
     }
 }
+pub fn reset_threshold(
+    runtime: &mut Runtime,
+    provider: &Provider,
+) -> Result<Option<std::num::NonZeroU32>, Error> {
+    let name = provider.model.clone();
+    let model = pank_gleam::domain::model(name)?;
+    let event = Input::ResetThreshold(model);
+    let Reply::ResetThreshold(threshold) = request(&mut runtime.adapter, provider, event)? else {
+        let error = Error::Action("reset threshold");
+        return Err(error);
+    };
+    Ok(threshold)
+}
 pub fn slot(adapter: &mut Adapter, provider: &Provider, minutes: u32) -> Result<Slot, Error> {
     let event = Input::QuotaSlot(minutes);
     let Reply::Slot(slot) = request(adapter, provider, event)? else {

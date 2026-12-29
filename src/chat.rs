@@ -219,6 +219,7 @@ enum Source {
 }
 
 struct Assembled {
+    reset_threshold: Option<std::num::NonZeroU32>,
     restriction: Option<String>,
     runtime: Runtime,
 }
@@ -1768,7 +1769,9 @@ async fn assemble(
     }
     let fresh = restriction.is_none();
     runtime::select_tools(&mut runtime, names, fresh, options)?;
+    let reset_threshold = runtime::reset_threshold(&mut runtime, provider)?;
     let assembled = Assembled {
+        reset_threshold,
         restriction,
         runtime,
     };
@@ -1823,6 +1826,7 @@ async fn hand_off(
                 input: tokens,
                 added,
                 window: turn.context,
+                reset_threshold: active.reset_threshold,
             },
         )
         .await?
@@ -2077,6 +2081,7 @@ async fn compact(
         ContextEvent::Projected {
             bytes: restored,
             window: turn.context,
+            reset_threshold: active.reset_threshold,
         },
     )
     .await?

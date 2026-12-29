@@ -94,8 +94,17 @@ pub type Event {
   )
   Workflow(command: String, pending: Bool, empty: Bool)
   Answer(continuation: Bool, text: String)
-  Limit(input: Int, added: Int, window: status.Optional(Int))
-  Projected(bytes: Int, window: status.Optional(Int))
+  Limit(
+    input: Int,
+    added: Int,
+    window: status.Optional(Int),
+    reset_threshold: status.Optional(Int),
+  )
+  Projected(
+    bytes: Int,
+    window: status.Optional(Int),
+    reset_threshold: status.Optional(Int),
+  )
   Cache(List(Request))
   Usage(
     summary: String,
