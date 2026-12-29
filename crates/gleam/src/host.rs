@@ -64,13 +64,25 @@ pub struct Scope<'a, Permission> {
     cancellation: &'a watch::Receiver<bool>,
 }
 
-pub async fn dispatch<P>(
+pub const fn scope<'a, P>(
+    caller: &'a ExtensionId,
+    permission: &'a P,
+    cancellation: &'a watch::Receiver<bool>,
+) -> Scope<'a, P> {
+    Scope {
+        caller,
+        permission,
+        cancellation,
+    }
+}
+
+pub async fn dispatch<P, E, T>(
     scope: &Scope<'_, P>,
-    effect: Effect,
-    execute: impl AsyncFnOnce(&Scope<'_, P>, Effect) -> Result<(), Error>,
-) -> Result<(), Error>
+    effect: E,
+    execute: impl AsyncFnOnce(&Scope<'_, P>, E) -> Result<T, Error>,
+) -> Result<T, Error>
 where
-    P: AsyncFn(&ExtensionId, &Effect) -> Result<(), Error>,
+    P: AsyncFn(&ExtensionId, &E) -> Result<(), Error>,
 {
     let mut stop = scope.cancellation.clone();
     tokio::select! {
@@ -95,11 +107,7 @@ pub async fn handle<P>(
 where
     P: AsyncFn(&ExtensionId, &Effect) -> Result<(), Error>,
 {
-    let scope = Scope {
-        caller: &handler.caller,
-        permission,
-        cancellation,
-    };
+    let scope = scope(&handler.caller, permission, cancellation);
     let call = crate::Call::Update(event);
     let effect = invoke(&mut handler.program, call, 0).await?;
     dispatch(&scope, effect, execute).await
