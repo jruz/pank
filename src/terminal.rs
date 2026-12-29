@@ -2967,6 +2967,9 @@ async fn sendable(
     if !provider_settled(terminal, events, screen, &mut state.execution).await? {
         return Ok(false);
     }
+    if extensions::current_generation(&screen.views.settings).is_none() {
+        return Ok(false);
+    }
     instructions_recovered(terminal, events, screen, state).await
 }
 
@@ -3531,7 +3534,7 @@ async fn next_message(
                 {
                     continue;
                 }
-                Ok(true) if provider_ready(screen) => {
+                Ok(true) if extensions::current_generation(&screen.views.settings).is_some() => {
                     screen.pending_stop = None;
                     let request = Request::WorkerNotice;
                     let prepared = Submission::Prepared(request);

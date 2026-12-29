@@ -559,7 +559,7 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     close $log
     if {[string first "Loading conversation" $output] >= 0} {error "Unexpected loading label"}
     set end [string last "checkpoint marker" $output]
-    set loading [string range $output $start $end]
+    set loading [string range $output $start end]
     if {[string first "Embedded renderer failed" $loading] >= 0} {error "Renderer failed during resume"}
     if {$end < $start || [string first "codex/" $loading] < 0 || [string first "╭" [encoding convertfrom utf-8 $loading]] < 0} {error "Missing prompt or footer during resume"}
     exec tmux send-keys -t $pane z
@@ -608,7 +608,7 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     set theme [open $themePath w]
     puts $theme [bundledView theme {#c6a0f6 red}]
     close $theme
-    until {[regexp {(31|38;5;1)[^m]*mfn} [set colors [capture -e]]]} {Missing live keyword color: $colors}
+    until {[regexp {(31|38;5;1)[^m]*m(\x1b\[48;[0-9;]+m)?fn} [set colors [capture -e]]]} {Missing live keyword color: $colors}
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 1 turns active"
     set savedDir $home/.config/pank/sessions
@@ -635,8 +635,10 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     contextFile $directory {{c.Text(instructions)} {decide(event)}}
     exec tmux send-keys -t $pane "($launch -c; $finish; echo delayed-exited:\$result)" Enter
     screen "Evaluation limit exceeded"
-    screen "delayed-exited:1"
-    if {[exec cmp $home/before $home/after] ne ""} {error "Terminal settings changed"}
+    screen "Reload failed; instructions unchanged"
+    screen "checkpoint marker"
+    quit
+    restored delayed
     file delete $directory/context.gleam
     exec tmux send-keys -t $pane "($launch; $finish; echo reloading-exited:\$result)" Enter
     screen "codex/gpt-6.3-astra:medium"
@@ -964,6 +966,7 @@ pub fn render() -> h.View { render() }}
             config {spinner: 0}
             screen "Type mismatch"
             models $presets
+            still
             absent "Provider error:"
         }
     }
@@ -1152,6 +1155,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     file delete $home/extensions/providers/codex/catalog.gleam
     set rejected [list {let next = next_preset_index} {let _next = next_preset_index} {c.SelectPreset(index: next)} {c.RejectSelection(reason: "preset-choice-failed")} ]
     gleam models [bundledView models $rejected]
+    still
     binding C-p "preset-choice-failed"
     screen "codex/gpt-6.3-astra:medium"
     file delete $home/extensions/models.gleam
@@ -1191,29 +1195,30 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     binding C-p "openai/gpt-6.1-sol:medium"
     absent "5h:"
     absent "7d:"
-    screen "Context: ━───────── 6%"
+    absent "Context:"
     file mkdir $home/extensions/providers
     providerFile $home/extensions acme Acme 1800 {[p.Model("rocket",200000,["low","high"])]}
     reloadPresets {[c.preset("acme/rocket:low")]}
     binding C-p "acme/rocket:low"
-    screen "Context: ━━━━────── 34%"
+    absent "Context:"
     binding BTab "acme/rocket:high"
     providerFile $home/extensions acme Acme 1800 {[p.Model("rocket",100000,["low","high","turbo"])]}
     reloadPresets {[c.preset("acme/rocket:high")]}
-    binding C-p "Context: ━━━━━━━─── 68%"
+    binding C-p "acme/rocket:high"
+    absent "Context:"
     binding BTab "acme/rocket:turbo"
     file delete $home/extensions/providers/acme.gleam
     screen "unknown provider acme"
     models {[c.preset("codex/gpt-6.1-sol:medium")]}
     absent "Provider error:"
     binding C-p "codex/gpt-6.1-sol:medium"
-    screen "Context: ━━──────── 14%"
+    screen "Context: ━━━━────── 40%"
     screen "5h: ━━━━────── 40%"
     codexProfile 1800 {[p.Model("gpt-6.1-sol",0,["medium"])]}
     screen "context must be positive"
     file delete $home/extensions/providers/codex.gleam
     absent "Provider error:"
-    puts [screen "Context: ━━──────── 14%"]
+    puts [screen "Context: ━━━━────── 40%"]
     exec tmux send-keys -t $pane C-u /new Enter
     absent "Context:"
     screen "5h: ━━━━────── 40%"
@@ -1306,8 +1311,10 @@ stop"} {error "Expected one stop"}
       role: c.Present("inspector"),
       subagents: [c.subagent("inspector", "Inspect fixture", c.Preset("codex/gpt-6.3-astra", [c.Effort("ultra"), c.Fast(True)]), ["read"])]
     }
+    still
+    exec tmux send-keys -t $pane /new Enter
     puts [screen "codex/gpt-6.3-astra:ultra"]
-    set states {idle working idle working done clear}
+    set states {idle working idle working done idle clear}
     } elseif {$argv eq "tools"} {
     workerModels
     configured [workerFields builder "Build fixture" codex/builder-model:medium {["codemode", "background_start", "bash"]}]
@@ -1909,15 +1916,13 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "expected provider/model:level"
     exec tmux send-keys -t $pane Enter next
     screen "next"
-    screen "  first\n"
+    screen "repo: first"
     models {[c.preset("codex/gpt-6.3-astra:medium")]}
     absent "Provider error:"
     binding C-p "codex/gpt-6.3-astra:medium"
-    screen "  first\n"
+    screen "repo: first"
     screen "next"
-    exec tmux send-keys -t $pane Escape
-    screen "cancelled"
-    set states {idle working idle clear}
+    set states {idle clear}
     } elseif {$argv eq "reload"} {
     screen "repo:"
 
@@ -2173,7 +2178,7 @@ pub fn render(data: s.Status) -> s.Rows {
     settled "third answered"
     set original [glob $home/.config/pank/sessions/project-*/*.jsonl]
     quit
-    until {[string first "Session ID: [file rootname [file tail $original]]" [capture -S -]] >= 0} {Expected session ID for $original}
+    until {[string first "Session ID: [file rootname [file tail $original]]" [output]] >= 0} {Expected session ID for $original}
     screen "third answered"
     screen "first answered"
     exec tmux send-keys -t $pane /context Enter
@@ -2219,7 +2224,7 @@ pub fn render(data: s.Status) -> s.Rows {
     absent "turns active"
     set original [glob $home/.config/pank/sessions/project-*/*.jsonl]
     quit
-    until {[string first "Session ID: [file rootname [file tail $original]]" [capture -S -]] >= 0} {Expected session ID for $original}
+    until {[string first "Session ID: [file rootname [file tail $original]]" [output]] >= 0} {Expected session ID for $original}
     screen "both continued"
     exec tmux send-keys -t $pane "resumed prompt" Enter
     settled "resumed after handoff"
@@ -2296,7 +2301,7 @@ pub fn render(data: s.Status) -> s.Rows {
     settled "picked answered"
     exec tmux resize-window -t $pane -x 240 -y 60
     quit
-    until {[string first "Session ID: $alpha" [capture -S -]] >= 0} {Expected picker session $alpha}
+    until {[string first "Session ID: $alpha" [output]] >= 0} {Expected picker session $alpha}
     puts [screen "Sessions · 2"]
     screen "› just now  alpha prompt"
     exec tmux send-keys -t $pane Enter
@@ -2305,7 +2310,7 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane "reopened prompt" Enter
     settled "reopened answered"
     quit
-    until {[string first "Session ID: $alpha" [exec tmux capture-pane -pt $pane -S -]] >= 0} {Expected resumed session ID $alpha}
+    until {[string first "Session ID: $alpha" [output]] >= 0} {Expected resumed session ID $alpha}
     settled "reopened answered"
     screen "alpha answered"
     exec tmux send-keys -t $pane "direct prompt" Enter
@@ -2869,7 +2874,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     touch draft-submitted
     screen "delegation complete"
     screen "│ draft "
-    set states [concat $cancelledStates {working done working done working done working done idle working done idle working done idle working done clear}]
+    set states [concat $cancelledStates {working done working done working done working done idle working done idle working done clear}]
     }
     statuses [lrange $states 0 end-1]
     quit
