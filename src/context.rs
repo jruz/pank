@@ -35,8 +35,10 @@ pub struct Compaction {
 #[derive(Debug)]
 pub enum Compact {
     Agent(CompactArgs),
+    Expired,
     Handoff,
     Manual,
+    Reference(String),
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -221,7 +223,6 @@ pub fn projected<'history>(
 pub fn hand_off(conversation: &mut Conversation, cut: Compaction, pointer: Value) {
     conversation.notice_starts.insert(cut.through);
     conversation.compaction = Some(cut);
-    conversation.omitted.clear();
     conversation.history.push(pointer);
     conversation.last_input_tokens = None;
     conversation.attachment = None;
@@ -291,40 +292,56 @@ pub fn working(conversation: &Conversation) -> Vec<&Value> {
     let mut turn: usize = 0;
     let mut included = true;
     let mut calls = std::collections::HashMap::new();
-    conversation
-        .history
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            if user(item) {
-                turn += 1;
-                included = !conversation.omitted.contains(&turn);
-            }
-            if conversation
+    let mut selected = Vec::new();
+    for (index, item) in conversation.history.iter().enumerate() {
+        if let Some(turns) = item.get("inline_context").and_then(Value::as_array)
+            && conversation
                 .compaction
                 .as_ref()
-                .is_some_and(|cut| !visible(cut, index, item))
-            {
-                return None;
+                .is_some_and(|cut| cut.through == index)
+        {
+            if !turns.iter().any(|number| {
+                conversation
+                    .omitted
+                    .iter()
+                    .any(|omitted| number == *omitted)
+            }) {
+                selected.insert(0, item);
             }
-            if conversation.notice_starts.contains(&index) {
-                included = true;
-            }
-            if let Some(record) = conversation.journal.records.get(&index)
-                && let Some(id) = record.get("callId").and_then(Value::as_str)
-            {
-                if record.get("type").and_then(Value::as_str) == Some("tool_call") {
-                    calls.insert(id, included);
-                } else {
-                    return calls
-                        .remove(id)
-                        .is_some_and(|selected| selected)
-                        .then_some(item);
+            included = true;
+            continue;
+        }
+        if user(item) {
+            turn += 1;
+            included = !conversation.omitted.contains(&turn);
+        }
+        if conversation
+            .compaction
+            .as_ref()
+            .is_some_and(|cut| !visible(cut, index, item))
+        {
+            continue;
+        }
+        if conversation.notice_starts.contains(&index) {
+            included = true;
+        }
+        if let Some(record) = conversation.journal.records.get(&index)
+            && let Some(id) = record.get("callId").and_then(Value::as_str)
+        {
+            if record.get("type").and_then(Value::as_str) == Some("tool_call") {
+                calls.insert(id, included);
+            } else {
+                if calls.remove(id).is_some_and(|active| active) {
+                    selected.push(item);
                 }
+                continue;
             }
-            included.then_some(item)
-        })
-        .collect()
+        }
+        if included {
+            selected.push(item);
+        }
+    }
+    selected
 }
 
 #[must_use]

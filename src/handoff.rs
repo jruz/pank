@@ -40,6 +40,7 @@ pub struct Facts<'facts> {
 }
 
 pub struct Projection {
+    pub inline: Option<std::collections::BTreeSet<usize>>,
     pub message: String,
     pub roles: std::collections::BTreeSet<String>,
 }
@@ -159,7 +160,11 @@ pub async fn selection(path: Option<&Path>, event: Event) -> Result<Option<Proje
     match decide(path, event).await? {
         Decision::Skip => Ok(None),
         Decision::Projection(message, roles) => {
-            let selected = Some(Projection { message, roles });
+            let selected = Some(Projection {
+                inline: None,
+                message,
+                roles,
+            });
             Ok(selected)
         }
         Decision::Text(_) | Decision::Step(_) | Decision::Sizes(..) => {

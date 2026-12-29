@@ -873,22 +873,17 @@ async fn batch(
         fields.insert(key, provider);
         entries.push(entry);
     }
-    let empty = std::collections::BTreeSet::new();
     let mut starts = saved.notice_starts.clone();
-    let (compaction, omitted, tokens) = match projection {
-        None => (
-            saved.compaction.as_ref(),
-            &saved.omitted,
-            saved.last_input_tokens,
-        ),
+    let (compaction, tokens) = match projection {
+        None => (saved.compaction.as_ref(), saved.last_input_tokens),
         Some((cut, pointer)) => {
             let index = saved.history.len();
             starts.insert(index);
             entries.push(json!({"type":"message","provider":pointer}));
-            (Some(cut), &empty, None)
+            (Some(cut), None)
         }
     };
-    let state = json!({"history":[],"cache_key":saved.cache_key,"compaction":compaction,"pending_notices":saved.pending_notices,"omitted":omitted,"notice_starts":starts,"last_input_tokens":tokens});
+    let state = json!({"history":[],"cache_key":saved.cache_key,"compaction":compaction,"pending_notices":saved.pending_notices,"omitted":saved.omitted,"notice_starts":starts,"last_input_tokens":tokens});
     entries.push(json!({"type":"checkpoint","state":state}));
     let source = journal.source.clone();
     Ok(Batch {

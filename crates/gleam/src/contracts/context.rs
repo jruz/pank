@@ -8,7 +8,11 @@ use crate::{
     worker,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, marker::PhantomData, num::NonZeroUsize};
+use std::{
+    collections::BTreeSet,
+    marker::PhantomData,
+    num::{NonZeroI64, NonZeroUsize},
+};
 
 pub const SOURCE: &str = include_str!("../../../../extensions/src/context.gleam");
 pub(super) const TYPES: &str = include_str!("../../../../extensions/src/pank/context.gleam");
@@ -223,6 +227,11 @@ pub enum Event {
         reader: String,
         workers: Vec<Worker>,
         jobs: Vec<u64>,
+        reference: bool,
+        entries: Vec<Entry>,
+        older: bool,
+        plan: Option<String>,
+        note: Option<String>,
     },
     ReferencePrompt {
         id: String,
@@ -269,7 +278,7 @@ pub enum Event {
     Page {
         id: String,
         turn: Option<usize>,
-        number: NonZeroUsize,
+        number: NonZeroI64,
         pages: usize,
         entries: Vec<Entry>,
     },
@@ -335,6 +344,11 @@ fn event(data: &Event) -> Value {
             reader,
             workers,
             jobs,
+            reference,
+            entries,
+            older,
+            plan,
+            note,
         } => variant(
             2,
             [
@@ -342,6 +356,17 @@ fn event(data: &Event) -> Value {
                 text(reader),
                 list(workers, |w| schema::encode(w, WORKER)),
                 ids(jobs),
+                Value::Boolean(*reference),
+                rows(entries, |e| schema::encode(e, ENTRY_FIELDS)),
+                Value::Boolean(*older),
+                {
+                    let value = plan.as_deref();
+                    optional(value, text)
+                },
+                {
+                    let value = note.as_deref();
+                    optional(value, text)
+                },
             ],
         ),
         Event::ReferencePrompt { id, message } => variant(3, [text(id), text(message)]),
@@ -421,8 +446,8 @@ fn event(data: &Event) -> Value {
                 text(id),
                 optional(*turn, size),
                 {
-                    let page = number.get();
-                    size(page)
+                    let value = number.get();
+                    Value::Integer(value)
                 },
                 size(*pages),
                 rows(entries, |e| schema::encode(e, ENTRY_FIELDS)),
@@ -815,6 +840,11 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                     "reader: String",
                     "workers: List(Worker)",
                     "jobs: List(String)",
+                    "reference: Bool",
+                    "entries: Rows(Entry)",
+                    "older: Bool",
+                    "plan: pank/status.Optional(String)",
+                    "note: pank/status.Optional(String)",
                 ],
             ),
             ("ReferencePrompt", &["id: String", "message: String"]),

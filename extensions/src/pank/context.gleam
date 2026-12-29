@@ -78,6 +78,11 @@ pub type Event {
     reader: String,
     workers: List(Worker),
     jobs: List(String),
+    reference: Bool,
+    entries: Rows(Entry),
+    older: Bool,
+    plan: status.Optional(String),
+    note: status.Optional(String),
   )
   ReferencePrompt(id: String, message: String)
   Support(provider: String, model: String, editing: Bool)

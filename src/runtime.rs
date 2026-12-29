@@ -206,7 +206,11 @@ pub fn route<'runtime>(
 
 #[must_use]
 pub fn delegates(runtime: &Runtime) -> Option<&tokio::sync::mpsc::Sender<Action>> {
-    runtime.delegation.as_ref().map(|requests| &requests.sender)
+    runtime
+        .delegation
+        .as_ref()
+        .filter(|requests| requests.names.contains("subagents_list"))
+        .map(|requests| &requests.sender)
 }
 
 fn known(tools: &tools::Registry, name: &str) -> bool {
@@ -656,6 +660,15 @@ pub fn replay<'input>(
             } else {
                 Cow::Borrowed(item)
             };
+            if wire.get("inline_context").is_some_and(Value::is_array)
+                && let Value::Object(fields) = wire.to_mut()
+            {
+                fields.remove("inline_context");
+                let role = String::from("role");
+                let value = String::from("user");
+                let user = Value::String(value);
+                fields.insert(role, user);
+            }
             if wire.get("display_badges").is_some()
                 && let Value::Object(fields) = wire.to_mut()
             {

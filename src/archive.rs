@@ -5,7 +5,10 @@ use crate::{
 };
 use pank_gleam::contracts::context::{Decision, Entry, Event, Match, Session, Speaker};
 use serde_json::Value;
-use std::{num::NonZeroUsize, path::Path};
+use std::{
+    num::{NonZeroI64, NonZeroUsize},
+    path::Path,
+};
 
 const LABEL_BYTES: usize = 64;
 
@@ -16,7 +19,9 @@ pub enum Error {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("No page {page}; the last page is {pages}")]
-    Page { page: NonZeroUsize, pages: usize },
+    Page { page: NonZeroI64, pages: usize },
+    #[error("Page offset is out of range: {0}")]
+    PageOffset(#[from] std::num::TryFromIntError),
     #[error("Provide a non-empty project path")]
     Path,
     #[error(transparent)]
@@ -47,7 +52,7 @@ struct Browse {
 #[serde(deny_unknown_fields)]
 struct Request {
     id: String,
-    page: Option<NonZeroUsize>,
+    page: Option<NonZeroI64>,
     path: Option<String>,
     #[serde(default)]
     tools: bool,
@@ -76,14 +81,14 @@ fn tool(entry: &Value) -> Option<(Speaker, String)> {
     Some((Speaker::Result { call, status }, output))
 }
 
-fn entries(saved: &Conversation, selected: Option<usize>, tools: bool) -> Vec<Entry> {
+fn entries(saved: &Conversation, end: usize, selected: Option<usize>, tools: bool) -> Vec<Entry> {
     let mut turn = 0_usize;
     let mut found = Vec::new();
-    for (index, item) in saved.history.iter().enumerate() {
+    for (index, item) in saved.history.iter().take(end).enumerate() {
         if context::user(item) {
             turn += 1;
         }
-        if selected.is_some_and(|number| number != turn) {
+        if saved.omitted.contains(&turn) || selected.is_some_and(|number| number != turn) {
             continue;
         }
         let spoken = match tool_log::entry(saved, index, item) {
@@ -150,6 +155,33 @@ fn paginate(entries: &[Entry], limit: NonZeroUsize) -> Vec<Vec<Entry>> {
     pages
 }
 
+fn page_at(pages: Vec<Vec<Entry>>, page: NonZeroI64) -> Result<Vec<Entry>, Error> {
+    let total = pages.len();
+    let missing = || Error::Page { page, pages: total };
+    let offset = usize::try_from(page.get().unsigned_abs() - 1)?;
+    let mut list = pages.into_iter();
+    let entries = if page.get() < 0 {
+        list.nth_back(offset)
+    } else {
+        list.nth(offset)
+    };
+    entries.ok_or_else(missing)
+}
+
+pub async fn latest(
+    saved: &Conversation,
+    end: usize,
+    file: Option<&Path>,
+) -> Result<(Vec<Entry>, bool), Error> {
+    let (_, bytes) = sizes(file).await?;
+    let conversation = entries(saved, end, None, false);
+    let pages = paginate(&conversation, bytes);
+    let older = pages.len() > 1;
+    let latest = -NonZeroI64::from(std::num::NonZeroU8::MIN);
+    let recent = page_at(pages, latest)?;
+    Ok((recent, older))
+}
+
 fn select(saved: &Conversation, request: Request, limit: NonZeroUsize) -> Result<Event, Error> {
     let turns = context::turns(saved);
     if let Some(turn) = request.turn
@@ -157,18 +189,15 @@ fn select(saved: &Conversation, request: Request, limit: NonZeroUsize) -> Result
     {
         return Err(Error::Turn { turn, turns });
     }
-    let conversation = entries(saved, request.turn, request.tools);
+    let end = saved.history.len();
+    let conversation = entries(saved, end, request.turn, request.tools);
     let pages = paginate(&conversation, limit);
     let page = match request.page {
         Some(page) => page,
-        None => NonZeroUsize::MIN,
-    };
-    let missing = Error::Page {
-        page,
-        pages: pages.len(),
+        None => NonZeroI64::from(std::num::NonZeroU8::MIN),
     };
     let total = pages.len();
-    let entries = pages.into_iter().nth(page.get() - 1).ok_or(missing)?;
+    let entries = page_at(pages, page)?;
     Ok(Event::Page {
         entries,
         id: request.id,
@@ -222,7 +251,8 @@ fn excerpt(text: &str, query: &str) -> Option<String> {
 
 fn rows(saved: &Conversation, query: Option<&str>) -> Vec<Match> {
     if let Some(term) = query {
-        return entries(saved, None, false)
+        let end = saved.history.len();
+        return entries(saved, end, None, false)
             .into_iter()
             .filter_map(|entry| {
                 let text = excerpt(&entry.text, term)?;
@@ -234,7 +264,10 @@ fn rows(saved: &Conversation, query: Option<&str>) -> Vec<Match> {
     let text: String = saved
         .history
         .iter()
-        .find(|item| context::user(item))
+        .filter(|item| context::user(item))
+        .enumerate()
+        .find(|(index, _)| !saved.omitted.contains(&(index + 1)))
+        .map(|(_, item)| item)
         .map(context::headline)
         .into_iter()
         .collect();
@@ -289,6 +322,15 @@ async fn browse(
     Ok(event)
 }
 
+async fn sizes(file: Option<&Path>) -> Result<(NonZeroUsize, NonZeroUsize), Error> {
+    let Decision::Sizes(rows, bytes) = handoff::decide(file, Event::PageSize).await? else {
+        let reason = handoff::Error::Policy("expected page sizes");
+        let error = Error::Policy(reason);
+        return Err(error);
+    };
+    Ok((rows, bytes))
+}
+
 pub async fn execute(
     query: Query,
     target: Option<&crate::journal::Target>,
@@ -296,11 +338,7 @@ pub async fn execute(
     arguments: &str,
 ) -> Result<String, Error> {
     let location = target.ok_or(Error::Detached)?;
-    let Decision::Sizes(rows, bytes) = handoff::decide(file, Event::PageSize).await? else {
-        let reason = handoff::Error::Policy("expected page sizes");
-        let error = Error::Policy(reason);
-        return Err(error);
-    };
+    let (rows, bytes) = sizes(file).await?;
     let event = if matches!(query, Query::Read) {
         let mut request = serde_json::from_str::<Request>(arguments)?;
         let requested = request.path.take();
