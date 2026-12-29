@@ -1821,14 +1821,14 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane "search steel" Enter
     puts [settled "found: About steel"]
     exec tmux send-keys -t $pane "/tools 1" Enter C-o
-    screen "exa_search  steel"
+    screen "exa_search: tools.gleam  steel"
     screen "Steel guide"
     if {[regexp -all {https://untitled.example/} [capture]] != 1} {error "Repeated URL: [capture]"}
     puts [screen "https://steel.example/guide"]
     exec tmux send-keys -t $pane "/tools 0" Enter
     exec tmux send-keys -t $pane "search limited" Enter
     settled "noted: Tool failed: "
-    screen "✗ exa_search  limited"
+    screen "✗ exa_search: tools.gleam  limited"
     puts [screen "exa: search failed: HTTP 429"]
     configured $researcher
     exec tmux send-keys -t $pane "delegate search worker" Enter
@@ -2588,7 +2588,7 @@ pub fn register() -> l.Registration(String) {
 }
 pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
   case event {
-    l.Invoke(_, "fixture_read", _, _) -> l.Updated(state, [l.Respond("custom read", "custom read", "[]")])
+    l.Invoke(_, "fixture_read", _, _) -> l.Updated(state, [l.reply("custom read")])
     _ -> l.Updated(state, [])
   }
 }}

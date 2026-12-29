@@ -137,7 +137,7 @@ pub type Update(a) {
 }
 
 pub fn reply(content: String) {
-  Respond(content, "", "[]")
+  Respond(content, content, "[]")
 }
 
 pub fn map(items: List(a), f: fn(a) -> b) -> List(b) {
