@@ -25,6 +25,8 @@ fn assert_conversation(actual: &Conversation, expected: &Conversation) {
 }
 
 async fn root() -> path::PathBuf {
+    let binary = path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(binary);
     let serial = FIXTURE_ID.fetch_add(1, atomic::Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("pank-sessions-{}-{serial}", std::process::id()));
     fs::create_dir(&root).await.expect("fixture directory");

@@ -73,11 +73,19 @@ async fn paths() {
             .expect("read");
         assert_eq!(text, "changed");
     }
-    fs::write("large", vec![b'x'; 0x0001_0001]).expect("large fixture");
-    assert!(matches!(
-        call("read", serde_json::json!({"path":"large"})).await,
-        Err(tools::Error::Output(_))
-    ));
+    let large = format!("{}!", "x".repeat(0x0001_0000));
+    fs::write("large", large).expect("large fixture");
+    let first = call("read", serde_json::json!({"path":"large"}))
+        .await
+        .expect("first page");
+    let (body, after) = first.rsplit_once("after: ").expect("continuation cursor");
+    assert!(body.contains("large:1: xxx"));
+    assert!(!body.contains('!'));
+    assert!(first.len() <= 0x0001_0000);
+    let last = call("read", serde_json::json!({"path":"large","after":after}))
+        .await
+        .expect("continued page");
+    assert!(last.ends_with("!\nafter: 1"));
     call("read", serde_json::json!({"path":"message","extra":true}))
         .await
         .expect_err("unknown field");
@@ -142,15 +150,45 @@ async fn tools_contract() {
     if env::var_os("PANK_TOOLS_FIXTURE").is_some() {
         let binary = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
         pank::runtime::initialize(binary);
+        let registry = tools::registry(None).await.expect("registry");
+        let mut names: Vec<_> = registry
+            .definitions
+            .as_array()
+            .expect("definitions")
+            .iter()
+            .map(|tool| {
+                tool.get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .expect("tool name")
+            })
+            .collect();
+        names.sort_unstable();
         assert_eq!(
-            tools::registry(None)
-                .await
-                .expect("registry")
-                .definitions
-                .as_array()
-                .expect("definitions")
-                .len(),
-            20
+            names,
+            [
+                "apply_patch",
+                "ast_edit",
+                "background_list",
+                "background_start",
+                "background_status",
+                "background_stop",
+                "background_wait",
+                "bash",
+                "bash_input",
+                "chat_preview",
+                "codemode",
+                "compact_context",
+                "edit",
+                "find",
+                "grep",
+                "hashline",
+                "read",
+                "sessions_list",
+                "sessions_read",
+                "sessions_search",
+                "usage_status",
+                "write",
+            ]
         );
         files().await;
         edits().await;
