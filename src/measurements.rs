@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub struct Measurements {
     active: Option<Arc<Selection>>,
     metrics: chat::Metrics,
+    processed: usize,
     quotas: Vec<Quota>,
     requests: Vec<Usage>,
     status: Status,
@@ -212,6 +213,7 @@ pub fn begin(data: &mut Measurements, provider: &Provider) {
     if data.active.is_none() {
         select(data, provider);
     }
+    data.processed = 0;
     data.turn = data
         .active
         .as_ref()
@@ -230,12 +232,13 @@ pub fn answered(data: &mut Measurements, metrics: chat::Metrics) {
         return;
     }
     let provider = owner.provider.clone();
-    for item in &metrics.cache {
+    for item in metrics.cache.iter().skip(data.processed) {
         if item.provider == record.provider && item.model == record.model {
             remember(data, item, metrics.missed);
         }
     }
 
+    data.processed = metrics.cache.len();
     if current {
         limits(data, &provider, &metrics);
         data.metrics = metrics;

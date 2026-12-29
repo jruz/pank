@@ -508,6 +508,7 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     set before [exec cat $personal]
     exec tmux send-keys -t $pane "($launch --effort high --no-mcp --tools read; $finish; echo override-exited:\$result)" Enter
     screen "codex/gpt-6.3-astra:high"
+    still
     quit
     restored override
     if {[exec cat $personal] ne $before} {error "CLI changed config.gleam"}
@@ -1271,7 +1272,7 @@ $script"
     screen "tool ✓"
     screen "both delegated"
     screen "Agents: 2"
-    exec tmux resize-window -t $pane -x 240 -y 40
+    exec tmux resize-window -t $pane -x 240 -y 60
     exec tmux send-keys -t $pane /subagents Enter
     set roster [screen "reviewer  ·  running"]
     if {![regexp {reviewer  ·  running\n +[^\n]+\n( +[^\n]+\n)? +## Phase 1: Build} $roster]} {error "Missing reviewer assignment: $roster"}
@@ -2608,6 +2609,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
    _ -> responses.handle("codex", event)
  }
  p.Build(req) -> p.Body(d.Obj([d.Field("instructions",d.Str(req.instructions)),d.Field("input",d.Arr(req.history)),d.Field("tools",req.tools)]))}
+    still
     exec tmux send-keys -t $pane table Enter
     screen " chat feedback"
     screen "─────┼──────"
@@ -2801,7 +2803,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     screen "No subagents."
     foreach legacy {/workers /spawn /worker /worker-steer} {
         exec tmux send-keys -t $pane C-u $legacy Enter
-        screen "$legacy\n  Not delivered:"
+        screen "Unknown command: $legacy"
     }
     exec tmux send-keys -t $pane C-u
     file rename -force $home/worker-plan $home/fixture/PLAN.md
