@@ -356,6 +356,11 @@ fn register_catalogs(engine: &mut Engine) {
 
 pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>> {
     json::register(engine);
+    engine.register_fn("plan-phase", |value: String| {
+        crate::phase::parse(&value)
+            .map(crate::phase::label)
+            .map_err(|error| error.to_string())
+    });
     render::register(engine);
     register_catalogs(engine);
     register_endpoints(engine);

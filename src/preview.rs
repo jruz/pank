@@ -15,7 +15,7 @@ fn directory(args: &Arguments) -> Result<path::PathBuf, Error> {
     }
 }
 
-pub async fn assignment(args: &Arguments, phase: std::num::NonZeroU32) -> Result<String, Error> {
+pub async fn assignment(args: &Arguments, phase: pank::phase::Phase) -> Result<String, Error> {
     let dir = directory(args)?;
     let text = runtime::phase(&dir, phase).await?;
     Ok(text)

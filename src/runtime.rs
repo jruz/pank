@@ -226,11 +226,12 @@ fn known(tools: &tools::Registry, name: &str) -> bool {
 
 pub async fn phase(
     directory: &std::path::Path,
-    number: std::num::NonZeroU32,
+    number: crate::phase::Phase,
 ) -> Result<String, Error> {
     let path = Some(directory);
     let mut engine = load(path, Extension::Agent).await?;
-    call(&mut engine, "phase-assignment", vec![number.to_string()])
+    let label = crate::phase::label(number);
+    call(&mut engine, "phase-assignment", vec![label])
 }
 
 fn expand(runtime: &mut Runtime, names: &BTreeSet<String>) -> Result<BTreeSet<String>, Error> {

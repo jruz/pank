@@ -83,8 +83,8 @@ struct Arguments {
     no_extensions: bool,
     #[command(flatten)]
     options: pank::config::Options,
-    #[arg(long, help = "Assign a positive PLAN.md phase instead of a prompt")]
-    phase: Option<std::num::NonZeroU32>,
+    #[arg(long, value_parser = pank::phase::parse, help = "Assign a PLAN.md phase (2 or 2.2) instead of a prompt")]
+    phase: Option<pank::phase::Phase>,
     #[arg(
         short = 'p',
         long = "print",
@@ -217,7 +217,7 @@ async fn converse(mut arguments: Arguments) -> Result<ExitCode, Error> {
     let worker = std::env::current_exe()?;
     pank::runtime::initialize(&worker);
     configure(&mut arguments).await?;
-    if let Some(phase) = arguments.phase {
+    if let Some(phase) = arguments.phase.take() {
         if arguments
             .print
             .as_ref()

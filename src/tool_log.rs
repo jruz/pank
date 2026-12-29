@@ -85,6 +85,13 @@ struct LaunchItemArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum PhaseArgument {
+    Identifier(String),
+    Whole(std::num::NonZeroU32),
+}
+
+#[derive(Deserialize)]
 struct CallArgs {
     action: Option<String>,
     command: Option<String>,
@@ -95,7 +102,7 @@ struct CallArgs {
     message: Option<String>,
     path: Option<String>,
     paths: Option<Vec<String>>,
-    phase: Option<std::num::NonZeroU32>,
+    phase: Option<PhaseArgument>,
     query: Option<String>,
     role: Option<String>,
     source: Option<String>,
@@ -290,7 +297,10 @@ pub fn call_detail(call: &Call) -> chat::CallDetail {
         return chat::CallDetail::Delegation {
             kind,
             role: args.role,
-            phase: args.phase.map(|number| number.to_string()),
+            phase: args.phase.map(|argument| match argument {
+                PhaseArgument::Identifier(label) => label,
+                PhaseArgument::Whole(number) => number.to_string(),
+            }),
             cwd: args.cwd,
             id: args.id,
             message: args.message.as_deref().map(snippet),

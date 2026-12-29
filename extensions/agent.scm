@@ -54,7 +54,7 @@
     "Spawn a subagent for a PLAN.md phase in its working directory.\nReturns its session UUID.\nYou will receive a message when the subagent finishes."
     (string-append
       "\"cwd\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Working directory, absolute or relative to the parent workspace. Omit to use the parent workspace.\"},"
-      "\"phase\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Phase number in PLAN.md\"},"
+      "\"phase\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^[1-9][0-9]*([.][1-9][0-9]*)?$\"}],\"description\":\"PLAN.md phase. Use 2 or a quoted parallel phase like 2.2 or 2.10.\"},"
       "\"role\":{\"type\":\"string\",\"enum\":" roles "}") "\"phase\",\"role\""))
   (define roster (delegation-tool "subagents_list"
     "List current subagents with their session UUIDs, roles, states and working directories." "" ""))
@@ -77,11 +77,12 @@
   (cond
     ((and (equal? name "subagents_spawn")
           (or (json-fields? raw "role phase") (json-fields? raw "role phase cwd")))
-     (let* ((phase (string->number (field "/phase")))
+     (let* ((raw-phase (field "/phase"))
+            (phase (if (equal? (substring raw-phase 0 1) "\"") (json-text raw-phase) raw-phase))
             (directory (if (json-fields? raw "role phase cwd") (field "/cwd") "\".\"")))
-       (if (and (int? phase) (> phase 0) (not (equal? directory "null")))
+       (if (and (not (equal? directory "null")))
            (string-append "{\"action\":\"spawn\",\"role\":" (field "/role")
-             ",\"message\":" (json-string (phase-assignment (number->string phase)))
+             ",\"message\":" (json-string (phase-assignment (plan-phase phase)))
              ",\"cwd\":" directory "}")
            "")))
     ((and (equal? name "subagents_list") (json-fields? raw ""))
