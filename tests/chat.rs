@@ -1273,7 +1273,7 @@ async fn live_policy_sources(dir: &std::path::Path) -> std::path::PathBuf {
     let handlers = dir.join("tools.gleam");
     let tools = "import pank/document as d
 import pank/tools as t
-pub fn handle(event:t.Event){case event { t.Registry -> d.Arr([]) _ -> d.Null }}";
+pub fn handle(event:t.Event){case event { t.Registry(_) -> d.Arr([]) _ -> d.Null }}";
     tokio::fs::write(&handlers, tools).await.expect("registry");
     let listeners = dir.join("listeners");
     tokio::fs::create_dir(&listeners).await.expect("listeners");
@@ -1859,14 +1859,13 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
     let port = server.local_addr().expect("address").port();
     let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
     pank::runtime::initialize(worker);
-    let provider = provider::preset("codex/test-model:low").expect("preset");
+    let provider = provider::preset("codex/gpt-6.3-astra:low").expect("preset");
     let key = "fixture-session".to_owned();
     let mut conversation = Conversation {
         cache_key: Some(key),
         ..Conversation::default()
     };
     let client = reqwest::Client::new();
-    let (sender, _receiver) = mpsc::channel(8);
     let mut prefix = None;
     for (details, expected) in [
         (
@@ -1882,6 +1881,7 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
             "cached 2048, written --",
         ),
     ] {
+        let (sender, _receiver) = mpsc::channel(8);
         let user = serde_json::json!({"role":"user","content":expected});
         conversation.history.push(user);
         let mock = async {
@@ -1892,7 +1892,7 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
                 data.get("prompt_cache_key"),
                 Some(&serde_json::json!("fixture-session"))
             );
-            assert_eq!(data.get("model"), Some(&serde_json::json!("test-model")));
+            assert_eq!(data.get("model"), Some(&serde_json::json!("gpt-6.3-astra")));
             assert_eq!(
                 data.pointer("/reasoning/effort"),
                 Some(&serde_json::json!("low"))
@@ -1908,11 +1908,11 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
             );
             let bytes = response.as_bytes();
             socket.write_all(bytes).await.expect("reply");
+            Ok::<(), chat::Error>(())
         };
         let local = Some(port);
         let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
-        let ((), result) = tokio::join!(mock, turn);
-        let metrics = result.expect("request");
+        let ((), metrics) = tokio::try_join!(mock, turn).expect("request");
         assert_eq!(
             chat::cache_report(&metrics.cache, 0, None).await,
             format!("Request 1: input 4096, {expected}")
@@ -1971,7 +1971,7 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
     let mock = async {
         let (mut socket, first, _) = capture(&server).await;
         let call = serde_json::json!({"type":"function_call","name":"usage_status","call_id":"status","arguments":"{}"});
-        let result = serde_json::json!({"type":"response.completed","response":{"output":[call],"usage":{"input_tokens":250_000_u32,"input_tokens_details":{"cached_tokens":210_000_u32,"cache_write_tokens":1000_u32}}}});
+        let result = serde_json::json!({"type":"response.completed","response":{"output":[call],"usage":{"input_tokens":230_000_u32,"input_tokens_details":{"cached_tokens":210_000_u32,"cache_write_tokens":1000_u32}}}});
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {result}\n\n"
         );
@@ -1979,10 +1979,11 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
         socket.write_all(bytes).await.expect("reply");
         let (mut final_socket, next, _) = capture(&server).await;
         assert_eq!(next.get("instructions"), first.get("instructions"));
-        let report = "Context: 1 of 1 turns active. Omitted: []\nLast request: 150000 input tokens left against Pank's 400000 budget.\nRequest 1: input 250000, cached 210000, written 1000";
+        let report = "Context: 1 of 1 turns active. Omitted: []\nLast request: 170000 input tokens left against Pank's 400000 budget.\nRequest 1: input 230000, cached 210000, written 1000";
         let expected = serde_json::json!([user,call,{"type":"function_call_output","call_id":"status","output":report}]);
         assert_eq!(next.get("input"), Some(&expected));
         final_socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("finish");
+        Ok::<(), chat::Error>(())
     };
     let client = reqwest::Client::new();
     let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
@@ -1991,8 +1992,8 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
     let (sender, _receiver) = mpsc::channel(8);
     let local = Some(port);
     let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
-    let ((), result) = tokio::join!(mock, turn);
-    assert_eq!(result.expect("metrics").cache.len(), 2);
+    let ((), metrics) = tokio::try_join!(mock, turn).expect("metrics");
+    assert_eq!(metrics.cache.len(), 2);
     assert!(conversation.omitted.is_empty());
 }
 
