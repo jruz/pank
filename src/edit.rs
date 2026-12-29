@@ -46,6 +46,7 @@ enum Changes {
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Method {
+    Ast,
     Exact,
     Hashline,
     Patch,
@@ -88,6 +89,8 @@ pub enum Error {
     NotFile,
     #[error("Edits overlap in the original file")]
     Overlap,
+    #[error("Source exceeds the structural edit limit")]
+    TooLarge,
 }
 
 pub fn parse_exact(input: &str) -> Result<Edit, serde_json::Error> {
@@ -155,6 +158,10 @@ fn replace(original: &str, edits: &[Replacement]) -> Result<String, Error> {
 }
 
 pub fn read(path: &path::Path) -> Result<(fs::File, String), Error> {
+    read_bounded(path, usize::MAX)
+}
+
+pub fn read_bounded(path: &path::Path, maximum: usize) -> Result<(fs::File, String), Error> {
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -165,7 +172,12 @@ pub fn read(path: &path::Path) -> Result<(fs::File, String), Error> {
         return Err(Error::NotFile);
     }
     let mut text = String::new();
-    (&file).read_to_string(&mut text)?;
+    let size = maximum.saturating_add(1);
+    let probe = u64::try_from(size).map_err(io::Error::other)?;
+    (&file).take(probe).read_to_string(&mut text)?;
+    if text.len() > maximum {
+        return Err(Error::TooLarge);
+    }
     Ok((file, text))
 }
 
@@ -191,6 +203,20 @@ pub fn apply_in(
         Changes::Exact(edits) => (replace(&original, edits)?, String::new()),
         Changes::Hashline(edits) => hashline::apply(&original, edits)?,
     };
+    let mut applied = publish(&path, &file, &original, &result, count)?;
+    if result != original {
+        applied.summary.push_str(&anchors);
+    }
+    Ok(applied)
+}
+
+pub fn publish(
+    path: &path::Path,
+    file: &fs::File,
+    original: &str,
+    result: &str,
+    count: usize,
+) -> Result<Applied, Error> {
     if result == original {
         let unchanged = "No changes".to_owned();
         return Ok(Applied {
@@ -214,11 +240,11 @@ pub fn apply_in(
         let permissions = metadata.permissions();
         output.set_permissions(permissions)?;
         output.sync_all()?;
-        let (_, current) = read(&path)?;
-        if original != current || metadata.ino() != fs::metadata(&path)?.ino() {
+        let (_, current) = read(path)?;
+        if original != current || metadata.ino() != fs::metadata(path)?.ino() {
             return Err(Error::Changed);
         }
-        fs::rename(&temp, &path)?;
+        fs::rename(&temp, path)?;
         Ok(())
     };
     if let Err(error) = publish() {
@@ -226,9 +252,9 @@ pub fn apply_in(
         return Err(error);
     }
     let mut lines = Vec::new();
-    diff::changes(&mut lines, &original, &result);
+    diff::changes(&mut lines, original, result);
     Ok(Applied {
-        summary: format!("Applied {count} edits{anchors}"),
+        summary: format!("Applied {count} edits"),
         lines,
     })
 }

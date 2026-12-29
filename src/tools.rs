@@ -23,6 +23,8 @@ pub type Progress = mpsc::UnboundedSender<Step>;
 pub enum Error {
     #[error(transparent)]
     Arguments(#[from] serde_json::Error),
+    #[error(transparent)]
+    Ast(#[from] crate::ast_edit::Error),
     #[error("Code Mode: {0}")]
     Code(&'static str),
     #[error("{0}")]
@@ -319,8 +321,8 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
             let Some(Capability::Edit(operation)) = bundled.actions.get(name) else {
                 return Err(Error::Registry);
             };
-            let reserve = crate::hooks::Reserve::default();
-            edit_checked(checked, *operation, &reserve, None)
+            let owner = jobs::Registry::default();
+            edit_checked(checked, *operation, &owner, None)
                 .await
                 .map(|edit| edit.summary)
         }
@@ -346,15 +348,52 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
     }
 }
 
+async fn structural_edit(
+    checked: lifecycle::Checked<'_>,
+    registry: &jobs::Registry,
+    handlers: Option<&Path>,
+    limit: edit::BatchLimit,
+) -> Result<edit::Applied, Error> {
+    let arguments = lifecycle::arguments(&checked);
+    let request: crate::ast_edit::Request = serde_json::from_str(arguments)?;
+    let cwd = lifecycle::directory(&checked);
+    let (crate::ast_edit::Request::Preview { path, .. }
+    | crate::ast_edit::Request::Apply { path, .. }) = &request;
+    let target = match cwd {
+        Some(base) => base.join(path),
+        None => path.clone(),
+    };
+    let canonical = tokio::fs::canonicalize(target).await?;
+    let input = serde_json::json!({"path": canonical}).to_string();
+    let tool = lifecycle::Tool {
+        name: "edit",
+        cwd,
+        arguments: &input,
+    };
+    let reserve = jobs::reserve(registry);
+    let paths = std::slice::from_ref(&canonical);
+    let access = lifecycle::check(reserve, handlers, tool, paths)
+        .await
+        .map_err(Error::Denied)?;
+    let mut reads = lifecycle::inputs(access);
+    reads.pop().ok_or(Error::Registry)?.map_err(Error::Denied)?;
+    let previews = jobs::previews(registry);
+    let report = crate::ast_edit::execute(request, canonical, previews, limit).await?;
+    Ok(report)
+}
+
 pub async fn edit_checked(
     checked: lifecycle::Checked<'_>,
     operation: edit::Operation,
-    reserve: &crate::hooks::Reserve,
+    registry: &jobs::Registry,
     handlers: Option<&Path>,
 ) -> Result<edit::Applied, Error> {
     let arguments = lifecycle::arguments(&checked);
     let limit = operation.limit;
     let edit = match operation.method {
+        edit::Method::Ast => {
+            return structural_edit(checked, registry, handlers, limit).await;
+        }
         edit::Method::Exact => edit::parse_exact(arguments)?,
         edit::Method::Hashline => edit::parse_hashline(arguments)?,
         edit::Method::Patch => {
@@ -370,6 +409,7 @@ pub async fn edit_checked(
                     arguments: input,
                 })
                 .collect::<Vec<_>>();
+            let reserve = jobs::reserve(registry);
             let decisions = lifecycle::batch(reserve, handlers, &calls)
                 .await
                 .map_err(Error::Denied)?;

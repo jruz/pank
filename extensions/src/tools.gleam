@@ -68,11 +68,23 @@ pub fn handle(event: tools.Event) -> d.Json {
 
 fn edits(strategy: tools.Strategy, rest: List(d.Json)) -> List(d.Json) {
   case strategy {
-    tools.All -> [exact(), hashline("hashline"), patch("apply_patch"), ..rest]
+    tools.All -> [
+      exact(),
+      hashline("hashline"),
+      patch("apply_patch"),
+      ast_edit(),
+      ..rest
+    ]
     tools.Exact -> [exact(), ..rest]
     tools.Hashline -> [hashline("edit"), ..rest]
     tools.Patch -> [patch("edit"), ..rest]
   }
+}
+
+fn ast_edit() -> d.Json {
+  d.Parsed(
+    "[{\"edit\":{\"method\":\"ast\",\"limit\":64}},{\"type\":\"function\",\"name\":\"ast_edit\",\"description\":\"Preview up to 64 syntax matches in a Rust, JavaScript, TypeScript, TSX or Python file (1 MiB max). Send path, pattern and rewrite using ast-grep syntax, e.g. old($A) to new($A). Review the matched nodes, then send only the same path and preview token to apply. Tokens are private, single-use, expire in five minutes; only four are retained.\",\"strict\":false,\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"},\"rewrite\":{\"type\":\"string\"},\"preview\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}}]",
+  )
 }
 
 fn exact() -> d.Json {

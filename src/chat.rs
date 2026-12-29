@@ -1318,8 +1318,7 @@ async fn native_tool(
             };
         }
         Some(Capability::Edit(operation)) => {
-            let reserve = jobs::reserve(registry);
-            return match tools::edit_checked(checked, operation, reserve, handlers).await {
+            return match tools::edit_checked(checked, operation, registry, handlers).await {
                 Ok(edit) => Outcome {
                     diff: edit.lines,
                     ..outcome(edit.summary, true)

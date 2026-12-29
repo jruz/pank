@@ -78,6 +78,7 @@ pub struct Scope {
     events: Emitter,
     invocation: Option<Invocation>,
     owner: Owner,
+    previews: crate::ast_edit::Previews,
     reserve: Arc<hooks::Reserve>,
     shared: Arc<Mutex<Jobs>>,
 }
@@ -277,6 +278,7 @@ pub fn worker_in(parent: &Registry, key: &str, events: Emitter, cwd: Option<Path
         events,
         invocation: None,
         owner: Owner::Worker(id),
+        previews: crate::ast_edit::Previews::default(),
         reserve: Arc::clone(&parent.reserve),
         shared: Arc::clone(&parent.shared),
     };
@@ -292,6 +294,7 @@ pub fn main(jobs: &Registry, events: Emitter) -> Registry {
         events,
         invocation: None,
         owner: Owner::Main,
+        previews: crate::ast_edit::Previews::default(),
         reserve: Arc::clone(&jobs.reserve),
         shared: Arc::clone(&jobs.shared),
     };
@@ -316,6 +319,7 @@ pub fn invocation(
         events: registry.events.clone(),
         invocation: Some(source),
         owner: registry.owner.clone(),
+        previews: registry.previews.clone(),
         reserve: Arc::clone(&registry.reserve),
         shared: Arc::clone(&registry.shared),
     };
@@ -325,6 +329,11 @@ pub fn invocation(
 #[must_use]
 pub fn workspace(registry: &Registry) -> Option<&Path> {
     registry.cwd.as_deref()
+}
+
+#[must_use]
+pub fn previews(registry: &Registry) -> &crate::ast_edit::Previews {
+    &registry.previews
 }
 
 #[must_use]

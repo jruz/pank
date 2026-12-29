@@ -5,6 +5,13 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ast-grep-core = "=0.51.4"
+ast-grep-language = { version = "=0.51.4", default-features = false, features = [
+  "tree-sitter-rust",
+  "tree-sitter-javascript",
+  "tree-sitter-typescript",
+  "tree-sitter-python",
+] }
 base64 = "=0.23.1"
 clap = { version = "=4.6.10", features = ["derive", "string"] }
 crossterm = { version = "=0.29.0", features = ["event-stream", "use-dev-tty"] }

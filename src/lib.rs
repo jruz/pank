@@ -3,6 +3,7 @@ pub mod acp;
 pub mod agent;
 mod api_keys;
 mod archive;
+mod ast_edit;
 pub mod auth;
 pub mod bounded;
 mod capabilities;
