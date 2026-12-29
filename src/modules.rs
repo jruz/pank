@@ -112,17 +112,17 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Facts => "facts.gleam",
         Extension::Handoff => "handoff.scm",
         Extension::Help => "help.scm",
-        Extension::Input => "input.scm",
+        Extension::Input => "input.gleam",
         Extension::Instructions => "instructions.scm",
         Extension::Interface => "interface.gleam",
-        Extension::Keybindings => "keybindings.scm",
+        Extension::Keybindings => "keybindings.gleam",
         Extension::Lifecycle => "lifecycle.scm",
         Extension::Layout => "layout.gleam",
         Extension::Mcp => "mcp.scm",
         Extension::Messages => "messages.scm",
         Extension::Messenger => "messenger.scm",
         Extension::Models => "models.scm",
-        Extension::Mouse => "mouse.scm",
+        Extension::Mouse => "mouse.gleam",
         Extension::Openai => "providers/openai.scm",
         Extension::Preview => "preview.scm",
         Extension::Providers => "providers.scm",
@@ -160,17 +160,17 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Facts => include_str!("../extensions/src/facts.gleam"),
         Extension::Handoff => include_str!("../extensions/handoff.scm"),
         Extension::Help => include_str!("../extensions/help.scm"),
-        Extension::Input => include_str!("../extensions/input.scm"),
+        Extension::Input => include_str!("../extensions/src/input.gleam"),
         Extension::Instructions => include_str!("../extensions/instructions.scm"),
         Extension::Interface => include_str!("../extensions/src/interface.gleam"),
-        Extension::Keybindings => include_str!("../extensions/keybindings.scm"),
+        Extension::Keybindings => include_str!("../extensions/src/keybindings.gleam"),
         Extension::Lifecycle => include_str!("../extensions/lifecycle.scm"),
         Extension::Layout => include_str!("../extensions/src/layout.gleam"),
         Extension::Mcp => include_str!("../extensions/mcp.scm"),
         Extension::Messages => include_str!("../extensions/messages.scm"),
         Extension::Messenger => include_str!("../extensions/messenger.scm"),
         Extension::Models => include_str!("../extensions/models.scm"),
-        Extension::Mouse => include_str!("../extensions/mouse.scm"),
+        Extension::Mouse => include_str!("../extensions/src/mouse.gleam"),
         Extension::Openai => include_str!("../extensions/providers/openai.scm"),
         Extension::Preview => include_str!("../extensions/preview.scm"),
         Extension::Providers => include_str!("../extensions/providers.scm"),
@@ -186,6 +186,13 @@ pub fn source(extension: Extension) -> &'static str {
 }
 
 fn chain(extension: Extension) -> Vec<Extension> {
+    let name = file(extension);
+    if path::Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gleam"))
+    {
+        return Vec::new();
+    }
     if matches!(extension, Extension::DeepseekAccount) {
         return vec![
             Extension::Providers,

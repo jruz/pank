@@ -137,9 +137,9 @@ pub async fn causes() {
             "Type mismatch",
         ),
         (
-            "input.scm",
-            "(define (render-prompt draft) 42)",
-            "render-prompt: expected text",
+            "input.gleam",
+            r#"pub fn render(_data) { panic as "input-sentinel-cause" }"#,
+            "input-sentinel-cause",
         ),
     ];
     for (extension, source, cause) in cases {

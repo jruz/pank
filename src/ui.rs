@@ -273,16 +273,14 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
             }
             return Effect::SelectModel(action);
         }
-        editor::Shortcut::Key {
-            binding,
-            consume,
-            latest,
-        } => {
-            if latest {
+        editor::Shortcut::Key { binding, behavior } => match behavior {
+            editor::KeyBehavior::Edit => (binding, false),
+            editor::KeyBehavior::Consume => (binding, true),
+            editor::KeyBehavior::Latest => {
                 transcript::scroll(&mut model.transcript, editor::Binding::Bottom);
+                (binding, false)
             }
-            (binding, consume)
-        }
+        },
     };
     if model.palette.is_some() {
         filter_palette(model, action, &pressed.name);

@@ -1,29 +1,18 @@
+use pank_gleam::contracts::editor as bindings;
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
 
-const CARET: &str = "\u{258f}";
-
+pub type Binding = bindings::Binding;
+pub type Completion = bindings::Completion;
+pub type SelectionAction = bindings::SelectionAction;
+pub type KeyBehavior = bindings::KeyBehavior;
+pub type Shortcut = bindings::Shortcut;
 pub enum Action {
     Cancel,
     Exit,
     Refresh,
     Steer(String),
     Submit(String),
-}
-pub enum Shortcut {
-    Command(String),
-    Key {
-        binding: Binding,
-        consume: bool,
-        latest: bool,
-    },
-    Palette {
-        consume: bool,
-    },
-    SelectModel {
-        action: SelectionAction,
-        consume: bool,
-    },
 }
 
 #[derive(Clone, Copy)]
@@ -32,65 +21,10 @@ pub enum Wheel {
     Up(std::num::NonZeroU16),
 }
 
-pub struct SelectionAction(String);
-
 #[derive(Default)]
 pub struct Palette {
     pub offset: i64,
     pub query: Editor,
-}
-
-#[derive(Clone, Copy, clap::ValueEnum)]
-pub enum Completion {
-    Accept,
-    Dismiss,
-    Next,
-    Previous,
-}
-
-#[derive(Clone, Copy, clap::ValueEnum)]
-pub enum Binding {
-    Back,
-    Backspace,
-    Bottom,
-    Cancel,
-    Chat,
-    Compact,
-    ConfirmExit,
-    Delete,
-    DeleteLineEnd,
-    DeleteLineStart,
-    DeleteWordLeft,
-    DeleteWordRight,
-    Down,
-    End,
-    Exit,
-    Full,
-    Help,
-    Home,
-    Ignore,
-    Insert,
-    Interrupt,
-    Left,
-    MessagesDown,
-    MessagesUp,
-    Newline,
-    PageDown,
-    PageUp,
-    Queue,
-    Right,
-    Steer,
-    StopJobs,
-    StopWorkers,
-    Submit,
-    ToggleMouse,
-    ToggleOutput,
-    ToggleTurn,
-    Top,
-    Up,
-    WordLeft,
-    WordRight,
-    Yank,
 }
 
 #[derive(Default)]
@@ -117,11 +51,6 @@ struct Cell<'text> {
 }
 
 #[must_use]
-pub fn selection_name(action: &SelectionAction) -> &str {
-    &action.0
-}
-
-#[must_use]
 pub fn draft(editor: &Editor) -> &str {
     &editor.text
 }
@@ -144,44 +73,6 @@ pub fn complete(editor: &mut Editor, value: &str) {
     editor.text.replace_range(start..end, value);
     editor.cursor = start + value.len();
     editor.column = None;
-}
-
-pub fn binding(name: &str) -> Result<Shortcut, String> {
-    let (action, consume) = match name.strip_prefix("consume:") {
-        Some(value) => (value, true),
-        None => (name, false),
-    };
-    if action == "palette" {
-        return Ok(Shortcut::Palette { consume });
-    }
-    if let Some(command) = action.strip_prefix("command:/") {
-        let command = format!("/{command}");
-        let shortcut = Shortcut::Command(command);
-        return Ok(shortcut);
-    }
-    if let Some(command) = action.strip_prefix("select-model:") {
-        if command.trim().is_empty() {
-            let error = String::from("Missing model selection action");
-            return Err(error);
-        }
-        let command = command.to_owned();
-        let selection = SelectionAction(command);
-        let shortcut = Shortcut::SelectModel {
-            action: selection,
-            consume,
-        };
-        return Ok(shortcut);
-    }
-    let (key, latest) = match action.strip_prefix("latest:") {
-        Some(key) => (key, true),
-        None => (action, false),
-    };
-    let binding = clap::ValueEnum::from_str(key, false)?;
-    Ok(Shortcut::Key {
-        binding,
-        consume,
-        latest,
-    })
 }
 
 pub fn take(editor: &mut Editor) -> String {
@@ -375,20 +266,8 @@ fn vertical(editor: &mut Editor, binding: Binding) {
     }
 }
 
-fn unmarked(rendered: &str) -> &str {
-    match rendered.strip_suffix(CARET) {
-        Some(prefix) => prefix,
-        None => rendered,
-    }
-}
-
 #[must_use]
-pub fn geometry(editor: &Editor, rendered: &str, width: usize) -> Geometry {
-    let content = unmarked(rendered);
-    let prefix = match content.rfind(&editor.text) {
-        Some(start) => content.split_at(start).0.to_owned(),
-        None => String::new(),
-    };
+pub fn geometry(prefix: String, width: usize) -> Geometry {
     Geometry { prefix, width }
 }
 
@@ -397,13 +276,10 @@ pub fn arrange(editor: &mut Editor, geometry: Geometry) {
 }
 
 #[must_use]
-pub fn layout(editor: &Editor, rendered: &str, width: usize) -> (String, usize, usize) {
-    let content = unmarked(rendered);
-    let position = match content.rfind(&editor.text) {
-        Some(start) => start + editor.cursor,
-        None => content.len(),
-    };
-    let (cells, end) = cells(content, width);
+pub fn layout(editor: &Editor, geometry: &Geometry) -> (String, usize, usize) {
+    let content = format!("{}{}", geometry.prefix, editor.text);
+    let position = geometry.prefix.len() + editor.cursor;
+    let (cells, end) = cells(&content, geometry.width);
     let caret = match cells.iter().rfind(|cell| cell.index <= position) {
         Some(cell) if position < content.len() => (cell.row, cell.column),
         _ => end,

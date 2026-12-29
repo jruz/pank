@@ -356,13 +356,19 @@ pub async fn hidden() {
             "render-response message width",
             "transparent 0 0 plain\\n",
         ),
-        ("input", "render-prompt draft", ""),
         (
             "messages",
             "render-messages feedback hints errors",
             "yellow ",
         ),
     ];
+    let input = root.join("input.gleam");
+    fs::write(
+        &input,
+        r#"pub fn render(_data) { panic as "hidden-input" }"#,
+    )
+    .await
+    .expect("hidden input");
     let status = root.join("statusline.gleam");
     let hidden = "import pank/status as s
 pub fn render(data: s.Status) -> s.Rows { render(data) }";
@@ -408,12 +414,11 @@ pub fn render(_data: p.Snapshot) -> List(List(p.Span)) { [[p.Plain("visible-prob
     let fresh = r#"import pank/status as s
 pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("fresh-statusline", "")]] }"#;
     fs::write(status, fresh).await.expect("visible statusline");
+    let bundled_input = pank::modules::source(pank::modules::Extension::Input);
+    let prompt = bundled_input.replace(r#"prefix: """#, r#"prefix: "fresh-input ""#);
+    fs::write(input, prompt).await.expect("visible input");
     for (name, signature, prefix) in cases {
-        let result = if name == "input" {
-            format!("(string-append draft \" fresh-{name}\")")
-        } else {
-            format!("\"{prefix}fresh-{name}\"")
-        };
+        let result = format!(r#""{prefix}fresh-{name}""#);
         let code = format!(
             "(define ({signature}) (if (extension-state) \"{prefix}unexpected-{name}\" {result}))"
         );
@@ -432,6 +437,7 @@ pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("fresh-statusline", "")
         let marker = format!("fresh-{name}");
         super::interface::reload(&mut view, &marker).await;
     }
+    super::interface::reload(&mut view, "fresh-input").await;
     super::interface::reload(&mut view, "fresh-statusline").await;
     let visible = super::draw(&mut view);
     assert!(visible.contains("hidden-draft"), "{visible}");

@@ -307,7 +307,15 @@ pub fn check_migration(name: &str) -> io::Result<()> {
     if let Some(stem) = name.strip_suffix(".scm")
         && matches!(
             stem,
-            "statusline" | "layout" | "theme" | "facts" | "interface" | "measurements"
+            "statusline"
+                | "layout"
+                | "theme"
+                | "facts"
+                | "interface"
+                | "measurements"
+                | "input"
+                | "mouse"
+                | "keybindings"
         )
     {
         let reason = if stem == "measurements" {

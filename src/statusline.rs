@@ -1,6 +1,5 @@
 use crate::{
-    config, extensions, hook_activity, live, measurements,
-    modules::{self, Extension},
+    capabilities::appearance, extensions, hook_activity, live, measurements, modules::Extension,
     provider, transcript, ui,
 };
 use pank_gleam::{self as gleam, contracts::status, domain};
@@ -89,19 +88,7 @@ pub fn snapshot(
 }
 
 pub fn start(directory: &path::Path, session: &gleam::Session) -> io::Result<View> {
-    let bundled = modules::source(Extension::Statusline);
-    let source = match config::gleam("statusline.gleam") {
-        Some(path) => {
-            let file = path.to_owned();
-            live::Source::Selected(file)
-        }
-        None if config::discover() => {
-            let name = modules::file(Extension::Statusline);
-            let path = directory.join(name);
-            live::Source::Discovered(path, bundled)
-        }
-        None => live::Source::Bundled(bundled),
-    };
+    let source = appearance::source(directory, Extension::Statusline);
     live::start(session, source, &status::VIEW)
 }
 

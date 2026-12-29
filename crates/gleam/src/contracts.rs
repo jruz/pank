@@ -1,3 +1,5 @@
+pub mod editor;
+pub mod input;
 pub mod interface;
 pub mod layout;
 pub mod panel;
@@ -16,6 +18,9 @@ pub(crate) enum Request {
     Panel(Box<panel::Snapshot>),
     Sources(Vec<sources::File>),
     Theme,
+    Keys,
+    Mouse,
+    Input(Box<input::Facts>),
     Status(Box<status::Status>),
 }
 
@@ -49,6 +54,18 @@ pub(super) fn answer(
             let result = theme::render(program, modules);
             worker::answer(result)
         }
+        Request::Keys => {
+            let result = editor::keys(program, modules);
+            worker::answer(result)
+        }
+        Request::Mouse => {
+            let result = editor::mouse(program, modules);
+            worker::answer(result)
+        }
+        Request::Input(data) => {
+            let result = input::render(program, modules, &data);
+            worker::answer(result)
+        }
         Request::Status(status) => {
             let result = status::render(program, modules, &status);
             worker::answer(result)
@@ -58,6 +75,8 @@ pub(super) fn answer(
 
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
     match module.name.as_str() {
+        "pank/editor" => editor::validate(module),
+        "pank/input" => input::validate(module),
         "pank/interface" => interface::validate(module),
         "pank/layout" => layout::validate(module),
         "pank/panel" => panel::validate(module),

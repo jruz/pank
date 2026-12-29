@@ -15,6 +15,7 @@ pub enum Value {
     Record(Rc<Record>),
     Text(Rc<str>),
     Tuple(Rc<[Value]>),
+    ContainsIgnoreCase,
 }
 
 pub type List = Option<Rc<Cell>>;
@@ -355,6 +356,17 @@ fn enter(budget: &mut Budget<'_>, closure: &Closure, arguments: Vec<Value>) -> R
 
 fn call(budget: &Budget<'_>, callee: Value, arguments: Vec<Value>) -> Result<Flow, Error> {
     match callee {
+        Value::ContainsIgnoreCase => {
+            let [Value::Text(text), Value::Text(query)] = arguments.as_slice() else {
+                let error = fault("Expected two strings", budget.start);
+                return Err(error);
+            };
+            let search = query.to_lowercase();
+            let found = text.to_lowercase().contains(&search);
+            let result = Value::Boolean(found);
+            let done = Flow::Done(result);
+            Ok(done)
+        }
         Value::Constructor(shape) => {
             let result = record(&shape, arguments);
             let done = Flow::Done(result);

@@ -1,8 +1,5 @@
-use crate::{
-    editor::{self, Completion},
-    extensions, theme,
-};
-use std::io;
+use crate::editor::{self, Completion};
+use pank_gleam::contracts::input;
 use tokio::sync::oneshot;
 
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +40,7 @@ fn matches(choices: Vec<String>) -> State {
 }
 
 fn files(
+    marker: &str,
     query: &str,
     sender: &oneshot::Sender<Result<Vec<String>, Error>>,
 ) -> Result<Vec<String>, Error> {
@@ -66,17 +64,17 @@ fn files(
         };
         let relative = path.trim_start_matches("./");
         if relative.contains(query) && !relative.contains(char::is_control) {
-            paths.push(format!("@{relative}"));
+            paths.push(format!("{marker}{relative}"));
         }
     }
     paths.sort_unstable();
     Ok(paths)
 }
 
-fn search(query: String) -> State {
+fn search(marker: String, query: String) -> State {
     let (sender, receiver) = oneshot::channel();
     tokio::task::spawn_blocking(move || {
-        let result = files(&query, &sender);
+        let result = files(&marker, &query, &sender);
         let delivery = sender.send(result);
         drop(delivery);
     });
@@ -100,58 +98,46 @@ pub async fn changed(menu: &mut Menu) {
     };
 }
 
-pub fn update(
-    menu: &mut Menu,
-    prompt: &mut extensions::Renderer,
-    editor: &editor::Editor,
-) -> io::Result<()> {
+pub fn update(menu: &mut Menu, prompt: &input::View, editor: &editor::Editor) {
     let (prefix, first) = editor::token(editor);
-    if menu.prefix != prefix || menu.first != first {
-        prefix.clone_into(&mut menu.prefix);
-        menu.first = first;
-        menu.state = if prefix.is_empty() {
-            State::Closed
-        } else {
-            suggestions(prompt, prefix, first)?
-        };
+    if prompt.file_marker.is_empty() {
+        return;
     }
-    Ok(())
-}
-
-fn suggestions(prompt: &mut extensions::Renderer, prefix: &str, first: bool) -> io::Result<State> {
-    let initial = first.to_string();
-    let source = extensions::completion_source(prompt, &[prefix, &initial])?;
-    let state = if source == "files" {
-        let query = prefix.chars().skip(1).collect();
-        search(query)
-    } else {
-        let choices = source
-            .lines()
-            .filter(|item| item.starts_with(prefix))
-            .map(str::to_owned)
+    if menu.prefix == prefix && menu.first == first {
+        return;
+    }
+    prefix.clone_into(&mut menu.prefix);
+    menu.first = first;
+    menu.state = if let Some(query) = prefix.strip_prefix(&prompt.file_marker) {
+        let marker = prompt.file_marker.clone();
+        let query = query.to_owned();
+        search(marker, query)
+    } else if first
+        && !prefix.is_empty()
+        && !prompt.commands.iter().any(|item| item.command == prefix)
+    {
+        let choices = prompt
+            .commands
+            .iter()
+            .filter(|item| item.command.starts_with(prefix))
+            .map(|item| item.command.clone())
             .collect();
         matches(choices)
+    } else {
+        State::Closed
     };
-    Ok(state)
 }
 
-pub fn key(
-    menu: &mut Menu,
-    bindings: &mut extensions::Renderer,
-    args: &[&str],
-    editor: &mut editor::Editor,
-) -> io::Result<bool> {
+pub fn key(menu: &mut Menu, action: Option<Completion>, editor: &mut editor::Editor) -> bool {
     if matches!(menu.state, State::Closed) {
-        return Ok(false);
+        return false;
     }
-    let Some(action) = extensions::completion_action(bindings, args)? else {
-        return Ok(false);
-    };
+    let Some(action) = action else { return false };
     let State::Open { choices, selected } = &mut menu.state else {
         if matches!(action, Completion::Dismiss) {
             menu.state = State::Closed;
         }
-        return Ok(true);
+        return true;
     };
     let count = choices.len();
     match action {
@@ -180,34 +166,31 @@ pub fn key(
         }
         Completion::Dismiss => menu.state = State::Closed,
     }
-    Ok(true)
+    true
 }
 
-pub fn render(
-    menu: &Menu,
-    prompt: &mut extensions::Renderer,
-    colors: &theme::Palette,
-    width: usize,
-) -> io::Result<Vec<ratatui::text::Line<'static>>> {
+pub fn visible(menu: &Menu) -> input::Menu {
     match &menu.state {
-        State::Closed => {
-            let lines = Vec::new();
-            Ok(lines)
+        State::Closed => input::Menu::Hidden,
+        State::Searching(_) => input::Menu::Finding,
+        State::Failed(error) => {
+            let reason = error.clone();
+            input::Menu::Problem(reason)
         }
-        State::Searching(_) => extensions::completion_menu(prompt, &[], "", colors, width),
-        State::Failed(error) => extensions::completion_menu(prompt, &[], error, colors, width),
         State::Open { choices, selected } => {
             let start = selected.saturating_sub(4);
-            let visible = choices
+            let items = choices
                 .iter()
+                .enumerate()
                 .skip(start)
                 .take(6)
-                .cloned()
-                .collect::<Vec<_>>();
-            let choice = choices
-                .get(*selected)
-                .ok_or_else(|| io::Error::other("Missing active completion"))?;
-            extensions::completion_menu(prompt, &visible, choice, colors, width)
+                .map(|(index, label)| input::Choice {
+                    label: label.clone(),
+                    hint: String::new(),
+                    selected: index == *selected,
+                })
+                .collect();
+            input::Menu::Suggestions(items)
         }
     }
 }

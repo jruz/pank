@@ -12,6 +12,22 @@ use steel::{
     steel_vm::{engine::Engine, register_fn::RegisterFn as _},
 };
 
+pub const ROLES: &[(&str, Role)] = &[
+    ("accent", Role::Accent),
+    ("bold", Role::Bold),
+    ("code", Role::Code),
+    ("error", Role::Error),
+    ("italic", Role::Italic),
+    ("muted", Role::Muted),
+    ("number", Role::Number),
+    ("panel", Role::Panel),
+    ("strike", Role::Strike),
+    ("string", Role::String),
+    ("text", Role::Text),
+    ("underline", Role::Underline),
+    ("warning", Role::Warning),
+];
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("Invalid UI action: {0}")]
@@ -504,27 +520,19 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn("ui-markdown-nodes", |source: String| markdown(&source));
 }
 
+pub fn roles(value: &str) -> Result<Vec<Role>, Error> {
+    value.split_whitespace().map(role).collect()
+}
+
 pub fn role(name: &str) -> Result<Role, Error> {
-    match name {
-        "accent" => Ok(Role::Accent),
-        "bold" => Ok(Role::Bold),
-        "code" => Ok(Role::Code),
-        "error" => Ok(Role::Error),
-        "italic" => Ok(Role::Italic),
-        "muted" => Ok(Role::Muted),
-        "number" => Ok(Role::Number),
-        "panel" => Ok(Role::Panel),
-        "strike" => Ok(Role::Strike),
-        "string" => Ok(Role::String),
-        "text" => Ok(Role::Text),
-        "underline" => Ok(Role::Underline),
-        "warning" => Ok(Role::Warning),
-        _ => {
-            let unknown = name.to_owned();
-            let error = Error::Action(unknown);
-            Err(error)
-        }
-    }
+    ROLES
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|(_, role)| *role)
+        .ok_or_else(|| {
+            let missing = name.to_owned();
+            Error::Action(missing)
+        })
 }
 
 fn style(role: Role, colors: &Palette) -> Style {

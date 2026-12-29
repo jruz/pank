@@ -19,6 +19,8 @@ async fn copies_bundled_sources_without_overwriting_edits() {
     let config = home.join(".config/pank");
     for name in [
         "input",
+        "keybindings",
+        "mouse",
         "instructions",
         "config",
         "tools",
@@ -34,8 +36,9 @@ async fn copies_bundled_sources_without_overwriting_edits() {
     ] {
         let output = eject(&home, name).await;
         assert!(output.status.success(), "{output:?}");
-        let (directory, file) = if name == "statusline" {
-            ("extensions/src", "statusline.gleam".to_owned())
+        let (directory, file) = if matches!(name, "statusline" | "input" | "keybindings" | "mouse")
+        {
+            ("extensions/src", format!("{name}.gleam"))
         } else {
             ("extensions", format!("{name}.scm"))
         };
@@ -46,8 +49,8 @@ async fn copies_bundled_sources_without_overwriting_edits() {
             fs::read(copy).await.expect("installed")
         );
     }
-    let prompt = config.join("input.scm");
-    let custom = r#"(define (render-prompt draft) "personal")"#;
+    let prompt = config.join("input.gleam");
+    let custom = r#"pub fn render(_data) { panic as "personal" }"#;
     fs::write(&prompt, custom).await.expect("edit");
     let repeat = eject(&home, "input").await;
     assert!(!repeat.status.success());

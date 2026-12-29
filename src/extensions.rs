@@ -569,18 +569,9 @@ fn probe_view(engine: &mut Engine, function: &str, args: Vec<SteelVal>) -> io::R
 }
 
 fn probe(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Result<()> {
-    if matches!(extension, Extension::Mouse) {
-        scroll_lines_value(engine)?;
-    }
     if matches!(extension, Extension::Activityline) {
         linger_value(engine)?;
         return probe_view(engine, "render-activityline", vec![SteelVal::BoolV(false)]);
-    }
-    if matches!(extension, Extension::Input) {
-        let working = strings(&["streaming", "0"]);
-        probe_view(engine, "render-working", working)?;
-        let label = strings(&["1", "80"]);
-        probe_view(engine, "render-scroll-label", label)?;
     }
     render(extension, engine, args)?;
     if matches!(extension, Extension::Config)
@@ -634,6 +625,9 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
         | Extension::Layout
         | Extension::Theme
         | Extension::Interface
+        | Extension::Mouse
+        | Extension::Keybindings
+        | Extension::Input
         | Extension::Statusline
         | Extension::Woodpecker => {
             let reason = format!("{} does not render", modules::file(extension));
@@ -641,10 +635,7 @@ fn render(extension: Extension, engine: &mut Engine, args: &[&str]) -> io::Resul
             return Err(error);
         }
         Extension::Messages => ("render-messages", args),
-        Extension::Mouse => ("on-mouse", args),
-        Extension::Keybindings => ("on-input", args),
         Extension::Builtins => ("route-command", args),
-        Extension::Input => ("render-prompt", args),
         Extension::Conversation => ("render-response", args),
         Extension::ToolView => ("tool-view", args),
         Extension::Context => ("context-view", args),
@@ -670,16 +661,11 @@ fn validate(extension: Extension, input: &str) -> io::Result<()> {
         Extension::Conversation => {
             crate::theme::layout(input).map_err(io::Error::other)?;
         }
-
-        Extension::Mouse => {
-            crate::selection::gesture(input).map_err(io::Error::other)?;
-        }
-        Extension::Keybindings => {
-            crate::editor::binding(input).map_err(io::Error::other)?;
-        }
         Extension::Activityline
         | Extension::Messages
         | Extension::Block
+        | Extension::Mouse
+        | Extension::Keybindings
         | Extension::Statusline
         | Extension::Layout
         | Extension::Theme => {}
@@ -892,11 +878,7 @@ pub fn connected(
     let scripts = modules::bundled(extension);
     let deferred = matches!(
         extension,
-        Extension::Context
-            | Extension::Help
-            | Extension::Sessions
-            | Extension::Mouse
-            | Extension::Builtins
+        Extension::Context | Extension::Help | Extension::Sessions | Extension::Builtins
     );
     let active = if deferred {
         None
@@ -1090,21 +1072,6 @@ pub fn activity(
     recover(renderer, &rows)
 }
 
-fn scroll_lines_value(engine: &mut Engine) -> io::Result<std::num::NonZeroU16> {
-    if let Ok(SteelVal::IntV(value)) = engine.extract_value("scroll-lines")
-        && let Ok(count) = u16::try_from(value)
-        && let Some(lines) = std::num::NonZeroU16::new(count)
-    {
-        return Ok(lines);
-    }
-    let error = io::Error::other("mouse.scm: scroll-lines must be an integer from 1 to 65535");
-    Err(error)
-}
-
-pub fn scroll_lines(renderer: &mut Renderer) -> io::Result<std::num::NonZeroU16> {
-    recover(renderer, &scroll_lines_value)
-}
-
 fn linger_value(engine: &mut Engine) -> io::Result<Duration> {
     let args = Vec::new();
     let Ok(SteelVal::IntV(value)) = engine.call_function_by_name_with_args("activity-linger", args)
@@ -1123,160 +1090,6 @@ fn linger_value(engine: &mut Engine) -> io::Result<Duration> {
 
 pub fn linger(renderer: &mut Renderer) -> io::Result<Duration> {
     recover(renderer, &linger_value)
-}
-
-fn caption(
-    renderer: &mut Renderer,
-    function: &'static str,
-    values: &[&str],
-    colors: &crate::theme::Palette,
-    width: usize,
-) -> io::Result<ratatui::text::Line<'static>> {
-    let args = strings(values);
-    let rows = drawing(function, args, colors, width);
-    let first = move |engine: &mut Engine| {
-        let lines = rows(engine)?;
-        lines
-            .into_iter()
-            .next()
-            .ok_or_else(|| io::Error::other(format!("{function}: expected one row")))
-    };
-    recover(renderer, &first)
-}
-
-pub fn working(
-    renderer: &mut Renderer,
-    status: [&str; 2],
-    colors: &crate::theme::Palette,
-    width: usize,
-) -> io::Result<ratatui::text::Line<'static>> {
-    caption(renderer, "render-working", &status, colors, width)
-}
-
-pub fn scroll_label(
-    renderer: &mut Renderer,
-    messages: usize,
-    colors: &crate::theme::Palette,
-    room: u16,
-) -> io::Result<ratatui::text::Line<'static>> {
-    let count = messages.to_string();
-    let columns = room.to_string();
-    let values = [count.as_str(), columns.as_str()];
-    let width = usize::from(room);
-    caption(renderer, "render-scroll-label", &values, colors, width)
-}
-
-pub fn api_key_names(renderer: &mut Renderer) -> io::Result<Vec<String>> {
-    recover(renderer, &|engine| {
-        let args = Vec::new();
-        let names = string_value_with(engine, "api-key-names", args)?;
-        let keys = names.lines().map(str::to_owned).collect();
-        Ok(keys)
-    })
-}
-
-pub fn api_key_panel(renderer: &mut Renderer, mode: &str) -> io::Result<String> {
-    let args = strings(&[mode]);
-    recover(renderer, &move |engine| {
-        let values = args.clone();
-        string_value_with(engine, "api-key-panel", values)
-    })
-}
-
-pub fn api_key_card(
-    renderer: &mut Renderer,
-    row: &serde_json::Value,
-    colors: &crate::theme::Palette,
-    width: usize,
-) -> io::Result<Vec<ratatui::text::Line<'static>>> {
-    let value = crate::capabilities::render::data(row);
-    let card = drawing("api-key-card", vec![value], colors, width);
-    recover(renderer, &card)
-}
-
-pub fn completion_source(renderer: &mut Renderer, args: &[&str]) -> io::Result<String> {
-    let values = strings(args);
-    recover(renderer, &move |engine| {
-        let values = values.clone();
-        string_value_with(engine, "completion-source", values)
-    })
-}
-
-pub fn completion_action(
-    renderer: &mut Renderer,
-    args: &[&str],
-) -> io::Result<Option<crate::editor::Completion>> {
-    let values = strings(args);
-    recover(renderer, &move |engine| {
-        let values = values.clone();
-        let name = string_value_with(engine, "on-completion-key", values)?;
-        if name.is_empty() {
-            return Ok(None);
-        }
-        clap::ValueEnum::from_str(&name, false)
-            .map(Some)
-            .map_err(io::Error::other)
-    })
-}
-
-fn palette_args(palette: &crate::editor::Palette) -> Vec<SteelVal> {
-    let query = crate::editor::draft(&palette.query);
-    strings(&[query, &palette.offset.to_string()])
-}
-
-pub fn palette_action(
-    renderer: &mut Renderer,
-    palette: &crate::editor::Palette,
-) -> io::Result<crate::editor::Shortcut> {
-    let args = palette_args(palette);
-    recover(renderer, &move |engine| {
-        let args = args.clone();
-        let action = string_value_with(engine, "palette-action", args)?;
-        crate::editor::binding(&action).map_err(io::Error::other)
-    })
-}
-
-pub fn palette_menu(
-    renderer: &mut Renderer,
-    palette: &crate::editor::Palette,
-    colors: &crate::theme::Palette,
-    width: usize,
-) -> io::Result<Vec<ratatui::text::Line<'static>>> {
-    let args = palette_args(palette);
-    let menu = drawing("palette-menu", args, colors, width);
-    recover(renderer, &menu)
-}
-
-pub fn completion_menu(
-    renderer: &mut Renderer,
-    choices: &[String],
-    selected: &str,
-    colors: &crate::theme::Palette,
-    width: usize,
-) -> io::Result<Vec<ratatui::text::Line<'static>>> {
-    let names = choices.iter().map(String::as_str).collect::<Vec<_>>();
-    let items = strings(&names).into_iter().collect();
-    let selection = selected.to_owned().into();
-    let args = vec![SteelVal::ListV(items), SteelVal::StringV(selection)];
-    let menu = drawing("completion-menu", args, colors, width);
-    recover(renderer, &menu)
-}
-
-fn string_value_with(
-    engine: &mut Engine,
-    function: &str,
-    args: Vec<SteelVal>,
-) -> io::Result<String> {
-    let value = engine
-        .call_function_by_name_with_args(function, args)
-        .map_err(io::Error::other)?;
-    let SteelVal::StringV(source) = value else {
-        let reason = format!("{function}: expected text");
-        let error = io::Error::other(reason);
-        return Err(error);
-    };
-    let text = source.to_string();
-    Ok(text)
 }
 
 fn original(extension: Extension) -> io::Result<Version> {

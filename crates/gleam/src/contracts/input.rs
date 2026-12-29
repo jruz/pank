@@ -1,0 +1,427 @@
+use super::{
+    Contract, Request,
+    editor::{self, list, parts},
+};
+use crate::{
+    Module,
+    boundary::{self, text, variant},
+    host,
+    run::{self, Value},
+    schema::{self, Field},
+};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub default_effort: bool,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Key {
+    pub name: String,
+    pub saved: bool,
+    pub environment: bool,
+    pub selected: bool,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum Panel {
+    Closed,
+    Loading,
+    Saving,
+    Failed(String),
+    Listing(Vec<Key>, String, bool),
+    Editing(Key, String, String),
+    Deleting(Key, String),
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    pub hint: String,
+    pub selected: bool,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum Menu {
+    Hidden,
+    Finding,
+    Problem(String),
+    Suggestions(Vec<Choice>),
+    Palette(String, i64),
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Facts {
+    pub presets: Vec<Preset>,
+    pub phase: String,
+    pub frame: String,
+    pub messages: String,
+    pub menu: Menu,
+    pub panel: Panel,
+    pub targets: Vec<String>,
+    pub roles: Vec<String>,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Item {
+    pub command: String,
+    pub title: String,
+    pub shortcut: String,
+    pub help: String,
+    pub action: editor::Shortcut,
+}
+#[derive(Default, Serialize, Deserialize)]
+pub struct Span {
+    pub style: String,
+    pub text: String,
+}
+pub type Rows = Vec<Vec<Span>>;
+#[derive(Default, Serialize, Deserialize)]
+pub struct Dialog {
+    pub title: String,
+    pub help: String,
+    pub spacing: String,
+    pub cards: Vec<Rows>,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Selection {
+    pub query: String,
+    pub offset: i64,
+    pub action: editor::Shortcut,
+}
+#[derive(Default, Serialize, Deserialize)]
+pub struct View {
+    pub prefix: String,
+    pub working: Vec<Span>,
+    pub scroll: Span,
+    pub hint: String,
+    pub commands: Vec<Item>,
+    pub selection: Option<Selection>,
+    pub file_marker: String,
+    pub menu: Rows,
+    pub providers: Vec<String>,
+    pub dialog: Dialog,
+    pub presets: Vec<Preset>,
+}
+
+const SOURCE: &str = include_str!("../../../../extensions/src/pank/input.gleam");
+const ENTRY: &str = "import pank/input as i
+import input
+pub fn render(request: #(i.Facts, fn(String, String) -> Bool)) -> i.View {
+  let #(data, contains_ignore_case) = request
+  input.render(data, contains_ignore_case)
+}";
+pub const VIEW: Contract<Facts, Arc<View>> = Contract {
+    modules: |source| {
+        vec![
+            host::module("pank/editor", editor::SOURCE),
+            host::module("pank/input", SOURCE),
+            host::module("input", source),
+            host::module("pank_entry", ENTRY),
+        ]
+    },
+    request: |facts| {
+        let data = Box::new(facts);
+        Request::Input(data)
+    },
+    reply: std::marker::PhantomData,
+};
+const PRESET: [Field<Preset>; 4] = [
+    ("provider: String", |p| text(&p.provider)),
+    ("model: String", |p| text(&p.model)),
+    ("effort: String", |p| text(&p.effort)),
+    ("default_effort: Bool", |p| Value::Boolean(p.default_effort)),
+];
+const KEY: [Field<Key>; 4] = [
+    ("name: String", |k| text(&k.name)),
+    ("saved: Bool", |k| Value::Boolean(k.saved)),
+    ("environment: Bool", |k| Value::Boolean(k.environment)),
+    ("selected: Bool", |k| Value::Boolean(k.selected)),
+];
+const CHOICE: [Field<Choice>; 3] = [
+    ("label: String", |c| text(&c.label)),
+    ("hint: String", |c| text(&c.hint)),
+    ("selected: Bool", |c| Value::Boolean(c.selected)),
+];
+const FACTS: [Field<Facts>; 6] = [
+    ("presets: List(Preset)", |f| {
+        let values = f.presets.iter().map(|p| schema::encode(p, PRESET));
+        run::list(values, None)
+    }),
+    ("phase: String", |f| text(&f.phase)),
+    ("frame: String", |f| text(&f.frame)),
+    ("messages: String", |f| text(&f.messages)),
+    ("menu: Menu", |f| menu(&f.menu)),
+    ("panel: Panel", |f| panel(&f.panel)),
+];
+fn menu(data: &Menu) -> Value {
+    let items = |choices: &[Choice]| {
+        let values = choices.iter().map(|c| schema::encode(c, CHOICE));
+        run::list(values, None)
+    };
+    match data {
+        Menu::Hidden => variant(0, []),
+        Menu::Finding => variant(1, []),
+        Menu::Problem(s) => variant(2, [text(s)]),
+        Menu::Suggestions(c) => variant(3, [items(c)]),
+        Menu::Palette(q, offset) => variant(4, [text(q), Value::Integer(*offset)]),
+    }
+}
+fn panel(data: &Panel) -> Value {
+    let key = |k: &Key| schema::encode(k, KEY);
+    match data {
+        Panel::Closed => variant(0, []),
+        Panel::Loading => variant(1, []),
+        Panel::Saving => variant(2, []),
+        Panel::Failed(s) => variant(3, [text(s)]),
+        Panel::Listing(keys, s, changed) => variant(
+            4,
+            [
+                {
+                    let values = keys.iter().map(key);
+                    run::list(values, None)
+                },
+                text(s),
+                Value::Boolean(*changed),
+            ],
+        ),
+        Panel::Editing(k, m, s) => variant(5, [key(k), text(m), text(s)]),
+        Panel::Deleting(k, s) => variant(6, [key(k), text(s)]),
+    }
+}
+
+pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
+    schema::record(module, "Facts", FACTS)?;
+    schema::record(module, "Preset", PRESET)?;
+    schema::record(module, "Choice", CHOICE)?;
+    schema::record(module, "Key", KEY)?;
+    schema::variants(
+        module,
+        "Panel",
+        &[
+            ("Closed", &[]),
+            ("Loading", &[]),
+            ("Saving", &[]),
+            ("Failed", &["String"]),
+            ("Listing", &["List(Key)", "String", "Bool"]),
+            ("Editing", &["Key", "String", "String"]),
+            ("Deleting", &["Key", "String"]),
+        ],
+    )?;
+    schema::variants(
+        module,
+        "Menu",
+        &[
+            ("Hidden", &[]),
+            ("Finding", &[]),
+            ("Problem", &["String"]),
+            ("Suggestions", &["List(Choice)"]),
+            ("Palette", &["String", "Int"]),
+        ],
+    )?;
+    schema::variants(
+        module,
+        "Item",
+        &[(
+            "Item",
+            &[
+                "command: String",
+                "title: String",
+                "shortcut: String",
+                "help: String",
+                "action: pank/editor.Shortcut",
+            ],
+        )],
+    )?;
+    schema::variants(
+        module,
+        "Provider",
+        &[(
+            "Provider",
+            &["name: String", "label: String", "site: String"],
+        )],
+    )?;
+    schema::variants(
+        module,
+        "Span",
+        &[("Span", &["style: String", "text: String"])],
+    )?;
+    schema::variants(
+        module,
+        "Dialog",
+        &[(
+            "Dialog",
+            &[
+                "title: String",
+                "help: String",
+                "horizontal: Int",
+                "vertical: Int",
+                "cards: List(List(List(Span)))",
+            ],
+        )],
+    )?;
+    schema::variants(
+        module,
+        "Selection",
+        &[("Unselected", &[]), ("Selected", &["pank/editor.Shortcut"])],
+    )?;
+    schema::variants(
+        module,
+        "View",
+        &[(
+            "View",
+            &[
+                "prefix: String",
+                "working: List(Span)",
+                "scroll: Span",
+                "hint: String",
+                "commands: List(Item)",
+                "selection: Selection",
+                "file_marker: String",
+                "menu: List(List(Span))",
+                "providers: List(Provider)",
+                "dialog: Dialog",
+            ],
+        )],
+    )
+}
+fn item(value: &Value) -> Result<Item, String> {
+    let (
+        _,
+        [
+            Value::Text(command),
+            Value::Text(title),
+            Value::Text(shortcut),
+            Value::Text(help),
+            action,
+        ],
+    ) = parts(value)?
+    else {
+        let reason = "input.gleam: invalid palette item".to_owned();
+        return Err(reason);
+    };
+    Ok(Item {
+        command: command.to_string(),
+        title: title.to_string(),
+        shortcut: shortcut.to_string(),
+        help: help.to_string(),
+        action: editor::shortcut(action)?,
+    })
+}
+fn span(value: &Value) -> Result<Span, String> {
+    let (_, [Value::Text(style), Value::Text(content)]) = parts(value)? else {
+        let reason = "input.gleam: invalid span".to_owned();
+        return Err(reason);
+    };
+    Ok(Span {
+        style: style.to_string(),
+        text: content.to_string(),
+    })
+}
+fn rows(value: &Value) -> Result<Rows, String> {
+    list(value, |row| list(row, span))
+}
+fn dialog(value: &Value) -> Result<Dialog, String> {
+    let (
+        _,
+        [
+            Value::Text(title),
+            Value::Text(help),
+            Value::Integer(x),
+            Value::Integer(y),
+            cards,
+        ],
+    ) = parts(value)?
+    else {
+        let reason = "input.gleam: invalid dialog".to_owned();
+        return Err(reason);
+    };
+    let x = u16::try_from(*x).map_err(|e| e.to_string())?;
+    let y = u16::try_from(*y).map_err(|e| e.to_string())?;
+    Ok(Dialog {
+        title: title.to_string(),
+        help: help.to_string(),
+        spacing: format!("{x} {y}"),
+        cards: list(cards, rows)?,
+    })
+}
+fn provider(value: &Value) -> Result<String, String> {
+    let (_, [Value::Text(name), _, _]) = parts(value)? else {
+        let reason = "input.gleam: invalid provider".to_owned();
+        return Err(reason);
+    };
+    let name = name.to_string();
+    Ok(name)
+}
+pub(super) fn render(
+    program: &run::Program,
+    modules: &[Module],
+    facts: &Facts,
+) -> Result<View, String> {
+    let data = schema::encode(facts, FACTS);
+    let args = [data, Value::ContainsIgnoreCase].into();
+    let data = Value::Tuple(args);
+    let value = boundary::enter(program, modules, "render", data)?;
+    let (
+        _,
+        [
+            Value::Text(prefix),
+            working,
+            scroll,
+            Value::Text(hint),
+            commands,
+            selected,
+            Value::Text(marker),
+            menu,
+            providers,
+            panel,
+        ],
+    ) = parts(&value)?
+    else {
+        let reason = "input.gleam: invalid view".to_owned();
+        return Err(reason);
+    };
+    if marker.is_empty() {
+        let reason = "input.gleam: missing file marker".to_owned();
+        return Err(reason);
+    }
+    let selection = match (parts(selected)?, &facts.menu) {
+        ((0, []), _) => None,
+        ((1, [action]), Menu::Palette(query, offset)) => Some(Selection {
+            query: query.clone(),
+            offset: *offset,
+            action: editor::shortcut(action)?,
+        }),
+        _ => {
+            let reason = "input.gleam: invalid palette selection".to_owned();
+            return Err(reason);
+        }
+    };
+    let view = View {
+        prefix: prefix.to_string(),
+        working: list(working, span)?,
+        scroll: span(scroll)?,
+        hint: hint.to_string(),
+        commands: list(commands, item)?,
+        selection,
+        file_marker: marker.to_string(),
+        menu: rows(menu)?,
+        providers: list(providers, provider)?,
+        dialog: dialog(panel)?,
+        presets: facts.presets.clone(),
+    };
+    let scroll = std::iter::once(&view.scroll);
+    let menu = view.menu.iter().flatten();
+    let cards = view.dialog.cards.iter().flatten().flatten();
+    let spans = view.working.iter().chain(scroll).chain(menu).chain(cards);
+    for span in spans {
+        if !facts.targets.contains(&span.style)
+            && !span
+                .style
+                .split_whitespace()
+                .all(|role| facts.roles.iter().any(|name| name == role))
+        {
+            return Err(format!("input.gleam: unknown style '{}'", span.style));
+        }
+    }
+    Ok(view)
+}

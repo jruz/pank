@@ -9,16 +9,8 @@ pub enum Action {
     Start,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum Gesture {
-    Latest,
-    Select(Action),
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("Invalid mouse action: {0}")]
-    Invalid(String),
     #[error("Selection cell outside the frame: {0:?}")]
     Missing(layout::Position),
     #[error("Invalid selection style: {0}")]
@@ -35,30 +27,6 @@ pub enum Range {
 pub struct Selection {
     pub range: Option<Range>,
     pub surface: buffer::Buffer,
-}
-
-pub fn gesture(value: &str) -> Result<Gesture, Error> {
-    if value == "bottom" {
-        return Ok(Gesture::Latest);
-    }
-    let action = action(value)?;
-    let gesture = Gesture::Select(action);
-    Ok(gesture)
-}
-
-fn action(value: &str) -> Result<Action, Error> {
-    match value {
-        "start" => Ok(Action::Start),
-        "extend" => Ok(Action::Extend),
-        "copy" => Ok(Action::Copy),
-        "cancel" => Ok(Action::Cancel),
-        "ignore" => Ok(Action::Ignore),
-        _ => {
-            let detail = value.to_owned();
-            let error = Error::Invalid(detail);
-            Err(error)
-        }
-    }
 }
 
 pub fn style(value: &str) -> Result<style::Modifier, Error> {

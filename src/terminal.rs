@@ -1,7 +1,8 @@
 use crate::api_keys;
 use crate::capabilities::appearance;
 use crate::capabilities::{api, blocks, layout, render};
-use crate::completion;
+use crate::completion::{bindings as rules, menu as completion, prompt};
+
 use crate::events::{Bus, Notice};
 use crate::host::{self, Notices};
 use crate::log_view;
@@ -26,6 +27,7 @@ use crate::{
     theme,
 };
 use crate::{live, statusline};
+use pank_gleam::contracts::{editor as bindings, input as entry};
 use pank_gleam::contracts::{
     interface::{self, Destination, Event as Feedback},
     layout as composition, panel,
@@ -185,7 +187,7 @@ struct Views {
     accepted: composition::Layout,
     activity: Renderer,
     activity_until: Option<tokio::time::Instant>,
-    bindings: Renderer,
+    bindings: prompt::Keys,
     blocks: Vec<(String, appearance::Panel)>,
     builtins: Renderer,
     bus: Bus,
@@ -203,11 +205,11 @@ struct Views {
     layout: appearance::Layout,
     layout_error: Option<String>,
     messages: Renderer,
-    mouse: Renderer,
+    mouse: prompt::Mouse,
     notices: Notices,
     overlays: Box<Overlays>,
     pending: Vec<(String, appearance::Panel)>,
-    prompt: Renderer,
+    prompt: prompt::Prompt,
     refresh: tokio::time::Interval,
     reporter: Reporter,
     responses: Renderer,
@@ -327,6 +329,23 @@ async fn load_overlays(
     Ok(boxed)
 }
 
+async fn prime_prompt(
+    prompt: &mut prompt::Prompt,
+    model: &ui::Model,
+    settings: &extensions::Settings,
+    colors: &theme::Palette,
+) -> io::Result<()> {
+    let data = prompt::facts(
+        model,
+        settings,
+        entry::Menu::Hidden,
+        entry::Panel::Closed,
+        colors,
+    );
+    live::update(prompt, data);
+    live::changed(prompt).await
+}
+
 fn publish_initial(model: &ui::Model, settings: &Settings) {
     let provider = extensions::active(settings);
     let facts = crate::facts::snapshot(model, &provider, settings, None);
@@ -357,11 +376,9 @@ pub async fn new_screen(
     let (
         activity,
         messages,
-        bindings,
+        (bindings, mouse, mut prompt),
         (wording, interface),
         builtins,
-        mouse,
-        prompt,
         overlays,
         responses,
         layout,
@@ -369,11 +386,9 @@ pub async fn new_screen(
     ) = tokio::try_join!(
         load(Extension::Activityline),
         load(Extension::Messages),
-        load(Extension::Keybindings),
+        Box::pin(prompt::start(extensions, &session)),
         appearance::interface(&session, extensions, prompt_state),
         load(Extension::Builtins),
-        load(Extension::Mouse),
-        load(Extension::Input),
         Box::pin(overlays),
         load(Extension::Conversation),
         appearance::layout(&session, extensions),
@@ -384,6 +399,9 @@ pub async fn new_screen(
     let root = extensions.to_owned();
     let source = appearance::source(&root, Extension::Facts);
     let facts = crate::facts::subscribe(&session, source)?;
+    if visible.contains(&Extension::Input) {
+        prime_prompt(&mut prompt, &model, &settings, &colors).await?;
+    }
     let mut views = Views {
         accepted,
         layout_error: None,
@@ -501,21 +519,6 @@ fn activity(
             vec![ratatui::text::Line::from(message)]
         }
     }
-}
-
-fn working(
-    views: &mut Views,
-    model: &ui::Model,
-    colors: &theme::Palette,
-    width: usize,
-) -> io::Result<ratatui::text::Line<'static>> {
-    let frame = if model.spinner_enabled {
-        model.spinner.to_string()
-    } else {
-        String::new()
-    };
-    let status = [ui::phase(model), frame.as_str()];
-    extensions::working(&mut views.prompt, status, colors, width)
 }
 
 fn colored_rows(rows: &str, colors: &theme::Palette) -> Vec<ratatui::text::Line<'static>> {
@@ -771,7 +774,6 @@ fn renderer_errors(views: &Views) -> Vec<String> {
             &views.responses,
             "Conversation error",
         ),
-        (Extension::Input, &views.prompt, "Input error"),
         (Extension::Messages, &views.messages, "Messages error"),
     ];
     let visible = blocks
@@ -780,8 +782,6 @@ fn renderer_errors(views: &Views) -> Vec<String> {
         .map(|(_, renderer, label)| (renderer, label));
     let handlers = [
         (&views.builtins, "Builtins error"),
-        (&views.mouse, "Mouse error"),
-        (&views.bindings, "Keybindings error"),
         (&views.overlays.context, "Context error"),
         (&views.overlays.help, "Help error"),
         (&views.overlays.sessions, "Sessions error"),
@@ -829,6 +829,14 @@ fn system_line(
     }
     let diagnostics = renderer_errors(views);
     errors.extend(diagnostics);
+    let keys = live::error(&views.bindings, "Keybindings");
+    errors.extend(keys);
+    let mouse = live::error(&views.mouse, "Mouse");
+    errors.extend(mouse);
+    if is_visible(views, Extension::Input) {
+        let input = live::error(&views.prompt, "Input");
+        errors.extend(input);
+    }
     if is_visible(views, Extension::Statusline) {
         let failure = live::error(&views.status, "Statusline");
         errors.extend(failure);
@@ -891,16 +899,17 @@ fn delivery_labels(views: &Views) -> Result<layout::Labels, Error> {
 }
 
 fn draft(
-    views: &mut Views,
+    views: &Views,
     model: &ui::Model,
     area: ratatui::layout::Size,
     spacing: &theme::Spacing,
     colors: &theme::Palette,
 ) -> Result<Draft, Error> {
-    let rendered = if is_visible(views, Extension::Input) {
-        extensions::text(&mut views.prompt, &[editor::draft(&model.editor)])
+    let prompt = live::value(&views.prompt);
+    let prefix = if is_visible(views, Extension::Input) {
+        prompt.prefix.clone()
     } else {
-        editor::draft(&model.editor).to_owned()
+        String::new()
     };
     let boxed = area.height >= 4 && area.width >= 4;
     let border = if boxed { 2 } else { 0 };
@@ -908,8 +917,8 @@ fn draft(
     let maximum = available.saturating_sub(1).midpoint(0);
     let padding = if boxed { spacing.input.min(maximum) } else { 0 };
     let width = usize::from(available - padding * 2);
-    let (content, caret, column) = editor::layout(&model.editor, &rendered, width);
-    let geometry = editor::geometry(&model.editor, &rendered, width);
+    let geometry = editor::geometry(prefix, width);
+    let (content, caret, column) = editor::layout(&model.editor, &geometry);
     let rows = content.split('\n').count().max(caret + 1);
     let total = u16::try_from(rows)?;
     let cursor_x = u16::try_from(column)? + u16::from(boxed) + padding;
@@ -925,7 +934,7 @@ fn draft(
         None
     };
     let working = if boxed && is_visible(views, Extension::Input) {
-        let line = working(views, model, colors, width)?;
+        let line = prompt::line(&prompt.working, colors)?;
         Some(line)
     } else {
         None
@@ -1172,15 +1181,16 @@ fn paint_captions(
     region: ratatui::layout::Rect,
     working: ratatui::text::Line<'static>,
     (transcript, scroll): (&crate::transcript::Transcript, &crate::transcript::Scroll),
-    (prompt, colors): (&mut Renderer, &theme::Palette),
+    (prompt, colors): (&prompt::Prompt, &theme::Palette),
 ) -> Result<Option<ratatui::layout::Rect>, Error> {
     let border = layout::border_row(region);
     let free = layout::left_caption(frame, border, working)?;
-    let Some(messages) = crate::transcript::unseen(transcript, scroll) else {
+    let Some(_) = crate::transcript::unseen(transcript, scroll) else {
         return Ok(None);
     };
     let room = layout::caption_room(free);
-    let label = extensions::scroll_label(prompt, messages, colors, room)?;
+    let snapshot = live::value(prompt);
+    let label = prompt::scroll(&snapshot, colors, room)?;
     let painted = layout::right_caption(frame, free, label)?;
     Ok(painted)
 }
@@ -1211,19 +1221,31 @@ fn completion_menu(
     model: &ui::Model,
     loading: bool,
     colors: &theme::Palette,
-    width: u16,
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
-    if loading || modal::open(&model.transcript.tools) || !is_visible(views, Extension::Input) {
+    if !is_visible(views, Extension::Input) {
         views.completion = completion::Menu::default();
+        let empty = Vec::new();
+        return Ok(empty);
+    }
+    let view = live::value(&views.prompt);
+    let menu = if loading || modal::open(&model.transcript.tools) {
+        views.completion = completion::Menu::default();
+        entry::Menu::Hidden
+    } else if let Some(palette) = &model.palette {
+        prompt::palette(palette)
+    } else {
+        completion::update(&mut views.completion, &view, &model.editor);
+        completion::visible(&views.completion)
+    };
+    let visible = !matches!(menu, entry::Menu::Hidden);
+    let facts = prompt::facts(model, &views.settings, menu, entry::Panel::Closed, colors);
+    live::update(&views.prompt, facts);
+    if visible {
+        prompt::rows(&view.menu, colors)
+    } else {
         let lines = Vec::new();
-        return Ok(lines);
+        Ok(lines)
     }
-    let width = usize::from(width);
-    if let Some(palette) = &model.palette {
-        return extensions::palette_menu(&mut views.prompt, palette, colors, width);
-    }
-    completion::update(&mut views.completion, &mut views.prompt, &model.editor)?;
-    completion::render(&views.completion, &mut views.prompt, colors, width)
 }
 
 fn update_views(
@@ -1276,7 +1298,7 @@ fn view(
     let spacing = prepared.spacing;
     let colors = views.colors.clone();
     let draft = draft(views, model, area, &spacing, &colors)?;
-    let menu = completion_menu(views, model, loading, &colors, area.width)?;
+    let menu = completion_menu(views, model, loading, &colors)?;
     let blocks = prepare_blocks(views, model, area, &draft, &colors, prepared.blocks)?;
     let composition = position_blocks(area, blocks);
     let selectable = selection_area(&composition);
@@ -1338,7 +1360,7 @@ fn view(
             surface =
                 crate::selection::capture(frame, selectable, &model.selection, modifier, loading);
             if let (Some(region), Some(line)) = (border, draft.working.clone()) {
-                let drawing = (&mut views.prompt, &colors);
+                let drawing = (&views.prompt, &colors);
                 let reading = (&model.transcript, &scroll);
                 scroll_label = paint_captions(frame, region, line, reading, drawing);
             }
@@ -1380,7 +1402,8 @@ pub async fn input(
     };
     let event = next.ok_or(Error::Disconnected)??;
     if let Some(dialog) = &mut screen.api_keys {
-        if api_keys::handle(dialog, &mut screen.views.bindings, event) {
+        let bindings = live::value(&screen.views.bindings);
+        if api_keys::handle(dialog, &bindings, event) {
             screen.api_keys = None;
         }
         return Ok(ui::Message::Refresh);
@@ -1446,13 +1469,6 @@ async fn overlays_changed(overlays: &mut Overlays, keys: &mut Option<api_keys::D
     }
 }
 
-async fn prompt_changed(menu: &mut completion::Menu, prompt: &mut Renderer, args: &[&str]) {
-    tokio::select! {
-        () = completion::changed(menu) => {},
-        () = extensions::changed(prompt, args) => *menu = completion::Menu::default(),
-    }
-}
-
 fn apply_labels(views: &mut Views) {
     match appearance::labels(&views.wording) {
         Ok(data) => {
@@ -1505,7 +1521,6 @@ async fn background(
     execution: &mut session::Execution,
     turn: Option<&mut session::Turn<'_>>,
 ) -> Result<ui::Message<'static>, Error> {
-    let prompt_args = [editor::draft(&screen.model.editor)];
     let expiration = expiry(screen);
     let expired = Box::pin(expiration);
     let refresh = ui::Message::Refresh;
@@ -1546,8 +1561,7 @@ async fn background(
         },
         () = extensions::changed(&mut screen.views.activity,&[]), if is_visible(&screen.views, Extension::Activityline) => Ok(refresh),
         () = extensions::changed(&mut screen.views.builtins,&["probe", ""]) => Ok(refresh),
-        () = extensions::changed(&mut screen.views.bindings,&["Enter","false","false","false","chat","idle","sample","false","false"]) => Ok(refresh),
-        () = extensions::changed(&mut screen.views.mouse,&["press","left","false","false","false","chat","0","0","none"]) => Ok(refresh),
+        result=prompt::bindings_changed(&mut screen.views.bindings, &mut screen.views.mouse)=>{result?;Ok(refresh)},
         result=live::changed(&mut screen.views.wording)=>{result?;apply_labels(&mut screen.views);Ok(refresh)},
         result=live::changed(&mut screen.views.theme)=>{result?;apply_colors(&mut screen.views);Ok(refresh)},
         result=live::changed(&mut screen.views.layout)=>{result?;Ok(refresh)},
@@ -1557,27 +1571,9 @@ async fn background(
             result?;
             Ok(refresh)
         },
-        () = prompt_changed(&mut screen.views.completion, &mut screen.views.prompt, &prompt_args), if is_visible(&screen.views, Extension::Input) => Ok(refresh),
+        () = completion::changed(&mut screen.views.completion) => Ok(refresh),
+        result=live::changed(&mut screen.views.prompt)=>{result?;Ok(refresh)},
     }
-}
-
-fn choose_palette(
-    prompt: &mut Renderer,
-    palette: &editor::Palette,
-    mut pressed: ui::Key,
-) -> io::Result<ui::Message<'static>> {
-    pressed.shortcut = extensions::palette_action(prompt, palette)?;
-    if matches!(
-        pressed.shortcut,
-        editor::Shortcut::Key {
-            binding: Binding::Ignore,
-            ..
-        }
-    ) {
-        return Ok(ui::Message::Refresh);
-    }
-    let message = ui::Message::PaletteChosen(pressed);
-    Ok(message)
 }
 
 fn prompt_input(model: &ui::Model) -> interface::Prompt {
@@ -1610,55 +1606,40 @@ fn armed_action(model: &ui::Model, now: tokio::time::Instant) -> &'static str {
     "false"
 }
 
-fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<'static>, Error> {
+fn key_message(screen: &mut Screen, key: event::KeyEvent) -> ui::Message<'static> {
     let name = if let event::KeyCode::Char(ch) = key.code {
         ch.to_string()
     } else {
         format!("{:?}", key.code)
     };
-    let flag = |modifier| {
-        if key.modifiers.contains(modifier) {
-            "true"
-        } else {
-            "false"
-        }
-    };
     let mode = input_mode(&screen.model);
-    let character = matches!(key.code, event::KeyCode::Char(_)).to_string();
     let now = tokio::time::Instant::now();
     let armed = armed_action(&screen.model, now);
-    let modifiers = [
-        name.as_str(),
-        flag(event::KeyModifiers::CONTROL),
-        flag(event::KeyModifiers::ALT),
-        flag(event::KeyModifiers::SHIFT),
-    ];
+    let event = rules::Event {
+        name: &name,
+        mode,
+        modifiers: key.modifiers,
+        character: matches!(key.code, event::KeyCode::Char(_)),
+        phase: ui::phase(&screen.model),
+        draft: editor::draft(&screen.model.editor),
+        armed,
+    };
+    let bindings = live::value(&screen.views.bindings);
+    let shortcut = rules::action(&event, &bindings.keys);
+    let completion = rules::action(&event, &bindings.completion);
     if screen.model.palette.is_none()
         && !modal::open(&screen.model.transcript.tools)
         && completion::key(
             &mut screen.views.completion,
-            &mut screen.views.bindings,
-            &modifiers,
+            completion,
             &mut screen.model.editor,
-        )?
+        )
     {
-        return Ok(ui::Message::Refresh);
+        return ui::Message::Refresh;
     }
-    let draft = editor::draft(&screen.model.editor);
-    let [key_name, control, alt, shift] = modifiers;
-    let args = [
-        key_name,
-        control,
-        alt,
-        shift,
-        mode,
-        ui::phase(&screen.model),
-        draft,
-        &character,
-        armed,
-    ];
-    let request = extensions::text(&mut screen.views.bindings, &args);
-    let shortcut = editor::binding(&request).map_err(io::Error::other)?;
+    let Some(shortcut) = shortcut else {
+        return ui::Message::Refresh;
+    };
     if matches!(
         shortcut,
         editor::Shortcut::Key {
@@ -1672,21 +1653,35 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> Result<ui::Message<
         }
     ) && key.kind != event::KeyEventKind::Press
     {
-        return Ok(ui::Message::Refresh);
+        return ui::Message::Refresh;
+    }
+    if let Some(palette) = &screen.model.palette
+        && matches!(
+            shortcut,
+            editor::Shortcut::Key {
+                binding: Binding::Submit,
+                ..
+            }
+        )
+    {
+        let view = live::value(&screen.views.prompt);
+        let Some(chosen) = prompt::choose(&view, palette, &screen.views.settings) else {
+            return ui::Message::Refresh;
+        };
+        let pressed = ui::Key {
+            name,
+            now,
+            shortcut: chosen,
+        };
+        let message = ui::Message::PaletteChosen(pressed);
+        return message;
     }
     let pressed = ui::Key {
         name,
         now,
         shortcut,
     };
-    if let Some(palette) = &screen.model.palette
-        && request == "submit"
-    {
-        let chosen = choose_palette(&mut screen.views.prompt, palette, pressed)?;
-        return Ok(chosen);
-    }
-    let message = ui::Message::Key(pressed);
-    Ok(message)
+    ui::Message::Key(pressed)
 }
 fn invalid_action(screen: &mut Screen, file: &str, action: &str) {
     let notice = format!("{file}: invalid action {action}\n");
@@ -1700,13 +1695,16 @@ async fn local_action(
 ) -> Result<bool, Error> {
     let (command, route, name, arguments) = request;
     match command {
-        Command::ApiKeys => match api_keys::open(&mut screen.views.prompt) {
-            Ok(dialog) => screen.api_keys = Some(dialog),
-            Err(error) => {
-                let message = error.to_string();
-                show_text(screen, &message);
+        Command::ApiKeys => {
+            let view = live::value(&screen.views.prompt);
+            match api_keys::open(&view) {
+                Ok(dialog) => screen.api_keys = Some(dialog),
+                Err(error) => {
+                    let message = error.to_string();
+                    show_text(screen, &message);
+                }
             }
-        },
+        }
         Command::Context => {
             let turns = context::outline(&state.conversation);
             let opened = ui::Message::ContextOpened(turns);
@@ -2675,8 +2673,18 @@ where
 {
     if let Some(dialog) = &screen.api_keys {
         let colors = screen.views.colors.clone();
+        let state = api_keys::panel(dialog)?;
+        let data = prompt::facts(
+            &screen.model,
+            &screen.views.settings,
+            entry::Menu::Hidden,
+            state,
+            &colors,
+        );
+        live::update(&screen.views.prompt, data);
+        let view = live::value(&screen.views.prompt);
         terminal
-            .draw(|frame| api_keys::render(frame, dialog, &mut screen.views.prompt, &colors))
+            .draw(|frame| api_keys::render(frame, dialog, &view.dialog, &colors))
             .map_err(io::Error::other)?;
     } else if let Some(view) = &screen.log {
         let colors = screen.views.colors.clone();
@@ -2690,75 +2698,66 @@ where
     Ok(())
 }
 
-fn mouse_message(
-    screen: &mut Screen,
-    mouse: event::MouseEvent,
-) -> Result<ui::Message<'static>, Error> {
+fn mouse_message(screen: &Screen, mouse: event::MouseEvent) -> ui::Message<'static> {
+    let Some(policy) = live::value(&screen.views.mouse) else {
+        return ui::Message::Refresh;
+    };
     let (kind, button) = match mouse.kind {
-        event::MouseEventKind::Down(button) => ("press", button),
-        event::MouseEventKind::Drag(button) => ("drag", button),
-        event::MouseEventKind::Up(button) => ("release", button),
+        event::MouseEventKind::Down(button) => (bindings::Pointer::Press, button),
+        event::MouseEventKind::Drag(button) => (bindings::Pointer::Drag, button),
+        event::MouseEventKind::Up(button) => (bindings::Pointer::Release, button),
         event::MouseEventKind::ScrollDown | event::MouseEventKind::ScrollUp => {
-            let lines = extensions::scroll_lines(&mut screen.views.mouse)?;
+            let lines = policy.lines;
             let wheel = if mouse.kind == event::MouseEventKind::ScrollUp {
                 editor::Wheel::Up(lines)
             } else {
                 editor::Wheel::Down(lines)
             };
             let point = ratatui::layout::Position::new(mouse.column, mouse.row);
-            let message = ui::Message::Wheel(wheel, point);
-            return Ok(message);
+            return ui::Message::Wheel(wheel, point);
         }
         event::MouseEventKind::Moved
         | event::MouseEventKind::ScrollLeft
-        | event::MouseEventKind::ScrollRight => return Ok(ui::Message::Refresh),
+        | event::MouseEventKind::ScrollRight => return ui::Message::Refresh,
     };
-    let button = match button {
-        event::MouseButton::Left => "left",
-        event::MouseButton::Right => "right",
-        event::MouseButton::Middle => "middle",
-    };
-    let flag = |modifier| {
-        if mouse.modifiers.contains(modifier) {
-            "true"
-        } else {
-            "false"
-        }
-    };
-    let column = mouse.column.to_string();
-    let row = mouse.row.to_string();
     let point = ratatui::layout::Position::new(mouse.column, mouse.row);
     let labelled = screen
         .model
         .scroll_label
         .is_some_and(|area| area.contains(point));
-    let target = if labelled { "scroll-label" } else { "none" };
-    let args = [
-        kind,
-        button,
-        flag(event::KeyModifiers::CONTROL),
-        flag(event::KeyModifiers::ALT),
-        flag(event::KeyModifiers::SHIFT),
-        modal::mode(&screen.model.transcript.tools),
-        &column,
-        &row,
-        target,
-    ];
-    let request = extensions::text(&mut screen.views.mouse, &args);
-    let message = match crate::selection::gesture(&request)? {
-        crate::selection::Gesture::Latest => ui::Message::Latest,
-        crate::selection::Gesture::Select(action) => ui::Message::Select(action, point),
+    let event = rules::Event {
+        name: "",
+        modifiers: mouse.modifiers,
+        character: false,
+        mode: modal::mode(&screen.model.transcript.tools),
+        phase: ui::phase(&screen.model),
+        armed: "false",
+        draft: editor::draft(&screen.model.editor),
     };
-    Ok(message)
+    let matched = policy.rules.iter().find(|rule| {
+        rule.event == kind
+            && (!rule.left || button == event::MouseButton::Left)
+            && (!rule.label || labelled)
+            && rules::matches(&event, &rule.conditions)
+    });
+    let action = match matched.map(|rule| rule.action) {
+        Some(bindings::Gesture::Jump) => return ui::Message::Latest,
+        Some(bindings::Gesture::Start) => crate::selection::Action::Start,
+        Some(bindings::Gesture::Extend) => crate::selection::Action::Extend,
+        Some(bindings::Gesture::Copy) => crate::selection::Action::Copy,
+        Some(bindings::Gesture::Cancel) => crate::selection::Action::Cancel,
+        None => crate::selection::Action::Ignore,
+    };
+    ui::Message::Select(action, point)
 }
 
 pub fn translate(screen: &mut Screen, event: event::Event) -> Result<ui::Message<'static>, Error> {
     let message = match event {
         event::Event::Key(key) if key.kind != event::KeyEventKind::Release => {
-            return key_message(screen, key);
+            key_message(screen, key)
         }
         event::Event::Paste(text) => ui::Message::Paste(text),
-        event::Event::Mouse(mouse) => return mouse_message(screen, mouse),
+        event::Event::Mouse(mouse) => mouse_message(screen, mouse),
         event::Event::FocusGained | event::Event::FocusLost | event::Event::Key(_) => {
             ui::Message::Refresh
         }
@@ -2834,9 +2833,21 @@ async fn effect(
     let paused = turn.is_some() && ui::paused(&screen.model);
     let outcome = match ui::update(&mut screen.model, message) {
         ui::Effect::SelectModel(action) => {
-            let name = editor::selection_name(&action);
+            let name = match action {
+                editor::SelectionAction::Named(name) => name,
+                editor::SelectionAction::Choose(index) => {
+                    if extensions::presets(&screen.views.settings)
+                        .get(index)
+                        .is_none()
+                    {
+                        show_text(screen, "Preset is no longer configured");
+                        return Ok(Outcome::Refresh);
+                    }
+                    format!("choose:{index}")
+                }
+            };
             let idle = turn.is_none();
-            if let Err(error) = extensions::select(&mut screen.views.settings, name, idle) {
+            if let Err(error) = extensions::select(&mut screen.views.settings, &name, idle) {
                 let reason = error.to_string();
                 show_text(screen, &reason);
             }

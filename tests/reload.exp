@@ -81,9 +81,21 @@ proc bundledView {name changes} {
     close $file
     return [string map $changes $body]
 }
+proc promptFile {directory prefix} {
+    set file [open extensions/src/input.gleam]
+    set source [read $file]
+    close $file
+    set path $directory/input.gleam
+    set output [open $path.tmp w]
+    puts $output [string map [list {prefix: ""} [format {prefix: "%s"} $prefix]] $source]
+    close $output
+    file rename -force $path.tmp $path
+}
+
 proc extension {name code} {
     global home
     set path $home/extensions/$name.scm
+    if {$name in {keybindings input mouse}} {set path $home/extensions/$name.gleam}
     if {$name eq "config"} {set path $home/settings.scm}
     set file [open $path.tmp w]
     puts $file $code
@@ -401,16 +413,25 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     file delete $directory/statusline.gleam
     screen "codex/gpt-6.3-astra:medium"
     local label {(provide label) (define label "module:")}
-    local input {(require "label.scm")
-        (define (render-prompt draft)
+    local messages {(require "label.scm")
+        (define (render-messages feedback hints errors)
           (set-extension-state! "saved")
-          (string-append label draft))}
-    screen "module:x"
-    local input {(define (render-prompt draft) (string-append "reload:" (extension-state)))}
+          (message-rows "messages.hint" label))}
+    screen "module:"
+    local messages {(define (render-messages feedback hints errors)
+        (message-rows "messages.hint" (string-append "reload:" (extension-state))))}
     screen "reload:saved"
-    local input {(define (render-prompt draft) (reset-extension-state!) (if (extension-state) "unexpected" "cleared"))}
+    local messages {(define (render-messages feedback hints errors)
+        (reset-extension-state!) (message-rows "messages.hint" (if (extension-state) "unexpected" "cleared")))}
     screen "cleared"
-    local input {(define (render-prompt draft) (set-extension-state! "saved") "before restart")}
+    local messages {(define (render-messages feedback hints errors)
+        (set-extension-state! "saved") (message-rows "messages.hint" "before restart"))}
+    screen "before restart"
+    promptFile $directory "module:"
+    screen "module:x"
+    promptFile $directory "reload:"
+    screen "reload:x"
+    promptFile $directory "before restart"
     screen "before restart"
     quit
     restored standalone
@@ -427,7 +448,9 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     if {[exec cat $personal] ne $before} {error "CLI changed config.scm"}
     file delete $personal
     absent "Session ID:"
-    local input {(define (render-prompt draft) (if (extension-state) "unexpected" "fresh state"))}
+    local messages {(define (render-messages feedback hints errors)
+        (message-rows "messages.hint" (if (extension-state) "unexpected" "fresh state")))}
+    promptFile $directory "restored: "
     statuses {}
     set hash 0xcbf29ce484222325
     binary scan [encoding convertto utf-8 $home/fixture] cu* bytes
@@ -462,7 +485,8 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     screen "something checkpoint marker"
     screen "Context: ━━━━━───── 50%"
     puts [screen "fresh state"]
-    file delete $directory/input.scm
+    screen "restored:"
+    file delete $directory/messages.scm $directory/input.gleam
     set log [open $home/terminal.log rb]
     set output [read $log]
     close $log
@@ -620,7 +644,6 @@ pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("TEXT", "")]] }}]
         if {[string first "$file: extension timed out" $result] < 0} {error "pank -p did not name $file: $result"}
         puts $result
     }
-    proc prompt {code} {local input "(define (render-prompt draft) $code)"}
     local config $loop
     headless config.scm
     local config "(define (model-context provider model) $loop)"
@@ -645,20 +668,24 @@ pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("TEXT", "")]] }}]
     settled "hello"
     exec tmux send-keys -t $pane /instructions Enter
     absent "fixture/AGENTS.md"
-    prompt "(if (equal? draft \"spin\") $loop (string-append draft \"<\"))"
+    promptFile $directory "<"
     screen "│ < "
     exec tmux send-keys -t $pane spin
-    screen "│ spin "
+    screen "│ <spin "
+    set file [open $directory/input.gleam w]
+    puts $file {import pank/input as i
+pub fn render(data: i.Facts) -> i.View { render(data) }}
+    close $file
     exec tmux send-keys -t $pane ning
-    if {[string first "timed out" [screen "│ spinning "]] >= 0} {error "Editing waited for input.scm"}
-    puts [screen "Input error: input.scm: extension timed out"]
-    idle input.scm
-    prompt "(string-append draft \">\")"
-    screen "│ spinning> "
+    if {[string first "timed out" [screen "│ <spinning "]] >= 0} {error "Editing waited for input.gleam"}
+    puts [screen "Input error:"]
+    idle input.gleam
+    promptFile $directory ">"
+    screen "│ >spinning "
     absent "Input error"
     exec tmux send-keys -t $pane C-u
     screen "│ > "
-    file delete $directory/input.scm
+    file delete $directory/input.gleam
     absent "│ > "
     bar "first version"
     screen "first version"
@@ -876,7 +903,7 @@ pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("TEXT", "")]] }}]
             (when (equal? (ui-field event \"text\") \"hold late\") [held late-cancelled])
             #f))"
     }
-    if {$argv in {provider reload}} {extension input {(define (render-prompt draft) (string-append "repo: " draft))}}
+    if {$argv in {provider reload}} {promptFile $home/extensions "repo: "}
     if {$argv eq "presets"} {
         extension adapter "[signal adapter-loading] [held adapter-released]"
         extension agent {(error "unrelated-agent-policy-evaluated")}
@@ -989,12 +1016,13 @@ pub fn render(data: s.Status) -> s.Rows {
     extension models {(define original-selection apply-model-action)
         (set! apply-model-action (lambda (action presets configured override)
           (original-selection (if (equal? action "custom") "thinking" action) presets configured override)))}
-    set keyFile [open extensions/keybindings.scm]
+    set keyFile [open extensions/src/keybindings.gleam]
     set customBindings [read $keyFile]
     close $keyFile
-    extension keybindings {(define (on-input key control alt shift mode state draft character armed) 42)}
+    extension keybindings {import pank/editor as e
+pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())], [], []) }}
     screen "Keybindings error"
-    extension keybindings [string map [list {(equal? key "p")} {(equal? key "l")} {select-model:preset} {select-model:custom}] $customBindings]
+    extension keybindings [string map [list {e.Key("p")} {e.Key("l")} {e.Model("preset")} {e.Model("custom")}] $customBindings]
     absent "Keybindings error"
     extension providers/codex {(register-provider "codex" (list (cons 'models
         (cons '("gpt-6.3-astra" 136000 "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-models))))}
@@ -1017,7 +1045,7 @@ pub fn render(data: s.Status) -> s.Rows {
     file delete $home/extensions/statusline.gleam
     after 300
     if {[llength [glob -nocomplain $home/status-*-started]] != $quotaRequests} {error "Custom effort change fetched quota"}
-    file delete $home/extensions/keybindings.scm $home/extensions/models.scm
+    file delete $home/extensions/keybindings.gleam $home/extensions/models.scm
     binding BTab "codex/gpt-6.3-astra:low"
     foreach level {medium high xhigh max ultra persistent experimental} {
         binding BTab "codex/gpt-6.3-astra:$level"
@@ -1755,10 +1783,12 @@ pub fn render(data: s.Status) -> s.Rows {
     extension activityline {(define (render-activityline event) 42)}
     screen "Activityline error"
     file delete $home/extensions/activityline.scm
-    set invalid {(define (on-input key control alt shift mode state draft character armed) 42)}
+    set invalid {import pank/editor as e
+pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())], [], []) }}
     extension keybindings $invalid
     screen "Keybindings error"
-    extension keybindings {(define (on-input key control alt shift mode state draft character armed) (if (equal? key "Esc") "chat" "compact"))}
+    extension keybindings {import pank/editor as e
+pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("Esc")], e.Edit(e.Chat)), e.Rule([e.Key("F(4)")], e.Edit(e.Compact))], [], []) }}
     absent "Keybindings error"
     binding F4 "Tools · Main"
     binding Escape "repo:"
@@ -1767,7 +1797,7 @@ pub fn render(data: s.Status) -> s.Rows {
     binding Escape "repo:"
     extension keybindings $invalid
     screen "Keybindings error"
-    file delete $home/extensions/keybindings.scm
+    file delete $home/extensions/keybindings.gleam
     absent "Keybindings error"
     gleam interface [bundledView interface {REVERSED inverse}]
     screen "Interface error"
@@ -1824,9 +1854,9 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "Statusline error"
     screen "bar: idle"
     screen "repo: first"
-    extension input {(define (render-prompt draft) (string-append "live: " draft))}
+    promptFile $home/extensions "live: "
     screen "live: first"
-    extension input {(define (render-prompt draft) 42)}
+    extension input {pub fn render(_data) { 42 }}
     screen "Input error"
     screen "live: first"
     exec tmux send-keys -t $pane Enter
@@ -1839,7 +1869,7 @@ pub fn render(data: s.Status) -> s.Rows {
     file delete $home/extensions/conversation.scm
     screen "\n  alpha"
     statuses {idle working done}
-    file delete $home/extensions/input.scm
+    file delete $home/extensions/input.gleam
     screen "│    "
     file delete $home/extensions/statusline.gleam
     puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
@@ -2169,9 +2199,9 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "new: streaming"
     statusRow {"changed: " <> data.phase}
     screen "changed: streaming"
-    extension input {(define (render-prompt draft) (string-append "updated: " draft))}
+    promptFile $home/extensions "updated: "
     screen "updated:"
-    file delete $home/extensions/input.scm
+    file delete $home/extensions/input.gleam
     screen "│    "
     screen waiting
     exec tmux send-keys -t $pane C-c
@@ -2513,9 +2543,13 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     exec tmux send-keys -t $pane /help Enter
     screen "/continue  /handoff"
     binding M-PageDown "Delegation: /subagents"
-    extension input {(define (render-prompt draft)
-        (define plan (ui-field (ui-field (ui-snapshot) "extensions") "plan"))
-        (string-append "progress: " (if plan (ui-field plan "state") "off") " " draft))}
+    set file [open examples/plan/statusline.gleam]
+    set dashboard [read $file]
+    close $file
+    statusFile $home/extensions [string map [list {let hook = hooks(data.hook)} {let hook = case data.plan {
+        s.Present(current) -> "progress: " <> current.state
+        s.Absent -> "progress: off"
+      }}] $dashboard]
     screen "progress: missing"
     rule $home/fixture/PLAN.md " "
     screen "progress: invalid"
@@ -2527,12 +2561,12 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     gleam facts {pub fn sources() { 42 }}
     screen "Facts error"
     exec tmux send-keys -t $pane z
-    screen "progress: off z"
+    screen "│ z "
     exec tmux send-keys -t $pane BSpace
     absent "progress: off z"
     file copy -force examples/plan/facts.gleam $home/extensions/facts.gleam
     screen "progress: ready"
-    file delete $home/extensions/input.scm
+    statusFile $home/extensions $dashboard
     exec tmux send-keys -t $pane transfer Enter
     screen " transfer\n"
     set file [open $home/settings.scm]
