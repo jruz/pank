@@ -8,7 +8,7 @@ def register [port: int] {
     for attempt in 1..16 {
         let response = (http get --full --allow-errors --max-time 3sec $url)
         if $response.status == 200 {
-            assert ($response.body | str contains 'Pank · Theme preview') 'Unexpected preview page'
+            assert ($response.body | str contains 'Pank · Styleguide') 'Unexpected preview page'
             print $url
             return
         }
@@ -26,11 +26,11 @@ def main [] {
     let container = (^sandbox --detach
         --publish $"($ip):($port):4321"
         --publish $"127.0.0.1:($port):4321"
-        -- bun ui-mockup/server.js | str trim)
+        -- bun styleguide/server.js | str trim)
     try {
         register $port
         let status = (^docker wait $container | str trim | into int)
-        assert equal $status 0 'Mockup server exited unexpectedly'
+        assert equal $status 0 'Styleguide server exited unexpectedly'
     } finally {
         ^docker stop --timeout 1 $container | ignore
     }

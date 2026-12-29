@@ -5,9 +5,9 @@
 - Migrate existing data instead of keeping legacy code paths.
 - Test terminal behavior through `tests/reload.exp`.
 
-## UI mockup
+## Styleguide
 
-- `just ui-mockup::run` starts the preview.
+- `just styleguide::run` starts the preview.
 - Let the recipe register its random Tailnet port with apps-route.
 - Verify and share `https://pank.jruz.mini/` instead of a localhost URL.
 

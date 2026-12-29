@@ -1,4 +1,4 @@
 set working-directory := '..'
 
 run:
-    nu scripts/ui-mockup.nu
+    nu scripts/styleguide.nu
