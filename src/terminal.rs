@@ -480,22 +480,25 @@ async fn command_views_changed(
     }
 }
 
+fn extension_path(directory: &std::path::Path, extension: Extension) -> std::path::PathBuf {
+    let file = modules::file(extension);
+    directory.join(file)
+}
+
 pub async fn new_screen(
     worker: &std::path::Path,
     extensions: &std::path::Path,
     port: Option<u16>,
 ) -> io::Result<Screen> {
     let cwd = std::env::current_dir()?;
-    let path = |extension| {
-        let name = modules::file(extension);
-        extensions.join(name)
-    };
+    let path = |extension| extension_path(extensions, extension);
+    crate::runtime::initialize(worker);
+    let session = crate::providers::session()?;
     let changes = watch::extensions(extensions).map_err(io::Error::other)?;
     let updates = changes.clone();
-    let settings = extensions::connected_settings(extensions, updates)?;
+    let settings = extensions::connected_settings(extensions, updates).await?;
     let model = ui::init(&cwd);
     publish_initial(&model, &settings);
-    let session = crate::handoff::session(worker);
     let (bus, notices) = host::start(extensions, &changes, port, &session);
     let status = statusline::start(extensions, &session)?;
     let prompt_state = prompt_input(&model);
@@ -601,14 +604,7 @@ fn refresh_status(screen: &mut Screen) {
     };
     let client = client.clone();
     let provider = extensions::active(&screen.views.settings);
-    let directory = screen.views.handlers.with_file_name("");
-    let request = measurements::refresh(
-        &mut screen.model.measurements,
-        client,
-        *port,
-        provider,
-        directory,
-    );
+    let request = measurements::refresh(&mut screen.model.measurements, client, *port, provider);
     screen.views.status_request = Some(request);
 }
 
@@ -746,7 +742,7 @@ async fn current_instructions(
         if matches!(screen.flow, Flow::Exit) {
             return Ok(None);
         }
-        if extensions::current_generation(&screen.views.settings) == Some(generation) {
+        if extensions::settled_generation(&screen.views.settings) == Some(generation) {
             let current = outcome.map(|snapshot| LoadedInstructions {
                 generation,
                 snapshot,
@@ -1719,11 +1715,11 @@ fn settings_event(
 ) -> ui::Message<'static> {
     match event {
         extensions::SettingsEvent::Reloaded => settings_refreshed(screen),
-        extensions::SettingsEvent::Selected { changed, notice } => {
-            if changed {
-                let provider = extensions::active(&screen.views.settings);
+        extensions::SettingsEvent::Selected { previous, notice } => {
+            let provider = extensions::active(&screen.views.settings);
+            if previous != provider {
                 let context = extensions::model_details(&screen.views.settings).context;
-                session::select_model(execution, &provider, context);
+                session::select_model(execution, &previous, &provider, context);
                 selection_changed(screen);
             }
             if let Some(text) = notice {
@@ -2107,7 +2103,7 @@ fn begin_exit(terminal: &mut Render<'_>, screen: &mut Screen) -> Result<(), Erro
 }
 
 fn provider_ready(screen: &Screen) -> bool {
-    extensions::current_generation(&screen.views.settings).is_some()
+    extensions::settled_generation(&screen.views.settings).is_some()
 }
 
 async fn provider_settled(
@@ -2670,7 +2666,7 @@ async fn reset(
         return Ok(false);
     }
     screen.views.instructions_for = None;
-    if extensions::current_generation(&screen.views.settings) == Some(loaded.generation) {
+    if extensions::settled_generation(&screen.views.settings) == Some(loaded.generation) {
         state.conversation.instructions = loaded.snapshot;
         screen.views.instructions_for = Some(loaded.generation);
     }

@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const NAMES: [&str; 23] = [
+const NAMES: [&str; 24] = [
     "agent_settled",
     "attempt_end",
     "command",
@@ -19,6 +19,7 @@ const NAMES: [&str; 23] = [
     "turn_end",
     "message",
     "model_change",
+    "thinking_level_select",
     "peer_message",
     "prompt_closed",
     "prompt_opened",
@@ -161,6 +162,11 @@ pub enum Event {
     SessionStart {
         reason: StartReason,
     },
+    ThinkingLevelSelect {
+        model: String,
+        provider: String,
+        thinking: String,
+    },
     Timer {
         key: String,
     },
@@ -212,6 +218,7 @@ pub enum Action {
     SteerTurn(String),
 }
 
+#[derive(Clone)]
 pub struct Delivery {
     pub name: String,
     pub payload: Value,
@@ -448,6 +455,7 @@ fn lifecycle(link: &crate::listeners::registry::Link, event: &Event) {
         | Event::JobStart { .. }
         | Event::Message { .. }
         | Event::ModelChange { .. }
+        | Event::ThinkingLevelSelect { .. }
         | Event::PeerMessage { .. }
         | Event::RequestAccepted
         | Event::Response { .. }
@@ -522,13 +530,39 @@ pub fn progress(emitter: &Emitter, tool: &str, change: &Change) {
 }
 
 pub fn select_model(emitter: &Emitter, provider: &provider::Provider, context: Option<u32>) {
-    let changed = emitter.model.send_if_modified(|current| {
-        if current
-            .as_ref()
-            .is_some_and(|choice| choice.provider == *provider)
-        {
+    update_model(emitter, None, provider, context);
+}
+
+pub fn update_model(
+    emitter: &Emitter,
+    explicit_previous: Option<&provider::Provider>,
+    provider: &provider::Provider,
+    context: Option<u32>,
+) {
+    enum Change {
+        Model,
+        None,
+        Setting,
+        Thinking,
+    }
+    let mut change = Change::None;
+    emitter.model.send_if_modified(|current| {
+        let prior = explicit_previous.or_else(|| current.as_ref().map(|choice| &choice.provider));
+        if prior == Some(provider) {
             return false;
         }
+        change = match prior {
+            Some(previous)
+                if previous.name == provider.name && previous.model == provider.model =>
+            {
+                if previous.effort == provider.effort {
+                    Change::Setting
+                } else {
+                    Change::Thinking
+                }
+            }
+            _ => Change::Model,
+        };
         let next = Choice {
             context,
             provider: provider.clone(),
@@ -536,13 +570,24 @@ pub fn select_model(emitter: &Emitter, provider: &provider::Provider, context: O
         *current = Some(next);
         true
     });
-    if changed {
-        let event = Event::ModelChange {
-            provider: provider.name.clone(),
-            model: provider.model.clone(),
-            thinking: provider::thinking_text(&provider.effort).to_owned(),
-        };
-        emit(emitter, &event);
+    match change {
+        Change::Model => {
+            let event = Event::ModelChange {
+                provider: provider.name.clone(),
+                model: provider.model.clone(),
+                thinking: provider::thinking_text(&provider.effort).to_owned(),
+            };
+            emit(emitter, &event);
+        }
+        Change::Thinking => {
+            let event = Event::ThinkingLevelSelect {
+                provider: provider.name.clone(),
+                model: provider.model.clone(),
+                thinking: provider::thinking_text(&provider.effort).to_owned(),
+            };
+            emit(emitter, &event);
+        }
+        Change::None | Change::Setting => {}
     }
 }
 

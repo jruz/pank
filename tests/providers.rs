@@ -4,7 +4,7 @@ use tokio::{
     net,
 };
 
-const ACME: &str = include_str!("fixtures/provider/acme.scm");
+const ACME: &str = include_str!("fixtures/provider/acme.gleam");
 const DEEPSEEK_ANSWER: &str = include_str!("fixtures/deepseek/answer.json");
 const CLAUDE: &str = "claude/claude-opus-5-6:medium";
 const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude");
@@ -21,23 +21,19 @@ async fn fixture(preset: &str) -> Fixture {
     let home = std::env::temp_dir().join(format!("pank-provider-{port}"));
     let providers = home.join("providers");
     std::fs::create_dir_all(&providers).expect("providers");
-    let address = port.to_string();
-    let definition = ACME.replace("PORT", &address);
-    let provider = providers.join("acme.scm");
-    std::fs::write(provider, definition).expect("provider");
-    let endpoint = format!(
-        "(register-provider \"deepseek\" (list (cons 'endpoint \"http://127.0.0.1:{port}/responses\")))"
-    );
-    let deepseek = providers.join("deepseek.scm");
-    std::fs::write(deepseek, endpoint).expect("deepseek");
+    let provider = providers.join("acme.gleam");
+    std::fs::write(provider, ACME).expect("provider");
     let fixture = Fixture { home, port, server };
     select(&fixture, preset);
     fixture
 }
 
 fn select(fixture: &Fixture, preset: &str) {
-    let config = format!("(define models '(\"{preset}\"))");
-    let settings = fixture.home.join("config.scm");
+    let config = format!(
+        r#"import pank/config as c
+pub fn settings() {{ c.Settings(..c.defaults(), models: [c.preset("{preset}")]) }}"#
+    );
+    let settings = fixture.home.join("config.gleam");
     std::fs::write(settings, config).expect("config");
 }
 
@@ -207,11 +203,11 @@ async fn openai_requests_use_the_public_endpoint() {
 }
 
 #[tokio::test]
-async fn deepseek_requests_carry_the_api_key() {
+async fn local_deepseek_requests_omit_the_api_key() {
     let events: Vec<serde_json::Value> = serde_json::from_str(DEEPSEEK_ANSWER).expect("fixture");
-    let (headers, _) = complete("deepseek/deepseek-v4-pro:max", false, &events).await;
+    let (headers, _) = complete("deepseek/deepseek-v4-pro:max", true, &events).await;
     assert!(headers.starts_with("POST /responses HTTP/1.1"));
-    assert!(headers.contains("authorization: Bearer dummy-deepseek-key"));
+    assert!(!headers.contains("authorization: "));
 }
 
 #[tokio::test]
@@ -267,9 +263,9 @@ async fn custom_providers_define_their_own_protocol() {
         serde_json::json!({"kind":"piece","value":"answer"}),
         serde_json::json!({"kind":"end","value":"answer"}),
     ];
-    let (headers, body) = complete("acme/rocket:high", false, &events).await;
+    let (headers, body) = complete("acme/rocket:high", true, &events).await;
     assert!(headers.starts_with("POST /launch?stream=1 HTTP/1.1"));
-    assert!(headers.contains("authorization: Bearer dummy-key"));
+    assert!(!headers.contains("authorization: "));
     assert!(headers.contains("x-acme: yes"));
     let expected = serde_json::json!({
         "engine":"rocket",

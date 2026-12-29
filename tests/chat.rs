@@ -164,6 +164,167 @@ async fn overridden(server: &net::TcpListener, original: &[serde_json::Value]) {
     answer(server, &expected, "overridden").await;
 }
 
+#[tokio::test]
+async fn local_transport_strips_explicit_credentials() {
+    use pank::transport::{self, Authentication, Transport};
+    let client = reqwest::Client::new();
+    let names = [
+        "aUtHoRiZaTiOn",
+        "Proxy-Authorization",
+        "X-Api-Key",
+        "Cookie",
+        "ChatGPT-Account-Id",
+        "X-Fixture-Key",
+    ];
+    let mut headers: Vec<_> = names
+        .iter()
+        .map(|name| (name.to_string(), "fixture".to_owned()))
+        .collect();
+    headers.push(("accept".to_owned(), "text/event-stream".to_owned()));
+    let settings = Transport {
+        authentication: Authentication::Header {
+            name: "x-fixture-key".to_owned(),
+            variable: "UNSET_FIXTURE".to_owned(),
+        },
+        endpoint: "https://fixture.invalid".to_owned(),
+        headers,
+        session_headers: Vec::new(),
+    };
+    let result = transport::headers(&client, &settings, true, false)
+        .await
+        .expect("local headers");
+    assert_eq!(result.len(), 1);
+    assert!(result.contains_key("accept"));
+}
+
+async fn provider_endpoint(provider: &provider::Provider) -> String {
+    let selected = Some(provider);
+    let mut adapter = pank::runtime::adapter_policy(selected)
+        .await
+        .expect("policy");
+    let transport = pank::runtime::transport(&mut adapter, provider).expect("transport");
+    transport.endpoint
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_revisions_follow_accepted_configuration() {
+    use pank::extensions;
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let root = std::env::temp_dir().join(format!("revisions-{port}"));
+    let directory = root.join("providers");
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .expect("directory");
+    let codex = directory.join("codex.gleam");
+    let openai = directory.join("openai.gleam");
+    let source = include_str!("fixtures/provider.gleam");
+    tokio::fs::write(&codex, source).await.expect("override");
+    let mut settings = extensions::settings_in(&root).await.expect("settings");
+    extensions::refresh(&mut settings).await;
+    let first = extensions::active(&settings);
+    let original = provider_endpoint(&first).await;
+    assert!(original.contains("fixture.invalid"));
+    for denied in [
+        source.replace("p.Anonymous", "p.Chatgpt"),
+        source
+            .replace("p.Anonymous", "p.Bearer(\"OPENAI_API_KEY\")")
+            .replace("fixture.invalid", "api.openai.com"),
+        source
+            .replace("p.Anonymous", "p.Chatgpt")
+            .replace("https://fixture.invalid", "http://chatgpt.com"),
+        source
+            .replace("p.Anonymous", "p.Chatgpt")
+            .replace("fixture.invalid", "chatgpt.com")
+            .replace("\"\",", "\"https://fixture.invalid/status\","),
+    ] {
+        tokio::fs::write(&codex, denied).await.expect("edit");
+        extensions::refresh(&mut settings).await;
+        let error = extensions::error(&settings).expect("denied");
+        assert!(
+            error.contains("endpoint or credential not permitted"),
+            "{error}"
+        );
+    }
+    let edited = source.replace("fixture.invalid", "edited.invalid");
+    tokio::fs::write(&codex, edited).await.expect("edit");
+    tokio::fs::write(&openai, "invalid").await.expect("invalid");
+    extensions::refresh(&mut settings).await;
+    let diagnostic = extensions::error(&settings).expect("rejected");
+    assert!(diagnostic.contains("openai.gleam"));
+    let retained = extensions::active(&settings);
+    assert_eq!(provider_endpoint(&retained).await, original);
+    tokio::fs::remove_file(&openai).await.expect("remove");
+    extensions::refresh(&mut settings).await;
+    let updated = extensions::active(&settings);
+    assert!(provider_endpoint(&updated).await.contains("edited.invalid"));
+    assert_eq!(provider_endpoint(&first).await, original);
+    tokio::fs::remove_file(&codex).await.expect("remove");
+    extensions::refresh(&mut settings).await;
+    let bundled = extensions::active(&settings);
+    let endpoint = provider_endpoint(&bundled).await;
+    assert!(endpoint.contains("chatgpt.com"));
+    tokio::fs::write(&codex, "invalid").await.expect("invalid");
+    extensions::refresh(&mut settings).await;
+    assert!(extensions::error(&settings).is_some());
+    let current = extensions::active(&settings);
+    assert_eq!(provider_endpoint(&current).await, endpoint);
+    tokio::fs::remove_file(&codex).await.expect("remove");
+    tokio::fs::write(openai, "invalid").await.expect("invalid");
+    extensions::refresh(&mut settings).await;
+    assert!(extensions::error(&settings).is_some());
+    let selected = extensions::active(&settings);
+    let mut conversation = Conversation::default();
+    let client = reqwest::Client::new();
+    let local = Some(port);
+    let (sender, _receiver) = mpsc::channel(16);
+    let turn = chat::send(&client, local, &selected, &mut conversation, &sender);
+    let mock = async {
+        let (socket, _, _) = capture(&server).await;
+        respond(socket, "usable").await;
+    };
+    let ((), result) = tokio::join!(mock, turn);
+    result.expect("codex turn");
+    tokio::fs::remove_dir_all(root).await.expect("cleanup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nonterminal_completion_never_commits_partial_output() {
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
+    let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = server.local_addr().expect("address").port();
+    let local = Some(port);
+    let client = reqwest::Client::new();
+    let provider = provider::preset("codex/test:low").expect("provider");
+    let mut conversation = Conversation::default();
+    let (sender, mut receiver) = mpsc::channel(16);
+    let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
+    let mock = async {
+        let (mut socket, _, _) = capture(&server).await;
+        let delta = serde_json::json!({"type":"response.output_text.delta","delta":"partial"});
+        let end = serde_json::json!({"type":"response.completed","response":{"status":"in_progress","output":[{"role":"assistant","content":"partial"}]}});
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {delta}\n\ndata: {end}\n\n"
+        );
+        let bytes = response.as_bytes();
+        socket.write_all(bytes).await.expect("reply");
+    };
+    let ((), result) = tokio::join!(mock, turn);
+    result.expect_err("nonterminal response");
+    drop(sender);
+    let mut discarded = Vec::new();
+    while let Some(update) = receiver.recv().await {
+        if let chat::Update::Discarded(text) = update {
+            discarded.extend(text);
+        }
+    }
+    assert_eq!(discarded, ["partial"]);
+    assert_eq!(conversation.history.len(), 0);
+}
+
 async fn chat_table(server: &net::TcpListener) {
     let (mut socket, data, _) = capture(server).await;
     assert!(
@@ -1081,10 +1242,12 @@ async fn turns(port: u16) {
     tokio::fs::remove_dir_all(root).await.expect("cleanup");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_tool_continuation_beyond_128_requests() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let client = reqwest::Client::new();
     let mut history = Conversation::default();
@@ -1139,7 +1302,7 @@ fn check_tool_details(input: &Conversation) {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_policy() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
@@ -1158,17 +1321,13 @@ async fn live_policy() {
     )
     .await
     .expect("scheduler");
-    let adapter = dir.join("adapter.scm");
-    tokio::fs::write(
-        adapter,
-        r#"
-(define (event-kind raw) (json-at raw "/kind"))
-(define (normalize-complete payload) (json-at payload "/body"))
-(define (invocation item) (json-at item "/invoke"))
-(define (tool-output id result) (string-append "{\"value\":" result "}"))"#,
-    )
-    .await
-    .expect("adapter");
+    let providers = dir.join("providers");
+    tokio::fs::create_dir_all(&providers)
+        .await
+        .expect("providers");
+    let adapter = providers.join("codex.gleam");
+    let source = include_str!("fixtures/provider.gleam");
+    tokio::fs::write(adapter, source).await.expect("adapter");
     let registry = pank::jobs::Registry::default();
     let steering = steering::Steering::default();
     let first = "first".to_owned();
@@ -1187,7 +1346,11 @@ async fn live_policy() {
     input
         .history
         .push(serde_json::json!({"role":"user","content":"original"}));
-    let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
+    let mut settings = pank::extensions::settings_in(&dir).await.expect("settings");
+    pank::extensions::refresh(&mut settings).await;
+    let provider = pank::extensions::active(&settings);
     let client = reqwest::Client::new();
     let local = Some(port);
     let send = chat::send_with_handlers(&client, local, &provider, &mut input, &updates, turn);
@@ -1243,7 +1406,7 @@ async fn live_policy() {
     tokio::fs::remove_dir_all(&dir).await.expect("cleanup");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_continuation() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
@@ -1267,6 +1430,8 @@ async fn tool_continuation() {
         let next = serde_json::json!([user,tool,{"type":"function_call_output","call_id":"c1","output":contents}]);
         answer(&server, &next, "done").await;
     };
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let client = reqwest::Client::new();
     let mut history = Conversation {
@@ -1310,18 +1475,20 @@ async fn tool_continuation() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_history() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
     tokio::join!(fixture(&server, "history"), turns(port));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delegation_channel_errors_are_distinct() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = server.local_addr().expect("address").port();
     let port = Some(address);
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let client = reqwest::Client::new();
     let registry = pank::jobs::Registry::default();
@@ -1370,17 +1537,17 @@ async fn delegation_channel_errors_are_distinct() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worker_recovery() {
     run_recovery(recovery::Case::Workers, "worker_recovery").await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn job_recovery() {
     run_recovery(recovery::Case::Jobs, "job_recovery").await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn job_retirement_preserves_completed_worker_reply() {
     run_recovery(
         recovery::Case::JobsRetirement,
@@ -1478,8 +1645,8 @@ async fn interactive(child: &mut process::Command, mode: &str, port: u16) {
     if mode == "notice" {
         verify_pending(port).await;
         let home = std::env::var_os("PANK_TEST_HOME").expect("fixture");
-        let invalid = std::path::PathBuf::from(home).join("settings.scm");
-        tokio::fs::write(invalid, include_str!("../extensions/config.scm"))
+        let invalid = std::path::PathBuf::from(home).join("settings.gleam");
+        tokio::fs::write(invalid, include_str!("../extensions/src/config.gleam"))
             .await
             .expect("restore config");
         assert!(child.status().await.expect("restart").success());
@@ -1506,11 +1673,13 @@ async fn search(server: &net::TcpListener, child: &mut process::Command, port: u
 async fn connect(server: &net::TcpListener, child: &mut process::Command, port: u16) {
     let listener = net::TcpListener::bind("127.0.0.1:0").await.expect("mcp");
     let address = listener.local_addr().expect("mcp address");
-    let script = std::path::absolute("tests/fixtures/mcp.sh").expect("script");
-    child
-        .env("MCP_FIXTURE_SCRIPT", script)
-        .env("MCP_REMOTE_KEY", mcp::KEY)
-        .env("MCP_REMOTE_URL", format!("http://{address}/mcp"));
+
+    let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
+    let path = std::path::PathBuf::from(home).join("mcp-address");
+    tokio::fs::write(path, format!("http://{address}/mcp"))
+        .await
+        .expect("MCP endpoint");
+    child.env("MCP_REMOTE_KEY", mcp::KEY);
     tokio::select! {
         never = mcp::server(&listener) => never,
         () = mcp::fixture(server) => {}
@@ -1606,8 +1775,8 @@ async fn terminal_chat() {
     if let Some(home) = std::env::var_os("PANK_TEST_HOME") {
         let extensions = std::path::PathBuf::from(&home).join("extensions");
         let project = std::path::PathBuf::from(&home).join("fixture");
-        let settings = std::path::PathBuf::from(&home).join("settings.scm");
-        std::fs::copy("extensions/config.scm", &settings).expect("initial settings");
+        let settings = std::path::PathBuf::from(&home).join("settings.gleam");
+        std::fs::copy("extensions/src/config.gleam", &settings).expect("initial settings");
         child
             .current_dir(project)
             .env("PANK_EXTENSIONS_DIR", "missing-extensions")
@@ -1627,10 +1796,10 @@ async fn terminal_chat() {
             .expect("name");
         if mode == "presets" {
             let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
-            let config = std::path::PathBuf::from(home).join("settings.scm");
-            let source = include_str!("../extensions/config.scm").replace(
-                "(define models '(\"codex/gpt-6.3-astra:medium\"))",
-                "(define models '(\"codex/gpt-6.1-sol:medium\" \"codex/gpt-6.3-astra:medium\" \"codex/gpt-6.1-terra:high\"))",
+            let config = std::path::PathBuf::from(home).join("settings.gleam");
+            let source = include_str!("../extensions/src/config.gleam").replace(
+                "c.defaults()",
+                "c.Settings(..c.defaults(), models: [c.preset(\"codex/gpt-6.1-sol:medium\"), c.preset(\"codex/gpt-6.3-astra:medium\"), c.preset(\"codex/gpt-6.1-terra:high\")])",
             );
             std::fs::write(config, source).expect("preset configuration");
         }
@@ -1684,10 +1853,12 @@ async fn terminal_chat() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/test-model:low").expect("preset");
     let key = "fixture-session".to_owned();
     let mut conversation = Conversation {
@@ -1749,7 +1920,7 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn malformed_quota_reset_preserves_reply_and_usage() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
@@ -1767,6 +1938,8 @@ async fn malformed_quota_reset_preserves_reply_and_usage() {
         socket.write_all(bytes).await.expect("reply");
     };
     let client = reqwest::Client::new();
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let mut conversation = Conversation::default();
     let (sender, mut receiver) = mpsc::channel(8);
@@ -1786,7 +1959,7 @@ async fn malformed_quota_reset_preserves_reply_and_usage() {
     assert!(matches!(receiver.try_recv(), Ok(chat::Update::MessageEnd)));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
@@ -1812,6 +1985,8 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
         final_socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("finish");
     };
     let client = reqwest::Client::new();
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let (sender, _receiver) = mpsc::channel(8);
     let local = Some(port);
@@ -1821,11 +1996,13 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
     assert!(conversation.omitted.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_reminder_only_reaches_next_request_above_target() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
     let client = reqwest::Client::new();
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let (sender, _receiver) = mpsc::channel(8);
     let mut conversation = Conversation::default();
@@ -1900,6 +2077,8 @@ async fn replay_fixture(fixture: &serde_json::Value) -> chat::Metrics {
         socket.write_all(bytes).await.expect("fixture");
     };
     let client = reqwest::Client::new();
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let mut conversation = Conversation::default();
     let (sender, mut receiver) = mpsc::channel(8);
@@ -1919,7 +2098,7 @@ async fn replay_fixture(fixture: &serde_json::Value) -> chat::Metrics {
     metrics
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replay_provider_corpus() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/provider");
     let mut count = 0_usize;
@@ -1957,7 +2136,7 @@ async fn replay_provider_corpus() {
     assert!(count >= 3);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn capture_only_allowed_metadata() {
     let path = std::env::temp_dir().join(format!("pank-response-{}.json", std::process::id()));
     if std::env::var_os("PANK_CAPTURE_TEST").is_some() {
@@ -1992,11 +2171,12 @@ async fn capture_only_allowed_metadata() {
 
 fn write_sources(home: &std::path::Path) {
     for (name, prompt, model) in [
-        ("settings/config.scm", "environment", "settings-model"),
-        ("custom.scm", "explicit", "explicit-model"),
+        ("settings/config.gleam", "environment", "gpt-6.2-astra"),
+        ("custom.gleam", "explicit", "gpt-6.2-sol"),
     ] {
         let source = format!(
-            "(register-provider \"codex\" (list (cons 'models '((\"{model}\" 272000 \"low\"))))) (define spinner #f) (define system-prompt \"{prompt}\") (define load-agents-md #f) (define models '(\"codex/{model}:low\"))"
+            r#"import pank/config as c
+pub fn settings() {{ c.Settings(..c.defaults(), system_prompt: "{prompt}", load_agents_md: c.NoAgentsMd, models: [c.preset("codex/{model}:low")]) }}"#
         );
         let file = home.join(name);
         std::fs::write(file, source).expect("config");
@@ -2014,7 +2194,7 @@ fn write_sources(home: &std::path::Path) {
     std::fs::write(original, bundled).expect("original");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_sources() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port().to_string();
@@ -2047,7 +2227,7 @@ async fn cli_sources() {
         }
         for flags in [
             vec![],
-            vec!["--config", "custom.scm", "--extensions-dir", "settings"],
+            vec!["--config", "custom.gleam", "--extensions-dir", "settings"],
             vec!["-e", "custom-agent.scm", "-e", "original-agent.scm"],
             vec!["--no-extensions"],
             vec!["--no-extensions", "-e", "custom-agent.scm"],
@@ -2058,11 +2238,11 @@ async fn cli_sources() {
     };
     let mock = async {
         for (prompt, model) in [
-            ("environment", "settings-model"),
-            ("explicit", "explicit-model"),
-            ("environment", "settings-model"),
-            ("environment", "settings-model"),
-            ("overridden", "settings-model"),
+            ("environment", "gpt-6.2-astra"),
+            ("explicit", "gpt-6.2-sol"),
+            ("environment", "gpt-6.2-astra"),
+            ("environment", "gpt-6.2-astra"),
+            ("overridden", "gpt-6.2-astra"),
         ] {
             let (socket, body, _) = capture(&server).await;
             assert_eq!(body.get("model").expect("model"), model);
@@ -2081,7 +2261,7 @@ async fn cli_sources() {
     std::fs::remove_dir_all(home).expect("cleanup");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn headless_chat() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port().to_string();

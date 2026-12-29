@@ -1,2 +1,0 @@
-(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models))))
-(define spinner #t) (define system-prompt "Main fixture") (define load-agents-md #t) (define subagents '(((name "builder") (model "codex/builder-model:low") (system-prompt "Esc fixture") (load-agents-md #f) (tools ("read" "background")))))

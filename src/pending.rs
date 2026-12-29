@@ -204,12 +204,16 @@ pub fn fetch(pending: &mut Pending, source: &Emitter, fetch: Fetch) -> Result<()
     Ok(())
 }
 
+pub async fn elapsed(key: String, delay: Duration) -> Event {
+    time::sleep(delay).await;
+    Event::Timer { key }
+}
+
 pub fn timer(pending: &mut Pending, source: &Emitter, key: String, delay: Duration) {
     let emitter = source.clone();
     let name = key.clone();
-    let event = Event::Timer { key: name };
     replace(pending, key, async move {
-        time::sleep(delay).await;
+        let event = elapsed(name, delay).await;
         events::emit(&emitter, &event);
     });
 }

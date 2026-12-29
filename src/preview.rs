@@ -119,7 +119,8 @@ pub async fn run(args: &Arguments) -> Result<String, Error> {
     let path = dir.as_path();
     let directory = Some(path);
     let strategy = extensions::edit_strategy(&settings);
-    let mut engine = runtime::runtime(directory, strategy).await?;
+    let provider = extensions::active(&settings);
+    let mut engine = runtime::runtime(&provider, directory, strategy).await?;
     let roles = extensions::preview_roles(&mut settings)?;
     if !roles.is_empty() {
         let (sender, _receiver) = tokio::sync::mpsc::channel(1);
@@ -128,7 +129,6 @@ pub async fn run(args: &Arguments) -> Result<String, Error> {
     }
     let names = extensions::role(&settings).map(|named| &named.tools);
     let options = config::options();
-    let provider = extensions::active(&settings);
     let restriction = pank::handoff::restriction(directory, &provider, false).await?;
     let unrestricted = restriction.is_none();
     runtime::select_tools(&mut engine, names, false, unrestricted, options)?;

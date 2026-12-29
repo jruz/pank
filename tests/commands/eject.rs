@@ -23,6 +23,8 @@ async fn copies_bundled_sources_without_overwriting_edits() {
         "mouse",
         "instructions",
         "config",
+        "models",
+        "accounts",
         "tools",
         "statusline",
         "layout",
@@ -36,8 +38,17 @@ async fn copies_bundled_sources_without_overwriting_edits() {
     ] {
         let output = eject(&home, name).await;
         assert!(output.status.success(), "{output:?}");
-        let (directory, file) = if matches!(name, "statusline" | "input" | "keybindings" | "mouse")
-        {
+        let (directory, file) = if matches!(
+            name,
+            "statusline"
+                | "input"
+                | "keybindings"
+                | "mouse"
+                | "layout"
+                | "config"
+                | "models"
+                | "accounts"
+        ) {
             ("extensions/src", format!("{name}.gleam"))
         } else {
             ("extensions", format!("{name}.scm"))

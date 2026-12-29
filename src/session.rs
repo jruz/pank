@@ -228,9 +228,15 @@ pub fn command(execution: &Execution, name: &str, arguments: &str) {
     emit(execution, &event);
 }
 
-pub fn select_model(execution: &Execution, provider: &provider::Provider, context: Option<u32>) {
+pub fn select_model(
+    execution: &Execution,
+    previous: &provider::Provider,
+    provider: &provider::Provider,
+    context: Option<u32>,
+) {
     let emitter = jobs::emitter(&execution.workers.jobs);
-    events::select_model(emitter, provider, context);
+    let prior = Some(previous);
+    events::update_model(emitter, prior, provider, context);
 }
 
 pub async fn activate(session: &mut Session) -> Result<(), Error> {

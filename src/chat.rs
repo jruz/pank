@@ -391,7 +391,7 @@ async fn request(
         serde_json::json!({"model":provider.model})
     } else {
         let serialized = serde_json::to_string(&replay)?;
-        runtime::body(runtime, provider, &instructions, serialized, key)?
+        runtime::body(runtime, provider, &instructions, &serialized, key)?
     };
     let sent = time::SystemTime::now()
         .duration_since(time::UNIX_EPOCH)?
@@ -429,19 +429,39 @@ async fn explain(
     runtime: &mut Runtime,
     provider: &Provider,
     reply: reqwest::Response,
-    limit: Option<time::Duration>,
+    timeout: Option<time::Duration>,
 ) -> Result<Rejection, Error> {
-    let name = provider.name.clone();
     let status = reply.status().to_string();
-    let bytes = silence::chunks::<Error>(reply, limit).try_concat().await?;
-    let body = String::from_utf8_lossy(&bytes).into_owned();
-    let now = time::SystemTime::now()
+    let bytes = silence::chunks::<Error>(reply, timeout)
+        .try_concat()
+        .await?;
+    let body = match serde_json::from_slice(&bytes) {
+        Ok(data) => data,
+        Err(error) => {
+            tracing::debug!(%error,"Non-JSON rejection");
+            serde_json::Value::Null
+        }
+    };
+    let timestamp = time::SystemTime::now()
         .duration_since(time::UNIX_EPOCH)?
-        .as_secs()
-        .to_string();
-    let args = vec![name, status, body, now];
-    let rejection = runtime::adapter(runtime, "provider-rejection", args)?;
-    Ok(rejection)
+        .as_secs();
+    let now = i64::try_from(timestamp).map_err(|error| {
+        tracing::error!(%error);
+        runtime::Error::Action("timestamp")
+    })?;
+    let event = pank_gleam::contracts::provider::Event::Rejection { status, body, now };
+    let adapter = runtime::policy(runtime);
+    let pank_gleam::contracts::provider::Reply::Rejected { message, limit } =
+        runtime::request(adapter, provider, event)?
+    else {
+        let action = runtime::Error::Action("rejection");
+        let error = Error::Runtime(action);
+        return Err(error);
+    };
+    let limit = limit.map(|value| UsageLimit {
+        resets_at: value.resets_at,
+    });
+    Ok(Rejection { limit, message })
 }
 
 async fn rejected(
@@ -491,6 +511,7 @@ async fn dispatch(
         settings
             .session_headers
             .iter()
+            .filter(|name| local_port.is_none() || transport::local_header(&settings, name))
             .fold(builder, |pending, name| pending.header(name, session))
     };
     let reply = transport::send(client, local_port, &settings, response_timeout, request).await?;
@@ -875,7 +896,8 @@ async fn stream(
         response_timeout,
         ..
     } = *link;
-    let mut start = history.len();
+    let round_start = history.len();
+    let mut start = round_start;
     let headers = reply.headers();
     let definition = runtime::policy(runtime);
     let quota = runtime::quota(definition, provider)?;
@@ -926,8 +948,7 @@ async fn stream(
                     .iter()
                     .map(|item| {
                         let adapter = runtime::policy(runtime);
-                        let payload = item.to_string();
-                        runtime::translate(adapter, provider, "normalize-item", payload)
+                        runtime::normalize(adapter, provider, item)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 break Ok(items);
@@ -950,6 +971,7 @@ async fn stream(
                 break Err(failure);
             }
             Event::Failed { response } => {
+                discard(history, round_start, output).await?;
                 let message = response.to_string();
                 let failure = failed(provider, message, None);
                 break Err(failure);
@@ -1618,11 +1640,12 @@ async fn finish_tool(
     let identity = id.clone();
     let finished = tool_update(identity, &result);
     output.send(finished).await?;
-    let args = vec![
-        serde_json::to_string(&id)?,
-        crate::images::content(&result.content, &result.images).to_string(),
-    ];
-    let item = runtime::adapter(runtime, "tool-output", args)?;
+    let event = pank_gleam::contracts::provider::Event::ToolOutput {
+        id: id.clone(),
+        content: crate::images::content(&result.content, &result.images),
+    };
+    let adapter = runtime::policy(runtime);
+    let item = runtime::record(adapter, event)?;
     Ok((item, result))
 }
 
@@ -1671,7 +1694,7 @@ async fn assemble(
     strategy: crate::edit::Strategy,
 ) -> Result<Assembled, Error> {
     let restriction = handoff::restriction(directory, provider, false).await?;
-    let mut runtime = runtime::runtime(directory, strategy).await?;
+    let mut runtime = runtime::runtime(provider, directory, strategy).await?;
     let extensions = events::tools(emitter).await?;
     runtime::extend(&mut runtime, extensions)?;
     let recall = input.compaction.is_some() || !input.omitted.is_empty();
@@ -1991,10 +2014,7 @@ fn record_round(
     if !items.is_empty() {
         input.history.truncate(start);
         for (offset, item) in items.iter().enumerate() {
-            if let Some(call) =
-                runtime::normalize::<Option<serde_json::Value>>(runtime, "invocation", item)?
-            {
-                let entry = runtime::normalize(runtime, "session-call", &call)?;
+            if let Some((call, entry)) = runtime::invocation(runtime, item)? {
                 let invocation = serde_json::from_value(call)?;
                 calls.push(invocation);
                 input.journal.records.insert(start + offset, entry);
@@ -2079,14 +2099,18 @@ async fn execute(
     if let Some(observer) = &input.experiment {
         crate::experiment::tool(observer, &id, &tool, content.status, duration);
     }
-    let args = vec![
-        serde_json::to_string(&id)?,
-        crate::images::content(&content.content, &content.images).to_string(),
-        duration.to_string(),
-        serde_json::to_string(&content.status)?,
-        serde_json::to_string(&content.details)?,
-    ];
-    let record = runtime::adapter(runtime, "session-result", args)?;
+    let event = pank_gleam::contracts::provider::Event::ResultEntry {
+        id: id.clone(),
+        content: crate::images::content(&content.content, &content.images),
+        elapsed: i64::try_from(duration).map_err(|error| {
+            tracing::error!(%error);
+            runtime::Error::Action("duration")
+        })?,
+        status: serde_json::to_value(content.status)?,
+        details: serde_json::to_value(&content.details)?,
+    };
+    let adapter = runtime::policy(runtime);
+    let record = runtime::record(adapter, event)?;
     let index = input.history.len();
     input.journal.records.insert(index, record);
     input.history.push(result);

@@ -62,6 +62,8 @@ async fn turn(
     let user = json!({"role":"user","content":text});
     conversation.history.push(user);
     let client = reqwest::Client::new();
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let selected = provider::preset(preset).expect("preset");
     let (sender, mut receiver) = mpsc::channel(256);
     let local = Some(port);
@@ -120,7 +122,7 @@ async fn use_tools(
     (first, second, metrics, updates)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deepseek_streams_text_and_replays_tool_calls() {
     let server = listen().await;
     let mut conversation = Conversation::default();
@@ -162,7 +164,7 @@ async fn deepseek_streams_text_and_replays_tool_calls() {
     assert_eq!(requests::cached(&usage), Some(3000));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deepseek_history_moves_between_providers() {
     let server = listen().await;
     let mut conversation = Conversation::default();
@@ -200,7 +202,7 @@ async fn deepseek_history_moves_between_providers() {
     assert_eq!(field(&resumed, "/input/1/content/0/text"), "Read both");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deepseek_sends_results_before_notes() {
     let server = listen().await;
     let mut conversation = Conversation::default();
@@ -235,7 +237,7 @@ async fn deepseek_sends_results_before_notes() {
     assert_eq!(field(&body, "/input/6/content"), "second note");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deepseek_reports_failed_and_cut_off_replies() {
     for (fixture, reason) in [(FAILED, "Overloaded"), (INCOMPLETE, "max_output_tokens")] {
         let server = listen().await;

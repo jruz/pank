@@ -45,6 +45,8 @@ async fn worker(
     };
     let (sender, mut updates) = mpsc::channel(8);
     let client = reqwest::Client::new();
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let mut input = context::Conversation::default();
     input
@@ -86,7 +88,7 @@ async fn worker(
     (result, events)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worker_emits_completed_assistant_text_once_with_or_without_deltas() {
     let registry = jobs::Registry::default();
     let text = |value: &str| {
@@ -113,7 +115,7 @@ async fn worker_emits_completed_assistant_text_once_with_or_without_deltas() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_completion_policy_fails_only_the_owning_turn() {
     let pid = std::process::id();
     let root = std::env::temp_dir().join(format!("pank-worker-delivery-{pid}"));

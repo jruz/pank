@@ -12,13 +12,12 @@ use tokio::{
     net, process,
 };
 
-const CONFIG: &str = r#"(define models '("codex/gpt-6.3-astra:medium"))
-(define spinner #f)
-(define system-prompt "Main fixture")
-(define load-agents-md #f)
-(define subagents
-  '(((name "builder") (load-agents-md #f) (model "codex/gpt-6.3-astra:medium")
-     (system-prompt "Build fixture") (tools ("read" "shout")))))"#;
+const CONFIG: &str = r#"import pank/config as c
+pub fn settings() {
+  let builder = c.subagent("builder", "Build fixture", c.preset("codex/gpt-6.3-astra:medium"), ["read", "shout"])
+  c.Settings(..c.defaults(), system_prompt: "Main fixture", load_agents_md: c.NoAgentsMd,
+    subagents: [c.Subagent(..builder, load_agents_md: c.NoAgentsMd)])
+}"#;
 
 const FLAG_AGENT: &str = r#"
 (define expanded (extension-flag "report-expanded" "boolean" #f "Expand the report"))
@@ -30,15 +29,19 @@ const FLAG_AGENT: &str = r#"
 
 const GUIDANCE: &str = "Never display credentials.\nCompacting context or changing turn selection invalidates the cached prefix from the first change. Prefer appending normally; use compact_context when available and tool history consumes the budget.";
 
-const NAMED: &str = r#"(define models '(("codex/gpt-6.3-astra" (effort "medium") (fast #f))))
-(define system-prompt "parent only")
-(define subagents
-  '(((name "worker") (load-agents-md "project") (model "codex/gpt-6.3-astra")
-     (effort "high") (fast #t) (system-prompt "build only")
-     (tools ("read" "edit" "write" "background")))
-    ((name "reviewer") (load-agents-md "project") (model "codex/gpt-6.3-astra")
-     (effort "low") (fast #t) (system-prompt "review only")
-     (tools ("read" "background")))))"#;
+const NAMED: &str = r#"import pank/config as c
+fn role(name, prompt, level, tools) {
+  let model = c.Preset("codex/gpt-6.3-astra", [c.Effort(level), c.Fast(True)])
+  c.subagent(name, prompt, model, tools)
+}
+pub fn settings() {
+  c.Settings(..c.defaults(), system_prompt: "parent only",
+    models: [c.Preset("codex/gpt-6.3-astra", [c.Effort("medium"), c.Fast(False)])],
+    subagents: [
+      role("worker", "build only", "high", ["read", "edit", "write", "background"]),
+      role("reviewer", "review only", "low", ["read", "background"]),
+    ])
+}"#;
 
 const SHOUT: &str = r#"(register-tool "shout" "Repeat text loudly"
   "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}"
@@ -63,6 +66,11 @@ struct Fixture {
     cwd: path::PathBuf,
     root: path::PathBuf,
     server: net::TcpListener,
+}
+
+fn select_role(settings: &str, name: &str) -> String {
+    let field = format!(r#"role: c.Present("{name}"), subagents:"#);
+    settings.replace("subagents:", &field)
 }
 
 fn trace(file: &path::Path) -> String {
@@ -98,7 +106,7 @@ async fn fixture(name: &str, extensions: &[(&str, &str)]) -> Fixture {
     let id = std::process::id();
     let root = env::temp_dir().join(format!("pank-extensions-{name}-{id}"));
     fs::create_dir_all(&root).await.expect("directory");
-    for (file, source) in extensions.iter().chain(&[("config.scm", CONFIG)]) {
+    for (file, source) in extensions.iter().chain(&[("config.gleam", CONFIG)]) {
         let path = root.join(file);
         fs::write(path, source).await.expect("extension");
     }
@@ -517,14 +525,15 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         let file = dir.join("AGENTS.md");
         fs::write(file, text).await.expect("instructions");
     }
-    let config = fixture.root.join("config.scm");
+    let config = fixture.root.join("config.gleam");
     skill(&fixture.cwd, "guide", "demo", "role guidance").await;
     skill(&fixture.cwd, "personal", "private", "parent skills").await;
-    let settings = NAMED.replace(
-        "(load-agents-md \"project\")",
-        "(load-agents-md \"project\") (no-skills #t) (skills (\"guide\")) (inject-skills #t)",
-    );
-    let settings = format!("{settings}\n(define skills '(\"personal\"))");
+    let settings = NAMED
+        .replace(
+            "c.subagent(name, prompt, model, tools)",
+            r#"c.Subagent(..c.subagent(name, prompt, model, tools), no_skills: True, skills: ["guide"], inject_skills: True)"#,
+        )
+        .replace("subagents:", r#"skills: ["personal"], subagents:"#);
     for (name, effort, prompt) in [
         ("worker", "high", "build only"),
         ("reviewer", "low", "review only"),
@@ -563,7 +572,7 @@ async fn named_roles_match_delegation_in_terminal_and_print() {
         assert_eq!(delegated, isolated);
         let unchanged = fs::read_to_string(&config).await.expect("settings");
         assert_eq!(unchanged, settings);
-        let selected = format!("{settings}\n(define role \"{name}\")");
+        let selected = select_role(&settings, name);
         fs::write(&config, selected).await.expect("selected role");
         let print = headless(&fixture, "Phase 5");
         let printed = role_request(&fixture, name, print).await;
@@ -728,21 +737,21 @@ async fn invalid_skills_fail_before_request() {
 }
 
 #[tokio::test]
-async fn scheme_prompt_is_literal_even_when_a_file_matches() {
+async fn gleam_prompt_is_literal_even_when_a_file_matches() {
     let fixture = fixture(
         "prompt-collision",
-        &[("selected.scm", NAMED), ("parent only", "file contents")],
+        &[("selected.gleam", NAMED), ("parent only", "file contents")],
     )
     .await;
     for (flags, expected) in [
         (
-            vec!["--config", "selected.scm", "--show-prompt"],
+            vec!["--config", "selected.gleam", "--show-prompt"],
             "parent only",
         ),
         (
             vec![
                 "--config",
-                "selected.scm",
+                "selected.gleam",
                 "--system-prompt",
                 "parent only",
                 "--show-prompt",
@@ -761,18 +770,17 @@ async fn scheme_prompt_is_literal_even_when_a_file_matches() {
 #[tokio::test]
 async fn only_selected_preset_receives_cli_preferences() {
     let fixture = fixture("mixed", &[]).await;
-    let config = fixture.root.join("config.scm");
+    let config = fixture.root.join("config.gleam");
     let astra = "codex/gpt-6.3-astra:medium";
     let claude = "claude/claude-opus-5-6:medium";
-    for (first, second, selection) in [
-        (astra, claude, ""),
-        (
-            claude,
-            astra,
-            "(define (select-model presets current advance) (cadr presets))",
-        ),
-    ] {
-        let source = format!("(define models '(\"{first}\" \"{second}\"))\n{selection}");
+    let presets = |first: &str, second: &str| {
+        format!(
+            r#"import pank/config as c
+pub fn settings() {{ c.Settings(..c.defaults(), models: [c.preset("{first}"), c.preset("{second}")]) }}"#
+        )
+    };
+    for second in [claude, "openai/gpt-5.4:low"] {
+        let source = presets(astra, second);
         fs::write(&config, source).await.expect("mixed presets");
         for (flags, effort, fast) in [
             (
@@ -795,7 +803,7 @@ async fn only_selected_preset_receives_cli_preferences() {
             assert_eq!(settings.get("fast").expect("fast"), fast);
         }
     }
-    let source = format!("(define models '(\"{claude}\" \"{astra}\"))");
+    let source = presets(claude, astra);
     fs::write(&config, source).await.expect("Claude selected");
     for (flags, reason) in [
         (vec!["--fast", "--show-config"], "Fast unavailable"),
@@ -957,7 +965,7 @@ async fn extension_flags_fail_before_provider_contact() {
 
 #[tokio::test]
 async fn isolated_previews() {
-    let mut fixture = fixture("preview", &[("selected.scm", NAMED)]).await;
+    let mut fixture = fixture("preview", &[("selected.gleam", NAMED)]).await;
     fixture.cwd = fixture.root.join("project");
     let global = fixture.root.join(".config/pank");
     for (dir, body) in [(&global, "global"), (&fixture.cwd, "project only")] {
@@ -965,10 +973,13 @@ async fn isolated_previews() {
         let file = dir.join("AGENTS.md");
         fs::write(file, body).await.expect("rules");
     }
-    let config = fixture.root.join("config.scm");
-    fs::write(config, "(error \"unexpected personal config\")")
-        .await
-        .expect("personal config");
+    let config = fixture.root.join("config.gleam");
+    fs::write(
+        config,
+        r#"pub fn settings() { panic as "unexpected personal config" }"#,
+    )
+    .await
+    .expect("personal config");
     let path = fixture.cwd.join("extra.md");
     fs::write(path, "additional").await.expect("prompt file");
     let baseline = cli(
@@ -990,7 +1001,7 @@ async fn isolated_previews() {
         &fixture,
         &[
             "--config",
-            "../selected.scm",
+            "../selected.gleam",
             "--no-extensions",
             "--role",
             "worker",
@@ -1034,9 +1045,9 @@ async fn isolated_previews() {
 #[tokio::test]
 async fn preview_without_services() {
     let fixture = fixture("services", &[]).await;
-    let config = fixture.root.join("config.scm");
-    let source = r#"(define system-prompt "private fixture")
-        (define mcp-servers '(((name "fixture") (command ("sh" "-c" "touch started")))))"#;
+    let config = fixture.root.join("config.gleam");
+    let source = r#"import pank/config as c
+pub fn settings() { c.Settings(..c.defaults(), system_prompt: "private fixture", mcp_servers: [c.McpServer("fixture", c.Process(["sh", "-c", "touch started"], []))]) }"#;
     fs::write(&config, source).await.expect("config");
     let flags = [
         "--show-config",
@@ -1146,7 +1157,7 @@ async fn invalid_cli_stops_before_provider_contact() {
     for args in [
         vec!["--phase", "0", "--print"],
         vec!["--phase", "5", "--print", "other"],
-        vec!["--no-config", "--config", "config.scm", "-p", "test"],
+        vec!["--no-config", "--config", "config.gleam", "-p", "test"],
         vec![
             "--model",
             "codex/gpt-6.3-astra:low",
@@ -1171,7 +1182,7 @@ async fn invalid_cli_stops_before_provider_contact() {
 #[tokio::test]
 async fn bad_role_stops_before_provider_contact() {
     let fixture = fixture("bad-role", &[("statusline.gleam", STATUS)]).await;
-    let config = fixture.root.join("config.scm");
+    let config = fixture.root.join("config.gleam");
     for (name, settings, reason) in [
         ("missing", NAMED.to_owned(), "Unknown subagent role"),
         (
@@ -1185,7 +1196,7 @@ async fn bad_role_stops_before_provider_contact() {
             "missing_tool",
         ),
     ] {
-        let selected = format!("{settings}\n(define role \"{name}\")");
+        let selected = select_role(&settings, name);
         fs::write(&config, selected).await.expect("settings");
         let output = tokio::select! {
             result = headless(&fixture, "Phase 5") => result,
@@ -1268,10 +1279,10 @@ async fn workspace_child(server: &net::TcpListener) {
 async fn terminated_worker_keeps_its_workspace_transcript() {
     let fixture = fixture("workspace", &[("shout.scm", SHOUT)]).await;
     let config = CONFIG.replace(
-        "(name \"builder\") (load-agents-md #f)",
-        "(name \"builder\") (load-agents-md \"project\")",
+        "..builder, load_agents_md: c.NoAgentsMd",
+        "..builder, load_agents_md: c.ProjectAgentsMd",
     );
-    let settings = fixture.root.join("config.scm");
+    let settings = fixture.root.join("config.gleam");
     fs::write(settings, config).await.expect("config");
     let workspace = fixture.root.join("worker");
     fs::create_dir(&workspace).await.expect("workspace");
@@ -1291,12 +1302,7 @@ async fn terminated_worker_keeps_its_workspace_transcript() {
 #[tokio::test]
 async fn worker_hands_off_within_its_context_window() {
     let fixture = fixture("window", &[("shout.scm", SHOUT)]).await;
-    let config = format!(
-        r#"(register-provider "codex" (list (cons 'models (cons '("gpt-6.3-astra" 272000 "medium") codex-models))))
-{CONFIG}"#
-    );
-    let settings = fixture.root.join("config.scm");
-    fs::write(settings, config).await.expect("model window");
+
     let file = fixture.root.join("large.txt");
     let large = "x".repeat(60_000);
     fs::write(&file, large).await.expect("file");

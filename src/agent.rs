@@ -6,6 +6,7 @@ use crate::{
     runtime::{self, Activity, Runtime},
     sessions,
 };
+use pank_gleam::contracts::provider::{Event as Input, Reply};
 use serde::Deserialize as _;
 use serde_json::Value;
 
@@ -90,8 +91,7 @@ fn map_acp_event(
             metadata,
         } => {
             let turn = if let Some(meta) = metadata {
-                let args = vec![provider.name.clone(), meta.to_string()];
-                match runtime::adapter(runtime, "provider-acp-usage", args) {
+                match runtime::acp_usage(runtime, provider, meta) {
                     Ok(counts) => counts,
                     Err(error) => {
                         let runtime::Error::Json(cause) = error else {
@@ -147,7 +147,7 @@ async fn step(
             }
             AttachmentSession::Process(_) => {
                 let line = process::read(&mut attachment.process).await?;
-                runtime::activity(runtime, provider, line)?
+                runtime::activity(runtime, provider, &line)?
             }
         };
         match &activity {
@@ -256,8 +256,20 @@ async fn launch(
 
 fn select(runtime: &mut Runtime, provider: &Provider) -> Result<Selection, Error> {
     let level = provider::thinking_text(&provider.effort).to_owned();
-    let args = vec![provider.model.clone(), level];
-    let selection = runtime::provide(runtime, provider, "process-select", args)?;
+    let name = provider.model.clone();
+    let event = Input::Select {
+        model: pank_gleam::domain::model(name).map_err(runtime::Error::from)?,
+        effort: level,
+    };
+    let Reply::Selection(data) = ({
+        let adapter = runtime::policy(runtime);
+        runtime::request(adapter, provider, event)?
+    }) else {
+        let failure = runtime::Error::Action("selection");
+        let error = Error::Runtime(failure);
+        return Err(error);
+    };
+    let selection = serde_json::from_value(data)?;
     Ok(selection)
 }
 
@@ -277,8 +289,16 @@ async fn resume(
     let Some(saved) = checkpoint(input, provider)? else {
         return Ok(None);
     };
-    let args = vec![saved.session.to_string()];
-    let arguments: Vec<String> = runtime::provide(runtime, provider, "process-resume", args)?;
+    let session = saved.session.clone();
+    let event = Input::Resume(session);
+    let Reply::Arguments(arguments) = ({
+        let adapter = runtime::policy(runtime);
+        runtime::request(adapter, provider, event)?
+    }) else {
+        let failure = runtime::Error::Action("resume");
+        let error = Error::Runtime(failure);
+        return Err(error);
+    };
     match launch(runtime, provider, settings, saved.mark, &arguments).await {
         Ok(attachment) => {
             let resumed = Some(attachment);
@@ -447,13 +467,20 @@ fn deliver(
         process::write(&attachment.process, &selected.input);
     }
     let replay = runtime::replay(runtime, provider, items)?;
-    let args = vec![
-        mode.to_owned(),
-        serde_json::to_string(&replay)?,
-        serde_json::to_string(&prompt.note)?,
-        serde_json::to_string(&prompt.completion)?,
-    ];
-    let lines: Vec<String> = runtime::provide(runtime, provider, "process-input", args)?;
+    let history = replay
+        .into_iter()
+        .map(std::borrow::Cow::into_owned)
+        .collect();
+    let note = serde_json::to_value(prompt.note)?;
+    let completion = serde_json::to_value(prompt.completion)?;
+    let lines = runtime::process_input(
+        runtime,
+        provider,
+        mode == "restore",
+        history,
+        note,
+        completion,
+    )?;
     process::write(&attachment.process, &lines);
     Ok(())
 }

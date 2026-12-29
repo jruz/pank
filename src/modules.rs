@@ -2,15 +2,7 @@ use crate::config::{self, Script, embedded};
 use clap::ValueEnum as _;
 use std::{ffi, io, path};
 
-const DISPATCHERS: [(Extension, &str); 7] = [
-    (
-        Extension::Accounts,
-        include_str!("../extensions/accounts-dispatch.scm"),
-    ),
-    (
-        Extension::CodexModels,
-        include_str!("../extensions/codex-models-dispatch.scm"),
-    ),
+const DISPATCHERS: [(Extension, &str); 5] = [
     (
         Extension::Exa,
         include_str!("../extensions/exa-dispatch.scm"),
@@ -33,32 +25,15 @@ const DISPATCHERS: [(Extension, &str); 7] = [
     ),
 ];
 
-const PROVIDERS: &[Extension] = &[
-    Extension::Providers,
-    Extension::Adapter,
-    Extension::Codex,
-    Extension::Openai,
-    Extension::Deepseek,
-    Extension::Claude,
-    Extension::Agy,
-];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Extension {
     Accounts,
     Activityline,
-    Adapter,
     Agent,
-    Agy,
     Block,
-    Claude,
-    Codex,
-    CodexModels,
     Commands,
     Config,
     Conversation,
-    Deepseek,
-    DeepseekAccount,
     Exa,
     Facts,
     Help,
@@ -73,9 +48,7 @@ pub enum Extension {
     Messenger,
     Models,
     Mouse,
-    Openai,
     Preview,
-    Providers,
     Statusline,
     Stop,
     Theme,
@@ -88,19 +61,12 @@ pub enum Extension {
 pub fn file(extension: Extension) -> &'static str {
     match extension {
         Extension::Activityline => "activityline.gleam",
-        Extension::Accounts => "accounts.scm",
-        Extension::Adapter => "adapter.scm",
+        Extension::Accounts => "accounts.gleam",
         Extension::Agent => "agent.scm",
-        Extension::Agy => "providers/agy.scm",
-        Extension::Claude => "providers/claude.scm",
         Extension::Block => "block.gleam",
-        Extension::Codex => "providers/codex.scm",
-        Extension::CodexModels => "codex-models.scm",
         Extension::Commands => "commands.gleam",
-        Extension::Config => "config.scm",
         Extension::Conversation => "conversation.gleam",
-        Extension::DeepseekAccount => "deepseek-account.scm",
-        Extension::Deepseek => "providers/deepseek.scm",
+        Extension::Config => "config.gleam",
         Extension::Exa => "exa.scm",
         Extension::Facts => "facts.gleam",
         Extension::Help => "help.gleam",
@@ -113,11 +79,9 @@ pub fn file(extension: Extension) -> &'static str {
         Extension::Mcp => "mcp.scm",
         Extension::Messages => "messages.gleam",
         Extension::Messenger => "messenger.scm",
-        Extension::Models => "models.scm",
+        Extension::Models => "models.gleam",
         Extension::Mouse => "mouse.gleam",
-        Extension::Openai => "providers/openai.scm",
         Extension::Preview => "preview.gleam",
-        Extension::Providers => "providers.scm",
         Extension::Statusline => "statusline.gleam",
         Extension::Stop => "stop.gleam",
         Extension::Theme => "theme.gleam",
@@ -131,19 +95,12 @@ pub fn file(extension: Extension) -> &'static str {
 pub fn source(extension: Extension) -> &'static str {
     match extension {
         Extension::Activityline => include_str!("../extensions/src/activityline.gleam"),
-        Extension::Accounts => include_str!("../extensions/accounts.scm"),
-        Extension::Adapter => include_str!("../extensions/adapter.scm"),
+        Extension::Accounts => include_str!("../extensions/src/accounts.gleam"),
         Extension::Agent => include_str!("../extensions/agent.scm"),
-        Extension::Agy => include_str!("../extensions/providers/agy.scm"),
-        Extension::Claude => include_str!("../extensions/providers/claude.scm"),
         Extension::Block => include_str!("../extensions/src/block.gleam"),
-        Extension::Codex => include_str!("../extensions/providers/codex.scm"),
-        Extension::CodexModels => include_str!("../extensions/codex-models.scm"),
         Extension::Commands => include_str!("../extensions/src/commands.gleam"),
-        Extension::Config => include_str!("../extensions/config.scm"),
         Extension::Conversation => include_str!("../extensions/src/conversation.gleam"),
-        Extension::DeepseekAccount => include_str!("../extensions/deepseek-account.scm"),
-        Extension::Deepseek => include_str!("../extensions/providers/deepseek.scm"),
+        Extension::Config => include_str!("../extensions/src/config.gleam"),
         Extension::Exa => include_str!("../extensions/exa.scm"),
         Extension::Facts => include_str!("../extensions/src/facts.gleam"),
         Extension::Help => include_str!("../extensions/src/help.gleam"),
@@ -156,11 +113,9 @@ pub fn source(extension: Extension) -> &'static str {
         Extension::Mcp => include_str!("../extensions/mcp.scm"),
         Extension::Messages => include_str!("../extensions/src/messages.gleam"),
         Extension::Messenger => include_str!("../extensions/messenger.scm"),
-        Extension::Models => include_str!("../extensions/models.scm"),
+        Extension::Models => include_str!("../extensions/src/models.gleam"),
         Extension::Mouse => include_str!("../extensions/src/mouse.gleam"),
-        Extension::Openai => include_str!("../extensions/providers/openai.scm"),
         Extension::Preview => include_str!("../extensions/src/preview.gleam"),
-        Extension::Providers => include_str!("../extensions/providers.scm"),
         Extension::Statusline => include_str!("../extensions/src/statusline.gleam"),
         Extension::Stop => include_str!("../extensions/src/stop.gleam"),
         Extension::Theme => include_str!("../extensions/src/theme.gleam"),
@@ -178,23 +133,9 @@ fn chain(extension: Extension) -> Vec<Extension> {
     {
         return Vec::new();
     }
-    if matches!(extension, Extension::DeepseekAccount) {
-        return vec![
-            Extension::Providers,
-            Extension::Adapter,
-            Extension::Deepseek,
-            extension,
-        ];
-    }
-    if matches!(extension, Extension::Providers) {
-        return PROVIDERS.to_vec();
-    }
-    if matches!(extension, Extension::Config) {
-        return [PROVIDERS, &[Extension::Models, Extension::Config]].concat();
-    }
+
     if matches!(extension, Extension::Mcp) {
-        let settings = [Extension::Models, Extension::Config, Extension::Mcp];
-        return [PROVIDERS, &settings].concat();
+        return vec![Extension::Mcp];
     }
     vec![extension]
 }
@@ -243,25 +184,6 @@ pub async fn module(extension: Extension, path: Option<&path::Path>) -> io::Resu
     Ok(scripts)
 }
 
-async fn custom_providers(directory: &path::Path) -> io::Result<Vec<Script>> {
-    let mut scripts = Vec::new();
-    for name in config::providers(directory).await? {
-        if is_bundled(&name) {
-            continue;
-        }
-        let path = directory.join(&name);
-        let source = config::source(&path, &name).await?;
-        scripts.extend(source);
-    }
-    Ok(scripts)
-}
-
-fn provider(extension: Extension) -> Option<&'static str> {
-    file(extension)
-        .strip_prefix(config::PROVIDERS)?
-        .strip_suffix(".scm")
-}
-
 pub async fn scripts(extension: Extension, directory: &path::Path) -> io::Result<Vec<Script>> {
     let mut scripts = Vec::new();
     for item in chain(extension) {
@@ -269,18 +191,8 @@ pub async fn scripts(extension: Extension, directory: &path::Path) -> io::Result
         let file = path.as_path();
         let source = Some(file);
         let assembly = module(item, source);
-        let mut layers = Box::pin(assembly).await?;
-        if let Some(name) = provider(item) {
-            let restoration = config::models(name);
-            let saved = Box::pin(restoration).await?;
-            layers.splice(0..0, saved);
-        }
+        let layers = Box::pin(assembly).await?;
         scripts.extend(layers);
-        if PROVIDERS.last() == Some(&item) {
-            let discovery = custom_providers(directory);
-            let custom = Box::pin(discovery).await?;
-            scripts.extend(custom);
-        }
     }
     Ok(scripts)
 }
@@ -305,6 +217,20 @@ fn basename(extension: Extension) -> &'static str {
 }
 
 pub fn explicit(path: &path::Path) -> io::Result<String> {
+    if path
+        .parent()
+        .is_some_and(|parent| parent.ends_with("providers"))
+        && let Some(file) = path.file_name().and_then(ffi::OsStr::to_str)
+    {
+        if path.extension().is_some_and(|kind| kind == "scm") {
+            let reason = format!("Replace providers/{file} with a Gleam provider");
+            let error = io::Error::other(reason);
+            return Err(error);
+        }
+        if path.extension().is_some_and(|kind| kind == "gleam") {
+            return Ok(format!("{}{file}", config::PROVIDERS));
+        }
+    }
     let invalid = || {
         let message = format!("Expected a Gleam or Scheme extension: {}", path.display());
         io::Error::other(message)
@@ -332,7 +258,7 @@ pub fn explicit(path: &path::Path) -> io::Result<String> {
     }
     config::check_migration(name)?;
     if name == file(Extension::Config) {
-        let error = io::Error::other("Use --config for config.scm");
+        let error = io::Error::other("Use --config for config.gleam");
         return Err(error);
     }
     let provider = path
@@ -364,9 +290,8 @@ pub async fn flags(
 ) -> io::Result<Vec<crate::flags::Declaration>> {
     let mut paths = Vec::new();
     if let Some(root) = directory {
-        let mut names = config::names(root).await?;
-        let providers = config::providers(root).await?;
-        names.extend(providers);
+        let names = config::names(root).await?;
+
         for name in names {
             if name != "config.scm" && !(no_mcp && name == "mcp.scm") {
                 let file = root.join(name);

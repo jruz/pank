@@ -34,12 +34,10 @@ pub async fn fetch(
     client: &reqwest::Client,
     port: Option<u16>,
     provider: &provider::Provider,
-    directory: &std::path::Path,
 ) -> Result<chat::Metrics, Error> {
-    let root = Some(directory);
-    let mut adapter = runtime::adapter_policy(root).await?;
-    let name = provider.name.clone();
-    let endpoint: Option<String> = runtime::query(&mut adapter, "provider-status", vec![name])?;
+    let selected = Some(provider);
+    let mut adapter = runtime::adapter_policy(selected).await?;
+    let endpoint = runtime::status_endpoint(&adapter, provider)?;
     let Some(endpoint) = endpoint else {
         let metrics = chat::Metrics::default();
         return Ok(metrics);
@@ -63,7 +61,7 @@ async fn load(
     client: &reqwest::Client,
     port: Option<u16>,
     provider: &provider::Provider,
-    adapter: &mut runtime::Adapter,
+    adapter: &mut crate::providers::Adapter,
     endpoint: &str,
 ) -> Result<chat::Metrics, Error> {
     let settings = runtime::transport(adapter, provider)?;
@@ -74,7 +72,20 @@ async fn load(
     };
     let response = transport::send(client, port, &settings, None, request).await?;
     let raw = response.error_for_status()?.text().await?;
-    let windows: Vec<chat::Window> = runtime::translate(adapter, provider, "status-windows", raw)?;
+    let data = serde_json::from_str(&raw).map_err(runtime::Error::Json)?;
+    let event = pank_gleam::contracts::provider::Event::Status(data);
+    let pank_gleam::contracts::provider::Reply::Windows(rows) =
+        runtime::request(adapter, provider, event)?
+    else {
+        let action = runtime::Error::Action("status windows");
+        let error = Error::Runtime(action);
+        return Err(error);
+    };
+    let windows: Vec<chat::Window> = {
+        let array = serde_json::Value::Array(rows);
+        serde_json::from_value(array)
+    }
+    .map_err(runtime::Error::Json)?;
     let mut metrics = chat::Metrics::default();
     for window in windows {
         match runtime::slot(adapter, provider, window.minutes)? {

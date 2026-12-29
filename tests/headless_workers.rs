@@ -290,7 +290,7 @@ async fn commentary(server: &net::TcpListener, root: &std::path::Path) {
     let (parent, worker, _, spawned) = spawn_requests(server).await;
     let id = delegation::session(&spawned, "a");
     answer(parent, "waiting").await;
-    let args = serde_json::json!({"path":"config.scm"});
+    let args = serde_json::json!({"path":"config.gleam"});
     let tool = serde_json::json!({"type":"function_call","name":"read","call_id":"probe","arguments":args.to_string()});
     respond(worker, tool, "reading the file").await;
     let (reply, request) = capture(server).await;
@@ -568,10 +568,14 @@ async fn failed_headless_turn_saves_completed_tools_and_reports_save_errors() {
     let root = std::env::temp_dir().join(format!("pank-failed-headless-{port}"));
     let directory = root.join(".config/pank");
     tokio::fs::create_dir_all(&directory).await.expect("home");
-    let settings = directory.join("config.scm");
-    tokio::fs::write(settings, "(define request-retries 0)")
-        .await
-        .expect("config");
+    let settings = directory.join("config.gleam");
+    tokio::fs::write(
+        settings,
+        "import pank/config as c
+pub fn settings() { c.Settings(..c.defaults(), request_retries: 0) }",
+    )
+    .await
+    .expect("config");
     let probe = root.join("probe");
     tokio::fs::write(probe, "retained output")
         .await
@@ -656,7 +660,16 @@ async fn fail_after_tool(server: &net::TcpListener) {
 async fn configure(root: &std::path::Path, scenario: &Scenario) {
     let share = root.join(".local/share");
     tokio::fs::create_dir_all(share).await.expect("directory");
-    let config = r#"(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define request-retries 0) (define load-agents-md #f) (define system-prompt "Main fixture") (define subagents '(((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read")))))"#;
+    let catalog =
+        include_str!("../extensions/src/models.gleam").replace("gpt-6.2-astra", "builder-model");
+    let models = root.join("models.gleam");
+    tokio::fs::write(models, catalog).await.expect("models");
+    let config = r#"import pank/config as c
+pub fn settings() {
+  let builder = c.subagent("builder", "Build fixture", c.preset("codex/builder-model:medium"), ["read"])
+  c.Settings(..c.defaults(), request_retries: 0, load_agents_md: c.NoAgentsMd, system_prompt: "Main fixture",
+    subagents: [c.Subagent(..builder, load_agents_md: c.NoAgentsMd)])
+}"#;
     let config = match scenario {
         Scenario::Jobs => config.replace("\"read\"", "\"background\""),
         Scenario::Limit => {
@@ -691,7 +704,7 @@ async fn configure(root: &std::path::Path, scenario: &Scenario) {
             tokio::fs::create_dir_all(invalid)
                 .await
                 .expect("invalid instruction file");
-            config.replace("(load-agents-md #f)", "(load-agents-md #t)")
+            config.replace("c.NoAgentsMd", "c.AllAgentsMd")
         }
         Scenario::Restart
         | Scenario::Shutdown
@@ -701,7 +714,7 @@ async fn configure(root: &std::path::Path, scenario: &Scenario) {
         | Scenario::Steering
         | Scenario::Streamed => config.to_owned(),
     };
-    let path = root.join("config.scm");
+    let path = root.join("config.gleam");
     tokio::fs::write(path, config).await.expect("config");
 }
 

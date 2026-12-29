@@ -169,7 +169,7 @@ async fn workspace(name: &str) -> PathBuf {
     home
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn process_restarts_keep_the_prefix_and_identify_changes() {
     let (server, port) = listen().await;
     let home = workspace("restart").await;
@@ -208,8 +208,9 @@ async fn process_restarts_keep_the_prefix_and_identify_changes() {
     let registered = last_change(&home, port).await;
     assert_eq!(registered, [Change::Tools]);
 
-    let config = home.join(".config/pank/config.scm");
-    let models = r#"(define models '("codex/gpt-6.1-sol:high"))"#;
+    let config = home.join(".config/pank/config.gleam");
+    let models = r#"import pank/config as c
+pub fn settings() { c.Settings(..c.defaults(), models: [c.preset("codex/gpt-6.1-sol:high")]) }"#;
     fs::write(config, models).await.expect("config");
     let switched = answer(&server, None);
     restart(&home, port, "fifth", switched).await;
@@ -259,6 +260,8 @@ async fn send(server: &net::TcpListener, conversation: &mut Conversation, text: 
     let user = json!({"role":"user","content":text});
     conversation.history.push(user);
     let client = reqwest::Client::new();
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let (sender, _receiver) = mpsc::channel(256);
     let local = Some(port);
@@ -277,7 +280,7 @@ fn compared(conversation: &Conversation) -> &[Change] {
     latest.changed.as_deref().expect("comparison")
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resumed_request_matches_an_uninterrupted_continuation() {
     let (server, _) = listen().await;
     let root = directory("continuation").await;
@@ -305,7 +308,7 @@ async fn resumed_request_matches_an_uninterrupted_continuation() {
     fs::remove_dir_all(root).await.expect("cleanup");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restoring_an_omitted_turn_restores_the_original_prefix() {
     let (server, _) = listen().await;
     let mut conversation = Conversation::default();

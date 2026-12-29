@@ -1,17 +1,27 @@
 use super::{json, render};
 use crate::{
-    accounts, catalogs, config,
+    catalogs, config,
     connection::{Connection, Declaration},
     events, peers, provider_endpoints,
     transport::Authentication,
 };
+use pank_gleam::contracts::config::{McpAuth, McpConnection, McpServer};
 use serde_json::Value;
-use std::{io, sync, time::Duration};
+use std::{
+    io,
+    sync::{
+        self,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use steel::{
     rvals::SteelVal,
     steel_vm::{engine::Engine, register_fn::RegisterFn as _},
 };
 use tokio::sync::watch;
+
+static CAN_CONTINUE: AtomicBool = AtomicBool::new(false);
 
 static FACTS: sync::LazyLock<watch::Sender<SteelVal>> = sync::LazyLock::new(|| {
     let empty = SteelVal::BoolV(false);
@@ -57,8 +67,104 @@ pub struct Registrations {
 }
 
 pub fn publish(facts: &Value) {
+    let has_input = matches!(
+        facts
+            .get("session")
+            .and_then(|session| session.get("has-user-input"))
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    let no_pauses = facts
+        .get("pauses")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    CAN_CONTINUE.store(has_input && no_pauses, Ordering::Relaxed);
     let data = render::data(facts);
     FACTS.send_replace(data);
+}
+
+#[must_use]
+pub fn can_continue() -> bool {
+    CAN_CONTINUE.load(Ordering::Relaxed)
+}
+
+fn steel_text(value: &str) -> SteelVal {
+    let text = value.to_owned().into();
+    SteelVal::StringV(text)
+}
+
+fn steel_pair(key: &str, value: SteelVal) -> SteelVal {
+    let name = key.into();
+    let symbol = SteelVal::SymbolV(name);
+    let items = vec![symbol, value].into();
+    SteelVal::ListV(items)
+}
+
+fn steel_strings(items: &[String]) -> SteelVal {
+    let values = items.iter().map(|item| steel_text(item)).collect();
+    SteelVal::ListV(values)
+}
+
+fn steel_header(key: &str, value: &str) -> SteelVal {
+    let left = steel_text(key);
+    let right = steel_text(value);
+    let pair = vec![left, right].into();
+    SteelVal::ListV(pair)
+}
+
+fn steel_auth(authentication: &McpAuth) -> SteelVal {
+    let items = match authentication {
+        McpAuth::None => vec![steel_text("none")],
+        McpAuth::Bearer(env) => vec![steel_text("bearer"), steel_text(env)],
+        McpAuth::Header { name, env } => {
+            vec![steel_text("header"), steel_text(name), steel_text(env)]
+        }
+    };
+    let list = items.into();
+    SteelVal::ListV(list)
+}
+
+#[must_use]
+pub fn mcp_servers_value(servers: &[McpServer]) -> SteelVal {
+    let encoded = servers
+        .iter()
+        .map(|server| {
+            let server_name = steel_text(&server.name);
+            let mut fields = vec![steel_pair("name", server_name)];
+            match &server.connection {
+                McpConnection::Process { command, keys } => {
+                    let cmd = steel_strings(command);
+                    let env_keys = steel_strings(keys);
+                    let cmd_pair = steel_pair("command", cmd);
+                    let keys_pair = steel_pair("keys", env_keys);
+                    fields.push(cmd_pair);
+                    fields.push(keys_pair);
+                }
+                McpConnection::Remote {
+                    url,
+                    authentication,
+                    headers,
+                } => {
+                    let endpoint = steel_text(url);
+                    let auth = steel_auth(authentication);
+                    let pairs = headers
+                        .iter()
+                        .map(|(key, value)| steel_header(key, value))
+                        .collect();
+                    let header_list = SteelVal::ListV(pairs);
+                    let url_pair = steel_pair("url", endpoint);
+                    let auth_pair = steel_pair("authentication", auth);
+                    let headers_pair = steel_pair("headers", header_list);
+                    fields.push(url_pair);
+                    fields.push(auth_pair);
+                    fields.push(headers_pair);
+                }
+            }
+            let list = fields.into();
+            SteelVal::ListV(list)
+        })
+        .collect();
+    SteelVal::ListV(encoded)
 }
 
 pub fn facts() -> SteelVal {
@@ -214,22 +320,6 @@ fn register_peers(engine: &mut Engine) {
     });
 }
 
-fn saved_accounts() -> Result<SteelVal, accounts::Error> {
-    let found = accounts::list()?;
-    let value = serde_json::json!(found);
-    let data = render::data(&value);
-    Ok(data)
-}
-
-fn register_accounts(engine: &mut Engine) {
-    engine.register_fn("chatgpt-accounts", || {
-        saved_accounts().map_err(|error| error.to_string())
-    });
-    engine.register_fn("chatgpt-select-account", |name: String| {
-        accounts::select(&name).map_err(|error| error.to_string())
-    });
-}
-
 fn saved_models(provider: &str) -> Result<SteelVal, catalogs::Error> {
     let models = catalogs::read(provider)?;
     let value = serde_json::json!(models);
@@ -267,7 +357,6 @@ fn register_catalogs(engine: &mut Engine) {
 pub fn prepare(engine: &mut Engine) -> io::Result<watch::Receiver<Registrations>> {
     json::register(engine);
     render::register(engine);
-    register_accounts(engine);
     register_catalogs(engine);
     register_endpoints(engine);
     register_peers(engine);

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod commands;
 mod headless;
 mod preview;
@@ -45,7 +47,7 @@ struct Arguments {
         short = 'e',
         long,
         value_name = "PATH",
-        help = "Load a Gleam view (theme.gleam), a listener (listeners/<id>.gleam), or a trusted Scheme extension. Scheme files run in argument order."
+        help = "Load a Gleam view (theme.gleam), a listener (listeners/<id>.gleam), a provider (providers/<id>.gleam), or a trusted Scheme extension. Scheme files run in argument order."
     )]
     extension: Vec<std::path::PathBuf>,
     #[arg(
@@ -212,6 +214,8 @@ async fn configure(args: &mut Arguments) -> std::io::Result<()> {
 }
 
 async fn converse(mut arguments: Arguments) -> Result<ExitCode, Error> {
+    let worker = std::env::current_exe()?;
+    pank::runtime::initialize(&worker);
     configure(&mut arguments).await?;
     if let Some(phase) = arguments.phase {
         if arguments

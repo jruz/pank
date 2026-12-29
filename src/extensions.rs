@@ -1,35 +1,9 @@
-use crate::config::{self, Script, evaluate};
-use crate::modules::{self, Extension};
-use crate::provider::{self, Provider};
+use crate::config;
+use crate::provider::Provider;
+use crate::settings_policy::{self, Choice, ModelChange, Prepared};
 use crate::watch::{self, Changes};
-use crate::watchdog;
-use crate::{diagnostics, roles};
+use crate::{handoff, roles};
 use std::{io, path};
-use steel::{rvals::SteelVal, steel_vm::engine::Engine};
-
-struct Version {
-    engine: Engine,
-    sources: Vec<Script>,
-}
-
-pub struct Renderer {
-    active: Option<Version>,
-    changes: Changes,
-    directory: path::PathBuf,
-    extension: Extension,
-    failure: Option<String>,
-    generation: usize,
-    observed: Result<Vec<Script>, String>,
-    path: path::PathBuf,
-    reload: Reload,
-}
-
-#[derive(PartialEq, Eq)]
-pub struct Inputs {
-    facts: Option<SteelVal>,
-    generation: usize,
-    state: Option<String>,
-}
 
 pub struct Layout {
     pub blocks: Vec<crate::capabilities::blocks::Block>,
@@ -48,139 +22,38 @@ enum Publication {
 
 struct Refresh {
     revision: watch::Revision,
-    task: tokio::task::JoinHandle<io::Result<Option<Selection>>>,
-}
-
-#[derive(Clone)]
-struct Choice {
-    allowed: AllowedSettings,
-    details: Details,
-    preset: Provider,
-    thinking: Option<provider::ThinkingLevel>,
-}
-
-#[derive(Clone)]
-pub struct Details {
-    pub cache_seconds: Option<u32>,
-    pub context: Option<u32>,
-    pub label: String,
-}
-
-#[derive(Clone)]
-struct AllowedSettings(std::collections::HashMap<String, Vec<String>>);
-
-struct ModelChange {
-    choice: Choice,
-    notice: Option<String>,
+    task: tokio::task::JoinHandle<io::Result<Option<Prepared>>>,
 }
 
 pub enum SettingsEvent {
     Failed(io::Error),
     Reloaded,
     Selected {
-        changed: bool,
+        previous: Provider,
         notice: Option<String>,
     },
 }
 
+struct PendingSelection {
+    revision: watch::Revision,
+    task: tokio::task::JoinHandle<io::Result<ModelChange>>,
+}
+
 pub struct Settings {
-    action: Option<tokio::task::JoinHandle<io::Result<ModelChange>>>,
+    action: Option<PendingSelection>,
     changes: Changes,
     conversation: Choice,
     directory: path::PathBuf,
     pending: Option<Refresh>,
     publication: Publication,
-    selection: Selection,
+    selection: Prepared,
+    session: pank_gleam::Session,
 }
 
-struct ModelPolicy {
-    active: Provider,
-    engine: Engine,
-    presets: Vec<Provider>,
-    role: Option<roles::Role>,
-}
-
-struct Selection {
-    default: Choice,
-    edit_strategy: crate::edit::Strategy,
-    prepared: Version,
-    presets: Vec<Provider>,
-    profile: crate::instructions::Profile,
-    request_retries: u32,
-    response_timeout: Option<std::time::Duration>,
-    resume_after_limit: bool,
-    role: Option<roles::Role>,
-    spinner: bool,
-}
-
-enum Reload {
-    Idle,
-    Preparing {
-        revision: watch::Revision,
-        task: tokio::task::JoinHandle<Change>,
-    },
-}
-
-enum Change {
-    Accepted(Box<Version>),
-    Rejected(Vec<Script>, io::Error),
-    Unchanged,
-    Unreadable(String),
-}
-
-fn declared_roles(
-    engine: &mut Engine,
-    selected_role: Option<(&str, &config::Options)>,
-) -> Result<crate::roles::Roles, crate::roles::Error> {
-    let value = engine.extract_value("subagents").map_err(|error| {
-        let reason = error.to_string();
-        crate::roles::Error::Config(reason)
-    })?;
-    let roles = engine
-        .call_function_by_name_with_args("subagent-presets", vec![value])
-        .map_err(|error| {
-            let reason = error.to_string();
-            roles::Error::Config(reason)
-        })?;
-    crate::roles::parse(&roles, |name, preset| {
-        let provider = match selected_role {
-            Some((key, options)) if key == name => run_model(engine, preset, options),
-            _ => resolve(engine, preset),
-        }
-        .map_err(|error| {
-            let reason = error.to_string();
-            roles::Error::Config(reason)
-        })?;
-        let context = context_window(engine, &provider).map_err(|error| {
-            let reason = error.to_string();
-            roles::Error::Config(reason)
-        })?;
-        Ok((provider, context))
-    })
-}
-
-fn configured_role(
-    engine: &mut Engine,
-    options: &config::Options,
-) -> Result<Option<roles::Role>, roles::Error> {
-    let selected = match &options.role {
-        None => engine.extract_value("role"),
-        Some(name) => {
-            let value = name.clone().into();
-            let key = SteelVal::StringV(value);
-            Ok(key)
-        }
-    };
-    match selected {
-        Ok(SteelVal::BoolV(false)) => Ok(None),
-        Ok(SteelVal::StringV(name)) if !name.trim().is_empty() => {
-            let key = name.as_str();
-            let target = Some((key, options));
-            let definitions = declared_roles(engine, target)?;
-            roles::select(&definitions, key).map(Some)
-        }
-        _ => Err(roles::Error::Selection),
-    }
+pub async fn load_config(
+    session: &pank_gleam::Session,
+) -> io::Result<pank_gleam::contracts::config::Settings> {
+    settings_policy::load_config(session).await
 }
 
 #[must_use]
@@ -188,35 +61,9 @@ pub const fn edit_strategy(settings: &Settings) -> crate::edit::Strategy {
     settings.selection.edit_strategy
 }
 
-fn selected_strategy(engine: &Engine) -> io::Result<crate::edit::Strategy> {
-    use clap::ValueEnum as _;
-
-    if let Some(strategy) = config::options().edit_strategy {
-        return Ok(strategy);
-    }
-    let Ok(SteelVal::StringV(name)) = engine.extract_value("edit-strategy") else {
-        let error = io::Error::other("config.scm: expected a string for edit-strategy");
-        return Err(error);
-    };
-    crate::edit::Strategy::from_str(&name, false).map_err(|error| {
-        let reason = format!("config.scm: edit-strategy: {error}");
-        io::Error::other(reason)
-    })
-}
-
 #[must_use]
 pub const fn request_retries(settings: &Settings) -> u32 {
     settings.selection.request_retries
-}
-
-fn selected_retries(engine: &Engine) -> io::Result<u32> {
-    if let Ok(SteelVal::IntV(value)) = engine.extract_value("request-retries")
-        && let Ok(count) = u32::try_from(value)
-    {
-        return Ok(count);
-    }
-    let error = io::Error::other("config.scm: request-retries must be zero or a positive integer");
-    Err(error)
 }
 
 #[must_use]
@@ -224,30 +71,9 @@ pub const fn response_timeout(settings: &Settings) -> Option<std::time::Duration
     settings.selection.response_timeout
 }
 
-fn selected_timeout(engine: &Engine) -> io::Result<Option<std::time::Duration>> {
-    if let Ok(SteelVal::IntV(value)) = engine.extract_value("response-timeout")
-        && let Ok(seconds) = u32::try_from(value)
-    {
-        let seconds = u64::from(seconds);
-        let duration = std::time::Duration::from_secs(seconds);
-        let limit = (seconds != 0).then_some(duration);
-        return Ok(limit);
-    }
-    let error = io::Error::other("config.scm: response-timeout must be zero or a positive integer");
-    Err(error)
-}
-
 #[must_use]
 pub const fn resume_after_limit(settings: &Settings) -> bool {
     settings.selection.resume_after_limit
-}
-
-fn selected_resume(engine: &Engine) -> io::Result<bool> {
-    let Ok(SteelVal::BoolV(enabled)) = engine.extract_value("resume-after-limit") else {
-        let error = io::Error::other("config.scm: expected boolean resume-after-limit");
-        return Err(error);
-    };
-    Ok(enabled)
 }
 
 #[must_use]
@@ -255,80 +81,31 @@ pub fn role(settings: &Settings) -> Option<&roles::Role> {
     settings.selection.role.as_ref()
 }
 
-pub fn roles(renderer: &mut Renderer) -> Result<crate::roles::Roles, crate::roles::Error> {
-    let version = renderer.active.as_mut().ok_or_else(|| {
-        let reason = "extension is not loaded".to_owned();
-        crate::roles::Error::Config(reason)
-    })?;
-    declared_roles(&mut version.engine, None)
-}
-
-fn read_profile(engine: &Engine) -> io::Result<crate::instructions::Profile> {
-    let scope = engine
-        .extract_value("load-agents-md")
-        .map_err(io::Error::other)?;
-    let agents_md = roles::scope(&scope).map_err(io::Error::other)?;
-    let prompt = match engine.extract_value("system-prompt") {
-        Ok(SteelVal::StringV(value)) if !value.trim().is_empty() => value.to_string(),
-        _ => {
-            let error = io::Error::other("config.scm: expected nonempty system-prompt");
-            return Err(error);
+fn accepted(settings: &Settings) -> io::Result<&Prepared> {
+    match &settings.publication {
+        Publication::Initial => {
+            let error = io::Error::other("Wait for the configuration to load");
+            Err(error)
         }
-    };
-    let skills = roles::skill_settings(|key| {
-        engine.extract_value(key).map_err(|error| {
-            let message = format!("config.scm: {key}: {error}");
-            roles::Error::Config(message)
-        })
-    })
-    .map_err(io::Error::other)?;
-    Ok(crate::instructions::Profile {
-        agents_md,
-        prompt,
-        skills,
-    })
+        Publication::Unavailable(reason) => {
+            let message = reason.clone();
+            let error = io::Error::other(message);
+            Err(error)
+        }
+        Publication::Current(_) | Publication::Rejected(_, _) => Ok(&settings.selection),
+    }
 }
 
 pub fn configured_roles(settings: &mut Settings) -> Result<roles::Roles, roles::Error> {
-    declared_roles(&mut settings.selection.prepared.engine, None)
-}
-
-fn run_profile(
-    mut profile: crate::instructions::Profile,
-) -> io::Result<crate::instructions::Profile> {
-    let options = config::options();
-    if let Some(text) = &options.system_prompt {
-        if text.trim().is_empty() {
-            let error = io::Error::other("expected nonempty --system-prompt");
-            return Err(error);
-        }
-        profile.prompt.clone_from(text);
-    }
-    if options.no_system_prompt {
-        profile.prompt.clear();
-    }
-    if let Some(scope) = &options.load_agents_md {
-        profile.agents_md = match scope.as_str() {
-            "true" => Some(crate::instructions::Scope::All),
-            "false" => None,
-            value => roles::scope_text(value).map_err(io::Error::other)?,
-        };
-    }
-    if options.no_skills {
-        profile.skills.discovery = crate::skills::Discovery::Disabled;
-    }
-    if !options.skills.is_empty() {
-        profile.skills.paths.clone_from(&options.skills);
-    }
-    if !options.exclude_skills.is_empty() {
-        profile.skills.excluded.clone_from(&options.exclude_skills);
-    }
-    profile.skills.inject |= options.inject_skills;
-    Ok(profile)
+    let prepared = accepted(settings).map_err(|error| {
+        let reason = error.to_string();
+        roles::Error::Config(reason)
+    })?;
+    prepared.roles.clone()
 }
 
 pub fn preview_profile(settings: &Settings) -> io::Result<crate::instructions::Profile> {
-    let profile = settings.selection.profile.clone();
+    let profile = accepted(settings)?.profile.clone();
     Ok(profile)
 }
 
@@ -338,18 +115,7 @@ pub const fn spinner_enabled(settings: &Settings) -> bool {
 }
 
 pub fn bindings(settings: &Settings) -> io::Result<std::collections::BTreeSet<String>> {
-    let mut keys = std::collections::BTreeSet::new();
-    for script in &settings.selection.prepared.sources {
-        if let Script::Override { bundled, text, .. } = script
-            && bundled == modules::source(Extension::Config)
-        {
-            let names = crate::overrides::names(text).map_err(|error| {
-                let reason = error.to_string();
-                io::Error::other(reason)
-            })?;
-            keys.extend(names);
-        }
-    }
+    let keys = accepted(settings)?.bindings.clone();
     Ok(keys)
 }
 
@@ -358,78 +124,17 @@ pub fn preview_roles(settings: &mut Settings) -> io::Result<Vec<String>> {
         let empty = Vec::new();
         return Ok(empty);
     }
-    let roles =
-        declared_roles(&mut settings.selection.prepared.engine, None).map_err(io::Error::other)?;
+    let roles = configured_roles(settings).map_err(io::Error::other)?;
     let names = roles.into_keys().collect();
     Ok(names)
 }
 
 pub fn available_models(settings: &mut Settings) -> io::Result<String> {
-    let args = Vec::new();
-    let result = settings
-        .selection
-        .prepared
-        .engine
-        .call_function_by_name_with_args("available-models", args)
-        .map_err(io::Error::other)?;
-    let SteelVal::StringV(text) = result else {
-        let error = io::Error::other("models.scm: expected model list");
-        return Err(error);
-    };
-    let models = text.to_string();
+    let prepared = accepted(settings)?;
+    let models = settings_policy::available_models(&prepared.catalog);
     Ok(models)
 }
 
-pub fn profile(config: &Renderer) -> io::Result<crate::instructions::Profile> {
-    let version = config
-        .active
-        .as_ref()
-        .ok_or_else(|| io::Error::other("config.scm: extension is not loaded"))?;
-    read_profile(&version.engine)
-}
-
-pub async fn initialize(config: &mut Renderer) -> io::Result<()> {
-    start_trial(config);
-    loop {
-        let result = evaluated(&mut config.reload).await;
-        if finish_trial(config, result) {
-            break;
-        }
-        start_trial(config);
-    }
-    match failure(config) {
-        Some(reason) => {
-            let description = reason.to_owned();
-            let error = io::Error::other(description);
-            Err(error)
-        }
-        None => Ok(()),
-    }
-}
-
-#[must_use]
-pub fn inputs(renderer: &Renderer) -> Inputs {
-    let bundled = renderer
-        .active
-        .as_ref()
-        .is_none_or(|version| !modules::customized(&version.sources));
-    let (facts, state) = if bundled {
-        (None, None)
-    } else {
-        let current = crate::capabilities::api::facts();
-        (Some(current), config::state(&renderer.path))
-    };
-    Inputs {
-        facts,
-        generation: renderer.generation,
-        state,
-    }
-}
-
-#[must_use]
-pub fn failure(renderer: &Renderer) -> Option<&str> {
-    renderer.failure.as_deref()
-}
 #[must_use]
 pub fn current_generation(settings: &Settings) -> Option<Generation> {
     match settings.publication {
@@ -442,8 +147,22 @@ pub fn current_generation(settings: &Settings) -> Option<Generation> {
 }
 
 #[must_use]
+pub fn settled_generation(settings: &Settings) -> Option<Generation> {
+    if loading(settings) {
+        return None;
+    }
+    generation(settings)
+}
+
+#[must_use]
 pub fn active(settings: &Settings) -> Provider {
     let mut provider = settings.conversation.preset.clone();
+    provider.revision = settings
+        .selection
+        .sources
+        .providers
+        .get(&provider.name)
+        .cloned();
     if let Some(level) = &settings.conversation.thinking {
         provider.effort = level.clone();
         provider.effort_source = None;
@@ -453,67 +172,15 @@ pub fn active(settings: &Settings) -> Provider {
 
 #[must_use]
 pub fn presets(settings: &Settings) -> &[Provider] {
-    &settings.selection.presets
+    match generation(settings) {
+        Some(_) => &settings.selection.presets,
+        None => &[],
+    }
 }
 
 #[must_use]
-pub fn model_details(settings: &Settings) -> &Details {
+pub fn model_details(settings: &Settings) -> &settings_policy::Details {
     &settings.conversation.details
-}
-
-fn optional_count(
-    policy: &mut Engine,
-    function: &str,
-    args: &[&str],
-    label: &str,
-) -> io::Result<Option<u32>> {
-    let values = strings(args);
-    let result = policy
-        .call_function_by_name_with_args(function, values)
-        .map_err(io::Error::other)?;
-    if result == SteelVal::BoolV(false) {
-        return Ok(None);
-    }
-    let SteelVal::StringV(value) = result else {
-        let reason = format!("{function} must return a count or #f");
-        let error = io::Error::other(reason);
-        return Err(error);
-    };
-    let count = value.parse::<std::num::NonZeroU32>().map_err(|error| {
-        let reason = format!("invalid {label} {value}: {error}");
-        io::Error::other(reason)
-    })?;
-    let size = count.get();
-    let positive = Some(size);
-    Ok(positive)
-}
-
-fn context_window(policy: &mut Engine, provider: &Provider) -> io::Result<Option<u32>> {
-    let args = [provider.name.as_str(), provider.model.as_str()];
-    optional_count(policy, "model-context", &args, "model context window")
-}
-
-fn cache_seconds(policy: &mut Engine, provider: &Provider) -> io::Result<Option<u32>> {
-    let args = [provider.name.as_str()];
-    optional_count(policy, "provider-cache-seconds", &args, "cache-seconds")
-}
-
-fn details(policy: &mut Engine, provider: &Provider) -> io::Result<Details> {
-    let text = provider.name.clone().into();
-    let name = SteelVal::StringV(text);
-    let value = policy
-        .call_function_by_name_with_args("provider-label", vec![name])
-        .map_err(io::Error::other)?;
-    let SteelVal::StringV(label) = value else {
-        let reason = format!("provider {}: label must be text", provider.name);
-        let error = io::Error::other(reason);
-        return Err(error);
-    };
-    Ok(Details {
-        cache_seconds: cache_seconds(policy, provider)?,
-        context: context_window(policy, provider)?,
-        label: label.to_string(),
-    })
 }
 
 #[must_use]
@@ -532,464 +199,13 @@ pub const fn generation(settings: &Settings) -> Option<Generation> {
     }
 }
 
-fn load(engine: &mut Engine, scripts: &[Script]) -> io::Result<()> {
-    crate::capabilities::api::prepare(engine)?;
-    for script in scripts {
-        let source = script.clone();
-        evaluate(engine, source)?;
-    }
-    Ok(())
-}
-
-fn compile(scripts: &[Script]) -> io::Result<Engine> {
-    let mut engine = Engine::new();
-    load(&mut engine, scripts)?;
-    Ok(engine)
-}
-
-fn strings(values: &[&str]) -> Vec<SteelVal> {
-    values
-        .iter()
-        .map(|item| {
-            let text = (*item).to_owned();
-            let value = text.into();
-            SteelVal::StringV(value)
-        })
-        .collect()
-}
-
-fn probe(engine: &mut Engine) -> io::Result<()> {
-    spinner(engine)?;
-    if let Err(error) = declared_roles(engine, None) {
-        tracing::debug!(%error, "Invalid subagents");
-    }
-    Ok(())
-}
-
-fn spinner(engine: &Engine) -> io::Result<bool> {
-    read_profile(engine)?;
-    selected_retries(engine)?;
-    selected_resume(engine)?;
-    let Ok(SteelVal::BoolV(enabled)) = engine.extract_value("spinner") else {
-        let error = io::Error::other("config.scm: expected boolean spinner");
-        return Err(error);
-    };
-    Ok(enabled)
-}
-
-async fn observe(
-    extension: Extension,
-    directory: &path::Path,
-    path: &path::Path,
-) -> Result<Vec<Script>, String> {
-    modules::scripts(extension, directory)
-        .await
-        .map_err(|error| source_failure(path, &error))
-}
-
-fn accept(renderer: &mut Renderer, candidate: Version) {
-    renderer.active = Some(candidate);
-    renderer.generation += 1;
-    renderer.failure = None;
-}
-
-fn reject(renderer: &mut Renderer, phase: &str, error: &io::Error) {
-    let name = modules::file(renderer.extension);
-    diagnostics::extension(name, phase, "extension rejected");
-    let reason = error.to_string();
-    renderer.failure = Some(reason);
-}
-
-fn start_trial(renderer: &mut Renderer) {
-    if let Reload::Preparing { task, .. } = &renderer.reload {
-        task.abort();
-    }
-    let revision = *renderer.changes.borrow_and_update();
-    let directory = renderer.directory.clone();
-    let path = renderer.path.clone();
-    let extension = renderer.extension;
-    let previous = renderer.observed.clone();
-    let working = renderer
-        .active
-        .as_ref()
-        .map(|version| version.sources.clone());
-    let task = tokio::spawn(async move {
-        let observed = observe(extension, &directory, &path).await;
-        if observed == previous {
-            return Change::Unchanged;
-        }
-        let sources = match observed {
-            Ok(value) => value,
-            Err(reason) => return Change::Unreadable(reason),
-        };
-        let base = match working {
-            Some(prior) => prior,
-            None => modules::bundled(extension),
-        };
-        let scripts = sources.clone();
-        match trial(extension, scripts, base).await {
-            Ok(candidate) => {
-                let ready = Box::new(candidate);
-                Change::Accepted(ready)
-            }
-            Err(error) => Change::Rejected(sources, error),
-        }
-    });
-    renderer.reload = Reload::Preparing { revision, task };
-}
-
-async fn evaluated(reload: &mut Reload) -> Result<Change, tokio::task::JoinError> {
-    match reload {
-        Reload::Preparing { task, .. } => task.await,
-        Reload::Idle => std::future::pending().await,
-    }
-}
-
-fn finish_trial(renderer: &mut Renderer, result: Result<Change, tokio::task::JoinError>) -> bool {
-    let Reload::Preparing { revision, .. } = renderer.reload else {
-        return false;
-    };
-    renderer.reload = Reload::Idle;
-    if revision != *renderer.changes.borrow() {
-        return false;
-    }
-    match result {
-        Ok(Change::Unchanged) => {}
-        Ok(Change::Accepted(candidate)) => {
-            let sources = candidate.sources.clone();
-            renderer.observed = Ok(sources);
-            accept(renderer, *candidate);
-        }
-        Ok(Change::Unreadable(reason)) => {
-            let description = reason.clone();
-            renderer.observed = Err(description);
-            renderer.failure = Some(reason);
-        }
-        Ok(Change::Rejected(sources, error)) => {
-            renderer.observed = Ok(sources);
-            reject(renderer, "reload", &error);
-        }
-        Err(error) => {
-            let failure = io::Error::other(error);
-            reject(renderer, "reload", &failure);
-        }
-    }
-    true
-}
-
-pub fn renderer(directory: &path::Path, extension: Extension) -> io::Result<Renderer> {
-    let changes = watch::extensions(directory).map_err(io::Error::other)?;
-    connected(directory, extension, &changes)
-}
-
-pub fn connected(
-    directory: &path::Path,
-    extension: Extension,
-    changes: &Changes,
-) -> io::Result<Renderer> {
-    let scripts = modules::bundled(extension);
-    let engine = compile(&scripts)?;
-    let loaded = Some(engine);
-    connected_sources(directory, extension, changes, scripts, loaded)
-}
-
-fn source_failure(file: &path::Path, error: &io::Error) -> String {
-    format!("{}: {error}", file.display())
-}
-
-fn suspects(extension: Extension, scripts: &[Script], working: &[Script]) -> String {
-    let files = config::changed(scripts, working);
-    if files.is_empty() {
-        return modules::file(extension).to_owned();
-    }
-    files.join(", ")
-}
-
-async fn supervised<T, Work>(suspects: String, work: Work) -> io::Result<T>
-where
-    T: Send + 'static,
-    Work: FnOnce(Engine) -> io::Result<T> + Send + 'static,
-{
-    let engine = Engine::new();
-    let control = engine.get_thread_state_controller();
-    watchdog::run(control, move || work(engine))
-        .await
-        .map_err(|error| io::Error::other(format!("{suspects}: {error}")))?
-}
-
-async fn trial(
-    extension: Extension,
-    scripts: Vec<Script>,
-    working: Vec<Script>,
-) -> io::Result<Version> {
-    let names = suspects(extension, &scripts, &working);
-    supervised(names, move |mut engine| {
-        load(&mut engine, &scripts)?;
-        probe(&mut engine)?;
-        Ok(Version {
-            engine,
-            sources: scripts,
-        })
-    })
-    .await
-}
-
-fn connected_sources(
-    directory: &path::Path,
-    extension: Extension,
-    changes: &Changes,
-    scripts: Vec<Script>,
-    active: Option<Engine>,
-) -> io::Result<Renderer> {
-    let active = active.map(|engine| Version {
-        engine,
-        sources: scripts.clone(),
-    });
-    Ok(Renderer {
-        active,
-        changes: changes.clone(),
-        directory: directory.to_owned(),
-        extension,
-        failure: None,
-        generation: 0,
-        observed: Ok(scripts),
-        path: modules::location(extension, directory)?,
-        reload: Reload::Idle,
-    })
-}
-
-fn resolve(policy: &mut Engine, value: &SteelVal) -> io::Result<Provider> {
-    let result = policy
-        .call_function_by_name_with_args("resolve-model", vec![value.clone()])
-        .map_err(io::Error::other)?;
-    let SteelVal::StringV(raw) = result else {
-        let error = io::Error::other("models.scm: expected resolved preset");
-        return Err(error);
-    };
-    let (spec, source, settings, maximum): (String, String, provider::Settings, Option<String>) =
-        serde_json::from_str(&raw)?;
-    let mut provider = provider::preset(&spec).map_err(io::Error::other)?;
-    provider.effort_source = Some(source);
-    provider.settings = settings;
-    provider.maximum = maximum;
-    provider.preset = value.to_string();
-    allowed_settings(policy, &provider)?;
-    Ok(provider)
-}
-
-fn provider_value(provider: &Provider) -> SteelVal {
-    let fields = [
-        provider.name.clone(),
-        provider.model.clone(),
-        provider::thinking_text(&provider.effort).to_owned(),
-        provider.preset.clone(),
-    ];
-    let values = fields
-        .into_iter()
-        .map(|text| {
-            let value = text.into();
-            SteelVal::StringV(value)
-        })
-        .collect();
-    SteelVal::ListV(values)
-}
-
-fn preset_values(presets: &[Provider]) -> SteelVal {
-    let values = presets.iter().map(provider_value).collect();
-    SteelVal::ListV(values)
-}
-
-fn selection_value(presets: &[Provider], value: &SteelVal) -> io::Result<Provider> {
-    presets
-        .iter()
-        .find(|preset| provider_value(preset) == *value)
-        .cloned()
-        .ok_or_else(|| io::Error::other("models.scm: selection must be a configured preset"))
-}
-
-fn validate_level(
-    policy: &mut Engine,
-    provider: &Provider,
-    level: &provider::ThinkingLevel,
-) -> io::Result<()> {
-    let args = vec![
-        SteelVal::StringV(provider.name.clone().into()),
-        SteelVal::StringV(provider.model.clone().into()),
-        SteelVal::StringV(provider::thinking_text(level).into()),
-    ];
-    policy
-        .call_function_by_name_with_args("validate-thinking", args)
-        .map_err(io::Error::other)?;
-    Ok(())
-}
-
-fn selected(policy: &mut Engine, presets: &[Provider]) -> io::Result<Provider> {
-    let args = vec![
-        preset_values(presets),
-        SteelVal::BoolV(false),
-        SteelVal::BoolV(false),
-    ];
-    let result = policy
-        .call_function_by_name_with_args("select-model", args)
-        .map_err(|error| {
-            let reason = format!("config.scm: select-model failed: {error}");
-            io::Error::other(reason)
-        })?;
-    selection_value(presets, &result)
-}
-
-fn run_model(
-    engine: &mut Engine,
-    preset: &SteelVal,
-    options: &config::Options,
-) -> io::Result<Provider> {
-    if options.model.is_none() && options.effort.is_none() && options.fast.is_none() {
-        return resolve(engine, preset);
-    }
-    let field = |text: Option<&str>| match text {
-        Some(value) => {
-            let argument = value.to_owned().into();
-            SteelVal::StringV(argument)
-        }
-        None => SteelVal::BoolV(false),
-    };
-    let fast = options.fast.map(|value| value.to_string());
-    let args = vec![
-        preset.clone(),
-        field(options.model.as_deref()),
-        field(options.effort.as_deref()),
-        field(fast.as_deref()),
-    ];
-    let selected = engine
-        .call_function_by_name_with_args("run-model", args)
-        .map_err(io::Error::other)?;
-    resolve(engine, &selected)
-}
-
-fn model_policy(
-    mut engine: Engine,
-    sources: &[Script],
-    options: &config::Options,
-) -> io::Result<ModelPolicy> {
-    load(&mut engine, sources)?;
-    if let Some(role) = configured_role(&mut engine, options).map_err(io::Error::other)? {
-        let presets = vec![role.provider.clone()];
-        let active = role.provider.clone();
-        let role = Some(role);
-        return Ok(ModelPolicy {
-            active,
-            engine,
-            presets,
-            role,
-        });
-    }
-    let Ok(SteelVal::ListV(models)) = engine.extract_value("models") else {
-        let error = io::Error::other("config.scm: models must be a nonempty list of presets");
-        return Err(error);
-    };
-    if models.is_empty() {
-        let error = io::Error::other("config.scm: models must not be empty");
-        return Err(error);
-    }
-    if let Some(model) = &options.model {
-        let value = model.clone().into();
-        let preset = SteelVal::StringV(value);
-        let active = run_model(&mut engine, &preset, options)?;
-        let presets = vec![active.clone()];
-        return Ok(ModelPolicy {
-            engine,
-            presets,
-            active,
-            role: None,
-        });
-    }
-    let mut presets = Vec::new();
-    for value in models.iter() {
-        let resolved = resolve(&mut engine, value)?;
-        presets.push(resolved);
-    }
-    let mut active = selected(&mut engine, &presets)?;
-    if options.effort.is_some() || options.fast.is_some() {
-        let definitions = models.iter();
-        let (slot, configured) = presets
-            .iter_mut()
-            .zip(definitions)
-            .find(|(preset, _)| **preset == active)
-            .ok_or_else(|| io::Error::other("models.scm: selection must be a configured preset"))?;
-        let mut overridden = run_model(&mut engine, configured, options)?;
-        overridden.preset = active.preset;
-        slot.clone_from(&overridden);
-        active = overridden;
-    }
-    Ok(ModelPolicy {
-        engine,
-        presets,
-        active,
-        role: None,
-    })
-}
-
 pub fn new_conversation(settings: &mut Settings) {
     if let Some(action) = settings.action.take() {
-        action.abort();
+        action.task.abort();
     }
     settings
         .conversation
         .clone_from(&settings.selection.default);
-}
-
-fn allowed_settings(engine: &mut Engine, preset: &Provider) -> io::Result<AllowedSettings> {
-    let args = strings(&[&preset.name, &preset.model]);
-    let declared = engine
-        .call_function_by_name_with_args("allowed-settings", args)
-        .map_err(io::Error::other)?;
-    let values = steel::rvals::FromSteelVal::from_steelval(&declared).map_err(io::Error::other)?;
-    let allowed = AllowedSettings(values);
-    for (name, setting) in &preset.settings {
-        require_setting(&allowed, preset, name, &setting.value)?;
-    }
-    Ok(allowed)
-}
-
-fn require_setting(
-    allowed: &AllowedSettings,
-    preset: &Provider,
-    key: &str,
-    value: &str,
-) -> io::Result<()> {
-    if allowed
-        .0
-        .get(key)
-        .is_some_and(|values| values.iter().any(|item| item == value))
-    {
-        Ok(())
-    } else {
-        let reason = format!("invalid {key} {value} for {}/{}", preset.name, preset.model);
-        let error = io::Error::other(reason);
-        Err(error)
-    }
-}
-
-fn toggle(choice: &mut Choice, data: &SteelVal, action: &str) -> io::Result<String> {
-    let SteelVal::StringV(raw) = data else {
-        let error = io::Error::other("models.scm: expected a setting toggle");
-        return Err(error);
-    };
-    let [key, value, enabled, disabled]: [String; 4] = serde_json::from_str(raw)?;
-    require_setting(&choice.allowed, &choice.preset, &key, &value)?;
-    let options = &mut choice.preset.settings;
-    if options.get(&key).is_some_and(|item| item.value == value) {
-        options.remove(&key);
-        return Ok(disabled);
-    }
-    let mode = action.to_owned();
-    let setting = provider::Setting {
-        mode: Some(mode),
-        source: "override".to_owned(),
-        value,
-    };
-    options.insert(key, setting);
-    Ok(enabled)
 }
 
 pub fn select(settings: &mut Settings, action: &str, idle: bool) -> io::Result<()> {
@@ -998,7 +214,8 @@ pub fn select(settings: &mut Settings, action: &str, idle: bool) -> io::Result<(
         let error = io::Error::other(reason);
         return Err(error);
     }
-    if generation(settings).is_none() {
+    let revision = *settings.changes.borrow();
+    if current_generation(settings).is_none() {
         let error = io::Error::other("Wait for the configuration to load");
         return Err(error);
     }
@@ -1006,115 +223,55 @@ pub fn select(settings: &mut Settings, action: &str, idle: bool) -> io::Result<(
         let error = io::Error::other("A model action is already running");
         return Err(error);
     }
-    let mut engine = settings.selection.prepared.engine.clone();
-    let control = engine.get_thread_state_controller();
+    let parsed = settings_policy::parse_action(action)?;
+    let session = settings.session.clone();
+    let sources = settings.selection.sources.clone();
+    let directory = settings.directory.clone();
     let presets = settings.selection.presets.clone();
+    let catalog = settings.selection.catalog.clone();
     let pinned = settings.conversation.clone();
-    let name = action.to_owned();
-    let label = format!("models.scm: apply-model-action {action}");
+    let label = format!("models.gleam: select {action}");
     let supervised = tokio::spawn(async move {
-        let task = watchdog::run(control, move || {
-            apply_model_action(&mut engine, &presets, pinned, &name, idle)
-        });
-        task.await
-            .map_err(io::Error::other)
-            .and_then(std::convert::identity)
-            .map_err(|error| io::Error::other(format!("{label}: {error}")))
+        let selection = settings_policy::run_selection(
+            session,
+            &sources.models,
+            parsed,
+            presets,
+            catalog,
+            pinned,
+            idle,
+        )
+        .await
+        .map_err(|error| io::Error::other(format!("{label}: {error}")))?;
+        let current = settings_policy::read_sources(&directory).await?;
+        if current != sources {
+            let error =
+                io::Error::other("Settings changed during selection. Choose the model again.");
+            return Err(error);
+        }
+        Ok(selection)
     });
-    settings.action = Some(supervised);
+    settings.action = Some(PendingSelection {
+        revision,
+        task: supervised,
+    });
     Ok(())
 }
 
-fn apply_model_action(
-    engine: &mut Engine,
-    presets: &[Provider],
-    pinned: Choice,
-    action: &str,
-    idle: bool,
-) -> io::Result<ModelChange> {
-    let override_value = match &pinned.thinking {
-        Some(level) => {
-            let text = provider::thinking_text(level).into();
-            SteelVal::StringV(text)
-        }
-        None => SteelVal::BoolV(false),
-    };
-    let args = vec![
-        SteelVal::StringV(action.into()),
-        preset_values(presets),
-        provider_value(&pinned.preset),
-        override_value,
-    ];
-    let value = engine
-        .call_function_by_name_with_args("apply-model-action", args)
-        .map_err(io::Error::other)?;
-    let SteelVal::ListV(values) = value else {
-        let error = io::Error::other("models.scm: expected (configured-preset thinking-override)");
-        return Err(error);
-    };
-    let mut fields = values.iter();
-    let (Some(configured), Some(thinking), change, None) =
-        (fields.next(), fields.next(), fields.next(), fields.next())
-    else {
-        let error = io::Error::other("models.scm: expected preset, thinking and optional toggle");
-        return Err(error);
-    };
-    let mut choice = if provider_value(&pinned.preset) == *configured {
-        pinned
-    } else {
-        let preset = selection_value(presets, configured)?;
-        model_choice(engine, preset)?
-    };
-    let notice = match change {
-        Some(_) if !idle => {
-            let error = io::Error::other("Wait for the current turn to finish");
-            return Err(error);
-        }
-        Some(data) => {
-            let notice = toggle(&mut choice, data, action)?;
-            Some(notice)
-        }
-        None => None,
-    };
-    let thinking = if thinking == &SteelVal::BoolV(false) {
-        None
-    } else {
-        let SteelVal::StringV(level) = thinking else {
-            let error = io::Error::other("models.scm: expected a thinking level or #f");
-            return Err(error);
-        };
-        let level = provider::thinking(level).map_err(io::Error::other)?;
-        validate_level(engine, &choice.preset, &level)?;
-        Some(level)
-    };
-    choice.thinking = thinking;
-    Ok(ModelChange { choice, notice })
-}
-
-fn model_choice(engine: &mut Engine, preset: Provider) -> io::Result<Choice> {
-    Ok(Choice {
-        allowed: allowed_settings(engine, &preset)?,
-        details: details(engine, &preset)?,
-        preset,
-        thinking: None,
-    })
-}
-
-pub fn settings() -> io::Result<Settings> {
+pub async fn settings() -> io::Result<Settings> {
     let root = crate::config::directory().map_err(io::Error::other)?;
-    settings_in(&root)
+    settings_in(&root).await
 }
 
-pub fn settings_in(directory: &path::Path) -> io::Result<Settings> {
+pub async fn settings_in(directory: &path::Path) -> io::Result<Settings> {
     let changes = watch::extensions(directory).map_err(io::Error::other)?;
-    connected_settings(directory, changes)
+    connected_settings(directory, changes).await
 }
 
-pub fn connected_settings(directory: &path::Path, changes: Changes) -> io::Result<Settings> {
-    let sources = modules::bundled(Extension::Config);
-    let engine = Engine::new();
-    let defaults = config::Options::default();
-    let selection = prepare_settings(engine, sources, &defaults)?;
+pub async fn connected_settings(directory: &path::Path, changes: Changes) -> io::Result<Settings> {
+    let worker = std::env::current_exe()?;
+    let session = handoff::session(&worker);
+    let selection = settings_policy::bootstrap(&session).await?;
     let conversation = selection.default.clone();
     Ok(Settings {
         action: None,
@@ -1124,37 +281,7 @@ pub fn connected_settings(directory: &path::Path, changes: Changes) -> io::Resul
         pending: None,
         publication: Publication::Initial,
         selection,
-    })
-}
-
-fn prepare_settings(
-    engine: Engine,
-    sources: Vec<Script>,
-    options: &config::Options,
-) -> io::Result<Selection> {
-    let ModelPolicy {
-        mut engine,
-        presets,
-        role,
-        active: preset,
-    } = model_policy(engine, &sources, options)?;
-    let default = model_choice(&mut engine, preset)?;
-    let base = match &role {
-        Some(named) => named.profile.clone(),
-        None => read_profile(&engine)?,
-    };
-    let profile = run_profile(base)?;
-    Ok(Selection {
-        default,
-        edit_strategy: selected_strategy(&engine)?,
-        profile,
-        request_retries: selected_retries(&engine)?,
-        response_timeout: selected_timeout(&engine)?,
-        resume_after_limit: selected_resume(&engine)?,
-        spinner: spinner(&engine)?,
-        prepared: Version { engine, sources },
-        presets,
-        role,
+        session,
     })
 }
 
@@ -1171,40 +298,41 @@ pub fn start_refresh(settings: &mut Settings) {
         previous.task.abort();
     }
     let directory = settings.directory.clone();
-    let working = settings.selection.prepared.sources.clone();
+    let working = settings.selection.sources.clone();
+    let session = settings.session.clone();
     let initial = generation(settings).is_none();
     let task = tokio::spawn(async move {
-        let candidate = modules::scripts(Extension::Config, &directory).await?;
+        let candidate = settings_policy::read_sources(&directory).await?;
         let options = config::options();
-        let overrides = options.role.is_some()
-            || options.model.is_some()
-            || options.fast.is_some()
-            || options.effort.is_some();
-        if candidate == working && !(initial && overrides) {
+        if candidate == working && !initial {
             return Ok(None);
         }
-        let names = suspects(Extension::Config, &candidate, &working);
-        supervised(names, move |engine| {
-            prepare_settings(engine, candidate, options).map(Some)
-        })
-        .await
+        settings_policy::evaluate_sources(&session, candidate, options)
+            .await
+            .map(Some)
     });
     settings.pending = Some(Refresh { revision, task });
 }
 
 pub async fn settings_changed(settings: &mut Settings) -> SettingsEvent {
     if let Some(action) = &mut settings.action {
-        let outcome = action
+        let revision = action.revision;
+        let outcome = (&mut action.task)
             .await
             .map_err(io::Error::other)
             .and_then(std::convert::identity);
         settings.action = None;
+        if revision != *settings.changes.borrow() || current_generation(settings).is_none() {
+            let error =
+                io::Error::other("Settings changed during selection. Choose the model again.");
+            return SettingsEvent::Failed(error);
+        }
         return match outcome {
             Ok(ModelChange { choice, notice }) => {
                 let before = active(settings);
                 settings.conversation = choice;
                 SettingsEvent::Selected {
-                    changed: before != active(settings),
+                    previous: before,
                     notice,
                 }
             }
@@ -1244,7 +372,7 @@ pub async fn refresh(settings: &mut Settings) {
     }
 }
 
-fn publish(settings: &mut Settings, outcome: io::Result<Option<Selection>>) {
+fn publish(settings: &mut Settings, outcome: io::Result<Option<Prepared>>) {
     let previous = generation(settings);
     match outcome {
         Ok(candidate) => {

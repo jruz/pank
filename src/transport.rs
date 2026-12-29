@@ -107,6 +107,28 @@ async fn keyed(name: &str, variable: &str) -> Result<header::HeaderMap, Error> {
     credential(key, &token)
 }
 
+#[must_use]
+pub fn local_header(transport: &Transport, name: &str) -> bool {
+    if let Authentication::Header {
+        name: credential, ..
+    } = &transport.authentication
+        && name.eq_ignore_ascii_case(credential)
+    {
+        return false;
+    }
+    ![
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "x-api-key",
+        "api-key",
+        "chatgpt-account-id",
+        "host",
+    ]
+    .iter()
+    .any(|key| name.eq_ignore_ascii_case(key))
+}
+
 pub async fn headers(
     client: &reqwest::Client,
     transport: &Transport,
@@ -121,6 +143,9 @@ pub async fn headers(
         Authentication::Header { name, variable } => keyed(name, variable).await?,
     };
     for (name, text) in &transport.headers {
+        if local && !local_header(transport, name) {
+            continue;
+        }
         let bytes = name.as_bytes();
         let key = header::HeaderName::from_bytes(bytes)?;
         let value = header::HeaderValue::from_str(text)?;

@@ -856,8 +856,9 @@ async fn batch(location: Target, saved: &Conversation, create: bool) -> Result<B
                     let loaded = runtime::adapter_policy(None).await?;
                     adapter.insert(loaded)
                 };
-                let args = vec![item.to_string()];
-                runtime::query(policy, "session-entry", args)?
+                let data = item.clone();
+                let event = pank_gleam::contracts::provider::Event::Entry(data);
+                runtime::record(policy, event)?
             }
             None => json!({"type":"message"}),
         };

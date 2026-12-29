@@ -37,7 +37,8 @@ struct Observation {
 }
 
 fn has_kind(path: &path::Path, expected: &str) -> bool {
-    path.extension().is_some_and(|kind| kind == expected)
+    path.extension()
+        .is_some_and(|kind| kind == expected || (expected == "scm" && kind == "gleam"))
 }
 
 fn existing(directory: &path::Path) -> Option<PathBuf> {
@@ -217,7 +218,20 @@ pub fn extensions(directory: &path::Path) -> Result<Changes, Error> {
     let root = path::absolute(directory)?;
     let providers = root.join("providers");
     let catalogs = config::catalogs().map_err(io::Error::other)?;
-    let files = config::selected()?;
+    let mut files = config::selected()?;
+    for name in ["models.gleam", "accounts.gleam"] {
+        match config::gleam(name) {
+            Some(selected) => {
+                let absolute = path::absolute(selected)?;
+                files.push(absolute);
+            }
+            None if config::discover() => {
+                let discovered = root.join(name);
+                files.push(discovered);
+            }
+            None => {}
+        }
+    }
     let targets = Targets {
         directories: [(root, "scm"), (providers, "scm"), (catalogs, "json")].into(),
         files,

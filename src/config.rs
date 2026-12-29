@@ -7,7 +7,6 @@ use std::{
 use crate::{diagnostics, overrides};
 use steel::{
     SteelErr,
-    rvals::SteelVal,
     steel_vm::{engine::Engine, register_fn::RegisterFn as _},
 };
 use tokio::sync::watch;
@@ -21,7 +20,6 @@ static SOURCES: OnceLock<Sources> = OnceLock::new();
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Script {
-    Catalog(String, String),
     Embedded(String),
     Local(path::PathBuf, String),
     Overridden(String),
@@ -62,7 +60,7 @@ pub struct Options {
     #[arg(
         long,
         conflicts_with = "config",
-        help = "Skip personal config.scm without changing credentials"
+        help = "Skip personal config.gleam without changing credentials"
     )]
     pub no_config: bool,
     #[arg(long, help = "Disable MCP servers and tools")]
@@ -126,7 +124,7 @@ pub fn embedded(text: &str) -> Script {
 fn origin(script: &Script) -> Option<&path::Path> {
     match script {
         Script::Local(file, _) | Script::Override { file, .. } => Some(file),
-        Script::Catalog(..) | Script::Embedded(_) | Script::Overridden(_) => None,
+        Script::Embedded(_) | Script::Overridden(_) => None,
     }
 }
 
@@ -207,17 +205,6 @@ fn run_override(
 
 pub fn evaluate(engine: &mut Engine, script: Script) -> io::Result<()> {
     let (name, result) = match script {
-        Script::Catalog(provider, models) => {
-            let name = ffi::OsString::from(format!("{provider}.json"));
-            let args = [provider, models]
-                .map(|text| {
-                    let value = text.into();
-                    SteelVal::StringV(value)
-                })
-                .to_vec();
-            let result = engine.call_function_by_name_with_args("restore-models", args);
-            (Some(name), result.map(drop))
-        }
         Script::Embedded(text) => (None, engine.run(text).map(drop)),
         Script::Local(file, text) => {
             let path = path::absolute(file)?;
@@ -324,18 +311,36 @@ pub async fn listeners(root: &path::Path) -> io::Result<BTreeMap<String, path::P
     Ok(listeners)
 }
 
+pub fn settings_path() -> io::Result<Option<path::PathBuf>> {
+    if options().no_config {
+        return Ok(None);
+    }
+    if let Some(file) = SOURCES
+        .get()
+        .and_then(|selected| selected.config.as_deref())
+    {
+        if file
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("scm"))
+        {
+            let error = io::Error::other("Replace config.scm with config.gleam");
+            return Err(error);
+        }
+        let config = path::absolute(file)?;
+        let selected = Some(config);
+        return Ok(selected);
+    }
+    let root = directory().map_err(io::Error::other)?;
+    let config = root.join("config.gleam");
+    let discovered = Some(config);
+    Ok(discovered)
+}
+
 pub fn selected() -> io::Result<Vec<path::PathBuf>> {
     let mut paths = Vec::new();
     let sources = SOURCES.get();
-    if !options().no_config {
-        if let Some(file) = sources.and_then(|selected| selected.config.as_ref()) {
-            let config = path::absolute(file)?;
-            paths.push(config);
-        } else {
-            let root = directory().map_err(io::Error::other)?;
-            let config = root.join("config.scm");
-            paths.push(config);
-        }
+    if let Some(config) = settings_path()? {
+        paths.push(config);
     }
     for file in sources
         .into_iter()
@@ -384,14 +389,19 @@ pub fn check_migration(name: &str) -> io::Result<()> {
                 | "activityline"
                 | "tool-view"
                 | "stop"
+                | "config"
+                | "models"
+                | "accounts"
+                | "accounts-dispatch"
         )
     {
-        let reason = if stem == "measurements" {
-            "Remove measurements.scm; ui-snapshot is provided by Pank".to_owned()
-        } else if stem == "tool-view" {
-            format!("Replace {name} with tool_view.gleam")
-        } else {
-            format!("Replace {name} with {stem}.gleam")
+        let reason = match stem {
+            "measurements" => "Remove measurements.scm; ui-snapshot is provided by Pank".to_owned(),
+            "accounts-dispatch" => {
+                "Remove accounts-dispatch.scm; accounts.gleam is managed by Pank".to_owned()
+            }
+            "tool-view" => format!("Replace {name} with tool_view.gleam"),
+            _ => format!("Replace {name} with {stem}.gleam"),
         };
         let error = io::Error::other(reason);
         return Err(error);
@@ -409,9 +419,32 @@ pub async fn names(directory: &path::Path) -> io::Result<BTreeSet<String>> {
     Ok(names)
 }
 
+pub fn provider_path(root: &path::Path, key: &str) -> path::PathBuf {
+    match SOURCES
+        .get()
+        .and_then(|sources| sources.files.get(key))
+        .and_then(|paths| paths.last())
+    {
+        Some(path) => path.clone(),
+        None => root.join(key),
+    }
+}
+
 pub async fn providers(directory: &path::Path) -> io::Result<BTreeSet<String>> {
     let root = directory.join(PROVIDERS);
     let discovered = listing(&root).await?;
+    if let Some(old) = discovered.iter().find(|name| {
+        path::Path::new(name)
+            .extension()
+            .is_some_and(|kind| kind == "scm")
+    }) {
+        let reason = format!(
+            "Replace providers/{old} with providers/{}.gleam",
+            old.trim_end_matches(".scm")
+        );
+        let error = io::Error::other(reason);
+        return Err(error);
+    }
     let selected = explicit(true);
     let names = discovered
         .into_iter()
@@ -435,10 +468,9 @@ async fn listing(directory: &path::Path) -> io::Result<BTreeSet<String>> {
             let reason = format!("Non-UTF8 extension name: {}", name.display());
             io::Error::other(reason)
         })?;
-        if path::Path::new(&name)
-            .extension()
-            .is_some_and(|kind| kind == "scm")
-        {
+        if path::Path::new(&name).extension().is_some_and(|kind| {
+            kind == "scm" || (directory.ends_with("providers") && kind == "gleam")
+        }) {
             names.insert(name);
         }
     }
@@ -458,17 +490,8 @@ fn calls_host(source: &str) -> bool {
 }
 
 #[must_use]
-pub fn mentions(scripts: &[Script], name: &str) -> bool {
-    scripts.iter().any(|script| match script {
-        Script::Catalog(..) | Script::Embedded(_) | Script::Overridden(_) => false,
-        Script::Local(_, text) | Script::Override { text, .. } => text.contains(name),
-    })
-}
-
-#[must_use]
 pub fn registers(scripts: &[Script]) -> bool {
     scripts.iter().any(|script| match script {
-        Script::Catalog(..) => false,
         Script::Embedded(text)
         | Script::Local(_, text)
         | Script::Overridden(text)
@@ -519,22 +542,45 @@ pub fn layers(bundled: &str, local: Vec<Script>) -> Vec<Script> {
     [vec![base], overrides].concat()
 }
 
+pub async fn read_settings() -> io::Result<Option<String>> {
+    if options().no_config {
+        return Ok(None);
+    }
+    if let Some(file) = SOURCES
+        .get()
+        .and_then(|selected| selected.config.as_deref())
+    {
+        if file
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("scm"))
+        {
+            let error = io::Error::other("Replace config.scm with config.gleam");
+            return Err(error);
+        }
+        let text = crate::local_text::read(file).await.map_err(|error| {
+            let reason = format!("{}: {error}", file.display());
+            io::Error::other(reason)
+        })?;
+        let found = Some(text);
+        return Ok(found);
+    }
+    let root = directory().map_err(io::Error::other)?;
+    let path = root.join("config.gleam");
+    if let Some(text) = optional(&path).await? {
+        let found = Some(text);
+        return Ok(found);
+    }
+    let legacy = root.join("config.scm");
+    if tokio::fs::try_exists(&legacy).await? {
+        let error = io::Error::other("Replace config.scm with config.gleam");
+        return Err(error);
+    }
+    Ok(None)
+}
+
 pub async fn source(path: &path::Path, name: &str) -> io::Result<Vec<Script>> {
     let mut scripts = Vec::new();
     let settings = SOURCES.get();
-    if name == "config.scm" {
-        if options().no_config {
-            return Ok(scripts);
-        }
-        if let Some(file) = settings.and_then(|selected| selected.config.as_deref()) {
-            let config = required(file).await?;
-            scripts.push(config);
-        } else {
-            let base = discovered(path).await?;
-            scripts.extend(base);
-        }
-        return Ok(scripts);
-    }
     if settings.is_none_or(|selected| selected.discover) {
         let base = discovered(path).await?;
         scripts.extend(base);
@@ -555,16 +601,6 @@ async fn discovered(path: &path::Path) -> io::Result<Option<Script>> {
     let script = text.map(|source| {
         let file = path.to_owned();
         Script::Local(file, source)
-    });
-    Ok(script)
-}
-
-pub async fn models(provider: &str) -> io::Result<Option<Script>> {
-    let file = catalog(provider).map_err(io::Error::other)?;
-    let text = optional(&file).await?;
-    let script = text.map(|saved| {
-        let name = provider.to_owned();
-        Script::Catalog(name, saved)
     });
     Ok(script)
 }

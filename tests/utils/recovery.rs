@@ -33,7 +33,12 @@ async fn setup(port: u16, case: Case) -> Core {
         .expect("workspace")
         .join("extensions");
     fs::create_dir(&directory).await.expect("extensions");
-    let config = directory.join("config.scm");
+    let catalog = include_str!("../../extensions/src/models.gleam")
+        .replace("gpt-6.2-astra", "builder-model")
+        .replace("gpt-6.2-sol", "review-model");
+    let models = directory.join("models.gleam");
+    fs::write(models, catalog).await.expect("test catalog");
+    let config = directory.join("config.gleam");
     let handlers = directory.join("tools.scm");
     let instructions = directory.join("instructions.gleam");
     let roles = match case {
@@ -51,13 +56,13 @@ async fn setup(port: u16, case: Case) -> Core {
             )
             .await
             .expect("custom read");
-            include_str!("../fixtures/roles.scm")
+            include_str!("../fixtures/roles.gleam")
         }
         Case::Jobs | Case::JobsRetirement => {
             fs::write("example.txt", "fixture-stage")
                 .await
                 .expect("file");
-            include_str!("../fixtures/jobs.scm")
+            include_str!("../fixtures/jobs.gleam")
         }
     };
     fs::write(&config, roles).await.expect("role config");
@@ -68,12 +73,10 @@ async fn setup(port: u16, case: Case) -> Core {
         files: std::collections::BTreeMap::new(),
     };
     pank::config::configure(sources).expect("sources");
-    let mut settings =
-        extensions::renderer(&directory, pank::modules::Extension::Config).expect("settings");
-    extensions::initialize(&mut settings)
-        .await
-        .expect("initialize");
-    let definitions = extensions::roles(&mut settings).expect("roles");
+    let mut settings = extensions::settings_in(&directory).await.expect("settings");
+    extensions::refresh(&mut settings).await;
+    assert!(extensions::error(&settings).is_none());
+    let definitions = extensions::configured_roles(&mut settings).expect("roles");
     let client = reqwest::Client::new();
     let local = Some(port);
     let parent = orchestration::parent(definitions, None, &client, local, &handlers, &instructions)
@@ -81,7 +84,7 @@ async fn setup(port: u16, case: Case) -> Core {
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let root = path::PathBuf::from("../.config/pank/sessions");
     let project = format!("fixture-{port}");
-    let profile = extensions::profile(&settings).expect("profile");
+    let profile = extensions::preview_profile(&settings).expect("profile");
     let history = context::Conversation {
         instructions: pank::instructions::load(&profile, &instructions)
             .await
@@ -267,12 +270,15 @@ async fn histories() -> Vec<(String, String)> {
 async fn workers(core: &mut Core, port: u16) {
     let draft = Some("delegate");
     exchange(core, draft, Outcome::Done).await;
-    let file = path::Path::new("extensions/config.scm");
+    reload_worker_config(core).await;
+    finish_workers(core, port).await;
+}
+
+async fn reload_worker_config(core: &mut Core) {
+    let file = path::Path::new("extensions/config.gleam");
     let original = fs::read_to_string(file).await.expect("original config");
-    let mut settings = extensions::settings().expect("provider");
-    fs::write(file, format!("{original}\n(define models '(\"invalid\"))"))
-        .await
-        .expect("invalidate");
+    let mut settings = extensions::settings().await.expect("provider");
+    fs::write(file, "invalid config").await.expect("invalidate");
     extensions::refresh(&mut settings).await;
     assert!(extensions::error(&settings).is_some());
     signal("worker-release").await;
@@ -282,6 +288,9 @@ async fn workers(core: &mut Core, port: u16) {
     assert!(extensions::error(&settings).is_none());
     core.provider = extensions::active(&settings);
     signal("draft-submitted").await;
+}
+
+async fn finish_workers(core: &mut Core, port: u16) {
     let retry = Some("draft-recovery");
     exchange(core, retry, Outcome::Done).await;
     notice(&mut core.state, "result-b").await;

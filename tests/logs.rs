@@ -5,7 +5,7 @@ use tokio::{
     net,
 };
 
-const ACME: &str = include_str!("fixtures/provider/acme.scm");
+const ACME: &str = include_str!("fixtures/provider/acme.gleam");
 const LIMIT: time::Duration = time::Duration::from_secs(60);
 const SENTINELS: [&str; 5] = [
     "sentinel-key",
@@ -17,6 +17,7 @@ const SENTINELS: [&str; 5] = [
 
 struct Fixture {
     home: path::PathBuf,
+    local: Option<u16>,
     server: net::TcpListener,
 }
 
@@ -29,20 +30,34 @@ async fn fixture(origin: &str) -> Fixture {
     fs::create_dir_all(&providers).expect("providers");
     let number = port.to_string();
     let address = origin.replace("PORT", &number);
-    let definition = ACME.replace("http://127.0.0.1:PORT", &address);
-    let provider = providers.join("acme.scm");
+    let local = (origin == "http://127.0.0.1:PORT").then_some(port);
+    let definition = if local.is_some() {
+        ACME.to_owned()
+    } else {
+        ACME.replace("https://fixture.invalid", &address)
+    };
+    let provider = providers.join("acme.gleam");
     fs::write(provider, definition).expect("provider");
-    let settings = home.join("config.scm");
+    let settings = home.join("config.gleam");
     fs::write(
         settings,
-        "(define models '(\"acme/rocket:low\")) (define request-retries 0)",
+        r#"import pank/config as c
+pub fn settings() { c.Settings(..c.defaults(), models: [c.preset("acme/rocket:low")], request_retries: 0) }"#,
     )
     .expect("config");
-    Fixture { home, server }
+    Fixture {
+        home,
+        local,
+        server,
+    }
 }
 
 fn command(fixture: &Fixture) -> tokio::process::Command {
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pank"));
+    if let Some(port) = fixture.local {
+        let value = port.to_string();
+        child.arg("--local-port").arg(value);
+    }
     child
         .kill_on_drop(true)
         .current_dir(&fixture.home)
@@ -177,8 +192,8 @@ async fn completed_requests_exclude_the_conversation() {
 #[tokio::test]
 async fn network_failures_are_distinguished() {
     for (origin, expected) in [
-        ("http://127.0.0.1:1", "connection"),
-        ("http://pank.invalid", "dns"),
+        ("https://127.0.0.1:1", "connection"),
+        ("https://pank.invalid", "dns"),
     ] {
         let fixture = fixture(origin).await;
         let output = alone(&fixture).await;

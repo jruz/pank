@@ -8,11 +8,19 @@ use tokio::{
 
 pub fn prepare(home: &path::Path, port: u16) {
     accounts::prepare(home, port);
-    let settings = format!(
-        r#"(define discovery-release-url "http://127.0.0.1:{port}/release")
-           (define discovery-catalog-url "http://127.0.0.1:{port}/models?client_version=")"#
-    );
-    let file = home.join("extensions/codex-models.scm");
+    let base = format!("http://127.0.0.1:{port}");
+    let release = format!("{base}/release");
+    let catalog = format!("{base}/models?client_version=");
+    let settings = include_str!("../../extensions/src/codex_models.gleam")
+        .replace(
+            "https://api.github.com/repos/openai/codex/releases/latest",
+            &release,
+        )
+        .replace(
+            "https://chatgpt.com/backend-api/codex/models?client_version=",
+            &catalog,
+        );
+    let file = home.join("extensions/codex_models.gleam");
     std::fs::write(file, settings).expect("discovery settings");
 }
 

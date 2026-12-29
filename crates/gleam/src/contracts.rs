@@ -1,6 +1,10 @@
+pub mod account;
+pub mod accounts;
 pub mod chat;
 pub mod commands;
+pub mod config;
 pub mod context;
+mod document;
 pub mod editor;
 pub mod input;
 pub mod instructions;
@@ -9,6 +13,7 @@ pub mod layout;
 pub mod lifecycle;
 pub mod listener;
 pub mod panel;
+pub mod provider;
 pub mod sources;
 pub mod status;
 pub mod stop;
@@ -21,12 +26,15 @@ use std::marker::PhantomData;
 pub(crate) enum Request {
     Chat(Box<chat::Input>),
     Context(Box<context::Input>),
+    Accounts(accounts::Request),
+    Config,
     Feedback(interface::Event),
     Instructions(instructions::Request),
     Interface(interface::Prompt),
     Layout(layout::Viewport),
     Lifecycle(lifecycle::Request),
     Listener(listener::Request),
+    Models(config::ModelRequest),
     Panel(Box<panel::Snapshot>),
     Sources(Vec<sources::File>),
     Stop(stop::Request),
@@ -34,6 +42,8 @@ pub(crate) enum Request {
     Keys,
     Mouse,
     Input(Box<input::Facts>),
+    Account(Box<account::Event>),
+    Provider(Box<provider::Event>),
     Status(Box<status::Status>),
     Commands(Box<commands::Request>),
 }
@@ -46,6 +56,14 @@ pub(super) fn answer(
     match request {
         Request::Chat(input) => chat::answer(program, modules, *input),
         Request::Context(input) => context::answer(program, modules, *input),
+        Request::Accounts(request) => {
+            let result = accounts::handle(program, modules, request);
+            worker::answer(result)
+        }
+        Request::Config => {
+            let result = config::settings(program, modules);
+            worker::answer(result)
+        }
         Request::Feedback(event) => {
             let result = interface::feedback(program, modules, event);
             worker::answer(result)
@@ -68,6 +86,10 @@ pub(super) fn answer(
         }
         Request::Listener(request) => {
             let result = listener::answer(program, modules, request);
+            worker::answer(result)
+        }
+        Request::Models(request) => {
+            let result = config::models(program, modules, request);
             worker::answer(result)
         }
         Request::Panel(snapshot) => {
@@ -98,6 +120,14 @@ pub(super) fn answer(
             let result = input::render(program, modules, &data);
             worker::answer(result)
         }
+        Request::Account(event) => {
+            let result = account::update(program, modules, &event);
+            worker::answer(result)
+        }
+        Request::Provider(event) => {
+            let result = provider::handle(program, modules, &event);
+            worker::answer(result)
+        }
         Request::Status(status) => {
             let result = status::render(program, modules, &status);
             worker::answer(result)
@@ -110,6 +140,8 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     match module.name.as_str() {
         "pank/chat" => chat::validate(module),
         "pank/context" => context::validate(module),
+        "pank/accounts" => accounts::validate(module),
+        "pank/config" => config::validate(module),
         "pank/editor" => editor::validate(module),
         "pank/input" => input::validate(module),
         "pank/instructions" => instructions::validate(module),
@@ -119,6 +151,9 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "pank/listener" => listener::validate(module),
         "pank/panel" => panel::validate(module),
         "pank/sources" => sources::validate(module),
+        "pank/account" => account::validate(module),
+        "pank/document" => document::validate(module),
+        "pank/provider" => provider::validate(module),
         "pank/status" => status::validate(module),
         "pank/stop" => stop::validate(module),
         "pank/theme" => theme::validate(module),

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 #[path = "utils/blocks.rs"]
 mod blocks;
 #[path = "utils/drafts.rs"]

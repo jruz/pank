@@ -23,7 +23,7 @@ pub enum Error {
     Config(#[from] env::VarError),
     #[error("Parent dropped the delegation reply")]
     Disconnected,
-    #[error("config.scm: {0}")]
+    #[error("config.gleam: {0}")]
     Roles(#[from] roles::Error),
     #[error(transparent)]
     Worker(#[from] model::Error),

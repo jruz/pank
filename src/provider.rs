@@ -24,6 +24,7 @@ pub struct Provider {
     pub model: String,
     pub name: String,
     pub preset: String,
+    pub revision: Option<std::sync::Arc<str>>,
     pub settings: Settings,
 }
 
@@ -70,6 +71,7 @@ pub fn preset(value: &str) -> Result<Provider, Error> {
     }
     let effort = thinking(level)?;
     Ok(Provider {
+        revision: None,
         effort,
         effort_source: None,
         maximum: None,

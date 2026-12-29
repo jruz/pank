@@ -26,7 +26,7 @@ async fn capture(server: &net::TcpListener) -> (net::TcpStream, serde_json::Valu
     (reader.into_inner(), data, headers)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn steering_reaches_provider_before_job_completion() {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = server.local_addr().expect("address").port();
@@ -63,6 +63,8 @@ async fn steering_reaches_provider_before_job_completion() {
     input
         .history
         .push(serde_json::json!({"role":"user","content":"original"}));
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let client = reqwest::Client::new();
     let local = Some(port);

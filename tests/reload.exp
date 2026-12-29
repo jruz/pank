@@ -94,6 +94,9 @@ pub fn render(data: c.MessagesSnapshot) {
 }
 proc gleamFile {directory name code} {
     set path $directory/$name.gleam
+    writeModule $path $code
+}
+proc writeModule {path code} {
     set file [open $path.tmp w]
     puts $file $code
     close $file
@@ -116,23 +119,69 @@ proc promptFile {directory prefix} {
     file rename -force $path.tmp $path
 }
 
+proc providerFile {directory name label cache models {extra ""}} {
+    file mkdir $directory/providers
+    set path $directory/providers/$name.gleam
+    set file [open $path.tmp w]
+    if {[string first "d." $extra] >= 0} {puts $file "import pank/document as d"}
+    puts $file [string map [list LABEL $label CACHE $cache MODELS $models EXTRA $extra NAME $name] {import pank/provider as p
+import providers/responses
+pub fn handle(event:p.Event) -> p.Reply {
+ case event {
+ p.Describe(_) -> p.Profile("LABEL",CACHE,MODELS,p.Http("https://fixture.invalid/backend-api/codex/responses",p.Anonymous,[],[],[],""))
+ EXTRA
+ _ -> responses.handle("NAME",event)
+ }
+}}]
+    close $file
+    file rename -force $path.tmp $path
+}
+proc codexProfile {cache models} {
+    global home
+    providerFile $home/extensions codex Codex $cache $models
+}
 proc extension {name code} {
     global home
     set path $home/extensions/$name.scm
     if {$name in {keybindings input mouse}} {set path $home/extensions/$name.gleam}
-    if {$name eq "config"} {set path $home/settings.scm}
+
     set file [open $path.tmp w]
     puts $file $code
     close $file
     file rename -force $path.tmp $path
 }
-proc models {code} {
+proc settings {fields} {
+    return [string map [list FIELDS $fields] {import pank/config as c
+
+pub fn settings() -> c.Settings {
+  c.Settings(..c.defaults(), FIELDS)
+}}]
+}
+proc config {fields} {
     global home
-    set file [open $home/settings.scm]
-    set config [read $file]
-    close $file
-    regsub -all -line {^\(define models .*\n?} $config {} config
-    extension config "$config\n$code"
+    writeModule $home/settings.gleam [settings $fields]
+}
+proc loopingConfig {directory} {
+    writeModule $directory/config.gleam {import pank/config as c
+pub fn settings() -> c.Settings { settings() }}
+}
+proc models {presets {fields ""}} {
+    config "models: $presets, $fields"
+}
+proc workerModels {} {
+    gleam models [bundledView models {gpt-6.2-astra builder-model gpt-6.2-sol review-model}]
+}
+proc workerFields {name prompt model tools} {
+    return [string map [list NAME $name PROMPT $prompt MODEL $model TOOLS $tools] {
+      system_prompt: "Main fixture",
+      load_agents_md: c.NoAgentsMd,
+      subagents: [
+        c.Subagent(
+          ..c.subagent("NAME", "PROMPT", c.preset("MODEL"), TOOLS),
+          load_agents_md: c.NoAgentsMd,
+        ),
+      ]
+    }]
 }
 proc until {condition failure} {
     set deadline [expr {[clock milliseconds] + 30000}]
@@ -207,11 +256,11 @@ proc managed {turns} {
 proc configured {code} {
     global pane
     exec tmux send-keys -t $pane /help Enter
-    screen "Sessions: /new"
-    extension config {(define spinner 0)}
-    screen "config.scm: expected boolean spinner"
-    extension config $code
-    absent "config.scm: expected boolean spinner"
+    screen "Sessions: /clear"
+    config {spinner: 0}
+    screen "Type mismatch"
+    config $code
+    absent "Type mismatch"
 }
 proc restored {label} {
     global pane home
@@ -389,7 +438,7 @@ try {
     exec tmux send-keys -t $pane Enter
     puts [screen "Provider: codex"]
     exec tmux send-keys -t $pane C-Space /help Enter
-    puts [screen "Sessions: /new"]
+    puts [screen "Sessions: /clear"]
     quit
     restored standalone
     return
@@ -451,17 +500,15 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     screen "before restart"
     quit
     restored standalone
-    set personal $home/.config/pank/config.scm
+    set personal $home/.config/pank/config.gleam
     file mkdir [file dirname $personal]
-    set saved [open $personal w]
-    puts $saved {(define models (list "codex/gpt-6.3-astra:medium"))}
-    close $saved
+    writeModule $personal [settings {models: [c.preset("codex/gpt-6.3-astra:medium")]}]
     set before [exec cat $personal]
     exec tmux send-keys -t $pane "($launch --effort high --no-mcp --tools read; $finish; echo override-exited:\$result)" Enter
     screen "codex/gpt-6.3-astra:high"
     quit
     restored override
-    if {[exec cat $personal] ne $before} {error "CLI changed config.scm"}
+    if {[exec cat $personal] ne $before} {error "CLI changed config.gleam"}
     file delete $personal
     absent "Session ID:"
     messageFile $directory "fresh state"
@@ -586,11 +633,6 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     screen "delayed-exited:1"
     if {[exec cmp $home/before $home/after] ne ""} {error "Terminal settings changed"}
     file delete $directory/context.gleam
-    proc looping {name} {
-        global home
-        file delete $home/looping
-        local $name "[signal looping] (let loop () (loop))"
-    }
     exec tmux send-keys -t $pane "($launch; $finish; echo reloading-exited:\$result)" Enter
     screen "codex/gpt-6.3-astra:medium"
     loopingStatus
@@ -602,15 +644,19 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     quit
     restored statusline
     file delete $directory/statusline.gleam
-    foreach {name failure} {layout "Layout error" config "╭─"} {
-        looping $name
-        exec tmux send-keys -t $pane "($launch; $finish; echo $name-exited:\$result)" Enter
-        marker looping
-        puts [screen $failure]
-        quit
-        restored $name
-        file delete $directory/$name.scm
-    }
+    gleamFile $directory layout {import pank/layout as l
+pub fn render(viewport: l.Viewport) -> l.Layout { render(viewport) }}
+    exec tmux send-keys -t $pane "($launch; $finish; echo layout-exited:\$result)" Enter
+    puts [screen "Layout error"]
+    quit
+    restored layout
+    file delete $directory/layout.gleam
+    loopingConfig $directory
+    exec tmux send-keys -t $pane "($launch; $finish; echo config-exited:\$result)" Enter
+    puts [screen "Evaluation limit exceeded"]
+    quit
+    restored config
+    file delete $directory/config.gleam
     } elseif {$argv eq "recovery"} {
     file copy target/docker/debug/pank $home/pank
     set directory $home/.config/pank
@@ -645,7 +691,10 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
 pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("TEXT", "")]] }}]
     }
     proc provider {label code} {
-        local providers/acme "(register-provider \"acme\" (list (cons 'label \"$label\"))) $code"
+        global directory
+        set extra ""
+        if {$code ne ""} {set extra {p.Stream(_) -> 123}}
+        providerFile $directory acme $label 0 {[]} $extra
     }
     proc hook {name code} {local hook "[signal $name] (on \"turn_start\" (lambda (event) #f)) $code"}
     proc headless {file} {
@@ -654,28 +703,31 @@ pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("TEXT", "")]] }}]
             error "pank -p accepted a looping $file: $result"
         }
         if {[lindex [dict get $options -errorcode] 2] != 1} {error "pank -p did not exit with an error: $options"}
-        if {[string first "$file: extension timed out" $result] < 0} {error "pank -p did not name $file: $result"}
+        if {[string first $file $result] < 0 || [string first "Evaluation limit exceeded" $result] < 0} {error "Unexpected $file failure: $result"}
         puts $result
     }
-    local config $loop
-    headless config.scm
-    local config "(define (model-context provider model) $loop)"
-    headless config.scm
-    local config $loop
+    loopingConfig $directory
+    headless config.gleam
+    file delete $directory/config.gleam
+    writeModule $directory/models.gleam [bundledView models [list {let codex_defaults = codex_bundled()} {let codex_defaults = loop_catalog()} {pub fn providers(} {fn loop_catalog() -> List(c.ModelSpec) { loop_catalog() }
+pub fn providers(}]]
+    headless models.gleam
+    file delete $directory/models.gleam
+    loopingConfig $directory
     set guide [open $home/fixture/AGENTS.md w]
     puts $guide "Project guide"
     close $guide
     exec tmux send-keys -t $pane "cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u CODEX_HOME HOME='$home' '$home/pank'" Enter
     screen "codex/gpt-6.3-astra:medium"
-    types early "timed out"
-    puts [screen "Config error: config.scm: extension timed out"]
-    screen "Provider error: config.scm: extension timed out"
-    idle config.scm
+    types early "Evaluation limit exceeded"
+    puts [screen "Evaluation limit exceeded"]
+    screen "Provider error:"
+    idle config.gleam
     exec tmux send-keys -t $pane C-u /instructions Enter
     screen "fixture/AGENTS.md"
-    local config {(define models '("codex/gpt-6.3-astra:low")) (define load-agents-md #f)}
+    writeModule $directory/config.gleam [settings {models: [c.preset("codex/gpt-6.3-astra:low")], load_agents_md: c.NoAgentsMd}]
     screen "codex/gpt-6.3-astra:low"
-    absent "Config error"
+    absent "Evaluation limit exceeded"
     absent "Provider error"
     exec tmux send-keys -t $pane hello Enter
     settled "hello"
@@ -711,8 +763,8 @@ pub fn render(data: i.Facts) -> i.View { render(data) }}
     absent "Statusline error"
     provider first ""
     provider second $loop
-    puts [screen "Provider error: acme.scm: extension timed out"]
-    idle acme.scm
+    puts [screen "providers/acme.gleam: error: Type mismatch"]
+    idle acme.gleam
     provider third ""
     absent "Provider error"
     hook hook-working ""
@@ -772,10 +824,7 @@ pub fn render(data: i.Facts) -> i.View { render(data) }}
     file copy tests/fixtures/claude/claude $home/bin/claude
     proc preferences {models} {
         global directory
-        set file [open $directory/config.scm.tmp w]
-        puts $file "(define models '($models)) (define load-agents-md #f)"
-        close $file
-        file rename -force $directory/config.scm.tmp $directory/config.scm
+        writeModule $directory/config.gleam [settings "models: $models, load_agents_md: c.NoAgentsMd"]
     }
     proc recorded {name} {
         global home
@@ -787,7 +836,7 @@ pub fn render(data: i.Facts) -> i.View { render(data) }}
     proc starts {count} {
         until {[set seen [llength [recorded starts]]] == $count} {Expected $count Claude processes, got $seen}
     }
-    preferences {"claude/claude-opus-5-6:high" "claude/claude-sonnet-5-6:low"}
+    preferences {[c.preset("claude/claude-opus-5-6:high"), c.preset("claude/claude-sonnet-5-6:low")]}
     set launch "stty -g > '$home/before'; cd '$home/fixture' && env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u CODEX_HOME CLAUDE_FIXTURE='$home/state' PATH='$home/bin':\"\$PATH\" HOME='$home' '$home/pank'"
     set finish "result=\$?; stty -g > '$home/after'"
     exec tmux send-keys -t $pane "($launch; $finish; echo claude-exited:\$result)" Enter
@@ -846,7 +895,7 @@ pub fn render(data: i.Facts) -> i.View { render(data) }}
     file delete $directory/context.gleam
     exec tmux send-keys -t $pane signed-out Enter
     puts [screen "Claude Code is signed out. Run claude auth login"]
-    preferences {"anthropic/claude-opus-5-6:high"}
+    preferences {[c.preset("anthropic/claude-opus-5-6:high")]}
     puts [screen "unknown provider anthropic, expected one of: codex, openai, deepseek, claude, agy"]
     quit
     restored resumed
@@ -913,7 +962,7 @@ pub fn render(data: i.Facts) -> i.View { render(data) }}
     }
     if {$argv in {provider reload}} {promptFile $home/extensions "repo: "}
     if {$argv eq "presets"} {
-        extension adapter "[signal adapter-loading] [held adapter-released]"
+
         extension agent {(error "unrelated-agent-policy-evaluated")}
         extension tools {(error "unrelated-tools-policy-evaluated")}
     }
@@ -941,10 +990,10 @@ pub fn render(data: s.Status) -> s.Rows {
   let row = model <> ":" <> data.effort <> window(data.short, "  5h: ") <> window(data.long, "  7d: ") <> input <> pending
   [[s.Remaining(row, "")]]
 }}
-    marker adapter-loading
+
     exec tmux send-keys -t $pane fi
     screen "│ fi "
-    touch adapter-released
+
     screen "codex/gpt-6.1-sol:medium"
     screen "Status: pending"
     exec tmux send-keys -t $pane rst
@@ -1019,30 +1068,26 @@ pub fn render(data: s.Status) -> s.Rows {
     file delete $home/extensions/statusline.gleam
     screen "codex/gpt-6.3-astra:persistent"
     set quotaRequests [llength [glob -nocomplain $home/status-*-started]]
-    file delete $home/extensions/adapter.scm
+
     file mkdir $home/extensions/providers
-    extension models {(define original-selection apply-model-action)
-        (set! apply-model-action (lambda (action presets configured override)
-          (original-selection (if (equal? action "custom") "thinking" action) presets configured override)))}
+    gleam models [bundledView models [list {c.CyclePreset ->} {c.CycleThinking ->} {c.CycleThinking ->} {c.CyclePreset ->}]]
     set keyFile [open extensions/src/keybindings.gleam]
     set customBindings [read $keyFile]
     close $keyFile
     extension keybindings {import pank/editor as e
 pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())], [], []) }}
     screen "Keybindings error"
-    extension keybindings [string map [list {e.Key("p")} {e.Key("l")} {e.Model("preset")} {e.Model("custom")}] $customBindings]
+    extension keybindings [string map [list {e.Key("p")} {e.Key("l")}] $customBindings]
     absent "Keybindings error"
-    extension providers/codex {(register-provider "codex" (list (cons 'models
-        (cons '("gpt-6.3-astra" 136000 "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-models))))}
+    codexProfile 1800 {[p.Model("gpt-6.3-astra",136000,["low","medium","high","xhigh","max","ultra","persistent","experimental"]), p.Model("gpt-6.1-sol",500000,["medium"]), p.Model("gpt-6.1-terra",500000,["high","xhigh"])]}
     screen "Context: ━━━━━━━━━━ 100%"
     binding C-l "codex/gpt-6.3-astra:experimental"
     screen "Context: ━━━━━━━━━━ 100%"
     screen "5h: ━━━━────── 40%"
-    file delete $home/extensions/providers/codex.scm
+    file delete $home/extensions/providers/codex.gleam
     screen "invalid reasoning effort experimental"
     screen "codex/gpt-6.3-astra:experimental"
-    extension providers/codex {(register-provider "codex" (list (cons 'models
-        (cons '("gpt-6.3-astra" 272000 "low" "medium" "high" "xhigh" "max" "ultra" "persistent" "experimental") codex-models))))}
+    codexProfile 1800 {[p.Model("gpt-6.3-astra",272000,["low","medium","high","xhigh","max","ultra","persistent","experimental"]), p.Model("gpt-6.1-sol",500000,["medium"]), p.Model("gpt-6.1-terra",500000,["high","xhigh"])]}
     absent "Provider error:"
     exec tmux send-keys -t $pane fourth Enter
     settled "fourth complete"
@@ -1053,51 +1098,45 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     file delete $home/extensions/statusline.gleam
     after 300
     if {[llength [glob -nocomplain $home/status-*-started]] != $quotaRequests} {error "Custom effort change fetched quota"}
-    file delete $home/extensions/keybindings.gleam $home/extensions/models.scm
+    file delete $home/extensions/keybindings.gleam $home/extensions/models.gleam
     binding BTab "codex/gpt-6.3-astra:low"
     foreach level {medium high xhigh max ultra persistent experimental} {
         binding BTab "codex/gpt-6.3-astra:$level"
     }
-    file delete $home/extensions/providers/codex.scm
+    file delete $home/extensions/providers/codex.gleam
     puts [screen "invalid reasoning effort experimental"]
     binding C-p "codex/gpt-6.1-terra:high"
     absent "Provider error:"
     puts [screen "codex/gpt-6.1-terra:high"]
     binding C-p "codex/gpt-6.1-sol:medium"
     binding C-p "codex/gpt-6.3-astra:medium"
-    set gate "(register-provider \"codex\" (list (cons 'models (cons '(\"gpt-6.1-terra\" 68000 \"high\" \"xhigh\") codex-models))))
-        [signal config-loading]
-        [held config-loaded]"
-    models "(define models '(\"codex/gpt-6.1-sol:medium\" \"codex/gpt-6.3-astra:medium\" \"codex/gpt-6.1-terra:high\"))\n$gate"
-    marker config-loading
+    set terra [list {"gpt-6.1-terra", 500_000} {"gpt-6.1-terra", 68_000}]
+    gleam models [bundledView models $terra]
     exec tmux send-keys -t $pane responsive
     screen "│ responsive "
     binding C-p "codex/gpt-6.1-terra:high"
     binding BTab "codex/gpt-6.1-terra:xhigh"
-    touch config-loaded
+
     puts [screen "codex/gpt-6.1-terra:xhigh  Context: ━━━━━━━━━━ 100%"]
     screen "│ responsive "
     binding C-p "codex/gpt-6.1-sol:medium"
     binding C-p "codex/gpt-6.3-astra:medium"
     exec tmux send-keys -t $pane C-u
     screen "│  "
-    set file [open $home/settings.scm]
-    set configured [string map [list $gate ""] [read $file]]
-    close $file
-    extension config "$configured\n(set! select-model (lambda (presets current advance) (error \"preset-choice-failed\")))"
-    screen "config.scm: select-model failed:"
-    screen "preset-choice-failed"
-    extension config $configured
-    absent "Provider error:"
+    set rejected [list {let next = next_preset_index} {let _next = next_preset_index} {c.SelectPreset(index: next)} {c.RejectSelection(reason: "preset-choice-failed")} ]
+    gleam models [bundledView models $rejected]
+    binding C-p "preset-choice-failed"
+    screen "codex/gpt-6.3-astra:medium"
+    file delete $home/extensions/models.gleam
     foreach {invalid reason} {
-        {(define models (quote ()))} {models must not be empty}
-        {(define models (quote (42)))} {models must contain preset strings}
-        {(define models (quote ("broken")))} {expected provider/model:level}
-        {(define models (quote ("codex/model:medium")))} {unknown model codex/model}
-        {(define models (quote ("codex/gpt-6.3-astra:minimal")))} {invalid reasoning effort}
-        {(define models (quote ("codex/gpt-reserve:ultra")))} {invalid reasoning effort}
-        {(define models '(("codex/gpt-reserve:high" (fast #t))))} {Fast unavailable for gpt-reserve}
-        {(define models (quote ("unknown/model:medium")))} {unknown provider unknown}
+        {[]} {models must not be empty}
+        {[42]} {Type mismatch}
+        {[c.preset("broken")]} {expected provider/model:level}
+        {[c.preset("codex/model:medium")]} {unknown model codex/model}
+        {[c.preset("codex/gpt-6.3-astra:minimal")]} {invalid reasoning effort}
+        {[c.preset("codex/gpt-reserve:ultra")]} {invalid reasoning effort}
+        {[c.Preset("codex/gpt-reserve:high", [c.Fast(True)])]} {Fast unavailable for gpt-reserve}
+        {[c.preset("unknown/model:medium")]} {unknown provider unknown}
     } {
         models $invalid
         screen $reason
@@ -1109,45 +1148,41 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     screen "│  "
     exec tmux send-keys -t $pane retained
     screen "│ retained "
-    models {(define models (quote ("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high")))}
+    models {[c.preset("codex/gpt-6.1-sol:medium"), c.preset("codex/gpt-6.3-astra:medium"), c.preset("codex/gpt-6.1-terra:high")]}
     absent "Provider error:"
     puts [screen "codex/gpt-6.3-astra:medium"]
-    models {(define models '("codex/gpt-reserve:max" "codex/gpt-6.3-astra:persistent"))}
+    models {[c.preset("codex/gpt-reserve:max"), c.preset("codex/gpt-6.3-astra:persistent")]}
     screen "codex/gpt-reserve:max"
     binding BTab "codex/gpt-reserve:low"
     binding C-p "codex/gpt-6.3-astra:persistent"
     binding BTab "codex/gpt-6.3-astra:low"
     binding C-p "codex/gpt-reserve:max"
     binding BTab "codex/gpt-reserve:low"
-    models {(define models '("codex/gpt-6.1-sol:medium" "codex/gpt-6.3-astra:medium" "codex/gpt-6.1-terra:high"))}
+    models {[c.preset("codex/gpt-6.1-sol:medium"), c.preset("codex/gpt-6.3-astra:medium"), c.preset("codex/gpt-6.1-terra:high")]}
     screen "codex/gpt-6.1-sol:medium"
-    models {(define models '("openai/gpt-6.1-sol:medium"))}
+    models {[c.preset("openai/gpt-6.1-sol:medium")]}
     screen "openai/gpt-6.1-sol:medium"
     absent "5h:"
     absent "7d:"
     screen "Context: ━───────── 6%"
     file mkdir $home/extensions/providers
-    extension providers/acme {(register-provider "acme" (append
-        (list (cons 'label "Acme") (cons 'models '(("rocket" 200000 "low" "high"))))
-        (provider-fields "openai")))}
-    models {(define models '("acme/rocket:low"))}
+    providerFile $home/extensions acme Acme 1800 {[p.Model("rocket",200000,["low","high"])]}
+    models {[c.preset("acme/rocket:low")]}
     screen "acme/rocket:low"
     screen "Context: ━━━━────── 34%"
     binding BTab "acme/rocket:high"
-    extension providers/acme {(register-provider "acme" (append
-        (list (cons 'label "Acme") (cons 'models '(("rocket" 100000 "low" "high" "turbo"))))
-        (provider-fields "openai")))}
+    providerFile $home/extensions acme Acme 1800 {[p.Model("rocket",100000,["low","high","turbo"])]}
     screen "Context: ━━━━━━━─── 68%"
     binding BTab "acme/rocket:turbo"
-    file delete $home/extensions/providers/acme.scm
+    file delete $home/extensions/providers/acme.gleam
     screen "unknown provider acme"
-    models {(define models '("codex/gpt-6.1-sol:medium"))}
+    models {[c.preset("codex/gpt-6.1-sol:medium")]}
     screen "codex/gpt-6.1-sol:medium"
     screen "Context: ━━──────── 14%"
     screen "5h: ━━━━────── 40%"
-    extension providers/codex {(register-provider "codex" (list (cons 'models (cons '("gpt-6.1-sol" 0 "medium") codex-models))))}
-    screen "invalid model context window 0"
-    file delete $home/extensions/providers/codex.scm
+    codexProfile 1800 {[p.Model("gpt-6.1-sol",0,["medium"])]}
+    screen "context must be positive"
+    file delete $home/extensions/providers/codex.gleam
     absent "Provider error:"
     puts [screen "Context: ━━──────── 14%"]
     exec tmux send-keys -t $pane C-u /new Enter
@@ -1174,7 +1209,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     c.Summary(jobs) ->}}
     exec tmux send-keys -t $pane /handoff Enter
     screen "Evaluation limit exceeded"
-    models {(define models (quote ("invalid")))}
+    models {[c.preset("invalid")]}
     screen "Provider error:"
     quit
     statuses {idle working idle clear idle working done}
@@ -1182,14 +1217,17 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     if {[string first "notice steering" $restarted] < 0 || [string first "result-b" $restarted] >= 0} {error "Incorrect notice replay: $restarted"}
     set states {idle working idle clear idle working done clear}
     } elseif {$argv eq "subagents"} {
+    gleam models [bundledView models [list {codex_model("gpt-6.2-sol", 500_000, "low", ["ultra"], c.Absent)} {codex_model("review-model", 1_050_000, "low", [], c.Present("priority"))}]]
     configured {
-        (register-provider "codex" (list (cons (quote models) (cons (codex-model "review-model" "1050000" "low" (quote ()) (quote ("service-tier" "priority"))) codex-models))))
-        (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f)
-        (define models (quote (("codex/gpt-6-sol" (effort "low")))))
-        (define subagents (quote (
-            ((name "unsupported") (load-agents-md #f) (model "codex/gpt-reserve:high") (fast #t) (system-prompt "Blocked") (tools ()))
-            ((name "builder") (load-agents-md #f) (model "codex/gpt-6-luna") (effort "medium") (fast #t) (system-prompt "Build fixture") (tools ("read" "sessions_read")))
-            ((name "reviewer") (load-agents-md "project") (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
+      system_prompt: "Main fixture",
+      load_agents_md: c.NoAgentsMd,
+      models: [c.Preset("codex/gpt-6-sol", [c.Effort("low")])],
+      subagents: [
+        c.Subagent(..c.subagent("unsupported", "Blocked", c.Preset("codex/gpt-reserve:high", [c.Fast(True)]), []), load_agents_md: c.NoAgentsMd),
+        c.Subagent(..c.subagent("builder", "Build fixture", c.Preset("codex/gpt-6-luna", [c.Effort("medium"), c.Fast(True)]), ["read", "sessions_read"]), load_agents_md: c.NoAgentsMd),
+        c.subagent("reviewer", "Review task", c.preset("codex/review-model:high"), ["read"]),
+      ]
+    }
     screen "codex/gpt-6-sol:low"
     exec tmux send-keys -t $pane /fast Enter
     puts [screen "Fast off"]
@@ -1236,16 +1274,15 @@ $script"
 stop"} {error "Expected one stop"}
     absent "Agents:"
     statuses {idle working idle working done}
-    extension config {
-        (define role "inspector")
-        (define subagents '(((name "inspector") (model "codex/gpt-6.3-astra")
-            (effort "ultra") (fast #t) (load-agents-md "project")
-            (system-prompt "Inspect fixture") (tools ("read")))))
+    config {
+      role: c.Present("inspector"),
+      subagents: [c.subagent("inspector", "Inspect fixture", c.Preset("codex/gpt-6.3-astra", [c.Effort("ultra"), c.Fast(True)]), ["read"])]
     }
     puts [screen "codex/gpt-6.3-astra:ultra"]
     set states {idle working idle working done clear}
     } elseif {$argv eq "tools"} {
-    configured {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("codemode" "background_start" "bash"))))))}
+    workerModels
+    configured [workerFields builder "Build fixture" codex/builder-model:medium {["codemode", "background_start", "bash"]}]
     set main {1b 5b 34 39 3b 35 75}
     set agents {1b 5b 35 30 3b 35 75}
     proc press {keys expected limit} {
@@ -1586,12 +1623,11 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "Account switched: work -> home"
     settled "home heard continue"
     screen "5h: ━━━━━━━━── 75%  Account: home"
-    extension accounts "[signal accounts-loaded] (define account-follow-up \"carry on\")"
-    marker accounts-loaded
+    gleam accounts [bundledView accounts [list {"continue"} {"carry on"} {Account switched: } {Changed account: }]]
     exec tmux send-keys -t $pane /new Enter
     absent "home heard continue"
     exec tmux send-keys -t $pane /account Enter
-    screen "Account switched: home -> work"
+    screen "Changed account: home -> work"
     screen "5h: ━━━━────── 40%  Account: work"
     absent "carry on"
     statuses {idle working done working done working done idle}
@@ -1602,7 +1638,10 @@ pub fn render(data: s.Status) -> s.Rows {
     set states {idle working done working done working done idle working done clear}
     } elseif {$argv eq "models"} {
     set saved $home/.config/pank/models/codex.json
-    models {(define models '("codex/gpt-6.2-sol" ("codex/gpt-6.3-astra" (effort "high") (reasoning-summary "auto") (verbosity "medium") (service-tier "priority"))))}
+    models {[
+      c.preset("codex/gpt-6.2-sol"),
+      c.Preset("codex/gpt-6.3-astra", [c.Effort("high"), c.ReasoningSummary("auto"), c.Verbosity("medium"), c.ServiceTier("priority")]),
+    ]}
     puts [screen "codex/gpt-6.2-sol:low"]
     exec tmux send-keys -t $pane /config Enter
     screen "Reasoning effort: low (default)"
@@ -1622,9 +1661,9 @@ pub fn render(data: s.Status) -> s.Rows {
     puts [screen "Service tier: priority (user)"]
     exec tmux send-keys -t $pane astra Enter
     settled "gpt-6.3-astra at high heard astra"
-    models {(define models '(("codex/gpt-6.2-sol" (service-tier "fast"))))}
+    models {[c.Preset("codex/gpt-6.2-sol", [c.ServiceTier("fast")])]}
     screen "invalid service-tier fast"
-    models {(define models '("codex/gpt-7-nova:swift"))}
+    models {[c.preset("codex/gpt-7-nova:swift")]}
     screen "unknown model codex/gpt-7-nova"
     exec tmux send-keys -t $pane /codex-models Enter
     screen "Codex models refreshed · 2 available · 2 added · 1 skipped with invalid metadata"
@@ -1660,9 +1699,12 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "maximum 300k -> 400k"
     puts [screen "effort swift -> deep"]
     screen "codex/gpt-7-nova:swift"
-    extension codex-models {
-        (define discovery-release-url "https://release.invalid/local/release")
-        (define discovery-catalog-url "https://catalog.invalid/local/models?client_version=")}
+    set source [open extensions/src/codex_models.gleam]
+    set custom [string map {https://api.github.com/repos/openai/codex/releases/latest https://release.invalid/local/release https://chatgpt.com/backend-api/codex/models https://catalog.invalid/local/models} [read $source]]
+    close $source
+    set file [open $home/extensions/codex_models.gleam w]
+    puts $file $custom
+    close $file
     quit
     statuses {idle working done working done working done working done clear idle working done clear idle}
     screen "codex/gpt-7-nova:swift"
@@ -1724,7 +1766,7 @@ pub fn render(data: s.Status) -> s.Rows {
     until {[regexp {^idle( working done)+$} [states]]} {Expected finished turns: [states]}
     set states [concat [states] clear]
     } elseif {$argv eq "exa"} {
-    set researcher {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "researcher") (load-agents-md #f) (model "codex/gpt-6.3-astra:medium") (system-prompt "Search task") (tools ("read" "exa_search"))))))}
+    set researcher [workerFields researcher "Search task" codex/gpt-6.3-astra:medium {["read", "exa_search"]}]
     exec tmux send-keys -t $pane "search steel" Enter
     puts [settled "found: About steel"]
     exec tmux send-keys -t $pane "/tools 1" Enter C-o
@@ -1765,14 +1807,20 @@ pub fn render(data: s.Status) -> s.Rows {
     set keys [open $home/.config/pank/auth.json w]
     puts $keys {{"api_keys":{"MCP_FIXTURE_KEY":"fixture-mcp-key"}}}
     close $keys
-    set declared {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f)
-        (define subagents (quote (((name "researcher") (load-agents-md #f) (model "codex/gpt-6.3-astra:medium") (system-prompt "Tool task") (tools ("read" "fixture_echo_text" "broken_search"))))))
-        (define mcp-servers
-          `(((name "fixture") (command ("sh" ,(env-var "MCP_FIXTURE_SCRIPT"))) (keys ("MCP_FIXTURE_KEY")))
-            ((name "remote") (url ,(env-var "MCP_REMOTE_URL")) (authentication ("bearer" "MCP_REMOTE_KEY")) (headers (("x-team" "pank"))))
-            ((name "broken") (command ("sh" "-c" "echo refused to start >&2; exit 1")))
-            ((name "missing") (command ("missing-mcp-server")))
-            ((name "locked") (command ("sh")) (keys ("MCP_ABSENT_KEY")))))}
+    set endpoint [open $home/mcp-address]
+    set address [string trim [read $endpoint]]
+    close $endpoint
+    set researcher [workerFields researcher "Tool task" codex/gpt-6.3-astra:medium {["read", "fixture_echo_text", "broken_search"]}]
+    set declared [string map [list RESEARCHER $researcher SCRIPT [file normalize tests/fixtures/mcp.sh] ENDPOINT $address] {
+      RESEARCHER
+      mcp_servers: [
+        c.McpServer("fixture", c.Process(["sh", "SCRIPT"], ["MCP_FIXTURE_KEY"])),
+        c.McpServer("remote", c.Remote("ENDPOINT", c.Bearer("MCP_REMOTE_KEY"), [c.Header("x-team", "pank")])),
+        c.McpServer("broken", c.Process(["sh", "-c", "echo refused to start >&2; exit 1"], [])),
+        c.McpServer("missing", c.Process(["missing-mcp-server"], [])),
+        c.McpServer("locked", c.Process(["sh"], ["MCP_ABSENT_KEY"])),
+      ]
+    }]
     exec tmux send-keys -t $pane offered Enter
     settled "offered: ."
     configured $declared
@@ -1796,8 +1844,8 @@ pub fn render(data: s.Status) -> s.Rows {
     settled "(researcher): offered: fixture_echo_text."
     exec tmux send-keys -t $pane "call fixture_crash now" Enter
     puts [settled "noted: Tool failed: fixture: Transport closed"]
-    extension config "$declared (define mcp-servers (list '((name \"wrong\"))))"
-    screen "mcp-servers: expected either command or url for wrong"
+    config {mcp_servers: [c.McpServer("wrong", c.Process([], []))]}
+    screen "mcp-servers: command must not be empty for wrong"
     file delete $home/.config/pank/auth.json
     foreach secret {fixture-mcp-key fixture-remote-key} {
         if {![catch {exec grep --recursive --text --files-with-matches $secret $home} leaked]} {error "Key found in $leaked"}
@@ -1808,14 +1856,14 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "repo:"
     exec tmux send-keys -t $pane first
     screen "repo: first"
-    models {(define models (quote ("openai/gpt-6.1-sol:low")))}
+    models {[c.preset("openai/gpt-6.1-sol:low")]}
     screen "openai/gpt-6.1-sol:low"
-    models {(define models (quote ("invalid")))}
+    models {[c.preset("invalid")]}
     screen "Provider error:"
     exec tmux send-keys -t $pane Enter next
     screen "next"
     screen "repo: first"
-    models {(define models (quote ("codex/gpt-6.3-astra:medium")))}
+    models {[c.preset("codex/gpt-6.3-astra:medium")]}
     screen "codex/gpt-6.3-astra:medium"
     set states {idle clear}
     } elseif {$argv eq "reload"} {
@@ -1984,12 +2032,12 @@ pub fn render(data: s.Status) -> s.Rows {
     absent "restored"
     absent "Prompt cache"
     file mkdir $home/extensions/providers
-    extension providers/codex {(register-provider "codex" (list (cons 'cache-seconds 290)))}
+    codexProfile 290 {[]}
     if {![regexp {Prompt cache expires in [0-4]:[0-5][0-9]} [screen "Prompt cache expires in"] countdown]} {error "Missing countdown: [capture]"}
     puts $countdown
     absent $countdown
     puts [screen "Prompt cache expires in"]
-    extension providers/codex {(register-provider "codex" (list (cons 'cache-seconds 1)))}
+    codexProfile 1 {[]}
     set expired [screen "Use /reference-this to continue in a fresh session."]
     puts $expired
     if {![regexp {Prompt cache expired [0-9]+[sm] ago} $expired]} {error "Missing expiry age: $expired"}
@@ -2004,7 +2052,7 @@ pub fn render(data: s.Status) -> s.Rows {
     close $stored
     if {[string first "fresh miss" $saved] < 0} {error "Referenced another session: $saved"}
     screen "Prompt cache expired"
-    file delete $home/extensions/providers/codex.scm
+    file delete $home/extensions/providers/codex.gleam
     absent "Prompt cache"
     set states {idle working done clear idle working done working done idle working done working done idle working done clear}
     } elseif {$argv eq "context"} {
@@ -2059,7 +2107,7 @@ pub fn render(data: s.Status) -> s.Rows {
     }
     set states {idle working done working done working done clear idle working done clear}
     } elseif {$argv eq "handoff"} {
-    configured {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #f) (model "codex/gpt-6.3-astra:medium") (system-prompt "Build fixture") (tools ("read"))))))}
+    configured [workerFields builder "Build fixture" codex/gpt-6.3-astra:medium {["read"]}]
     exec tmux send-keys -t $pane "first prompt" Enter
     screen "Agents: 1"
     marker main-requested
@@ -2258,9 +2306,9 @@ pub fn render(data: s.Status) -> s.Rows {
     set working [screen "Reasoning"]
     absent "Working"
     if {[string first "Ctrl-C cancel" $working] >= 0} {error "Unexpected cancellation hint"}
-    extension config {(define spinner #t) (define system-prompt "Main fixture") (define load-agents-md #t)}
+    config {spinner: True, system_prompt: "Main fixture", load_agents_md: c.AllAgentsMd}
     until {[regexp {[⠀-⣿]  Reasoning} [set view [capture]]]} {Spinner did not appear: $view}
-    extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #t)}
+    config {spinner: False, system_prompt: "Main fixture", load_agents_md: c.AllAgentsMd}
     screen " Reasoning"
     exec tmux send-keys -t $pane third
     # Kitty keyboard protocol: Shift+Enter.
@@ -2452,10 +2500,11 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     puts [screen "custom read"]
     exec tmux send-keys -t $pane C-o Escape
     screen "overridden"
-    extension adapter {(define (request-body model effort instructions input tools cache)
-      (string-append "{\"instructions\":" instructions ",\"input\":" input ",\"tools\":" tools "}"))
-      (define (response-event type)
-        (if (equal? type "fixture.text") "text /fragment" "complete /response"))}
+    providerFile $home/extensions codex Codex 1800 {[]} {p.Stream(raw) -> case d.get(raw, "fragment") {
+   d.Str(text) -> p.Text(text)
+   _ -> responses.handle("codex", event)
+ }
+ p.Build(req) -> p.Body(d.Obj([d.Field("instructions",d.Str(req.instructions)),d.Field("input",d.Arr(req.history)),d.Field("tools",req.tools)]))}
     exec tmux send-keys -t $pane table Enter
     screen " chat feedback"
     screen "─────┼──────"
@@ -2467,7 +2516,7 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
         until {[string first "\033\]8;;$url\033\\" [output]] >= 0} {No hyperlink to $url}
     }
     if {[regexp {\x1b\]8;;https://example.org/(literal|fenced)} [output]]} {error "Linked code"}
-    file delete $home/extensions/adapter.scm
+    file delete $home/extensions/providers/codex.gleam
     managed "8 of 8"
     set states {idle working idle working done working done working done clear}
     } else {
@@ -2486,7 +2535,7 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     statusRow {"changed: " <> data.phase <> "  jobs: " <> s.number(data.processes)}
     screen "changed: idle"
     exec tmux send-keys -t $pane /help Enter
-    set help [screen "Sessions: /new"]
+    set help [screen "Sessions: /clear"]
     if {[string first "/review" $help] >= 0} {error "Unexpected review command"}
     puts $help
     if {[string first "PLAN.md" $help] >= 0} {error "Unexpected plan integration"}
@@ -2616,11 +2665,7 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     statusFile $home/extensions $dashboard
     exec tmux send-keys -t $pane transfer Enter
     screen " transfer\n"
-    set file [open $home/settings.scm]
-    set automatic_config [read $file]
-    close $file
-    extension config "$automatic_config\n[signal handoff-config-loading]\n[held handoff-config-released]"
-    marker handoff-config-loading
+    config {spinner: True}
     touch automatic-handoff
     settled "/handoff"
     apart "Preparing the next session" "/handoff"
@@ -2628,10 +2673,10 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     screen "│ auto-draft "
     exec tmux send-keys -t $pane C-u
     absent "│ auto-draft "
-    touch handoff-config-released
+    config {spinner: False}
     settled "fresh reply"
     set automatic [screen "fresh reply"]
-    extension config $automatic_config
+
     if {![regexp {Previous session: ([0-9a-f-]+)} $automatic _ second] || $second eq $original} {error "Expected distinct handoffs: $automatic"}
     puts $automatic
     puts [screen "Cache:   ────────── MISS"]
@@ -2654,42 +2699,47 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     exec tmux send-keys -t $pane C-End
     exec tmux send-keys -t $pane /continue Enter
     screen "fresh reply"
-    extension config {(define spinner 0)}
-    screen "Config error"
-    extension config {(define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents '(((name "incomplete") (tools ()) (load-agents-md #f))))}
-    absent "Config error"
+    config {spinner: 0}
+    screen "Type mismatch"
+    config {subagents: [c.subagent("incomplete", "", c.preset("codex/gpt-6.3-astra:medium"), [])]}
+    screen "Expected nonempty subagent system-prompt"
+    config {system_prompt: "Main fixture", load_agents_md: c.NoAgentsMd}
+    absent "Provider error:"
     statusRow {"changed: " <> data.phase}
     screen "changed: idle"
     exec tmux send-keys -t $pane /subagents Enter
     screen "No subagents."
-    exec tmux send-keys -t $pane /workers Enter
-    screen "Missing or invalid subagent field: system-prompt"
-    foreach legacy {/spawn /worker /worker-steer} {
+    foreach legacy {/workers /spawn /worker /worker-steer} {
         exec tmux send-keys -t $pane C-u $legacy Enter
         screen "$legacy\n  Not delivered:"
     }
     exec tmux send-keys -t $pane C-u
-    extension config {(define spinner 0) (define system-prompt "Main fixture") (define load-agents-md #t)}
-    screen "Config error"
-    extension config {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #t) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read" "edit"))) ((name "reviewer") (load-agents-md "project") (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
-    absent "Config error"
+    workerModels
+    set workerFields {
+      system_prompt: "Main fixture", load_agents_md: c.NoAgentsMd,
+      subagents: [
+        c.Subagent(..c.subagent("builder", "Build fixture", c.preset("codex/builder-model:medium"), ["read", "edit"]), load_agents_md: c.AllAgentsMd),
+        c.subagent("reviewer", "Review task", c.preset("codex/review-model:high"), ["read"]),
+      ]
+    }
+    configured $workerFields
     gleam instructions {pub fn order() { missing }}
     exec tmux send-keys -t $pane /reload Enter
     screen "No instruction files"
     screen "loaded."
     file delete $home/extensions/instructions.gleam
-    models {(define models (quote ("invalid")))}
+    models {[c.preset("invalid")]} $workerFields
     screen "Provider error:"
     managed "5 of 5"
     exec tmux send-keys -t $pane /sessions Enter
     screen "/resume "
-    models {(define models (quote ("codex/gpt-6.3-astra:medium")))}
+    models {[c.preset("codex/gpt-6.3-astra:medium")]} $workerFields
     absent "Provider error:"
     exec tmux send-keys -t $pane delegate Enter draft
     screen "delegated"
     screen "changed: idle"
     screen "│ draft "
-    models {(define models (quote ("invalid")))}
+    models {[c.preset("invalid")]} $workerFields
     screen "Provider error:"
     extension agent "(define (worker-notice event) [signal settlement-running] [held settlement-released] \"smoke result\")"
     exec tmux send-keys -t $pane -H 1b 5b 35 30 3b 35 75
@@ -2711,7 +2761,7 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     if {[string first "delegation complete" $paused] >= 0} {error "Invalid provider consumed the worker result"}
     exec tmux send-keys -t $pane -l -- "-recovery"
     screen "│ draft-recovery "
-    models {(define models '("codex/gpt-6.3-astra:medium"))}
+    models {[c.preset("codex/gpt-6.3-astra:medium")]} $workerFields
     absent "Provider error:"
     marker notice-resumed
     exec tmux send-keys -t $pane Enter draft

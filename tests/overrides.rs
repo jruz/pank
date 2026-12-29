@@ -11,17 +11,6 @@ fn root(name: &str) -> path::PathBuf {
     std::env::temp_dir().join(format!("pank-overrides-{name}-{id}"))
 }
 
-fn chain(extension: Extension) -> Extension {
-    if matches!(extension, Extension::Models) {
-        return Extension::Config;
-    }
-    if modules::file(extension).starts_with("providers/") || matches!(extension, Extension::Adapter)
-    {
-        return Extension::Providers;
-    }
-    extension
-}
-
 async fn result(
     name: &str,
     extension: Extension,
@@ -35,8 +24,7 @@ async fn result(
     let parent = file.parent().expect("parent");
     fs::create_dir_all(parent).await.expect("directory");
     fs::write(&file, code).await.expect("override");
-    let loaded = chain(extension);
-    let assembly = modules::scripts(loaded, &directory).await;
+    let assembly = modules::scripts(extension, &directory).await;
     let scripts = assembly.expect("scripts");
     let outcome = hooks::invoke(scripts, function, args).await;
     fs::remove_dir_all(directory).await.expect("cleanup");
@@ -99,20 +87,27 @@ async fn woodpecker_poll_sets_the_timer() {
 }
 
 #[tokio::test]
-async fn provider_helpers_reach_registered_fields() {
-    let code = r#"(define (codex-quota-slot minutes) (string-append "slot " minutes))
-        (define codex-models '(("custom" 1000 "low")))
-        (define (inspect)
-          (string-append (provider-call "codex" "quota-slot" "300") " "
-            (car (car (provider-field "codex" 'models)))))"#;
-    let text = result("provider", Extension::Codex, code, "inspect", &[]).await;
-    assert_eq!(text.as_deref(), Some("slot 300 custom"));
+async fn rejects_scheme_provider_files() {
+    let directory = root("provider");
+    let providers = directory.join("providers");
+    fs::create_dir_all(&providers).await.expect("directory");
+    let path = providers.join("legacy.scm");
+    fs::write(path, "").await.expect("provider");
+    let error = pank::config::providers(&directory)
+        .await
+        .expect_err("legacy provider");
+    assert!(error.to_string().contains("providers/legacy.gleam"));
+    fs::remove_dir_all(directory).await.expect("cleanup");
 }
 
 #[tokio::test]
 async fn full_copies_load_for_every_module() {
     for extension in Extension::value_variants() {
-        if matches!(extension, Extension::Block | Extension::Config) {
+        let name = modules::file(*extension);
+        if std::path::Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gleam"))
+        {
             continue;
         }
         let bundled = modules::source(*extension);

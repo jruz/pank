@@ -107,7 +107,7 @@ async fn opened(
 }
 
 pub async fn settings(dir: &Path) -> Result<extensions::Settings, Error> {
-    let mut settings = extensions::settings_in(dir)?;
+    let mut settings = extensions::settings_in(dir).await?;
     extensions::refresh(&mut settings).await;
     if let Some(reason) = extensions::error(&settings) {
         let description = reason.to_owned();

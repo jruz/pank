@@ -1,3 +1,5 @@
+use crate::providers;
+use crate::providers::Adapter;
 use crate::{
     acp,
     capabilities::api,
@@ -9,6 +11,9 @@ use crate::{
     tools,
     transport::Transport,
     watchdog,
+};
+use pank_gleam::contracts::provider::{
+    Build, Event as Input, Interface, Reply, Stream, WindowSlot,
 };
 use serde_json::Value;
 use std::{borrow::Cow, collections::BTreeSet};
@@ -22,6 +27,8 @@ pub enum Error {
     Compile { name: &'static str, reason: String },
     #[error(transparent)]
     Delegation(#[from] delegation::Invalid),
+    #[error(transparent)]
+    Identifier(#[from] pank_gleam::domain::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -119,19 +126,6 @@ pub struct Response {
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-enum ResponseAction {
-    Complete,
-    Error,
-    Failed,
-    Ignore,
-    Limits,
-    Message,
-    Reasoning,
-    Settled,
-    Text,
-}
-
-#[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Round {
     Continue,
     Finish,
@@ -183,10 +177,6 @@ struct Requests {
 pub struct Delegation {
     pub roles: Vec<String>,
     pub sender: tokio::sync::mpsc::Sender<Action>,
-}
-
-pub struct Adapter {
-    engine: Engine,
 }
 
 pub struct Runtime {
@@ -442,16 +432,21 @@ async fn load(directory: Option<&std::path::Path>, extension: Extension) -> Resu
     compile(name, scripts).await
 }
 
-pub async fn adapter_policy(directory: Option<&std::path::Path>) -> Result<Adapter, Error> {
-    let engine = load(directory, Extension::Providers).await?;
-    Ok(Adapter { engine })
+pub fn initialize(worker: &std::path::Path) {
+    providers::initialize(|| crate::gleam_session::shared(worker));
+}
+
+pub async fn adapter_policy(selected: Option<&Provider>) -> Result<Adapter, Error> {
+    providers::adapter(selected).await.map_err(Error::Io)
 }
 
 pub async fn runtime(
+    provider: &Provider,
     directory: Option<&std::path::Path>,
     strategy: crate::edit::Strategy,
 ) -> Result<Runtime, Error> {
-    let adapter = adapter_policy(directory).await?;
+    let selected = Some(provider);
+    let adapter = adapter_policy(selected).await?;
     let agent = load(directory, Extension::Agent).await?;
     let path = directory.map(|root| root.join("tools.scm"));
     let file = path.as_deref();
@@ -505,102 +500,160 @@ pub fn policy(runtime: &mut Runtime) -> &mut Adapter {
     &mut runtime.adapter
 }
 
-fn operation(
-    adapter: &mut Adapter,
-    provider: &Provider,
-    name: &'static str,
-    args: Vec<String>,
-) -> Result<String, Error> {
-    let mut values = vec![provider.name.clone(), name.to_owned()];
-    values.extend(args);
-    let span = tracing::error_span!("provider", hook = name);
-    let result = span.in_scope(|| call(&mut adapter.engine, "provider-call", values));
-    result.map_err(|error| {
-        if matches!(error, Error::Action(_)) {
-            return Error::Action(name);
-        }
-        error
-    })
+pub fn request(adapter: &mut Adapter, provider: &Provider, event: Input) -> Result<Reply, Error> {
+    providers::request(adapter, &provider.name, event).map_err(Error::Io)
 }
-
-pub fn translate<T>(
-    adapter: &mut Adapter,
-    provider: &Provider,
-    name: &'static str,
-    payload: String,
-) -> Result<T, Error>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let json = operation(adapter, provider, name, vec![payload])?;
-    let value = serde_json::from_str(&json)?;
+pub fn record(adapter: &mut Adapter, input: Input) -> Result<Value, Error> {
+    let Reply::Record(value) = providers::record(adapter, input)? else {
+        let error = Error::Action("session record");
+        return Err(error);
+    };
     Ok(value)
 }
-
-pub fn provide<T>(
-    runtime: &mut Runtime,
-    provider: &Provider,
-    name: &'static str,
-    args: Vec<String>,
-) -> Result<T, Error>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let json = operation(&mut runtime.adapter, provider, name, args)?;
-    let value = serde_json::from_str(&json)?;
-    Ok(value)
+pub fn invocation(runtime: &mut Runtime, item: &Value) -> Result<Option<(Value, Value)>, Error> {
+    let data = item.clone();
+    let event = Input::Invocation(data);
+    let Reply::Invocation(call) = providers::record(&mut runtime.adapter, event)? else {
+        let error = Error::Action("invocation");
+        return Err(error);
+    };
+    Ok(call)
 }
-
+fn interface<'adapter>(
+    adapter: &'adapter Adapter,
+    provider: &Provider,
+) -> Result<&'adapter Interface, Error> {
+    let profile = providers::profile(adapter, &provider.name)?;
+    Ok(&profile.interface)
+}
 pub fn is_process(runtime: &mut Runtime, provider: &Provider) -> Result<bool, Error> {
-    let args = vec![provider.name.clone()];
-    adapter(runtime, "provider-process", args)
+    Ok(matches!(
+        interface(&runtime.adapter, provider)?,
+        Interface::Process
+    ))
 }
-
 pub fn is_acp(runtime: &mut Runtime, provider: &Provider) -> Result<bool, Error> {
-    let args = vec![provider.name.clone()];
-    adapter(runtime, "provider-acp", args)
+    Ok(matches!(
+        interface(&runtime.adapter, provider)?,
+        Interface::Acp
+    ))
 }
-
 pub fn acp_config(runtime: &mut Runtime, provider: &Provider) -> Result<acp::Config, Error> {
-    let args = Vec::new();
-    provide(runtime, provider, "acp-config", args)
+    let Reply::Configuration(value) = request(&mut runtime.adapter, provider, Input::AcpConfig)?
+    else {
+        let error = Error::Action("ACP configuration");
+        return Err(error);
+    };
+    serde_json::from_value(value).map_err(Error::Json)
 }
-
+pub fn acp_usage<T>(runtime: &mut Runtime, provider: &Provider, raw: Value) -> Result<T, Error>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let event = Input::AcpUsage(raw);
+    let Reply::Usage(value) = request(&mut runtime.adapter, provider, event)? else {
+        let error = Error::Action("ACP usage");
+        return Err(error);
+    };
+    serde_json::from_value(value).map_err(Error::Json)
+}
 pub async fn acp_mcp_servers(
-    directory: Option<&std::path::Path>,
+    _directory: Option<&std::path::Path>,
 ) -> Result<Vec<acp::McpServer>, Error> {
-    let mut engine = load(directory, Extension::Config).await?;
-    let args = Vec::new();
-    let json = call(&mut engine, "declared-acp-mcp-servers", args)?;
-    let servers = serde_json::from_str(&json)?;
+    use pank_gleam::contracts::config::McpConnection;
+    let worker = std::env::current_exe()?;
+    let session = crate::gleam_session::shared(&worker);
+    let settings = crate::settings_policy::load_config(&session).await?;
+    let servers = settings
+        .mcp_servers
+        .into_iter()
+        .map(|server| match server.connection {
+            McpConnection::Process { command, .. } => {
+                let mut parts = command.into_iter();
+                let program = parts.next();
+                let remaining: Vec<String> = parts.collect();
+                let args = Some(remaining);
+                acp::McpServer {
+                    args,
+                    command: program,
+                    headers: None,
+                    name: server.name,
+                    url: None,
+                }
+            }
+            McpConnection::Remote { url, headers, .. } => acp::McpServer {
+                args: None,
+                command: None,
+                headers: (!headers.is_empty()).then_some(headers),
+                name: server.name,
+                url: Some(url),
+            },
+        })
+        .collect();
     Ok(servers)
 }
 
 pub fn label(runtime: &mut Runtime, provider: &Provider) -> Result<String, Error> {
-    let name = provider.name.clone();
-    call(&mut runtime.adapter.engine, "provider-label", vec![name])
+    let profile = providers::profile(&runtime.adapter, &provider.name)?;
+    let name = profile.label.clone();
+    Ok(name)
 }
-
 pub fn launch(
     runtime: &mut Runtime,
     provider: &Provider,
     instructions: &str,
 ) -> Result<process::Launch, Error> {
-    let prompt = serde_json::to_string(instructions)?;
-    let definitions = runtime.tools.definitions.to_string();
-    let args = vec![prompt, definitions];
-    provide(runtime, provider, "process-launch", args)
+    let event = Input::Launch {
+        instructions: instructions.to_owned(),
+        tools: runtime.tools.definitions.clone(),
+    };
+    let Reply::Launched(value, state) = request(&mut runtime.adapter, provider, event)? else {
+        let error = Error::Action("launch");
+        return Err(error);
+    };
+    let launch = serde_json::from_value(value)?;
+    if providers::state(&runtime.adapter).is_none() {
+        providers::advance(&mut runtime.adapter, state);
+    }
+    Ok(launch)
 }
-
-pub fn activity(
+pub fn activity(runtime: &mut Runtime, provider: &Provider, line: &str) -> Result<Activity, Error> {
+    let raw = serde_json::from_str(line)?;
+    let state = providers::state(&runtime.adapter).ok_or_else(|| Error::Action("launch"))?;
+    let Reply::Activity(data, next) =
+        request(&mut runtime.adapter, provider, Input::Line { raw, state })?
+    else {
+        let error = Error::Action("activity");
+        return Err(error);
+    };
+    let activity = serde_json::from_value(data)?;
+    providers::advance(&mut runtime.adapter, next);
+    Ok(activity)
+}
+pub fn process_input(
     runtime: &mut Runtime,
     provider: &Provider,
-    line: String,
-) -> Result<Activity, Error> {
-    let args = vec![line];
-    provide(runtime, provider, "process-event", args)
+    restore: bool,
+    history: Vec<Value>,
+    note: Value,
+    completion: Value,
+) -> Result<Vec<String>, Error> {
+    let state = providers::state(&runtime.adapter).ok_or_else(|| Error::Action("launch"))?;
+    let event = Input::Input {
+        restore,
+        history,
+        note,
+        completion,
+        state,
+    };
+    let Reply::Lines(lines, next) = request(&mut runtime.adapter, provider, event)? else {
+        let error = Error::Action("input");
+        return Err(error);
+    };
+    providers::advance(&mut runtime.adapter, next);
+    let inputs = lines.iter().map(Value::to_string).collect();
+    Ok(inputs)
 }
-
 pub fn replay<'input>(
     runtime: &mut Runtime,
     provider: &Provider,
@@ -610,14 +663,24 @@ pub fn replay<'input>(
         .into_iter()
         .map(|item| {
             let mut wire = if item.get("type").and_then(Value::as_str) == Some("tool_result") {
-                let replay = normalize(runtime, "session-replay", item)?;
+                let data = item.clone();
+                let event = Input::Replay(data);
+                let replay = record(&mut runtime.adapter, event)?;
                 Cow::Owned(replay)
             } else {
                 Cow::Borrowed(item)
             };
             if let Some(parts) = wire.get("output").filter(|output| output.is_array()) {
-                let args = vec![provider.name.clone(), parts.to_string()];
-                let output: Value = adapter(runtime, "provider-tool-parts", args)?;
+                let Value::Array(values) = parts else {
+                    let error = Error::Action("tool parts");
+                    return Err(error);
+                };
+                let data = values.clone();
+                let event = Input::Parts(data);
+                let Reply::Content(output) = request(&mut runtime.adapter, provider, event)? else {
+                    let error = Error::Action("tool parts");
+                    return Err(error);
+                };
                 wire.to_mut()["output"] = output;
             }
             Ok(wire)
@@ -626,44 +689,69 @@ pub fn replay<'input>(
 }
 
 pub fn transport(adapter: &mut Adapter, provider: &Provider) -> Result<Transport, Error> {
-    let args = vec![provider.name.clone()];
-    query(adapter, "provider-transport", args)
+    let Interface::Http {
+        endpoint,
+        auth,
+        headers,
+        session,
+        ..
+    } = interface(adapter, provider)?
+    else {
+        let error = Error::Action("HTTP transport");
+        return Err(error);
+    };
+    Ok(Transport {
+        endpoint: endpoint.clone(),
+        authentication: providers::authentication(auth),
+        headers: headers.clone(),
+        session_headers: session.clone(),
+    })
 }
-
+pub fn status_endpoint(adapter: &Adapter, provider: &Provider) -> Result<Option<String>, Error> {
+    match interface(adapter, provider)? {
+        Interface::Http { status, .. } if !status.is_empty() => {
+            let url = status.clone();
+            let result = Some(url);
+            Ok(result)
+        }
+        Interface::Process | Interface::Acp | Interface::Http { .. } => Ok(None),
+    }
+}
 pub fn quota(adapter: &mut Adapter, provider: &Provider) -> Result<Quota, Error> {
-    let args = vec![provider.name.clone()];
-    query(adapter, "provider-quota", args)
+    let Interface::Http { windows, .. } = interface(adapter, provider)? else {
+        let error = Error::Action("HTTP quota");
+        return Err(error);
+    };
+    Ok(Quota {
+        headers: windows.iter().map(|w| w.headers.clone()).collect(),
+        paths: windows.iter().map(|w| w.path.clone()).collect(),
+    })
 }
-
 pub fn body(
     runtime: &mut Runtime,
     provider: &Provider,
     instructions: &str,
-    input: String,
+    input: &str,
     key: Option<&str>,
 ) -> Result<Value, Error> {
-    let model = serde_json::to_string(&provider.model)?;
-    let level = provider::thinking_text(&provider.effort);
-    let effort = serde_json::to_string(level)?;
-    let prompt = serde_json::to_string(instructions)?;
-    let definitions = runtime.tools.definitions.to_string();
-    let cache = serde_json::to_string(&key)?;
-    let settings = serde_json::to_string(&provider.settings)?;
-    let args = vec![
-        provider.name.clone(),
-        settings,
-        model,
-        effort,
-        prompt,
-        input,
-        definitions,
-        cache,
-    ];
-    let result = call(&mut runtime.adapter.engine, "provider-request", args)?;
-    let body = serde_json::from_str(&result)?;
-    Ok(body)
+    let name = provider.model.clone();
+    let build = Build {
+        model: pank_gleam::domain::model(name)?,
+        effort: provider::thinking_text(&provider.effort).to_owned(),
+        instructions: instructions.to_owned(),
+        history: serde_json::from_str(input)?,
+        tools: runtime.tools.definitions.clone(),
+        settings: serde_json::to_value(&provider.settings)?,
+        cache: key.map(str::to_owned),
+    };
+    let payload = Box::new(build);
+    let event = Input::Build(payload);
+    let Reply::Body(value) = request(&mut runtime.adapter, provider, event)? else {
+        let error = Error::Action("request body");
+        return Err(error);
+    };
+    Ok(value)
 }
-
 #[must_use]
 pub fn transcript_reader(runtime: &Runtime) -> Option<&str> {
     runtime.tools.actions.iter().find_map(|(name, action)| {
@@ -672,136 +760,50 @@ pub fn transcript_reader(runtime: &Runtime) -> Option<&str> {
     })
 }
 
-fn invalid_field(
-    kind: &'static str,
-    field: &str,
-    expected: &'static str,
-    actual: &'static str,
-) -> Error {
-    tracing::error!(
-        event = "invalid_stream_field",
-        kind,
-        field,
-        expected,
-        actual
-    );
-    Error::StreamField {
-        kind,
-        field: field.to_owned(),
-        expected,
-        actual,
-    }
-}
-
-fn event_string(kind: &'static str, field: &str, value: Value) -> Result<String, Error> {
-    let actual = match value {
-        Value::String(text) => return Ok(text),
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-        Value::Number(_) => "number",
-        Value::Bool(_) => "boolean",
-        Value::Null => "null",
+pub fn normalize(adapter: &mut Adapter, provider: &Provider, item: &Value) -> Result<Value, Error> {
+    let data = item.clone();
+    let event = Input::Normalize(data);
+    let Reply::Item(value) = request(adapter, provider, event)? else {
+        let error = Error::Action("response item");
+        return Err(error);
     };
-    let error = invalid_field(kind, field, "string", actual);
-    Err(error)
-}
-
-pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<Event, Error> {
-    let mut raw: Value = serde_json::from_str(data)?;
-    let args = vec![data.to_owned()];
-    let encoded = operation(adapter, provider, "event-kind", args)?;
-    let decoded = serde_json::from_str(&encoded)?;
-    let kind = event_string("response", "event-kind", decoded)?;
-    let route_args = vec![kind];
-    let route = operation(adapter, provider, "response-event", route_args)?;
-    let (label, path) = match route.split_once(' ') {
-        Some(parts) => parts,
-        None => (route.as_str(), ""),
-    };
-    let action: ResponseAction = clap::ValueEnum::from_str(label, false).map_err(|reason| {
-        tracing::error!(%reason);
-        Error::Action("response-event")
-    })?;
-    if path.is_empty()
-        && !matches!(
-            action,
-            ResponseAction::Ignore
-                | ResponseAction::Message
-                | ResponseAction::Reasoning
-                | ResponseAction::Settled
-        )
-    {
-        let reason = Error::Action("response-event");
-        return Err(reason);
-    }
-    let payload = raw.pointer_mut(path).map(Value::take).ok_or_else(|| {
-        if matches!(action, ResponseAction::Text) {
-            return invalid_field("text", path, "string", "missing");
-        }
-        if matches!(action, ResponseAction::Error) {
-            return invalid_field("error", path, "string", "missing");
-        }
-        invalid_field("response", path, "value", "missing")
-    })?;
-    let event = match action {
-        ResponseAction::Text => Event::Delta {
-            delta: event_string("text", path, payload)?,
-        },
-        ResponseAction::Error => Event::Failure {
-            message: event_string("error", path, payload)?,
-        },
-        ResponseAction::Complete => {
-            let content = payload.to_string();
-            let response = translate(adapter, provider, "normalize-complete", content)?;
-            Event::Completed { response }
-        }
-        ResponseAction::Failed => Event::Failed { response: payload },
-        ResponseAction::Limits => {
-            let content = payload.to_string();
-            let rate_limits = translate(adapter, provider, "normalize-limits", content)?;
-            Event::Limits { rate_limits }
-        }
-        ResponseAction::Reasoning => Event::Reasoning(true),
-        ResponseAction::Settled => Event::Reasoning(false),
-        ResponseAction::Message => Event::Message,
-        ResponseAction::Ignore => Event::Metadata,
-    };
-    Ok(event)
-}
-
-pub fn adapter<T>(runtime: &mut Runtime, name: &'static str, args: Vec<String>) -> Result<T, Error>
-where
-    T: serde::de::DeserializeOwned,
-{
-    query(&mut runtime.adapter, name, args)
-}
-
-pub fn query<T>(adapter: &mut Adapter, name: &'static str, args: Vec<String>) -> Result<T, Error>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let json = call(&mut adapter.engine, name, args)?;
-    let value = serde_json::from_str(&json)?;
     Ok(value)
 }
-
-pub fn normalize<T>(runtime: &mut Runtime, name: &'static str, payload: &Value) -> Result<T, Error>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let args = vec![payload.to_string()];
-    adapter(runtime, name, args)
+pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<Event, Error> {
+    let raw = serde_json::from_str(data)?;
+    let event = Input::Stream(raw);
+    let Reply::Stream(stream) = request(adapter, provider, event)? else {
+        let error = Error::Action("response event");
+        return Err(error);
+    };
+    match stream {
+        Stream::Text(delta) => Ok(Event::Delta { delta }),
+        Stream::Failure(message) => Ok(Event::Failure { message }),
+        Stream::Completed { output, usage } => Ok(Event::Completed {
+            response: Response { output, usage },
+        }),
+        Stream::Failed(response) => Ok(Event::Failed { response }),
+        Stream::Limits(rate_limits) => Ok(Event::Limits { rate_limits }),
+        Stream::Reasoning(active) => {
+            let reasoning = Event::Reasoning(active);
+            Ok(reasoning)
+        }
+        Stream::Message => Ok(Event::Message),
+        Stream::Ignore => Ok(Event::Metadata),
+    }
 }
-
 pub fn slot(adapter: &mut Adapter, provider: &Provider, minutes: u32) -> Result<Slot, Error> {
-    let args = vec![minutes.to_string()];
-    let action = operation(adapter, provider, "quota-slot", args)?;
-    clap::ValueEnum::from_str(&action, false).map_err(|reason| {
-        tracing::error!(%reason);
-        Error::Action("quota-slot")
-    })
+    let event = Input::QuotaSlot(minutes);
+    let Reply::Slot(slot) = request(adapter, provider, event)? else {
+        let error = Error::Action("quota slot");
+        return Err(error);
+    };
+    match slot {
+        WindowSlot::Short => Ok(Slot::Short),
+        WindowSlot::Long => Ok(Slot::Long),
+        WindowSlot::Untracked => Ok(Slot::Ignore),
+    }
 }
-
 pub fn instructions(runtime: &mut Runtime, omitted: String, prompt: &str) -> Result<String, Error> {
     let args = vec![omitted, prompt.to_owned()];
     call(&mut runtime.agent, "agent-instructions", args)

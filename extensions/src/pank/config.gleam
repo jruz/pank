@@ -1,0 +1,192 @@
+pub type Optional(a) {
+  Absent
+  Present(a)
+}
+
+pub type AgentsMd {
+  NoAgentsMd
+  AllAgentsMd
+  ProjectAgentsMd
+  AgentsMdFile(path: String)
+}
+
+pub type SkillDiscovery {
+  NoSkillDiscovery
+  AllSkills
+  ProjectSkills
+}
+
+pub type Preference {
+  Effort(level: String)
+  Fast(enabled: Bool)
+  ReasoningSummary(value: String)
+  Verbosity(value: String)
+  ServiceTier(value: String)
+}
+
+pub type Preset {
+  Preset(spec: String, preferences: List(Preference))
+}
+
+pub fn preset(spec: String) -> Preset {
+  Preset(spec: spec, preferences: [])
+}
+
+pub type Header {
+  Header(name: String, value: String)
+}
+
+pub type McpAuth {
+  NoAuth
+  Bearer(env: String)
+  HeaderAuth(name: String, env: String)
+}
+
+pub type McpConnection {
+  Process(command: List(String), keys: List(String))
+  Remote(url: String, authentication: McpAuth, headers: List(Header))
+}
+
+pub type McpServer {
+  McpServer(name: String, connection: McpConnection)
+}
+
+pub type Subagent {
+  Subagent(
+    name: String,
+    system_prompt: String,
+    model: Preset,
+    tools: List(String),
+    load_agents_md: AgentsMd,
+    load_skills: SkillDiscovery,
+    no_skills: Bool,
+    skills: List(String),
+    exclude_skills: List(String),
+    inject_skills: Bool,
+  )
+}
+
+pub fn subagent(
+  name: String,
+  system_prompt: String,
+  model: Preset,
+  tools: List(String),
+) -> Subagent {
+  Subagent(
+    name: name,
+    system_prompt: system_prompt,
+    model: model,
+    tools: tools,
+    load_agents_md: ProjectAgentsMd,
+    load_skills: ProjectSkills,
+    no_skills: False,
+    skills: [],
+    exclude_skills: [],
+    inject_skills: False,
+  )
+}
+
+pub type Settings {
+  Settings(
+    models: List(Preset),
+    edit_strategy: String,
+    request_retries: Int,
+    response_timeout: Int,
+    resume_after_limit: Bool,
+    spinner: Bool,
+    system_prompt: String,
+    load_agents_md: AgentsMd,
+    load_skills: SkillDiscovery,
+    no_skills: Bool,
+    skills: List(String),
+    exclude_skills: List(String),
+    inject_skills: Bool,
+    role: Optional(String),
+    subagents: List(Subagent),
+    mcp_servers: List(McpServer),
+  )
+}
+
+pub fn defaults() -> Settings {
+  Settings(
+    models: [preset("codex/gpt-6.3-astra:medium")],
+    edit_strategy: "exact",
+    request_retries: 6,
+    response_timeout: 300,
+    resume_after_limit: True,
+    spinner: False,
+    system_prompt: "You are Pank, a coding assistant. Work in the current project.",
+    load_agents_md: AllAgentsMd,
+    load_skills: AllSkills,
+    no_skills: False,
+    skills: [],
+    exclude_skills: [],
+    inject_skills: False,
+    role: Absent,
+    subagents: [],
+    mcp_servers: [],
+  )
+}
+
+pub type FastMapping {
+  FastMapping(key: String, value: String)
+}
+
+pub type ModelSpec {
+  ModelSpec(
+    name: String,
+    context: Optional(Int),
+    maximum: Optional(String),
+    default_effort: Optional(String),
+    levels: List(String),
+    default_summary: Optional(String),
+    summaries: List(String),
+    default_verbosity: Optional(String),
+    verbosities: List(String),
+    default_tier: Optional(String),
+    tiers: List(String),
+    fast: Optional(FastMapping),
+  )
+}
+
+pub type ProviderCatalog {
+  ProviderCatalog(
+    id: String,
+    label: String,
+    cache_seconds: Optional(Int),
+    models: List(ModelSpec),
+  )
+}
+
+pub type SavedCatalog {
+  SavedCatalog(provider: String, models: List(ModelSpec))
+}
+
+pub type ConfiguredPreset {
+  ConfiguredPreset(
+    provider: String,
+    model: String,
+    effort: String,
+    preset: String,
+  )
+}
+
+pub type SelectionAction {
+  ChoosePreset(index: Int)
+  CyclePreset
+  CycleThinking
+  ToggleFast
+  FastUsage
+}
+
+pub type SelectionOutcome {
+  SelectPreset(index: Int)
+  SelectThinking(level: String)
+  ToggleSetting(
+    key: String,
+    value: String,
+    on_notice: String,
+    off_notice: String,
+  )
+  RejectSelection(reason: String)
+}

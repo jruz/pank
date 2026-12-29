@@ -1,7 +1,7 @@
 use crate::{chat, provider::Provider, requests, status};
 use pank_gleam::contracts::status as display;
 use pank_gleam::contracts::status::Cache;
-use std::{path, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub struct Measurements {
@@ -99,7 +99,6 @@ pub fn refresh(
     client: reqwest::Client,
     port: Option<u16>,
     provider: Provider,
-    directory: path::PathBuf,
 ) -> futures_util::future::BoxFuture<'static, Response> {
     if !selected(data, &provider) {
         data.metrics = chat::Metrics::default();
@@ -113,7 +112,7 @@ pub fn refresh(
     let pending = Arc::clone(&revision);
     data.status = Status::Pending(pending);
     Box::pin(async move {
-        let result = status::fetch(&client, port, &revision, &directory).await;
+        let result = status::fetch(&client, port, &revision).await;
         Response { result, revision }
     })
 }
