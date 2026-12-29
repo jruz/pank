@@ -3,11 +3,14 @@ use tokio::fs;
 
 #[tokio::test]
 async fn picks_one_nonblank_file_per_level_in_order() {
+    let binary = env!("CARGO_BIN_EXE_pank").as_ref();
+    let session = pank::handoff::session(binary);
+    drop(session);
     let base = std::env::temp_dir().join(format!("pank-instructions-{}", std::process::id()));
     let home = base.join("home");
     let codex = base.join("custom-codex");
     let cwd = home.join("work/repo/src");
-    let policy = home.join("instructions.scm");
+    let policy = home.join("instructions.gleam");
     let global = codex.join("AGENTS.override.md");
     let parent = home.join("work/AGENTS.md");
     let project = home.join("work/repo/.pank/AGENTS.md");
@@ -27,7 +30,9 @@ async fn picks_one_nonblank_file_per_level_in_order() {
     assert!(!snapshot.prompt.contains("ignored"));
     fs::write(
         &policy,
-        r#"(define (instruction-order) "global:codex\nproject:.")"#,
+        "import pank/instructions as i
+pub fn order() -> i.Order { i.Order([i.Codex], [i.Root]) }
+pub fn skills(_: List(i.Skill), _: List(String)) -> List(i.SelectedSkill) { [] }",
     )
     .await
     .expect("policy");

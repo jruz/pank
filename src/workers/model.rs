@@ -177,6 +177,29 @@ pub fn user(message: &str) -> serde_json::Value {
     serde_json::json!({"role":"user","content":message})
 }
 
+pub fn active_count(pool: &Pool) -> u32 {
+    let count = pool.tasks.len();
+    match u32::try_from(count) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(%error);
+            u32::MAX
+        }
+    }
+}
+
+pub fn notify(pool: &Pool, id: &str, role: &str, state: crate::events::WorkerState) {
+    let emitter = jobs::emitter(&pool.jobs);
+    let active = active_count(pool);
+    let event = crate::events::Event::WorkerTransition {
+        active,
+        id: id.to_owned(),
+        role: role.to_owned(),
+        state,
+    };
+    crate::events::emit(emitter, &event);
+}
+
 pub fn drain(worker: &mut Worker) {
     let State::Running(running) = &mut worker.state else {
         return;

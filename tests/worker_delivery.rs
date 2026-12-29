@@ -36,6 +36,7 @@ async fn worker(
     let steering = steering::Steering::default();
     let turn = chat::Turn {
         handlers: None,
+        origin: pank::events::TurnOrigin::User,
         progress: None,
         registry,
         steering,

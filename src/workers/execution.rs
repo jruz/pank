@@ -53,6 +53,7 @@ async fn execute(
         context: role.context,
         agent: chat::Agent::Delegated(&role.tools),
         handlers: Some(&launch.handlers),
+        origin: crate::events::TurnOrigin::User,
         progress: Some(progress),
         registry: &registry,
         steering,

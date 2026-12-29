@@ -375,6 +375,7 @@ fn verify_fast(model: &str, body: &serde_json::Value) {
 }
 
 async fn staggered_workers(server: &net::TcpListener) {
+    wait_for_terminal("input-checked").await;
     let (mut socket, _, _) = capture(server).await;
     let calls = ["unsupported", "builder", "reviewer"].map(|role| spawn_phase(role, role, 1));
     let completed = serde_json::json!({"type":"response.completed","response":{"output":calls}});
@@ -1057,7 +1058,7 @@ async fn turns(port: u16) {
     let root = std::env::temp_dir().join(format!("pank-history-{port}"));
     let extensions = root.join("extensions");
     let handlers = extensions.join("tools.scm");
-    let instructions = extensions.join("instructions.scm");
+    let instructions = extensions.join("instructions.gleam");
     let roles = pank::roles::Roles::new();
     let local = Some(port);
     let parent = pank::orchestration::parent(roles, None, &client, local, &handlers, &instructions)
@@ -1175,6 +1176,7 @@ async fn live_policy() {
     let turn = chat::Turn {
         context: None,
         agent: chat::Agent::Main(None),
+        origin: pank::events::TurnOrigin::User,
         registry: &registry,
         steering,
         handlers: Some(&handlers),
@@ -1333,6 +1335,7 @@ async fn delegation_channel_errors_are_distinct() {
             agent: chat::Agent::Main(channel),
             context: None,
             handlers: None,
+            origin: pank::events::TurnOrigin::User,
             progress: None,
             registry: &registry,
             steering,

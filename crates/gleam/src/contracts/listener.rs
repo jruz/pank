@@ -1,7 +1,7 @@
 use super::{Contract, sources};
 use crate::{
     Module,
-    boundary::{self, text, variant},
+    boundary::{self, count, text, variant},
     host,
     run::{self, Value},
     schema,
@@ -30,17 +30,26 @@ pub enum Reply {
 pub enum Subscription {
     Sessions,
     Turns,
+    Settlement,
+    Workers,
+    Prompts,
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub enum Event {
-    Opened,
-    Attached(bool),
-    Closing,
-    TurnStarted,
-    TurnFinished(Outcome),
-    Elapsed(String),
-    Denied(String),
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartReason {
+    Startup,
+    New,
+    Resume,
+    Handoff,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnOrigin {
+    User,
+    Compact,
+    Summary,
+    Continuation,
+    WorkerNotice,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +57,45 @@ pub enum Outcome {
     Done,
     Cancelled,
     Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkerState {
+    Spawned,
+    Resumed,
+    Completed,
+    Cancelled,
+    Failed,
+    Closed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PromptKind {
+    ApiKeys,
+    LogViewer,
+    Modal,
+    Palette,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    Opened(StartReason),
+    Attached(bool),
+    Closing,
+    TurnStarted(TurnOrigin),
+    AttemptFinished(Outcome),
+    TurnFinished(Outcome),
+    AgentSettled(TurnOrigin, Outcome),
+    WorkerTransition {
+        id: String,
+        role: String,
+        state: WorkerState,
+        active: u32,
+    },
+    PromptOpened(PromptKind),
+    PromptClosed(PromptKind),
+    Elapsed(String),
+    Denied(String),
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -94,7 +142,17 @@ pub const LISTENER: Contract<Request, Reply> = Contract {
 };
 
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
-    schema::variants(module, "Subscription", &[("Sessions", &[]), ("Turns", &[])])?;
+    schema::variants(
+        module,
+        "Subscription",
+        &[
+            ("Sessions", &[]),
+            ("Turns", &[]),
+            ("Settlement", &[]),
+            ("Workers", &[]),
+            ("Prompts", &[]),
+        ],
+    )?;
     schema::variants(
         module,
         "Registration",
@@ -105,18 +163,74 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     )?;
     schema::variants(
         module,
+        "StartReason",
+        &[
+            ("Startup", &[]),
+            ("New", &[]),
+            ("Resume", &[]),
+            ("Handoff", &[]),
+        ],
+    )?;
+    schema::variants(
+        module,
+        "TurnOrigin",
+        &[
+            ("User", &[]),
+            ("Compact", &[]),
+            ("Summary", &[]),
+            ("Continuation", &[]),
+            ("WorkerNotice", &[]),
+        ],
+    )?;
+    schema::variants(
+        module,
         "Outcome",
         &[("Done", &[]), ("Cancelled", &[]), ("Failed", &[])],
     )?;
     schema::variants(
         module,
+        "WorkerState",
+        &[
+            ("WorkerSpawned", &[]),
+            ("WorkerResumed", &[]),
+            ("WorkerCompleted", &[]),
+            ("WorkerCancelled", &[]),
+            ("WorkerFailed", &[]),
+            ("WorkerClosed", &[]),
+        ],
+    )?;
+    schema::variants(
+        module,
+        "PromptKind",
+        &[
+            ("ApiKeys", &[]),
+            ("LogViewer", &[]),
+            ("Modal", &[]),
+            ("Palette", &[]),
+        ],
+    )?;
+    schema::variants(
+        module,
         "Event",
         &[
-            ("Opened", &[]),
+            ("Opened", &["StartReason"]),
             ("Attached", &["Bool"]),
             ("Closing", &[]),
-            ("TurnStarted", &[]),
+            ("TurnStarted", &["TurnOrigin"]),
+            ("AttemptFinished", &["Outcome"]),
             ("TurnFinished", &["Outcome"]),
+            ("AgentSettled", &["TurnOrigin", "Outcome"]),
+            (
+                "WorkerTransition",
+                &[
+                    "id: String",
+                    "role: String",
+                    "state: WorkerState",
+                    "active: Int",
+                ],
+            ),
+            ("PromptOpened", &["PromptKind"]),
+            ("PromptClosed", &["PromptKind"]),
             ("Elapsed", &["String"]),
             ("Denied", &["String"]),
         ],
@@ -141,23 +255,85 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     )
 }
 
+fn encode_reason(reason: StartReason) -> Value {
+    let index = match reason {
+        StartReason::Startup => 0,
+        StartReason::New => 1,
+        StartReason::Resume => 2,
+        StartReason::Handoff => 3,
+    };
+    variant(index, [])
+}
+
+fn encode_origin(origin: TurnOrigin) -> Value {
+    let index = match origin {
+        TurnOrigin::User => 0,
+        TurnOrigin::Compact => 1,
+        TurnOrigin::Summary => 2,
+        TurnOrigin::Continuation => 3,
+        TurnOrigin::WorkerNotice => 4,
+    };
+    variant(index, [])
+}
+
+fn encode_outcome(outcome: Outcome) -> Value {
+    let index = match outcome {
+        Outcome::Done => 0,
+        Outcome::Cancelled => 1,
+        Outcome::Failed => 2,
+    };
+    variant(index, [])
+}
+
+fn encode_worker_state(state: WorkerState) -> Value {
+    let index = match state {
+        WorkerState::Spawned => 0,
+        WorkerState::Resumed => 1,
+        WorkerState::Completed => 2,
+        WorkerState::Cancelled => 3,
+        WorkerState::Failed => 4,
+        WorkerState::Closed => 5,
+    };
+    variant(index, [])
+}
+
+fn encode_prompt(kind: PromptKind) -> Value {
+    let index = match kind {
+        PromptKind::ApiKeys => 0,
+        PromptKind::LogViewer => 1,
+        PromptKind::Modal => 2,
+        PromptKind::Palette => 3,
+    };
+    variant(index, [])
+}
+
 fn encode(event: &Event) -> Value {
     match event {
-        Event::Opened => variant(0, []),
+        Event::Opened(reason) => variant(0, [encode_reason(*reason)]),
         Event::Attached(active) => variant(1, [Value::Boolean(*active)]),
         Event::Closing => variant(2, []),
-        Event::TurnStarted => variant(3, []),
-        Event::TurnFinished(outcome) => {
-            let index = match outcome {
-                Outcome::Done => 0,
-                Outcome::Cancelled => 1,
-                Outcome::Failed => 2,
-            };
-            let result = variant(index, []);
-            variant(4, [result])
+        Event::TurnStarted(origin) => variant(3, [encode_origin(*origin)]),
+        Event::AttemptFinished(outcome) => variant(4, [encode_outcome(*outcome)]),
+        Event::TurnFinished(outcome) => variant(5, [encode_outcome(*outcome)]),
+        Event::AgentSettled(origin, outcome) => {
+            variant(6, [encode_origin(*origin), encode_outcome(*outcome)])
         }
-        Event::Elapsed(key) => variant(5, [text(key)]),
-        Event::Denied(reason) => variant(6, [text(reason)]),
+        Event::WorkerTransition {
+            id,
+            role,
+            state,
+            active,
+        } => {
+            let total = count(*active);
+            variant(
+                7,
+                [text(id), text(role), encode_worker_state(*state), total],
+            )
+        }
+        Event::PromptOpened(kind) => variant(8, [encode_prompt(*kind)]),
+        Event::PromptClosed(kind) => variant(9, [encode_prompt(*kind)]),
+        Event::Elapsed(key) => variant(10, [text(key)]),
+        Event::Denied(reason) => variant(11, [text(reason)]),
     }
 }
 
@@ -173,6 +349,9 @@ fn subscription(item: &Value) -> Result<Subscription, String> {
     match record(item)? {
         (0, []) => Ok(Subscription::Sessions),
         (1, []) => Ok(Subscription::Turns),
+        (2, []) => Ok(Subscription::Settlement),
+        (3, []) => Ok(Subscription::Workers),
+        (4, []) => Ok(Subscription::Prompts),
         _ => {
             let reason = "Invalid listener subscription".into();
             Err(reason)

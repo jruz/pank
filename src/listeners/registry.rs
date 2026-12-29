@@ -7,7 +7,9 @@ use pank_gleam::{
     self as gleam,
     contracts::{
         self,
-        listener::{LISTENER, Outcome, Reply, Request},
+        listener::{
+            LISTENER, Outcome, PromptKind, Reply, Request, StartReason, TurnOrigin, WorkerState,
+        },
     },
     domain,
 };
@@ -17,6 +19,11 @@ use std::{
     path::{Path, PathBuf},
 };
 use tokio::sync::{mpsc, watch as channel};
+
+const BUNDLED: [(&str, &str); 1] = [(
+    "lifecycle",
+    include_str!("../../extensions/src/listeners/lifecycle.gleam"),
+)];
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -52,12 +59,28 @@ struct Snapshot {
     values: CustomFacts,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+enum Source {
+    Bundled(&'static str),
+    File(PathBuf),
+}
+
+#[derive(Clone)]
 pub enum Signal {
+    Attempt(Outcome),
     Close,
     Finish(Outcome),
-    Open,
-    Start,
+    Open(StartReason),
+    PromptClosed(PromptKind),
+    PromptOpened(PromptKind),
+    Settled(TurnOrigin, Outcome),
+    Start(TurnOrigin),
+    Worker {
+        active: u32,
+        id: String,
+        role: String,
+        state: WorkerState,
+    },
 }
 
 struct Active {
@@ -143,15 +166,36 @@ pub async fn changed(view: &mut View) {
 }
 
 pub fn emit(link: &Link, signal: Signal) {
-    link.boundary.send_replace(());
+    let boundary = matches!(
+        signal,
+        Signal::Open(_) | Signal::Close | Signal::Start(_) | Signal::Finish(_)
+    );
+    if boundary {
+        link.boundary.send_replace(());
+    }
     let event = match signal {
-        Signal::Open => Lifecycle::Opened,
+        Signal::Open(reason) => Lifecycle::Opened(reason),
         Signal::Close => Lifecycle::Closing,
-        Signal::Start => {
+        Signal::Start(origin) => {
             let turn = link.boundary.subscribe();
-            Lifecycle::Started(turn)
+            Lifecycle::Started(origin, turn)
         }
+        Signal::Attempt(result) => Lifecycle::AttemptFinished(result),
         Signal::Finish(result) => Lifecycle::Finished(result),
+        Signal::Settled(origin, result) => Lifecycle::Settled(origin, result),
+        Signal::Worker {
+            active,
+            id,
+            role,
+            state,
+        } => Lifecycle::WorkerTransition {
+            active,
+            id,
+            role,
+            state,
+        },
+        Signal::PromptOpened(kind) => Lifecycle::PromptOpened(kind),
+        Signal::PromptClosed(kind) => Lifecycle::PromptClosed(kind),
     };
     if let Err(error) = link.events.try_send(event) {
         tracing::error!(%error, "Cannot deliver listener event");
@@ -161,11 +205,14 @@ pub fn emit(link: &Link, signal: Signal) {
 async fn prepare(
     session: &mut gleam::Session,
     name: &str,
-    path: &Path,
+    source_input: Source,
     previous: Option<&String>,
     event: Lifecycle,
 ) -> Result<Option<Candidate>, Error> {
-    let source = local_text::read(path).await?;
+    let source = match source_input {
+        Source::Bundled(code) => code.to_owned(),
+        Source::File(path) => local_text::read(&path).await?,
+    };
     if previous == Some(&source) {
         return Ok(None);
     }
@@ -220,16 +267,30 @@ fn schedule(
     initial: &Lifecycle,
     pending: &Pending,
 ) {
-    registry.entries.retain(|name, _| paths.contains_key(name));
-    registry.sources.retain(|name, _| paths.contains_key(name));
-    registry.failures.retain(|name, _| paths.contains_key(name));
+    let mut sources: BTreeMap<String, Source> = BUNDLED
+        .iter()
+        .map(|(name, code)| ((*name).to_owned(), Source::Bundled(code)))
+        .collect();
     for (name, path) in paths {
+        let file = Source::File(path);
+        sources.insert(name, file);
+    }
+    registry
+        .entries
+        .retain(|name, _| sources.contains_key(name));
+    registry
+        .sources
+        .retain(|name, _| sources.contains_key(name));
+    registry
+        .failures
+        .retain(|name, _| sources.contains_key(name));
+    for (name, source_input) in sources {
         let mut runtime = session.clone();
         let event = initial.clone();
         let previous = registry.sources.get(&name).cloned();
         let task = async move {
             let known = previous.as_ref();
-            let result = prepare(&mut runtime, &name, &path, known, event).await;
+            let result = prepare(&mut runtime, &name, source_input, known, event).await;
             let change = Box::new(result);
             Change::Prepared(name, change)
         };
@@ -326,16 +387,23 @@ async fn output(registry: &mut Registry) {
 }
 
 fn broadcast(registry: &mut Registry, signal: &Lifecycle) {
-    registry.turn = match signal {
-        Lifecycle::Started(turn) => {
+    match signal {
+        Lifecycle::Started(_, turn) => {
             let current = turn.clone();
-            Some(current)
+            registry.turn = Some(current);
         }
-        Lifecycle::Opened
+        Lifecycle::Opened(_)
         | Lifecycle::Attached(_)
         | Lifecycle::Finished(_)
-        | Lifecycle::Closing => None,
-    };
+        | Lifecycle::Closing => {
+            registry.turn = None;
+        }
+        Lifecycle::AttemptFinished(_)
+        | Lifecycle::Settled(_, _)
+        | Lifecycle::WorkerTransition { .. }
+        | Lifecycle::PromptOpened(_)
+        | Lifecycle::PromptClosed(_) => {}
+    }
     registry.entries.retain(|name, active| {
         let update = signal.clone();
         match actor::send(&active.actor, update) {
@@ -355,9 +423,9 @@ async fn follow(
     mut incoming: mpsc::Receiver<Lifecycle>,
     updates: channel::Sender<Snapshot>,
 ) {
-    if !matches!(incoming.recv().await, Some(Lifecycle::Opened)) {
+    let Some(Lifecycle::Opened(open_reason)) = incoming.recv().await else {
         return;
-    }
+    };
     let mut edits = match watch::listeners(&factory.directory) {
         Ok(edits) => edits,
         Err(error) => {
@@ -396,7 +464,11 @@ async fn follow(
                 if edits.has_changed().is_ok_and(|value|value) {continue;}
                 match change {
                     Change::Discovered(Ok(paths)) => {
-                        let initial = if opening { Lifecycle::Opened } else { Lifecycle::Attached(registry.turn.clone()) };
+                        let initial = if opening {
+                            Lifecycle::Opened(open_reason)
+                        } else {
+                            Lifecycle::Attached(registry.turn.clone())
+                        };
                         schedule(&mut registry, paths, &factory.session, &initial, &pending);
                     }
                     Change::Discovered(Err(error)) => {

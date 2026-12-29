@@ -1,22 +1,34 @@
 use crate::{
-    config,
+    config, gleam_session,
     hooks::{self, Reserve},
-    modules::Extension,
+    modules::{self, Extension},
     shell,
 };
 use futures_util::{StreamExt as _, stream};
+use pank_gleam::contracts::{
+    self, Feature,
+    lifecycle::{HookEvent, HookOutput, Judgment, LIFECYCLE, Plan, Reply, Request},
+};
 use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::OnceLock,
     time::Duration,
 };
-use tokio::io::AsyncWriteExt as _;
+use tokio::{io::AsyncWriteExt as _, sync::Mutex};
 
 const CONCURRENT: usize = 8;
 
+static CACHE: OnceLock<Mutex<Option<Cached>>> = OnceLock::new();
+
 pub type Decision = Result<bool, String>;
 type Verdict = Result<bool, Error>;
+
+struct Cached {
+    feature: Feature<Request, Reply>,
+    source: String,
+}
 
 #[derive(Clone, Copy)]
 pub struct Tool<'call> {
@@ -40,32 +52,30 @@ pub struct Call<'call> {
     pub tool: &'call str,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Command {
-    arguments: Vec<String>,
-    directories: Vec<String>,
-    program: String,
-    timeout: u64,
-    tool: String,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
-    Feedback(String),
+    Denied(String),
+    #[error("{0}")]
+    Execution(String),
     #[error(transparent)]
     Home(#[from] std::env::VarError),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error("lifecycle.scm: {0}")]
-    Policy(&'static str),
+    #[error("lifecycle.gleam: {0}")]
+    Policy(String),
     #[error(transparent)]
     Process(#[from] shell::Error),
-    #[error("hook timed out")]
-    Timeout(#[from] tokio::time::error::Elapsed),
+    #[error("hook timed out after {seconds}s: {source}")]
+    TimedOut {
+        seconds: u64,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
+    #[error("{0}")]
+    Warning(String),
 }
 
 pub fn checked(approved: &Approved) -> Checked<'_> {
@@ -120,15 +130,63 @@ pub const fn tool<'call>(checked: &Checked<'call>) -> &'call str {
     checked.0.name
 }
 
-async fn executable(command: &Command) -> Result<Option<PathBuf>, Error> {
-    for directory in &command.directories {
+async fn policy_source(source: Option<&Path>) -> io::Result<String> {
+    let name = modules::file(Extension::Lifecycle);
+    if let Some(path) = config::gleam(name) {
+        return crate::local_text::read(path).await;
+    }
+    if config::discover()
+        && let Some(path) = source
+    {
+        let module = path.with_file_name(name);
+        if let Some(text) = config::optional(&module).await? {
+            return Ok(text);
+        }
+    }
+    let bundled = modules::source(Extension::Lifecycle).to_owned();
+    Ok(bundled)
+}
+
+fn cache() -> &'static Mutex<Option<Cached>> {
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+async fn load_feature(source: Option<&Path>) -> Result<Cached, Error> {
+    let code = policy_source(source).await?;
+    let mut slot = cache().lock().await;
+    if let Some(cached) = slot.take()
+        && cached.source == code
+    {
+        return Ok(cached);
+    }
+    drop(slot);
+    let worker = std::env::current_exe()?;
+    let mut session = gleam_session::shared(&worker);
+    let feature = contracts::load(&mut session, &LIFECYCLE, &code)
+        .await
+        .map_err(|error| {
+            let reason = error.to_string();
+            Error::Policy(reason)
+        })?;
+    Ok(Cached {
+        feature,
+        source: code,
+    })
+}
+
+async fn keep_feature(cached: Cached) {
+    *cache().lock().await = Some(cached);
+}
+
+async fn executable(directories: &[String], program: &str) -> Result<Option<PathBuf>, Error> {
+    for directory in directories {
         let root = match directory.strip_prefix("~/") {
             Some(relative) => config::instruction_roots()?.0.join(relative),
             None => config::directory()?.join(directory),
         };
         if tokio::fs::try_exists(&root).await? {
-            let program = root.join(&command.program);
-            let file = std::path::absolute(program)?;
+            let candidate = root.join(program);
+            let file = std::path::absolute(candidate)?;
             let selected = Some(file);
             return Ok(selected);
         }
@@ -136,13 +194,18 @@ async fn executable(command: &Command) -> Result<Option<PathBuf>, Error> {
     Ok(None)
 }
 
-async fn invoke(command: &Command, file: &Path, input: &[u8], cwd: &Path) -> Result<String, Error> {
+async fn invoke(
+    arguments: &[String],
+    file: &Path,
+    input: &[u8],
+    cwd: &Path,
+) -> Result<String, Error> {
     let mut process = tokio::process::Command::new(file);
     let input_pipe = Stdio::piped();
     let output_pipe = Stdio::piped();
     let error_pipe = Stdio::piped();
     process
-        .args(&command.arguments)
+        .args(arguments)
         .current_dir(cwd)
         .stdin(input_pipe)
         .stdout(output_pipe)
@@ -162,21 +225,24 @@ async fn invoke(command: &Command, file: &Path, input: &[u8], cwd: &Path) -> Res
     let status = child.wait().await?;
     if !status.success() {
         let reason = format!("{status}: {}", diagnostic.trim());
-        let error = Error::Feedback(reason);
+        let error = Error::Execution(reason);
         return Err(error);
     }
     Ok(output)
 }
 
-async fn respond(
-    plan: Result<Option<String>, &'static str>,
-    call: Call<'_>,
-) -> Result<Option<String>, Error> {
-    let Some(raw) = plan.map_err(Error::Policy)? else {
+async fn respond(plan: Plan, call: Call<'_>) -> Result<Option<String>, Error> {
+    let Plan::Run {
+        directories,
+        program,
+        arguments,
+        timeout_seconds,
+        tool,
+    } = plan
+    else {
         return Ok(None);
     };
-    let command = serde_json::from_str::<Command>(&raw)?;
-    let Some(program) = executable(&command).await? else {
+    let Some(binary) = executable(&directories, &program).await? else {
         return Ok(None);
     };
     let cwd = std::env::current_dir()?;
@@ -187,50 +253,114 @@ async fn respond(
     let input = match call.arguments {
         Some(text) => {
             let value: serde_json::Value = serde_json::from_str(text)?;
-            let payload =
-                serde_json::json!({"toolName":command.tool,"input":value,"cwd":workspace});
+            let payload = serde_json::json!({"toolName": tool, "input": value, "cwd": workspace});
             serde_json::to_vec(&payload)?
         }
         None => Vec::new(),
     };
-    let task = invoke(&command, &program, &input, &workspace);
-    let timeout = Duration::from_secs(command.timeout);
-    let response = tokio::time::timeout(timeout, task).await??;
+    let task = invoke(&arguments, &binary, &input, &workspace);
+    let timeout = Duration::from_secs(timeout_seconds);
+    let response = tokio::time::timeout(timeout, task)
+        .await
+        .map_err(|source| Error::TimedOut {
+            seconds: timeout_seconds,
+            source,
+        })??;
     let text = response.trim().to_owned();
     let output = Some(text);
     Ok(output)
 }
 
-fn judgment(answer: Result<Option<String>, &'static str>) -> Verdict {
-    match answer.map_err(Error::Policy)? {
-        Some(text) => {
-            let error = Error::Feedback(text);
+fn parse_output(event: &HookEvent, raw: &str) -> HookOutput {
+    if raw.is_empty() {
+        return HookOutput::Empty;
+    }
+    if matches!(event, HookEvent::Tool(_)) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+            let text = raw.to_owned();
+            return HookOutput::Malformed(text);
+        };
+        let Some(block) = value.get("block").and_then(serde_json::Value::as_bool) else {
+            let text = raw.to_owned();
+            return HookOutput::Malformed(text);
+        };
+        if !block {
+            return HookOutput::ToolDecision {
+                block: false,
+                reason: String::new(),
+            };
+        }
+        let Some(reason) = value.get("reason").and_then(serde_json::Value::as_str) else {
+            let text = raw.to_owned();
+            return HookOutput::Malformed(text);
+        };
+        return HookOutput::ToolDecision {
+            block: true,
+            reason: reason.to_owned(),
+        };
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw)
+        && value.get("status").and_then(serde_json::Value::as_str) == Some("warning")
+        && let Some(reason) = value.get("reason").and_then(serde_json::Value::as_str)
+    {
+        let text = reason.to_owned();
+        return HookOutput::StatusWarning(text);
+    }
+    let text = raw.to_owned();
+    HookOutput::Plain(text)
+}
+
+fn hook_event(name: &str, tool: &str) -> HookEvent {
+    match name {
+        "on_input" => HookEvent::Input,
+        "on_stop" => HookEvent::Stop,
+        _ => {
+            let target = tool.to_owned();
+            HookEvent::Tool(target)
+        }
+    }
+}
+
+fn judgment(answer: Judgment) -> Verdict {
+    match answer {
+        Judgment::Allow => Ok(true),
+        Judgment::Deny(reason) => {
+            let error = Error::Denied(reason);
             Err(error)
         }
-        None => Ok(true),
+        Judgment::Warn(message) => {
+            let error = Error::Warning(message);
+            Err(error)
+        }
     }
 }
 
 async fn consult(
-    reserve: &Reserve,
     source: Option<&Path>,
     event: &str,
     calls: &[Call<'_>],
 ) -> Result<Vec<Verdict>, Error> {
-    let module = source.map(|path| path.with_file_name("lifecycle.scm"));
-    let file = module.as_deref();
-    let opened = hooks::open(reserve, file, Extension::Lifecycle)
-        .await
-        .map_err(Error::Policy)?;
-    let requests = calls
-        .iter()
-        .map(|call| vec![event.to_owned(), call.tool.to_owned()])
-        .collect();
-    let planned = hooks::ask(opened, "lifecycle-command", requests).await;
-    let (mut session, plans) = planned.map_err(Error::Policy)?;
-    if plans.len() != calls.len() {
-        let error = Error::Policy("incomplete hook plan queue");
-        return Err(error);
+    let mut cached = load_feature(source).await?;
+    let total = calls.len();
+    let mut events = Vec::with_capacity(total);
+    let mut plans = Vec::with_capacity(total);
+    for call in calls {
+        let kind = hook_event(event, call.tool);
+        let cloned = kind.clone();
+        let command_request = Request::Command(cloned);
+        let reply = contracts::request(&mut cached.feature, command_request)
+            .await
+            .map_err(|error| {
+                let reason = error.to_string();
+                Error::Policy(reason)
+            })?;
+        let Reply::Command(plan) = reply else {
+            let reason = "unexpected reply for command".into();
+            let error = Error::Policy(reason);
+            return Err(error);
+        };
+        events.push(kind);
+        plans.push(plan);
     }
     let programs = plans
         .into_iter()
@@ -238,25 +368,39 @@ async fn consult(
         .map(|(plan, call)| respond(plan, *call))
         .collect::<Vec<_>>();
     let mut responses = stream::iter(programs).buffered(CONCURRENT);
-    let count = calls.len();
-    let mut verdicts = Vec::with_capacity(count);
+    let mut verdicts = Vec::with_capacity(total);
+    let mut kinds = events.into_iter();
     while let Some(response) = responses.next().await {
+        let kind = kinds.next().ok_or_else(|| {
+            let reason = "missing hook event".into();
+            Error::Policy(reason)
+        })?;
         let verdict = match response {
             Err(error) => Err(error),
             Ok(None) => Ok(false),
-            Ok(Some(output)) => {
-                let decision = vec![vec![event.to_owned(), output]];
-                let judged = hooks::ask(session, "lifecycle-result", decision).await;
-                let (returned, mut reasons) = judged.map_err(Error::Policy)?;
-                session = returned;
-                let missing = Error::Policy("missing hook decision");
-                let answer = reasons.pop().ok_or(missing)?;
-                judgment(answer)
+            Ok(Some(raw)) => {
+                let output = parse_output(&kind, &raw);
+                let request = Request::Result {
+                    event: kind,
+                    output,
+                };
+                let reply = contracts::request(&mut cached.feature, request)
+                    .await
+                    .map_err(|error| {
+                        let reason = error.to_string();
+                        Error::Policy(reason)
+                    })?;
+                let Reply::Result(decision) = reply else {
+                    let reason = "unexpected reply for result".into();
+                    let error = Error::Policy(reason);
+                    return Err(error);
+                };
+                judgment(decision)
             }
         };
         verdicts.push(verdict);
     }
-    hooks::keep(reserve, session).await;
+    keep_feature(cached).await;
     Ok(verdicts)
 }
 
@@ -269,7 +413,7 @@ pub async fn approve(
     file: Option<&Path>,
     calls: &[Call<'_>],
 ) -> Result<Vec<Decision>, String> {
-    let task = consult(reserve, file, "on_tool", calls);
+    let task = consult(file, "on_tool", calls);
     let activity = hooks::activity(reserve);
     let results = crate::hook_activity::track(activity, "on_tool", task)
         .await
@@ -293,7 +437,7 @@ pub async fn check<'call>(
 ) -> Result<Checked<'call>, String> {
     let inputs = reads
         .iter()
-        .map(|path| serde_json::json!({"path":path}).to_string())
+        .map(|path| serde_json::json!({"path": path}).to_string())
         .collect::<Vec<_>>();
     let mut calls = vec![Call {
         arguments: Some(call.arguments),
@@ -321,9 +465,10 @@ pub async fn notify(reserve: &Reserve, file: &Path, event: &'static str) -> Verd
     };
     let source = Some(file);
     let calls = [call];
-    let task = consult(reserve, source, event, &calls);
+    let task = consult(source, event, &calls);
     let activity = hooks::activity(reserve);
     let mut results = crate::hook_activity::track(activity, event, task).await?;
-    let missing = Error::Policy("missing hook decision");
+    let reason = "missing hook decision".into();
+    let missing = Error::Policy(reason);
     results.pop().ok_or(missing)?
 }

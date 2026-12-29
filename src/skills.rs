@@ -1,5 +1,9 @@
-use crate::{config, hooks, modules::Extension};
-use crate::{instruction_files::ancestors, local_text::read};
+use crate::{
+    config,
+    instruction_files::{ancestors, evaluate},
+    local_text::read,
+};
+use pank_gleam::contracts::instructions::{Reply, Request, Skill};
 use std::{
     collections::BTreeMap,
     io,
@@ -46,15 +50,13 @@ pub enum Error {
     File(PathBuf, io::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("instructions.scm: {0}")]
-    Policy(&'static str),
+    #[error("instructions.gleam: {0}")]
+    Policy(String),
     #[error("Invalid SKILL.md (expected name and description in frontmatter): {0}")]
     Skill(PathBuf),
 }
 
-#[derive(serde::Serialize)]
 struct Candidate {
-    #[serde(flatten)]
     source: Source,
     text: Option<String>,
 }
@@ -278,7 +280,8 @@ pub async fn load(
         .chain(&selection.paths)
         .any(|value| value.trim().is_empty())
     {
-        let error = Error::Policy("expected nonempty skill names and paths");
+        let reason = "expected nonempty skill names and paths".into();
+        let error = Error::Policy(reason);
         return Err(error);
     }
     let items = candidates(selection, cwd).await?;
@@ -286,32 +289,40 @@ pub async fn load(
         let empty = Vec::new();
         return Ok(empty);
     }
-    let rows = serde_json::to_string(&items).map_err(io::Error::other)?;
-    let excluded = serde_json::to_string(&selection.excluded).map_err(io::Error::other)?;
-    let file = Some(policy);
-    let invalid = || Error::Policy("expected selected skill paths and instructions");
-    let result = hooks::policy(
-        file,
-        Extension::Instructions,
-        "skill-instructions",
-        &[&rows, &excluded],
-    )
-    .await
-    .map_err(Error::Policy)?
-    .ok_or_else(invalid)?;
-    let selected: Vec<(PathBuf, String)> =
-        serde_json::from_str(&result).map_err(io::Error::other)?;
+    let rows = items
+        .iter()
+        .map(|item| Skill {
+            name: item.source.name.clone(),
+            description: item.source.description.clone(),
+            path: item.source.path.display().to_string(),
+            directory: item.source.directory.display().to_string(),
+            text: item.text.clone(),
+        })
+        .collect();
+    let request = Request::Skills {
+        items: rows,
+        excluded: selection.excluded.clone(),
+    };
+    let Reply::Skills(selected) = evaluate(policy, request).await.map_err(Error::Policy)? else {
+        let reason = "unexpected reply for skills".into();
+        let error = Error::Policy(reason);
+        return Err(error);
+    };
+    let invalid = || {
+        let reason = "expected selected skill paths and instructions".into();
+        Error::Policy(reason)
+    };
     let mut available: BTreeMap<_, _> = items
         .into_iter()
-        .map(|item| (item.source.path.clone(), item))
+        .map(|item| (item.source.path.display().to_string(), item))
         .collect();
     selected
         .into_iter()
-        .map(|(path, prompt)| {
-            let item = available.remove(&path).ok_or_else(invalid)?;
+        .map(|chosen| {
+            let item = available.remove(&chosen.path).ok_or_else(invalid)?;
             let mut source = item.source;
-            source.injected = item.text.is_some_and(|body| prompt.contains(&body));
-            Ok((source, prompt))
+            source.injected = item.text.is_some_and(|body| chosen.prompt.contains(&body));
+            Ok((source, chosen.prompt))
         })
         .collect()
 }

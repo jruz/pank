@@ -1193,7 +1193,25 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     screen "codex/gpt-6-sol:low"
     exec tmux send-keys -t $pane /fast Enter
     puts [screen "Fast off"]
+    set hooks $home/.config/pank/hooks
+    foreach {event script} {
+        input {echo input >> "$HOME/hooks"}
+        tool {cat >/dev/null
+until test -f "$HOME/tool-release"; do sleep 0.05; done}
+        stop {echo stop >> "$HOME/hooks"}
+    } {
+        rule $hooks/on_$event "#!/usr/bin/env bash
+$script"
+        file attributes $hooks/on_$event -permissions 0755
+    }
     exec tmux send-keys -t $pane delegate Enter
+    puts [screen "input ✓"]
+    touch input-checked
+    screen "tool ●"
+    after 1200
+    puts [screen "tool ●"]
+    touch tool-release
+    screen "tool ✓"
     screen "both delegated"
     screen "Agents: 2"
     exec tmux send-keys -t $pane /subagents Enter
@@ -1209,8 +1227,13 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     herdr blocked "Press Esc to stop subagents"
     herdr working
     statuses {idle working}
+    if {[exec cat $home/hooks] ne "input"} {error "Premature stop"}
     touch second-release
     puts [screen "both settled"]
+    puts [screen "stop ✓"]
+    absent "stop ✓"
+    if {[exec cat $home/hooks] ne "input
+stop"} {error "Expected one stop"}
     absent "Agents:"
     statuses {idle working idle working done}
     extension config {
@@ -1842,10 +1865,11 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("Esc")], e.Edit(e.Ch
     screen "Instructions reloaded"
     screen "fixture/.pank/AGENTS.md"
     screen "skills/sample/SKILL.md"
-    extension instructions {(define (instruction-order) "invalid")}
+    gleam instructions {pub fn order() { missing }}
     exec tmux send-keys -t $pane /reload Enter
     screen "Reload failed; instructions unchanged"
-    file delete $home/extensions/instructions.scm
+    screen "instructions.gleam:"
+    file delete $home/extensions/instructions.gleam
     rule $home/fixture/.pank/AGENTS.md fixture-edited-not-reloaded
     screen "╭─"
     exec tmux send-keys -t $pane "one two" C-j "x" C-j "three four" Up Up
@@ -2649,11 +2673,11 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     screen "Config error"
     extension config {(register-provider "codex" (list (cons 'models (append '(("builder-model" 1050000 "low" "medium" "high") ("review-model" 1050000 "low" "medium" "high")) codex-models)))) (define spinner #f) (define system-prompt "Main fixture") (define load-agents-md #f) (define subagents (quote (((name "builder") (load-agents-md #t) (model "codex/builder-model:medium") (system-prompt "Build fixture") (tools ("read" "edit"))) ((name "reviewer") (load-agents-md "project") (model "codex/review-model:high") (system-prompt "Review task") (tools ("read"))))))}
     absent "Config error"
-    extension instructions {(define (instruction-order) "invalid")}
+    gleam instructions {pub fn order() { missing }}
     exec tmux send-keys -t $pane /reload Enter
     screen "No instruction files"
     screen "loaded."
-    file delete $home/extensions/instructions.scm
+    file delete $home/extensions/instructions.gleam
     models {(define models (quote ("invalid")))}
     screen "Provider error:"
     managed "5 of 5"

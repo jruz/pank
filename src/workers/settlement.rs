@@ -1,5 +1,5 @@
 use super::{execution, model};
-use crate::{hooks, modules::Extension, outcome, steering, tool_log};
+use crate::{chat, events, hooks, modules::Extension, outcome, steering, tool_log};
 use std::{collections, path, sync};
 
 #[derive(serde::Serialize)]
@@ -96,6 +96,17 @@ pub fn complete(pool: &mut model::Pool, done: model::Completion) -> Result<(), m
             (Err(_), _, _) | (_, _, Err(_)) => model::Destination::Failed(done.session),
             (Ok(_), Ok(()), Ok(())) => model::Destination::Ready(done.session),
         };
+        let worker_state = match (&done.result, &done.save, &done.cleanup) {
+            (
+                Err(model::Error::Execution(chat::Error::Cancelled | chat::Error::Interrupted)),
+                _,
+                _,
+            ) => events::WorkerState::Cancelled,
+            (Err(_), _, _) | (_, Err(_), _) | (_, _, Err(_)) => events::WorkerState::Failed,
+            (Ok(_), Ok(()), Ok(())) => events::WorkerState::Completed,
+        };
+        let worker_session = worker.session.clone();
+        let worker_role = worker.name.clone();
         let finished = model::Finished {
             destination,
             settlement,
@@ -105,6 +116,15 @@ pub fn complete(pool: &mut model::Pool, done: model::Completion) -> Result<(), m
             worker = execution::resume(&mut pool.tasks, worker);
         }
         pool.entries.insert(id, worker);
+        model::notify(pool, &worker_session, &worker_role, worker_state);
+        if resuming {
+            model::notify(
+                pool,
+                &worker_session,
+                &worker_role,
+                events::WorkerState::Resumed,
+            );
+        }
         true
     } else {
         false

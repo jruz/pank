@@ -26,13 +26,16 @@ enum Outcome {
 }
 
 async fn setup(port: u16, case: Case) -> Core {
+    let binary = env!("CARGO_BIN_EXE_pank").as_ref();
+    let session = pank::handoff::session(binary);
+    drop(session);
     let directory = std::env::current_dir()
         .expect("workspace")
         .join("extensions");
     fs::create_dir(&directory).await.expect("extensions");
     let config = directory.join("config.scm");
     let handlers = directory.join("tools.scm");
-    let instructions = directory.join("instructions.scm");
+    let instructions = directory.join("instructions.gleam");
     let roles = match case {
         Case::Workers => {
             fs::create_dir_all("../.config/pank").await.expect("config");
@@ -179,7 +182,18 @@ async fn exchange(core: &mut Core, draft: Option<&str>, expected: Outcome) -> Ve
         submitted,
         async |state| {
             let history = &mut state.conversation;
-            let mut turn = session::start(&core.parent, &core.provider, history, &state.execution);
+            let origin = if draft.is_some() {
+                pank::events::TurnOrigin::User
+            } else {
+                pank::events::TurnOrigin::WorkerNotice
+            };
+            let mut turn = session::start(
+                &core.parent,
+                &core.provider,
+                history,
+                &state.execution,
+                origin,
+            );
             if draft == Some("failed submission") {
                 let steering = "failure steering".to_owned();
                 session::steer(&turn, steering);

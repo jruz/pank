@@ -113,7 +113,8 @@ pub async fn run(args: &Arguments) -> Result<String, Error> {
         return Ok(models);
     }
     let profile = extensions::preview_profile(&settings)?;
-    let policy = dir.join("instructions.scm");
+    let policy_name = pank::modules::file(pank::modules::Extension::Instructions);
+    let policy = dir.join(policy_name);
     let snapshot = instructions::load(&profile, &policy).await?;
     let path = dir.as_path();
     let directory = Some(path);

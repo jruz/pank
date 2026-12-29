@@ -1,7 +1,11 @@
 use crate::{
-    digest, hooks, instruction_files::ancestors, local_text::read, modules::Extension,
-    requests::Files, skills,
+    digest,
+    instruction_files::{ancestors, evaluate},
+    local_text::read,
+    requests::Files,
+    skills,
 };
+use pank_gleam::contracts::instructions::{GlobalSource, ProjectSource, Reply, Request};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -39,8 +43,8 @@ pub enum Error {
     File(PathBuf, io::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("instructions.scm: {0}")]
-    Policy(&'static str),
+    #[error("instructions.gleam: {0}")]
+    Policy(String),
     #[error(transparent)]
     Skills(#[from] skills::Error),
 }
@@ -53,7 +57,8 @@ pub async fn load(profile: &Profile, policy: &Path) -> Result<Snapshot, Error> {
     snapshot.hashes.extend(hashes);
     for addition in &options.append_system_prompt {
         if addition.trim().is_empty() {
-            let error = Error::Policy("expected nonempty --append-system-prompt");
+            let reason = "expected nonempty --append-system-prompt".into();
+            let error = Error::Policy(reason);
             return Err(error);
         }
         if !snapshot.prompt.is_empty() {
@@ -183,58 +188,36 @@ pub async fn discover(
     cwd: &Path,
     policy: &Path,
 ) -> Result<Snapshot, Error> {
-    let absent = Error::Policy("expected an order string");
-    let file = Some(policy);
-    let order = hooks::policy(file, Extension::Instructions, "instruction-order", &[])
+    let Reply::Order(order) = evaluate(policy, Request::Order)
         .await
         .map_err(Error::Policy)?
-        .ok_or(absent)?;
-    let Some((global, project)) = order.trim().split_once('\n') else {
-        {
-            let failure = Error::Policy("expected global and project lines");
-            return Err(failure);
-        };
+    else {
+        let reason = "unexpected reply for order".into();
+        let error = Error::Policy(reason);
+        return Err(error);
     };
-    let missing_global = Error::Policy("missing global order");
-    let global = global.strip_prefix("global:").ok_or(missing_global)?;
-    let missing_project = Error::Policy("missing project order");
-    let project = project.strip_prefix("project:").ok_or(missing_project)?;
-    let mut roots = Vec::new();
-    for source in global.split(',') {
-        roots.push(match source.trim() {
-            "pank" => home.join(".config/pank"),
-            "home-pank" => home.join(".pank"),
-            "codex" => codex.to_path_buf(),
-            _ => {
-                let failure = Error::Policy("unknown global source");
-                return Err(failure);
-            }
-        });
-    }
-    let names = project.split(',').map(str::trim).collect::<Vec<_>>();
-    if names
-        .iter()
-        .any(|name| !matches!(*name, ".pank" | ".codex" | "."))
-    {
-        {
-            let failure = Error::Policy("unknown project source");
-            return Err(failure);
-        };
-    }
+    let roots = order
+        .global
+        .into_iter()
+        .map(|source| match source {
+            GlobalSource::Pank => home.join(".config/pank"),
+            GlobalSource::HomePank => home.join(".pank"),
+            GlobalSource::Codex => codex.to_path_buf(),
+        })
+        .collect::<Vec<_>>();
     let mut snapshot = Snapshot::default();
     if scope == Scope::All {
         first(&mut snapshot, &roots).await?;
     }
     let ancestors = ancestors(home, cwd).await?;
     for dir in ancestors.into_iter().rev() {
-        let directories = names
+        let directories = order
+            .project
             .iter()
-            .map(|name| {
-                if *name == "." {
-                    dir.to_path_buf()
-                } else {
-                    dir.join(name)
-                }
+            .map(|source| match source {
+                ProjectSource::DotPank => dir.join(".pank"),
+                ProjectSource::DotCodex => dir.join(".codex"),
+                ProjectSource::Root => dir.to_path_buf(),
             })
             .collect::<Vec<_>>();
         first(&mut snapshot, &directories).await?;

@@ -52,6 +52,7 @@ async fn steering_reaches_provider_before_job_completion() {
     let turn = chat::Turn {
         context: None,
         agent: chat::Agent::Delegated(&tools),
+        origin: pank::events::TurnOrigin::User,
         registry: &registry,
         steering,
         handlers: None,

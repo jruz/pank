@@ -18,7 +18,7 @@ fn pulse(next: String) -> l.Update {
 
 pub fn update(state: String, event: l.Event) -> l.Update {
   case event {
-    l.Opened | l.Attached(_) | l.Elapsed("next") -> pulse(state)
+    l.Opened(_) | l.Attached(_) | l.Elapsed("next") -> pulse(state)
     _ -> l.Updated(state, [])
   }
 }

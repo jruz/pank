@@ -49,17 +49,21 @@ pub fn dispatch(
         }
         Action::Steer { id, message } => {
             let (number, worker) = take_child(pool, &id)?;
+            let role = worker.name.clone();
             let message = delegation::text(message);
             steering::push(&worker.pending, message);
             let worker = execution::resume(&mut pool.tasks, worker);
             pool.entries.insert(number, worker);
             let key = delegation::key(&id).to_owned();
+            model::notify(pool, &key, &role, events::WorkerState::Resumed);
             Ok(key)
         }
         Action::Close { id } => {
             let (_, worker) = take_child(pool, &id)?;
+            let role = worker.name.clone();
             release_settled(pool, worker);
             let key = delegation::key(&id).to_owned();
+            model::notify(pool, &key, &role, events::WorkerState::Closed);
             Ok(key)
         }
     }
@@ -112,10 +116,16 @@ fn spawn(
     let session_key = key.clone();
     let queue = pending.clone();
     let emitter = events::emitter(bus, agent, session_key, queue);
-    events::emit(&emitter, &Event::SessionStart);
+    events::emit(
+        &emitter,
+        &Event::SessionStart {
+            reason: events::StartReason::Startup,
+        },
+    );
     let workspace = Some(cwd);
     let registry = jobs::worker_in(&pool.jobs, &key, emitter, workspace);
     let state = execution::begin(&mut pool.tasks, session, &registry, &pending);
+    let role_name = name.clone();
     let worker = Worker {
         lifecycle: Lifecycle::Active,
         name,
@@ -134,6 +144,7 @@ fn spawn(
     };
     pool.last_id = id;
     pool.entries.insert(id, worker);
+    model::notify(pool, &key, &role_name, events::WorkerState::Spawned);
     Ok(key)
 }
 
@@ -166,10 +177,22 @@ pub fn active(pool: &Pool) -> usize {
 }
 
 pub fn cancel_running(pool: &mut Pool) -> Vec<usize> {
-    pool.entries
+    let cancelled = pool
+        .entries
         .extract_if(.., |_, worker| matches!(&worker.state, State::Running(running) if !running.task.is_finished()))
-        .map(|(id, _)| id)
-        .collect()
+        .collect::<Vec<_>>();
+    let count = cancelled.len();
+    let mut ids = Vec::with_capacity(count);
+    for (id, worker) in cancelled {
+        ids.push(id);
+        model::notify(
+            pool,
+            &worker.session,
+            &worker.name,
+            events::WorkerState::Cancelled,
+        );
+    }
+    ids
 }
 
 fn settle_release(pool: &Pool, registry: jobs::Registry, settled: Result<(), Error>) {
@@ -194,7 +217,10 @@ pub fn close_all(pool: &mut Pool) -> Vec<usize> {
     let mut ids = Vec::new();
     for (id, worker) in mem::take(&mut pool.entries) {
         ids.push(id);
+        let session = worker.session.clone();
+        let role = worker.name.clone();
         release_settled(pool, worker);
+        model::notify(pool, &session, &role, events::WorkerState::Closed);
     }
     ids
 }
@@ -304,8 +330,11 @@ pub async fn advance(pool: &mut Pool) -> Result<(), Error> {
     let completed = tokio::select! {
         ready = progress(&mut pool.entries) => {
             if let Some(id)=ready && let Some(worker)=pool.entries.remove(&id){
+                let session = worker.session.clone();
+                let role = worker.name.clone();
                 let worker=execution::resume(&mut pool.tasks,worker);
                 pool.entries.insert(id,worker);
+                model::notify(pool, &session, &role, events::WorkerState::Resumed);
             }
             return Ok(());
         },

@@ -7,7 +7,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const NAMES: [&str; 18] = [
+const NAMES: [&str; 23] = [
+    "agent_settled",
+    "attempt_end",
     "command",
     "session_start",
     "session_compact",
@@ -16,16 +18,19 @@ const NAMES: [&str; 18] = [
     "turn_start",
     "turn_end",
     "message",
-    "tool_start",
-    "tool_end",
-    "tool_progress",
     "model_change",
     "peer_message",
+    "prompt_closed",
+    "prompt_opened",
     "request_accepted",
     "job_start",
     "job_end",
     "response",
     "timer",
+    "tool_start",
+    "tool_end",
+    "tool_progress",
+    "worker_transition",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -55,9 +60,55 @@ pub enum CompactFailure {
     Error(String),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartReason {
+    Handoff,
+    New,
+    Resume,
+    Startup,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOrigin {
+    Compact,
+    Continuation,
+    Summary,
+    User,
+    WorkerNotice,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerState {
+    Cancelled,
+    Closed,
+    Completed,
+    Failed,
+    Resumed,
+    Spawned,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptKind {
+    ApiKeys,
+    LogViewer,
+    Modal,
+    Palette,
+}
+
 #[derive(serde::Serialize)]
 #[serde(tag = "name", rename_all = "snake_case")]
 pub enum Event {
+    AgentSettled {
+        origin: TurnOrigin,
+        outcome: Outcome,
+    },
+    AttemptEnd {
+        outcome: Outcome,
+    },
     Command {
         arguments: String,
         command: String,
@@ -83,6 +134,12 @@ pub enum Event {
     PeerMessage {
         message: Value,
     },
+    PromptClosed {
+        kind: PromptKind,
+    },
+    PromptOpened {
+        kind: PromptKind,
+    },
     RequestAccepted,
     Response {
         body: Value,
@@ -101,7 +158,9 @@ pub enum Event {
         failure: CompactFailure,
     },
     SessionEnd,
-    SessionStart,
+    SessionStart {
+        reason: StartReason,
+    },
     Timer {
         key: String,
     },
@@ -126,7 +185,15 @@ pub enum Event {
     TurnEnd {
         outcome: Outcome,
     },
-    TurnStart,
+    TurnStart {
+        origin: TurnOrigin,
+    },
+    WorkerTransition {
+        active: u32,
+        id: String,
+        role: String,
+        state: WorkerState,
+    },
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -280,18 +347,98 @@ pub fn listener_view(emitter: &Emitter) -> crate::listeners::registry::View {
     crate::listeners::registry::view(link)
 }
 
+fn listener_outcome(outcome: Outcome) -> pank_gleam::contracts::listener::Outcome {
+    match outcome {
+        Outcome::Cancelled => pank_gleam::contracts::listener::Outcome::Cancelled,
+        Outcome::Done => pank_gleam::contracts::listener::Outcome::Done,
+        Outcome::Error => pank_gleam::contracts::listener::Outcome::Failed,
+    }
+}
+
+fn listener_origin(origin: TurnOrigin) -> pank_gleam::contracts::listener::TurnOrigin {
+    match origin {
+        TurnOrigin::User => pank_gleam::contracts::listener::TurnOrigin::User,
+        TurnOrigin::Compact => pank_gleam::contracts::listener::TurnOrigin::Compact,
+        TurnOrigin::Summary => pank_gleam::contracts::listener::TurnOrigin::Summary,
+        TurnOrigin::Continuation => pank_gleam::contracts::listener::TurnOrigin::Continuation,
+        TurnOrigin::WorkerNotice => pank_gleam::contracts::listener::TurnOrigin::WorkerNotice,
+    }
+}
+
+fn listener_reason(reason: StartReason) -> pank_gleam::contracts::listener::StartReason {
+    match reason {
+        StartReason::Startup => pank_gleam::contracts::listener::StartReason::Startup,
+        StartReason::New => pank_gleam::contracts::listener::StartReason::New,
+        StartReason::Resume => pank_gleam::contracts::listener::StartReason::Resume,
+        StartReason::Handoff => pank_gleam::contracts::listener::StartReason::Handoff,
+    }
+}
+
+fn listener_worker(state: WorkerState) -> pank_gleam::contracts::listener::WorkerState {
+    match state {
+        WorkerState::Spawned => pank_gleam::contracts::listener::WorkerState::Spawned,
+        WorkerState::Resumed => pank_gleam::contracts::listener::WorkerState::Resumed,
+        WorkerState::Completed => pank_gleam::contracts::listener::WorkerState::Completed,
+        WorkerState::Cancelled => pank_gleam::contracts::listener::WorkerState::Cancelled,
+        WorkerState::Failed => pank_gleam::contracts::listener::WorkerState::Failed,
+        WorkerState::Closed => pank_gleam::contracts::listener::WorkerState::Closed,
+    }
+}
+
+fn listener_prompt(kind: PromptKind) -> pank_gleam::contracts::listener::PromptKind {
+    match kind {
+        PromptKind::ApiKeys => pank_gleam::contracts::listener::PromptKind::ApiKeys,
+        PromptKind::LogViewer => pank_gleam::contracts::listener::PromptKind::LogViewer,
+        PromptKind::Modal => pank_gleam::contracts::listener::PromptKind::Modal,
+        PromptKind::Palette => pank_gleam::contracts::listener::PromptKind::Palette,
+    }
+}
+
 fn lifecycle(link: &crate::listeners::registry::Link, event: &Event) {
     use crate::listeners::registry;
     let signal = match event {
-        Event::SessionStart => registry::Signal::Open,
-        Event::TurnStart => registry::Signal::Start,
+        Event::SessionStart { reason } => {
+            let mapped = listener_reason(*reason);
+            registry::Signal::Open(mapped)
+        }
+        Event::TurnStart { origin } => {
+            let mapped = listener_origin(*origin);
+            registry::Signal::Start(mapped)
+        }
+        Event::AttemptEnd { outcome } => {
+            let mapped = listener_outcome(*outcome);
+            registry::Signal::Attempt(mapped)
+        }
         Event::TurnEnd { outcome } => {
-            let result = match outcome {
-                Outcome::Cancelled => pank_gleam::contracts::listener::Outcome::Cancelled,
-                Outcome::Done => pank_gleam::contracts::listener::Outcome::Done,
-                Outcome::Error => pank_gleam::contracts::listener::Outcome::Failed,
-            };
-            registry::Signal::Finish(result)
+            let mapped = listener_outcome(*outcome);
+            registry::Signal::Finish(mapped)
+        }
+        Event::AgentSettled { origin, outcome } => {
+            let mapped_origin = listener_origin(*origin);
+            let mapped_outcome = listener_outcome(*outcome);
+            registry::Signal::Settled(mapped_origin, mapped_outcome)
+        }
+        Event::WorkerTransition {
+            active,
+            id,
+            role,
+            state,
+        } => {
+            let mapped_state = listener_worker(*state);
+            registry::Signal::Worker {
+                active: *active,
+                id: id.clone(),
+                role: role.clone(),
+                state: mapped_state,
+            }
+        }
+        Event::PromptOpened { kind } => {
+            let mapped = listener_prompt(*kind);
+            registry::Signal::PromptOpened(mapped)
+        }
+        Event::PromptClosed { kind } => {
+            let mapped = listener_prompt(*kind);
+            registry::Signal::PromptClosed(mapped)
         }
         Event::SessionEnd => registry::Signal::Close,
         Event::SessionCompact { .. }
@@ -442,11 +589,11 @@ fn conclude(progress: Progress) {
     emit(&emitter, &Event::TurnEnd { outcome });
 }
 
-pub fn begin_turn(emitter: &Emitter) -> Turn {
+pub fn begin_turn(emitter: &Emitter, origin: TurnOrigin) -> Turn {
     emitter.turn.send_modify(|current| *current += 1);
     let turn = *emitter.turn.borrow();
     steering::begin_turn(&emitter.steering, turn);
-    emit(emitter, &Event::TurnStart);
+    emit(emitter, &Event::TurnStart { origin });
     let progress = Progress {
         emitter: emitter.clone(),
         outcome: Outcome::Cancelled,

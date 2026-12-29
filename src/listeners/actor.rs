@@ -3,7 +3,10 @@ use pank_gleam::{
     Error,
     contracts::{
         self,
-        listener::{Effect, Event, Outcome, Reply, Request, Scope, Subscription},
+        listener::{
+            Effect, Event, Outcome, PromptKind, Reply, Request, Scope, StartReason, Subscription,
+            TurnOrigin, WorkerState,
+        },
     },
     domain, host,
 };
@@ -34,10 +37,20 @@ pub type Turn = watch::Receiver<()>;
 #[derive(Clone)]
 pub enum Lifecycle {
     Attached(Option<Turn>),
+    AttemptFinished(Outcome),
     Closing,
     Finished(Outcome),
-    Opened,
-    Started(Turn),
+    Opened(StartReason),
+    PromptClosed(PromptKind),
+    PromptOpened(PromptKind),
+    Settled(TurnOrigin, Outcome),
+    Started(TurnOrigin, Turn),
+    WorkerTransition {
+        active: u32,
+        id: String,
+        role: String,
+        state: WorkerState,
+    },
 }
 
 struct Delivery {
@@ -65,13 +78,31 @@ struct Changes {
 
 fn delivery(lifecycle: Lifecycle) -> Delivery {
     let (event, turn) = match lifecycle {
-        Lifecycle::Opened => (Event::Opened, None),
+        Lifecycle::Opened(reason) => (Event::Opened(reason), None),
         Lifecycle::Attached(turn) => {
             let active = turn.is_some();
             (Event::Attached(active), turn)
         }
-        Lifecycle::Started(turn) => (Event::TurnStarted, Some(turn)),
+        Lifecycle::Started(origin, turn) => (Event::TurnStarted(origin), Some(turn)),
+        Lifecycle::AttemptFinished(outcome) => (Event::AttemptFinished(outcome), None),
         Lifecycle::Finished(outcome) => (Event::TurnFinished(outcome), None),
+        Lifecycle::Settled(origin, outcome) => (Event::AgentSettled(origin, outcome), None),
+        Lifecycle::WorkerTransition {
+            active,
+            id,
+            role,
+            state,
+        } => (
+            Event::WorkerTransition {
+                id,
+                role,
+                state,
+                active,
+            },
+            None,
+        ),
+        Lifecycle::PromptOpened(kind) => (Event::PromptOpened(kind), None),
+        Lifecycle::PromptClosed(kind) => (Event::PromptClosed(kind), None),
         Lifecycle::Closing => (Event::Closing, None),
     };
     Delivery { event, turn }
@@ -151,19 +182,36 @@ async fn next(
         event = inbox.recv() => event.or_else(|| (*stop.borrow()).then_some(Lifecycle::Closing))?,
         reply = completion(timers) => return Some(reply),
     };
-    timers.retain(|_, pending| !matches!(pending, Pending::Timer(_, Some(_))));
+    if matches!(
+        event,
+        Lifecycle::Opened(_)
+            | Lifecycle::Started(_, _)
+            | Lifecycle::Finished(_)
+            | Lifecycle::Closing
+    ) {
+        timers.retain(|_, pending| !matches!(pending, Pending::Timer(_, Some(_))));
+    }
     let input = delivery(event);
     Some(input)
 }
 
 fn subscribed(subscriptions: &[Subscription], event: &Event) -> bool {
     match event {
-        Event::Opened | Event::Attached(_) | Event::Closing => subscriptions
+        Event::Opened(_) | Event::Attached(_) | Event::Closing => subscriptions
             .iter()
             .any(|item| matches!(item, Subscription::Sessions)),
-        Event::TurnStarted | Event::TurnFinished(_) => subscriptions
+        Event::TurnStarted(_) | Event::AttemptFinished(_) | Event::TurnFinished(_) => subscriptions
             .iter()
             .any(|item| matches!(item, Subscription::Turns)),
+        Event::AgentSettled(_, _) => subscriptions
+            .iter()
+            .any(|item| matches!(item, Subscription::Settlement)),
+        Event::WorkerTransition { .. } => subscriptions
+            .iter()
+            .any(|item| matches!(item, Subscription::Workers)),
+        Event::PromptOpened(_) | Event::PromptClosed(_) => subscriptions
+            .iter()
+            .any(|item| matches!(item, Subscription::Prompts)),
         Event::Elapsed(_) | Event::Denied(_) => true,
     }
 }

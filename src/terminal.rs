@@ -153,11 +153,20 @@ enum Flow {
     Steered,
 }
 
+#[derive(Clone, Copy)]
+struct PendingStop {
+    origin: crate::events::TurnOrigin,
+    outcome: crate::events::Outcome,
+    waiting_for_workers: bool,
+}
+
 pub struct Screen {
     api_keys: Option<api_keys::Dialog>,
     flow: Flow,
     log: Option<log_view::Viewer>,
     model: ui::Model,
+    pending_stop: Option<PendingStop>,
+    prompt: Option<crate::events::PromptKind>,
     submissions: std::collections::VecDeque<String>,
     views: Views,
 }
@@ -555,14 +564,21 @@ pub async fn new_screen(
         visible,
     };
     views.blocks = new_panels(&views, &prepared.blocks)?;
-    Ok(Screen {
+    let screen = make_screen(model, views);
+    Ok(screen)
+}
+
+fn make_screen(model: ui::Model, views: Views) -> Screen {
+    Screen {
         api_keys: None,
         log: None,
+        pending_stop: None,
+        prompt: None,
         submissions: std::collections::VecDeque::new(),
         model,
         flow: Flow::Idle,
         views,
-    })
+    }
 }
 
 fn selection_changed(screen: &mut Screen) {
@@ -2077,13 +2093,14 @@ async fn run_turn(
     work: (&mut Conversation, &mut session::Execution),
     client: &reqwest::Client,
     port: Option<u16>,
+    origin: crate::events::TurnOrigin,
 ) -> Result<ui::TurnOutcome, Error> {
     let (request, execution) = work;
     let provider = extensions::active(&screen.views.settings).clone();
     let Some(parent) = setup_workers(screen, client, port)? else {
         return Ok(ui::TurnOutcome::Failed);
     };
-    let mut turn = session::start(&parent, &provider, request, execution);
+    let mut turn = session::start(&parent, &provider, request, execution, origin);
     screen.flow = Flow::Idle;
     let begin = ui::Message::Begin(&provider);
     ui::update(&mut screen.model, begin);
@@ -2992,11 +3009,46 @@ pub fn translate(screen: &mut Screen, event: event::Event) -> Result<ui::Message
     Ok(message)
 }
 
+fn current_prompt(screen: &Screen) -> Option<crate::events::PromptKind> {
+    if screen.api_keys.is_some() {
+        Some(crate::events::PromptKind::ApiKeys)
+    } else if screen.log.is_some() {
+        Some(crate::events::PromptKind::LogViewer)
+    } else if modal::open(&screen.model.transcript.tools) {
+        Some(crate::events::PromptKind::Modal)
+    } else if screen.model.palette.is_some() {
+        Some(crate::events::PromptKind::Palette)
+    } else {
+        None
+    }
+}
+
+fn sync_prompt(screen: &mut Screen, execution: &session::Execution) {
+    let next = current_prompt(screen);
+    if screen.prompt == next {
+        return;
+    }
+    if let Some(previous) = screen.prompt.take() {
+        session::emit_prompt(execution, false, previous);
+    }
+    if let Some(opened) = next {
+        screen.prompt = Some(opened);
+        session::emit_prompt(execution, true, opened);
+    }
+}
+
+fn close_prompt(screen: &mut Screen, execution: &session::Execution) {
+    if let Some(previous) = screen.prompt.take() {
+        session::emit_prompt(execution, false, previous);
+    }
+}
+
 fn paint(
     terminal: &mut Render<'_>,
     screen: &mut Screen,
     execution: &mut session::Execution,
 ) -> Result<(), Error> {
+    sync_prompt(screen, execution);
     let registry = session::registry(execution);
     let reserve = crate::jobs::reserve(&registry);
     let hooks = hooks::activity(reserve);
@@ -3217,6 +3269,18 @@ async fn capture_notices(
     Ok(pending)
 }
 
+fn take_submission(screen: &mut Screen) -> Option<Submission> {
+    if extensions::loading(&screen.views.settings) {
+        return None;
+    }
+    let message = screen.submissions.pop_front()?;
+    screen.pending_stop = None;
+    let taken = ui::Message::Dequeue(&message);
+    ui::update(&mut screen.model, taken);
+    let draft = Submission::Draft(message);
+    Some(draft)
+}
+
 async fn next_message(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
@@ -3243,14 +3307,9 @@ async fn next_message(
             if applied {
                 continue;
             }
-            if !extensions::loading(&screen.views.settings)
-                && let Some(message) = screen.submissions.pop_front()
-            {
-                let taken = ui::Message::Dequeue(&message);
-                ui::update(&mut screen.model, taken);
-                let draft = Submission::Draft(message);
-                let next = Some(draft);
-                return Ok(next);
+            if let Some(next) = take_submission(screen) {
+                let submission = Some(next);
+                return Ok(submission);
             }
             let captured = capture_notices(terminal, events, screen, state).await;
             if matches!(screen.flow, Flow::Exit) {
@@ -3264,10 +3323,19 @@ async fn next_message(
                     continue;
                 }
                 Ok(true) if provider_ready(screen) => {
+                    screen.pending_stop = None;
                     let request = Request::WorkerNotice;
                     let prepared = Submission::Prepared(request);
                     let notice = Some(prepared);
                     return Ok(notice);
+                }
+                Ok(false) if screen.submissions.is_empty() => {
+                    if let Some(pending) = screen.pending_stop
+                        && let Some(active) = session::stop_workers_ready(&state.execution)
+                        && (active == 0 || !pending.waiting_for_workers)
+                    {
+                        settle_stop(screen, &state.execution, pending, active).await;
+                    }
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -3290,9 +3358,13 @@ async fn next_message(
             }}, if !extensions::loading(&screen.views.settings) => {
                 action = None;
                 match result {
-                    Ok(Some(submission)) => return Ok(Some(submission)),
-                    Ok(None) => start_stop_hook(screen, execution),
+                    Ok(Some(submission)) => {
+                        screen.pending_stop = None;
+                        return Ok(Some(submission));
+                    }
+                    Ok(None) => {}
                     Err(error) => {
+                        screen.pending_stop = None;
                         let detail=error.to_string();let event=Feedback::Handoff(detail);
                         report_feedback(terminal, events, screen, execution, event).await?;
                         if matches!(screen.flow, Flow::Exit) {
@@ -3332,6 +3404,65 @@ fn notification(
         let reserve = crate::jobs::reserve(&registry);
         crate::lifecycle::notify(reserve, &file, event).await
     })
+}
+
+fn stop_origin(origin: crate::events::TurnOrigin) -> pank_gleam::contracts::stop::Origin {
+    match origin {
+        crate::events::TurnOrigin::User => pank_gleam::contracts::stop::Origin::User,
+        crate::events::TurnOrigin::Compact => pank_gleam::contracts::stop::Origin::Compact,
+        crate::events::TurnOrigin::Summary => pank_gleam::contracts::stop::Origin::Summary,
+        crate::events::TurnOrigin::Continuation => {
+            pank_gleam::contracts::stop::Origin::Continuation
+        }
+        crate::events::TurnOrigin::WorkerNotice => {
+            pank_gleam::contracts::stop::Origin::WorkerNotice
+        }
+    }
+}
+
+fn stop_outcome(outcome: crate::events::Outcome) -> pank_gleam::contracts::stop::Outcome {
+    match outcome {
+        crate::events::Outcome::Done => pank_gleam::contracts::stop::Outcome::Done,
+        crate::events::Outcome::Cancelled => pank_gleam::contracts::stop::Outcome::Cancelled,
+        crate::events::Outcome::Error => pank_gleam::contracts::stop::Outcome::Failed,
+    }
+}
+
+fn pending_stop(origin: crate::events::TurnOrigin, outcome: crate::events::Outcome) -> PendingStop {
+    PendingStop {
+        origin,
+        outcome,
+        waiting_for_workers: false,
+    }
+}
+
+async fn settle_stop(
+    screen: &mut Screen,
+    execution: &session::Execution,
+    pending: PendingStop,
+    active_subagents: u32,
+) {
+    screen.pending_stop = (active_subagents > 0).then_some(PendingStop {
+        waiting_for_workers: true,
+        ..pending
+    });
+    if active_subagents == 0 {
+        session::emit_settled(execution, pending.origin, pending.outcome);
+    }
+    let event = pank_gleam::contracts::stop::Stop {
+        origin: stop_origin(pending.origin),
+        active_subagents,
+        outcome: stop_outcome(pending.outcome),
+    };
+    let directory = screen.views.handlers.parent();
+    match crate::stop::should_notify(directory, event).await {
+        Ok(true) => start_stop_hook(screen, execution),
+        Ok(false) => {}
+        Err(error) => {
+            let text = error.to_string();
+            show_text(screen, &text);
+        }
+    }
 }
 
 fn start_stop_hook(screen: &mut Screen, execution: &session::Execution) {
@@ -3589,6 +3720,26 @@ async fn select_request(
     Ok(selection)
 }
 
+fn request_origin(request: &Request) -> (crate::events::TurnOrigin, &'static str) {
+    match request {
+        Request::Compact => (crate::events::TurnOrigin::Compact, "compact"),
+        Request::Summarize(_) => (crate::events::TurnOrigin::Summary, "summary"),
+        Request::Continue(_) => (crate::events::TurnOrigin::Continuation, "continuation"),
+        Request::Message(_) => (crate::events::TurnOrigin::User, "message"),
+        Request::WorkerNotice => (crate::events::TurnOrigin::WorkerNotice, "notice"),
+    }
+}
+
+const fn turn_outcome(completed: &ui::TurnOutcome) -> crate::events::Outcome {
+    match completed {
+        ui::TurnOutcome::Completed(_) => crate::events::Outcome::Done,
+        ui::TurnOutcome::Cancelled => crate::events::Outcome::Cancelled,
+        ui::TurnOutcome::Failed | ui::TurnOutcome::StreamFailed { .. } => {
+            crate::events::Outcome::Error
+        }
+    }
+}
+
 pub async fn drive(
     worker: &std::path::Path,
     events: &mut Input<'_>,
@@ -3607,12 +3758,18 @@ pub async fn drive(
     screen.views.status_context = Some((client.clone(), port));
     extensions::start_refresh(&mut screen.views.settings);
     let conversation = startup(terminal, events, &mut screen, &root, &project, opening).await?;
+    let resumed = conversation.saved_id.is_some();
     let mut state = session::new(root, project, conversation)?;
     let session = ui::Message::Session(&state.id);
     ui::update(&mut screen.model, session);
     let bus = screen.views.bus.clone();
     let role = extensions::role(&screen.views.settings);
-    session::connect(&mut state, bus, role);
+    let reason = if resumed {
+        crate::events::StartReason::Resume
+    } else {
+        crate::events::StartReason::Startup
+    };
+    session::connect(&mut state, bus, role, reason);
     screen.views.listeners = listener_view(&state.execution);
     let result = async {
         while !matches!(screen.flow, Flow::Exit) {
@@ -3625,21 +3782,16 @@ pub async fn drive(
                 Selection::Idle => continue,
                 Selection::Send(request) => request,
             };
+            screen.pending_stop = None;
             if matches!(request, Request::Compact | Request::Message(_)) {
                 start_input_hook(&mut screen, &state.execution);
             }
             let draft = display_request(&mut screen, &request);
             let checkpoint = submit_request(&mut state, &request, draft);
             let work = (&mut state.conversation, &mut state.execution);
-            let turn_kind = match &request {
-                Request::Compact => "compact",
-                Request::Summarize(_) => "summary",
-                Request::Continue(_) => "continuation",
-                Request::Message(_) => "message",
-                Request::WorkerNotice => "notice",
-            };
+            let (origin, turn_kind) = request_origin(&request);
             let span = tracing::error_span!("turn", turn_kind);
-            let result = run_turn(terminal, &mut screen, events, work, &client, port)
+            let result = run_turn(terminal, &mut screen, events, work, &client, port, origin)
                 .instrument(span)
                 .await;
             let finished = matches!(&result, Ok(ui::TurnOutcome::Completed(_)));
@@ -3670,6 +3822,7 @@ pub async fn drive(
             if matches!(screen.flow, Flow::Exit) {
                 break;
             }
+            let outcome = turn_outcome(&completed);
             let settlement = after_reply(
                 terminal,
                 events,
@@ -3680,11 +3833,15 @@ pub async fn drive(
             );
             if let Some(next) = Box::pin(settlement).await? {
                 screen.flow = Flow::Continuation(next);
+            } else {
+                let stop = pending_stop(origin, outcome);
+                screen.pending_stop = Some(stop);
             }
         }
         Ok(())
     }
     .await;
+    close_prompt(&mut screen, &state.execution);
     session::delivery(&state.execution, session::Transition::Switch).await;
     let cleanup = session::shutdown(&mut state).await;
     outcome::finish(result, cleanup, Error::Multiple)?;

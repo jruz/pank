@@ -64,8 +64,8 @@ pub enum Error {
     Receiver(#[from] mpsc::error::SendError<Update>),
     #[error("{}", .0.message)]
     Rejected(Rejection, reqwest::StatusCode, Option<u32>),
-    #[error("stop.scm: {0}")]
-    Reminder(&'static str),
+    #[error(transparent)]
+    Reminder(#[from] crate::stop::Error),
 
     #[error(transparent)]
     Reserve(#[from] mpsc::error::SendError<()>),
@@ -149,6 +149,7 @@ pub struct Turn<'session> {
     pub agent: Agent<'session>,
     pub context: Option<u32>,
     pub handlers: Option<&'session std::path::Path>,
+    pub origin: events::TurnOrigin,
     pub progress: Option<tokio::sync::watch::Sender<Metrics>>,
     pub registry: &'session jobs::Registry,
     pub steering: Steering,
@@ -344,16 +345,8 @@ async fn reminder(
     input: &Conversation,
     handlers: Option<&std::path::Path>,
 ) -> Result<Option<serde_json::Value>, Error> {
-    let Some(count) = input.last_input_tokens else {
-        return Ok(None);
-    };
-    let amount = count.to_string();
-    let args = [amount.as_str()];
-    let file = handlers.map(|path| path.with_file_name("stop.scm"));
-    let path = file.as_deref();
-    let message = hooks::policy(path, Extension::Stop, "on-stop", &args)
-        .await
-        .map_err(Error::Reminder)?;
+    let directory = handlers.and_then(std::path::Path::parent);
+    let message = crate::stop::reminder(directory, input.last_input_tokens).await?;
     let note = message.map(|content| serde_json::json!({"role":"developer","content":content}));
     Ok(note)
 }
@@ -1662,6 +1655,7 @@ pub async fn send(
         context: None,
         agent: Agent::Main(None),
         handlers: None,
+        origin: events::TurnOrigin::User,
         progress: None,
         registry: &registry,
         steering,
@@ -2177,7 +2171,7 @@ pub async fn run_turn(
 ) -> Result<Reply, Error> {
     let emitter = jobs::emitter(turn.registry);
     events::select_model(emitter, provider, turn.context);
-    let running = events::begin_turn(emitter);
+    let running = events::begin_turn(emitter, turn.origin);
     announce_submission(emitter, input);
     let result = tokio::select! {
         result = converse(client, local_port, provider, input, output, turn, policy) => result,
@@ -2294,11 +2288,25 @@ async fn complete_round(
         let attempting = attempt(link, turn, runtime, input, state, notes, &mut trace);
         let error = match Box::pin(attempting).await {
             Ok((round, record)) => {
+                events::emit(
+                    emitter,
+                    &events::Event::AttemptEnd {
+                        outcome: events::Outcome::Done,
+                    },
+                );
                 diagnostics::complete(trace);
                 let completion = Completion::Finished(round, record);
                 return Ok(completion);
             }
-            Err(error) => error,
+            Err(error) => {
+                events::emit(
+                    emitter,
+                    &events::Event::AttemptEnd {
+                        outcome: interruption(&error),
+                    },
+                );
+                error
+            }
         };
         if let Some(resets_at) = reset_time(&error).filter(|_| link.resume) {
             discard(&mut input.history, start, link.output).await?;

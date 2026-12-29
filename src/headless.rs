@@ -189,12 +189,18 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     } else {
         Vec::new()
     };
+    let resumed = conversation.saved_id.is_some();
     let mut state = session::new(root, project, conversation)?;
     let worker = std::env::current_exe()?;
     let session = pank::handoff::session(&worker);
     let (bus, mut notices) = host::start(&dir, &changes, args.local_port, &session);
     let role = extensions::role(&settings);
-    session::connect(&mut state, bus, role);
+    let reason = if resumed {
+        pank::events::StartReason::Resume
+    } else {
+        pank::events::StartReason::Startup
+    };
+    session::connect(&mut state, bus, role, reason);
     let provider = extensions::active(&settings);
     let response = session::answer(&mut state, &provider, &parent, message).await;
     report(&mut notices)?;

@@ -375,12 +375,15 @@ pub fn check_migration(name: &str) -> io::Result<()> {
                 | "interface"
                 | "measurements"
                 | "input"
+                | "instructions"
+                | "lifecycle"
                 | "mouse"
                 | "keybindings"
                 | "conversation"
                 | "messages"
                 | "activityline"
                 | "tool-view"
+                | "stop"
         )
     {
         let reason = if stem == "measurements" {

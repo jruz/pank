@@ -1,4 +1,4 @@
-use crate::{config, events::Trigger, live, modules, modules::Extension};
+use crate::{config, events::Trigger, gleam_session, modules, modules::Extension};
 use pank_gleam::{
     self as gleam,
     contracts::{
@@ -9,11 +9,9 @@ use pank_gleam::{
 };
 use serde_json::Value;
 use std::path::Path;
-use std::sync::OnceLock;
 use tokio::sync::Mutex;
 
 pub const FILE: &str = "context.gleam";
-static SESSION: OnceLock<gleam::Session> = OnceLock::new();
 static POLICY: Mutex<Option<Loaded>> = Mutex::const_new(None);
 struct Loaded {
     feature: contracts::Feature<Event, Decision>,
@@ -46,8 +44,9 @@ pub struct Projection {
     pub roles: std::collections::BTreeSet<String>,
 }
 
+#[must_use]
 pub fn session(worker: &Path) -> gleam::Session {
-    SESSION.get_or_init(|| live::session(worker)).clone()
+    gleam_session::shared(worker)
 }
 
 pub fn decide(

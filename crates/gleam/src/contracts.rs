@@ -2,12 +2,15 @@ pub mod chat;
 pub mod context;
 pub mod editor;
 pub mod input;
+pub mod instructions;
 pub mod interface;
 pub mod layout;
+pub mod lifecycle;
 pub mod listener;
 pub mod panel;
 pub mod sources;
 pub mod status;
+pub mod stop;
 pub mod theme;
 use crate::{Call, Error, Module, Program, Session, boundary, run, schema, worker};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -18,11 +21,14 @@ pub(crate) enum Request {
     Chat(Box<chat::Input>),
     Context(Box<context::Input>),
     Feedback(interface::Event),
+    Instructions(instructions::Request),
     Interface(interface::Prompt),
     Layout(layout::Viewport),
+    Lifecycle(lifecycle::Request),
     Listener(listener::Request),
     Panel(Box<panel::Snapshot>),
     Sources(Vec<sources::File>),
+    Stop(stop::Request),
     Theme,
     Keys,
     Mouse,
@@ -42,12 +48,20 @@ pub(super) fn answer(
             let result = interface::feedback(program, modules, event);
             worker::answer(result)
         }
+        Request::Instructions(request) => {
+            let result = instructions::answer(program, modules, request);
+            worker::answer(result)
+        }
         Request::Interface(prompt) => {
             let result = interface::render(program, modules, &prompt);
             worker::answer(result)
         }
         Request::Layout(size) => {
             let result = layout::render(program, modules, size);
+            worker::answer(result)
+        }
+        Request::Lifecycle(request) => {
+            let result = lifecycle::answer(program, modules, request);
             worker::answer(result)
         }
         Request::Listener(request) => {
@@ -60,6 +74,10 @@ pub(super) fn answer(
         }
         Request::Sources(files) => {
             let result = sources::render(program, modules, &files);
+            worker::answer(result)
+        }
+        Request::Stop(request) => {
+            let result = stop::answer(program, modules, request);
             worker::answer(result)
         }
         Request::Theme => {
@@ -91,13 +109,16 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "pank/context" => context::validate(module),
         "pank/editor" => editor::validate(module),
         "pank/input" => input::validate(module),
+        "pank/instructions" => instructions::validate(module),
         "pank/interface" => interface::validate(module),
         "pank/layout" => layout::validate(module),
+        "pank/lifecycle" => lifecycle::validate(module),
         "pank/listener" => listener::validate(module),
         "pank/panel" => panel::validate(module),
         "pank/sources" => sources::validate(module),
-        "pank/theme" => theme::validate(module),
         "pank/status" => status::validate(module),
+        "pank/stop" => stop::validate(module),
+        "pank/theme" => theme::validate(module),
         "pank/facts" => boundary::validate_facts(module),
         "pank/actions" => {
             schema::variants(

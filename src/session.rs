@@ -185,11 +185,39 @@ fn emit(execution: &Execution, event: &events::Event) {
     events::emit(emitter, event);
 }
 
-pub fn connect(session: &mut Session, bus: Bus, role: Option<&crate::roles::Role>) {
+pub fn connect(
+    session: &mut Session,
+    bus: Bus,
+    role: Option<&crate::roles::Role>,
+    reason: events::StartReason,
+) {
     let connected = Some(bus);
     let name = role.map_or("main", |named| named.name.as_str());
     identify(&mut session.execution, connected, &session.id, name);
-    emit(&session.execution, &events::Event::SessionStart);
+    emit(&session.execution, &events::Event::SessionStart { reason });
+}
+
+pub fn emit_settled(execution: &Execution, origin: events::TurnOrigin, outcome: events::Outcome) {
+    emit(execution, &events::Event::AgentSettled { origin, outcome });
+}
+
+pub fn emit_prompt(execution: &Execution, opened: bool, kind: events::PromptKind) {
+    let event = if opened {
+        events::Event::PromptOpened { kind }
+    } else {
+        events::Event::PromptClosed { kind }
+    };
+    emit(execution, &event);
+}
+
+#[must_use]
+pub fn stop_workers_ready(execution: &Execution) -> Option<u32> {
+    let pool = &execution.workers;
+    if !pool.policies.is_empty() || workers::pending(pool) {
+        return None;
+    }
+    let active = model::active_count(pool);
+    Some(active)
 }
 
 pub fn command(execution: &Execution, name: &str, arguments: &str) {
@@ -329,7 +357,15 @@ pub async fn replace(
     }
     delivery(&replacement.execution, transition).await;
     emit(&session.execution, &events::Event::SessionEnd);
-    emit(&replacement.execution, &events::Event::SessionStart);
+    let reason = match transition {
+        Transition::New => events::StartReason::New,
+        Transition::Switch => events::StartReason::Resume,
+        Transition::Handoff => events::StartReason::Handoff,
+    };
+    emit(
+        &replacement.execution,
+        &events::Event::SessionStart { reason },
+    );
     *session = replacement;
     Ok(())
 }
@@ -445,6 +481,7 @@ pub fn start<'turn>(
     provider: &'turn provider::Provider,
     history: &'turn mut context::Conversation,
     execution: &Execution,
+    origin: events::TurnOrigin,
 ) -> Turn<'turn> {
     let registry = std::sync::Arc::clone(&execution.workers.jobs);
     let launch = &parent.launch;
@@ -465,6 +502,7 @@ pub fn start<'turn>(
             agent,
             context: parent.context,
             handlers: Some(&launch.handlers),
+            origin,
             progress: Some(report),
             registry: &registry,
             steering: messages,
@@ -684,10 +722,15 @@ async fn drive(
     let mut draft = Some(message);
     loop {
         let submission = draft.take();
+        let origin = if submission.is_some() {
+            events::TurnOrigin::User
+        } else {
+            events::TurnOrigin::WorkerNotice
+        };
         let (result, saved) = exchange(
             session,
             submission,
-            async |state| collect(state, provider, parent).await,
+            async |state| collect(state, provider, parent, origin).await,
             |_| true,
         )
         .await;
@@ -696,6 +739,7 @@ async fn drive(
             let pool = &session.execution.workers;
             check_jobs(&pool.jobs).await?;
             if workers::running(pool) == 0 && !jobs::busy(&pool.jobs).await {
+                emit_settled(&session.execution, origin, events::Outcome::Done);
                 return Ok(response);
             }
             poll(None, &mut session.execution).await?;
@@ -707,10 +751,11 @@ async fn collect(
     session: &mut Session,
     provider: &provider::Provider,
     parent: &orchestration::Parent,
+    origin: events::TurnOrigin,
 ) -> Result<(String, chat::Metrics), Error> {
     let pool = &mut session.execution;
     let conversation = &mut session.conversation;
-    let mut turn = start(parent, provider, conversation, pool);
+    let mut turn = start(parent, provider, conversation, pool, origin);
     let reply = loop {
         match next(&mut turn, &mut pool.workers).await? {
             Event::Finished(result) => break result?,
