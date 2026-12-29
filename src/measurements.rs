@@ -27,8 +27,8 @@ struct Selection {
 
 struct Usage {
     cache: Cache,
+    cached: bool,
     input: Option<u32>,
-
     owner: Selection,
     sent: Option<u64>,
 }
@@ -193,7 +193,9 @@ fn remember(data: &mut Measurements, record: &requests::Record, repeated: bool) 
             .as_ref()
             .map_or(Cache::Unknown, |entry| entry.cache),
     };
+    let written = usage.as_ref().and_then(requests::written);
     data.requests.push(Usage {
+        cached: cached > Some(0) || written > Some(0),
         owner,
         input: input.or_else(|| previous.as_ref()?.input),
         cache,
@@ -275,8 +277,9 @@ pub fn usage(data: &Measurements, provider: &Provider) -> Option<display::Usage>
 }
 
 #[must_use]
-pub fn last_sent(data: &Measurements, provider: &Provider) -> Option<u64> {
-    request(data, provider)?.sent
+pub fn last_request(data: &Measurements, provider: &Provider) -> Option<(u64, bool)> {
+    let entry = request(data, provider)?;
+    Some((entry.sent?, entry.cached))
 }
 
 pub fn usage_fact(data: &Measurements, provider: &Provider) -> serde_json::Value {

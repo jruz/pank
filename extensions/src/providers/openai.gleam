@@ -34,7 +34,7 @@ pub fn handle(event: p.Event) -> p.Reply {
     p.Describe(_) ->
       p.Profile(
         "OpenAI",
-        1800,
+        3600,
         [],
         p.Http(
           "https://api.openai.com/v1/responses",

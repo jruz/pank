@@ -916,14 +916,17 @@ fn cache_window(
     model: &ui::Model,
     provider: &crate::provider::Provider,
 ) -> Option<chat_view::CacheWindow> {
-    if model.state != State::Idle {
+    if model.state == State::Working {
         return None;
     }
     let details = extensions::model_details(&views.settings);
     let lifetime = details.cache_seconds?;
+    let (sent, cached) = measurements::last_request(&model.measurements, provider)?;
     Some(chat_view::CacheWindow {
+        provider: provider.name.clone(),
+        cached,
         lifetime: u64::from(lifetime),
-        sent: measurements::last_sent(&model.measurements, provider)?,
+        sent,
         now: crate::facts::clock()?,
     })
 }

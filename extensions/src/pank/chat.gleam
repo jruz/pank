@@ -61,7 +61,13 @@ pub type RenderedItem {
 }
 
 pub type CacheWindow {
-  CacheWindow(lifetime: Int, sent: Int, now: Int)
+  CacheWindow(
+    provider: String,
+    cached: Bool,
+    lifetime: Int,
+    sent: Int,
+    now: Int,
+  )
 }
 
 pub type MessagesSnapshot {

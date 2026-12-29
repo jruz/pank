@@ -98,7 +98,7 @@ pub fn handle(event: p.Event) -> p.Reply {
     p.Describe(_) ->
       p.Profile(
         "Codex",
-        1800,
+        3600,
         [],
         p.Http(
           "https://chatgpt.com/backend-api/codex/responses",

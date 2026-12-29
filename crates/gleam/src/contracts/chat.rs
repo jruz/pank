@@ -269,8 +269,10 @@ pub struct ConversationOutput {
     pub items: Vec<RenderedItem>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CacheWindow {
+    pub provider: String,
+    pub cached: bool,
     pub lifetime: u64,
     pub sent: u64,
     pub now: u64,
@@ -624,7 +626,9 @@ const CONVERSATION_SNAPSHOT: [Field<ConversationSnapshot>; 1] = [(
     |s: &ConversationSnapshot| list_val(&s.items, encode_conversation_item),
 )];
 
-const CACHE_WINDOW: [Field<CacheWindow>; 3] = [
+const CACHE_WINDOW: [Field<CacheWindow>; 5] = [
+    ("provider: String", |w| text(&w.provider)),
+    ("cached: Bool", |w| Value::Boolean(w.cached)),
     ("lifetime: Int", |w| natural(w.lifetime)),
     ("sent: Int", |w| natural(w.sent)),
     ("now: Int", |w| natural(w.now)),

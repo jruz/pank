@@ -261,19 +261,19 @@ pub fn providers(
     c.ProviderCatalog(
       id: "codex",
       label: "Codex",
-      cache_seconds: c.Present(1800),
+      cache_seconds: c.Present(3600),
       models: codex,
     ),
     c.ProviderCatalog(
       id: "openai",
       label: "OpenAI",
-      cache_seconds: c.Present(1800),
+      cache_seconds: c.Present(3600),
       models: openai,
     ),
     c.ProviderCatalog(
       id: "deepseek",
       label: "DeepSeek",
-      cache_seconds: c.Absent,
+      cache_seconds: c.Present(7200),
       models: deepseek,
     ),
     c.ProviderCatalog(

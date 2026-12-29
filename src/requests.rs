@@ -248,6 +248,11 @@ pub fn cached(usage: &Usage) -> Option<u32> {
 }
 
 #[must_use]
+pub fn written(usage: &Usage) -> Option<u32> {
+    usage.turn.input_tokens_details.as_ref()?.cache_write_tokens
+}
+
+#[must_use]
 pub fn missed(conversation: &[Record]) -> bool {
     let [_first, .., latest] = conversation else {
         return false;
@@ -265,10 +270,7 @@ pub fn view(records: &[Record], restored: usize) -> Vec<Report> {
             let usage = usage(record).map(|counts| Counts {
                 input: input(&counts),
                 cached: cached(&counts),
-                written: counts
-                    .turn
-                    .input_tokens_details
-                    .and_then(|details| details.cache_write_tokens),
+                written: written(&counts),
                 output: counts.turn.output_tokens,
                 occupancy: counts.context,
             });

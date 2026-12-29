@@ -91,7 +91,7 @@ pub fn handle(event: p.Event) -> p.Reply {
       }
       p.Profile(
         "DeepSeek",
-        0,
+        7200,
         [],
         p.Http(
           url <> "/responses",

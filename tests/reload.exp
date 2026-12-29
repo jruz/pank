@@ -2021,20 +2021,36 @@ pub fn render(data: s.Status) -> s.Rows {
     puts [screen "Cache:   ────────── MISS"]
     exec tmux send-keys -t $pane /new Enter
     absent "MISS"
+    set age [expr {(60 + 72) * 60}]
+    set sent [expr {[clock seconds] - $age}]
+    foreach path [glob $home/.config/pank/sessions/project-*/*.jsonl] {
+        set handle [open $path]
+        set saved [read $handle]
+        close $handle
+        if {[string first "fresh miss" $saved] < 0} {continue}
+        regsub -all {"sent":[0-9]+} $saved [format {"sent":%d} $sent] saved
+        writeModule $path [string trimright $saved]
+    }
     exec tmux send-keys -t $pane /continue Enter
     puts [screen "Cache:   ────────── MISS"]
     absent "restored"
+    puts [screen "Prompt cache expired! (1h 12m ago)"]
+    screen "run /reference-this to continue"
+    models {[c.preset("codex/gpt-6.1-sol:medium")]}
+    screen "gpt-6.1-sol"
     absent "Prompt cache"
+    models {[c.preset("codex/gpt-6.3-astra:medium")]}
+    screen "Prompt cache expired! (1h 12m ago)"
     file mkdir $home/extensions/providers
-    codexProfile 290 {[]}
-    if {![regexp {Prompt cache expires in [0-4]:[0-5][0-9]} [screen "Prompt cache expires in"] countdown]} {error "Missing countdown: [capture]"}
-    puts $countdown
-    absent $countdown
-    puts [screen "Prompt cache expires in"]
+    codexProfile 0 {[]}
+    absent "Prompt cache"
+    codexProfile [expr {$age + 300}] {[]}
+    puts [screen "Prompt cache may expire in 5 min"]
+    codexProfile $age {[]}
+    puts [screen "Prompt cache expired! (just now)"]
+    screen "run /reference-this to continue"
     codexProfile 1 {[]}
-    set expired [screen "Use /reference-this to continue in a fresh session."]
-    puts $expired
-    if {![regexp {Prompt cache expired [0-9]+[sm] ago} $expired]} {error "Missing expiry age: $expired"}
+    screen "Prompt cache expired! (2h"
     exec tmux send-keys -t $pane /reference-this Enter
     settled "picked up"
     set reference [screen "Read saved session"]
