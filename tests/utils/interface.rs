@@ -86,7 +86,7 @@ async fn command_loop(resume: bool) {
         .expect("job command");
     let commands = [
         ("/instructions", "fixture/.codex/AGENTS.md"),
-        ("/help", "Sessions: /new"),
+        ("/help", "Sessions: /clear  /clw  /continue  /new"),
         ("/preview running", "step 2/4"),
         ("/new", "expected a workflow decision"),
         ("/jobs", "live jobs"),
@@ -477,10 +477,26 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
 }
 
 pub async fn reload(view: &mut super::View, expected: &str) -> String {
-    settle(view, |text| {
-        text.contains(expected) && !text.contains("Press Esc again")
-    })
-    .await
+    let more = |text: &str| {
+        text.split_once("  Alt+PgUp/PgDn or wheel")
+            .and_then(|(label, _)| label.rsplit_once("\u{2193} "))
+            .is_some_and(|(_, below)| below != "0")
+    };
+    let mut previous = String::new();
+    loop {
+        let frame = settle(view, |text| {
+            !text.contains("Press Esc again")
+                && (text.contains(expected) || text != previous && more(text))
+        })
+        .await;
+        if frame.contains(expected) {
+            return frame;
+        }
+        previous = frame;
+        let page = super::key(event::KeyCode::PageDown, event::KeyModifiers::ALT);
+        let message = terminal::translate(&mut view.screen, page).expect("scroll notifications");
+        terminal::update(&mut view.screen, message);
+    }
 }
 
 pub async fn settle(view: &mut super::View, ready: impl Fn(&str) -> bool + Send + Sync) -> String {
