@@ -1,6 +1,6 @@
 use crate::{diagnostics, exchange, peers, transport};
 use pank_gleam::{
-    contracts::listener::{Effect, Event, Operation, Response},
+    contracts::listener::{Event, Operation, Response},
     domain,
 };
 use std::{collections::BTreeMap, time};
@@ -27,6 +27,16 @@ pub struct Service {
     get: Option<String>,
     origin: String,
     post: Option<String>,
+}
+
+pub enum MailboxRequest {
+    List,
+    Send {
+        recipient: String,
+        message: String,
+        urgent: bool,
+        reply_to: String,
+    },
 }
 
 pub fn resolve(caller: &domain::ExtensionId) -> Result<Option<Service>, String> {
@@ -161,10 +171,10 @@ pub async fn fetch(service: Option<Service>, key: String, operation: Operation) 
     }
 }
 
-fn peer(mailbox: &Mailbox, effect: Effect) -> Result<Event, peers::Error> {
+fn peer(mailbox: &Mailbox, request: MailboxRequest) -> Result<Event, peers::Error> {
     let directory = peers::directory(&mailbox.directory)?;
-    match effect {
-        Effect::ListPeers => {
+    match request {
+        MailboxRequest::List => {
             let peers = peers::list(&directory)?;
             let data = serde_json::to_value(peers)?;
             {
@@ -172,7 +182,7 @@ fn peer(mailbox: &Mailbox, effect: Effect) -> Result<Event, peers::Error> {
                 Ok(reply)
             }
         }
-        Effect::Send {
+        MailboxRequest::Send {
             recipient,
             message,
             urgent,
@@ -189,23 +199,10 @@ fn peer(mailbox: &Mailbox, effect: Effect) -> Result<Event, peers::Error> {
                 Ok(queued)
             }
         }
-        Effect::Exchange(_)
-        | Effect::Respond(_)
-        | Effect::Timer { .. }
-        | Effect::Publish { .. }
-        | Effect::Withdraw(_)
-        | Effect::Fetch { .. }
-        | Effect::CancelFetch(_)
-        | Effect::CancelTimer(_)
-        | Effect::Notice(_)
-        | Effect::Display(_)
-        | Effect::SubmitWith(..)
-        | Effect::Submit(_)
-        | Effect::Steer(_) => Err(peers::Error::Closed),
     }
 }
-pub async fn exchange(mailbox: Mailbox, effect: Effect) -> Event {
-    match task::spawn_blocking(move || peer(&mailbox, effect)).await {
+pub async fn exchange(mailbox: Mailbox, request: MailboxRequest) -> Event {
+    match task::spawn_blocking(move || peer(&mailbox, request)).await {
         Ok(Ok(reply)) => reply,
         Ok(Err(error)) => {
             let reason = error.to_string();

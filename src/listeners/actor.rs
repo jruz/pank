@@ -1,4 +1,4 @@
-use super::service;
+use super::{service, tool, tool::Response};
 use crate::{exchange::Notice, peers, steering};
 use futures_util::future::BoxFuture;
 use pank_gleam::contracts::listener::State;
@@ -44,7 +44,6 @@ pub struct Setup {
     pub subscriptions: Vec<Subscription>,
 }
 
-type Response = Result<serde_json::Value, String>;
 struct Invocation {
     event: Event,
     reply: oneshot::Sender<Response>,
@@ -471,85 +470,54 @@ async fn answer(
     worklist: &mut PendingWork,
     stop: &watch::Receiver<bool>,
 ) -> Response {
-    let mut input = event;
-    let mut staged = setup.state.clone();
-    let mut exchanged = false;
-    loop {
-        let request = Request::Update {
-            state: staged,
-            event: input,
-        };
-        let reply = contracts::request(&mut setup.feature, request)
-            .await
-            .map_err(|error| error.to_string())?;
-        let Reply::Updated { state, mut effects } = reply else {
-            let reason = "Expected tool update".into();
-            return Err(reason);
-        };
-        if effects.len() == 1
-            && matches!(
-                effects.first(),
-                Some(Effect::Exchange(_) | Effect::ListPeers | Effect::Send { .. })
-            )
-        {
-            if exchanged {
+    let initial = setup.state.clone();
+    let (state, decision) = tool_update(setup, initial, event).await?;
+    let (state, completion) = match decision {
+        tool::Step::Finish(completion) => (state, completion),
+        tool::Step::Exchange(request) => {
+            let service = setup.service.clone();
+            let mailbox = setup.mailbox.clone();
+            let outcome = tool::dispatch(&setup.caller, service, mailbox, request, stop)
+                .await
+                .map_err(|error| error.to_string())?;
+            let (state, next) = tool_update(setup, state, outcome).await?;
+            let tool::Step::Finish(completion) = next else {
                 let reason = "Tool exceeded one exchange".into();
                 return Err(reason);
-            }
-            exchanged = true;
-            staged = state;
-            let operation = effects.pop().ok_or("Missing tool operation")?;
-            let mailbox_ready = setup.mailbox.is_some();
-            let service_ready = setup.service.is_some();
-            let authorize = async move |_: &domain::ExtensionId, action: &Effect| {
-                let allowed = if matches!(action, Effect::Exchange(_)) {
-                    service_ready
-                } else {
-                    mailbox_ready
-                };
-                if !allowed {
-                    let reason = "No registered service or mailbox".into();
-                    let error = Error::Denied(reason);
-                    return Err(error);
-                }
-                Ok(())
             };
-            let scope = host::scope(&setup.caller, &authorize, stop);
-            let mailbox = setup.mailbox.clone();
-            let service = setup.service.clone();
-            input = host::dispatch(&scope, operation, async move |_, effect| {
-                if let Effect::Exchange(query) = effect {
-                    let key = String::new();
-                    let reply_event = service::fetch(service, key, query).await;
-                    Ok(reply_event)
-                } else {
-                    let owner = mailbox.ok_or_else(|| {
-                        let reason = "No registered mailbox".into();
-                        Error::Denied(reason)
-                    })?;
-                    let completion = service::exchange(owner, effect).await;
-                    Ok(completion)
-                }
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-            continue;
+            (state, completion)
         }
-        let Some(Effect::Respond(response)) = effects.pop() else {
-            let reason = "Tool update must end with one Respond or Reject".into();
-            return Err(reason);
-        };
-        let keys = worklist.keys().cloned().collect();
-        let changes = stage(setup, None, effects, keys, stop)
-            .await
-            .map_err(|error| error.to_string())?;
-        if *stop.borrow() {
-            let reason = "Tool registration closed".into();
-            return Err(reason);
-        }
-        commit(setup, state, worklist, changes);
-        return response;
+    };
+    let keys = worklist.keys().cloned().collect();
+    let changes = stage(setup, None, completion.effects, keys, stop)
+        .await
+        .map_err(|error| error.to_string())?;
+    if *stop.borrow() {
+        let reason = "Tool registration closed".into();
+        return Err(reason);
     }
+    commit(setup, state, worklist, changes);
+    completion.response
+}
+
+async fn tool_update(
+    setup: &mut Setup,
+    previous: State,
+    event: Event,
+) -> Result<(State, tool::Step), String> {
+    let request = Request::Update {
+        state: previous,
+        event,
+    };
+    let reply = contracts::request(&mut setup.feature, request)
+        .await
+        .map_err(|error| error.to_string())?;
+    let Reply::Updated { state, effects } = reply else {
+        let reason = "Expected tool update".into();
+        return Err(reason);
+    };
+    let step = tool::validate(effects)?;
+    Ok((state, step))
 }
 
 fn expired(turn: Option<&Turn>) -> bool {
