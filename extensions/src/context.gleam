@@ -297,8 +297,8 @@ fn requests(rows, left, acc) {
         True -> " [saved]"
         False -> ""
       }
-      let newline = case n {
-        1 -> ""
+      let newline = case acc {
+        "" -> ""
         _ -> "\n"
       }
       let row =
