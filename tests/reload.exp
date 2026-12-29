@@ -264,9 +264,9 @@ proc configured {code} {
     after 400
     absent "Type mismatch"
 }
-proc restored {label} {
+proc restored {label {status 0}} {
     global pane home
-    screen "\n$label-exited:0"
+    screen "\n$label-exited:$status"
     if {[exec cmp $home/before $home/after] ne ""} {error "Terminal settings changed"}
     foreach flag {alternate_on mouse_any_flag mouse_button_flag mouse_standard_flag} {
         set value [exec tmux display-message -p -t $pane "#{$flag}"]
@@ -655,8 +655,7 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
 pub fn render(viewport: l.Viewport) -> l.Layout { render(viewport) }}
     exec tmux send-keys -t $pane "($launch; $finish; echo layout-exited:\$result)" Enter
     puts [screen "Layout error"]
-    quit
-    restored layout
+    restored layout 1
     file delete $directory/layout.gleam
     loopingConfig $directory
     exec tmux send-keys -t $pane "($launch; $finish; echo config-exited:\$result)" Enter
