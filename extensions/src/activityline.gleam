@@ -109,7 +109,7 @@ fn call_source(call: c.LiveCall) -> #(String, String) {
     c.Launch([c.LaunchBash(command), ..]) -> #("bash", c.first_line(command))
     c.Launch([]) -> #("text", "")
     c.BashCommand(command, _) -> #("bash", c.first_line(command))
-    c.Script(source, _) -> #("scheme", c.first_line(source))
+    c.Script(source, _) -> #("javascript", c.first_line(source))
     c.Edits(summary, _) -> #("text", c.first_line(summary))
     c.Generic(summary) -> #("text", c.first_line(summary))
   }

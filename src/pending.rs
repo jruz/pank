@@ -1,11 +1,11 @@
 use crate::{
     diagnostics::{self, Failure},
-    events::{self, Emitter, Event},
+    events::Event,
     exchange::{Reply, failure, request},
 };
 use serde_json::Value;
-use std::{collections::BTreeMap, time::Duration};
-use tokio::{task, time};
+use std::time::Duration;
+use tokio::time;
 pub type Error = crate::exchange::Error;
 pub type Fetch = crate::exchange::Fetch;
 pub type Route = crate::exchange::Route;
@@ -13,7 +13,6 @@ pub type Route = crate::exchange::Route;
 pub struct Pending {
     client: Option<reqwest::Client>,
     local_port: Option<u16>,
-    tasks: BTreeMap<String, task::AbortHandle>,
 }
 
 #[must_use]
@@ -21,7 +20,6 @@ pub const fn new(local_port: Option<u16>) -> Pending {
     Pending {
         client: None,
         local_port,
-        tasks: BTreeMap::new(),
     }
 }
 
@@ -64,14 +62,6 @@ fn client(pending: &mut Pending) -> Result<reqwest::Client, Error> {
     Ok(created)
 }
 
-fn replace(pending: &mut Pending, key: String, work: impl Future<Output = ()> + Send + 'static) {
-    pending.tasks.retain(|_, task| !task.is_finished());
-    let task = tokio::spawn(work).abort_handle();
-    if let Some(previous) = pending.tasks.insert(key, task) {
-        previous.abort();
-    }
-}
-
 pub fn exchange(
     pending: &mut Pending,
     fetch: Fetch,
@@ -88,27 +78,7 @@ pub fn exchange(
     Ok(work)
 }
 
-pub fn fetch(pending: &mut Pending, source: &Emitter, fetch: Fetch) -> Result<(), Error> {
-    let emitter = source.clone();
-    let key = fetch.key.clone();
-    let response = exchange(pending, fetch)?;
-    replace(pending, key, async move {
-        let event = response.await;
-        events::emit(&emitter, &event);
-    });
-    Ok(())
-}
-
 pub async fn elapsed(key: String, delay: Duration) -> Event {
     time::sleep(delay).await;
     Event::Timer { key }
-}
-
-pub fn timer(pending: &mut Pending, source: &Emitter, key: String, delay: Duration) {
-    let emitter = source.clone();
-    let name = key.clone();
-    replace(pending, key, async move {
-        let event = elapsed(name, delay).await;
-        events::emit(&emitter, &event);
-    });
 }

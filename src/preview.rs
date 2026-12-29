@@ -81,7 +81,6 @@ fn report(
         "request-retries": extensions::request_retries(settings),
         "response-timeout": extensions::response_timeout(settings).map_or(0, |limit| limit.as_secs()),
         "resume-after-limit": extensions::resume_after_limit(settings),
-        "extensions": pank::flags::report(&options.flags),
         "sources": {
             "skills": source(!options.skills.is_empty(), "skills"),
             "load-skills": source(options.no_skills, if bindings.contains("no-skills") { "no-skills" } else { "load-skills" }),

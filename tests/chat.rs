@@ -1563,8 +1563,6 @@ async fn run_recovery(case: recovery::Case, name: &str) {
     tokio::fs::create_dir(&root).await.expect("fixture");
     let project = root.join("workspace");
     tokio::fs::create_dir(&project).await.expect("workspace");
-    let steel = root.join(".local/share/steel");
-    tokio::fs::create_dir_all(steel).await.expect("steel");
     let binary = std::env::current_exe().expect("binary");
     let status = process::Command::new(binary)
         .args(["--exact", name, "--nocapture"])

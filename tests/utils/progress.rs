@@ -30,7 +30,7 @@ async fn request(socket: &mut net::TcpStream, calls: &[serde_json::Value]) {
 }
 
 fn shared(prefix: &str) -> [serde_json::Value; 3] {
-    let source = "(define (run text) text)";
+    let source = "return files[0]";
     let commands = ["true", "exit 3"];
     let batch = json!({"commands":commands.map(|command|json!({"command":command}))});
     let script = json!({"paths":["example.txt"],"source":source});
@@ -50,7 +50,7 @@ pub async fn fixture(server: &net::TcpListener) {
         "until test -f ../pass-job; do sleep 0.05; done",
     ];
     let batch = json!({"commands":commands.map(|command|json!({"command":command}))});
-    let source = "(define (run text) (let loop () (loop)))";
+    let source = "while (true) {}";
     let script = json!({"paths":["example.txt"],"source":source});
     let mut calls = shared("main").to_vec();
     calls.extend([

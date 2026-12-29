@@ -37,8 +37,7 @@ struct Observation {
 }
 
 fn has_kind(path: &path::Path, expected: &str) -> bool {
-    path.extension()
-        .is_some_and(|kind| kind == expected || (expected == "scm" && kind == "gleam"))
+    path.extension().is_some_and(|kind| kind == expected)
 }
 
 fn existing(directory: &path::Path) -> Option<PathBuf> {
@@ -218,8 +217,13 @@ pub fn extensions(directory: &path::Path) -> Result<Changes, Error> {
     let root = path::absolute(directory)?;
     let providers = root.join("providers");
     let catalogs = config::catalogs().map_err(io::Error::other)?;
-    let mut files = config::selected()?;
-    for name in ["models.gleam", "accounts.gleam"] {
+    let settings = config::settings_path()?;
+    let mut files = Vec::from_iter(settings);
+    for (_, selected) in config::selected_providers() {
+        let file = path::absolute(selected)?;
+        files.push(file);
+    }
+    for name in ["models.gleam", "accounts.gleam", "mcp.gleam"] {
         match config::gleam(name) {
             Some(selected) => {
                 let absolute = path::absolute(selected)?;
@@ -233,7 +237,7 @@ pub fn extensions(directory: &path::Path) -> Result<Changes, Error> {
         }
     }
     let targets = Targets {
-        directories: [(root, "scm"), (providers, "scm"), (catalogs, "json")].into(),
+        directories: [(root, "gleam"), (providers, "gleam"), (catalogs, "json")].into(),
         files,
     };
     follow(targets)

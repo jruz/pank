@@ -362,7 +362,8 @@ fn row(job: &Job, output: bool) -> Value {
             let tail = output.then(|| {
                 let bytes = process.tail.iter().copied().collect::<Vec<_>>();
                 let text = String::from_utf8_lossy(&bytes);
-                crate::capabilities::json::last_chars(&text, TAIL)
+                let skip=text.chars().count().saturating_sub(TAIL);
+text.chars().skip(skip).collect::<String>()
             });
             json!({"number":index+1,"ref":reference,"elapsed":elapsed,"state":process.outcome,"command":process.spec.command,"output":tail})
         })

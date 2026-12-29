@@ -561,14 +561,28 @@ Vue.createApp({
               error: "red",
             }[role],
           };
-    const scheme = Vue.computed(() =>
+    const gleam = Vue.computed(() =>
       [
+        "import pank/theme as t",
+        "",
+        "pub fn render() -> List(t.Declaration) {",
+        "  [",
         ...names.map(
-          (name) => `(theme-color! "${name}" "${palette.value[name]}")`,
+          (name) => `    t.Color("${name}", "${palette.value[name]}"),`,
         ),
-        ...Object.entries(theme.value).map(
-          ([name, value]) => `(theme-target! "${name}" "${spec(value)}")`,
-        ),
+        ...Object.entries(theme.value).map(([name, style]) => {
+          const attributes = [
+            style.fg && `t.Foreground("${style.fg}")`,
+            style.bg && `t.Background("${style.bg}")`,
+            style.bold && "t.Bold",
+            style.italic && "t.Italic",
+            style.underline && "t.Underline",
+            style.strike && "t.Strike",
+          ].filter(Boolean);
+          return `    t.Target("${name}", [${attributes.join(", ")}]),`;
+        }),
+        "  ]",
+        "}",
       ].join("\n"),
     );
     const hover = Vue.ref(null);
@@ -663,7 +677,7 @@ Vue.createApp({
       editing,
       selected,
       modifiers,
-      scheme,
+      gleam,
       spec,
       hover,
       copyTarget,

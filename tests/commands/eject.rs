@@ -41,26 +41,8 @@ async fn copies_bundled_sources_without_overwriting_edits() {
         assert!(output.status.success(), "{output:?}");
         let (directory, file) = if matches!(name, "messenger" | "woodpecker" | "exa") {
             ("extensions/src", format!("listeners/{name}.gleam"))
-        } else if matches!(
-            name,
-            "tools"
-                | "agent"
-                | "mcp"
-                | "activityline"
-                | "conversation"
-                | "messages"
-                | "statusline"
-                | "input"
-                | "keybindings"
-                | "mouse"
-                | "layout"
-                | "config"
-                | "models"
-                | "accounts"
-        ) {
-            ("extensions/src", format!("{name}.gleam"))
         } else {
-            ("extensions", format!("{name}.scm"))
+            ("extensions/src", format!("{name}.gleam"))
         };
         let source = path::Path::new(directory).join(&file);
         let copy = config.join(&file);

@@ -273,7 +273,7 @@ fn command_card(
         source_row(
           script_info.state,
           "script",
-          "scheme",
+          "javascript",
           source,
           script_info.elapsed,
         )

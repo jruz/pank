@@ -210,8 +210,6 @@ pub fn delegates(runtime: &Runtime) -> Option<&tokio::sync::mpsc::Sender<Action>
 
 fn known(tools: &tools::Registry, name: &str) -> bool {
     tools.actions.contains_key(name)
-        || tools.unavailable.contains(name)
-        || tools.missing.iter().any(|prefix| name.starts_with(prefix))
 }
 
 pub async fn phase(
@@ -330,8 +328,7 @@ pub fn extend(runtime: &mut Runtime, offers: Vec<Offer>) -> Result<(), Error> {
     let mut pending = BTreeSet::new();
     for offer in &offers {
         let name = match offer {
-            Offer::Hidden(name) | Offer::Tool { name, .. } | Offer::Listener { name, .. } => name,
-            Offer::Missing { .. } => continue,
+            Offer::Tool { name, .. } | Offer::Listener { name, .. } => name,
         };
         if known(&runtime.tools, name)
             || runtime
@@ -358,14 +355,6 @@ pub fn extend(runtime: &mut Runtime, offers: Vec<Offer>) -> Result<(), Error> {
                 let key = name.clone();
                 runtime.listeners.insert(key, endpoint);
                 (name, definition, tools::Capability::Listener)
-            }
-            Offer::Hidden(name) => {
-                registry.unavailable.insert(name);
-                continue;
-            }
-            Offer::Missing { prefix } => {
-                registry.missing.push(prefix);
-                continue;
             }
             Offer::Tool {
                 definition,

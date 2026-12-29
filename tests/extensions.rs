@@ -19,14 +19,6 @@ pub fn settings() {
     subagents: [c.Subagent(..builder, load_agents_md: c.NoAgentsMd)])
 }"#;
 
-const FLAG_AGENT: &str = r#"
-(define expanded (extension-flag "report-expanded" "boolean" #f "Expand the report"))
-(define rows (extension-flag "report-rows" "integer" 3 "Set the row count"))
-(define label (extension-flag "report-label" "string" "fixture-label" "Set the label"))
-(register-tool "report_flags" "Report flags" "{\"type\":\"object\"}" (lambda (_args)
-  (string-append (if expanded "expanded" "compact") ":"
-                 (number->string (+ rows 1)) ":" label)))"#;
-
 const GUIDANCE: &str = "Never display credentials.\nCompacting context or changing turn selection invalidates the cached prefix from the first change. Prefer appending normally; use compact_context when available and tool history consumes the budget.";
 
 const NAMED: &str = r#"import pank/config as c
@@ -43,24 +35,10 @@ pub fn settings() {
     ])
 }"#;
 
-const SHOUT: &str = r#"(register-tool "shout" "Repeat text loudly"
-  "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}"
-  (lambda (arguments) (string-append (string->upper (ui-field arguments "text")) "!")))"#;
+const SHOUT: &str = include_str!("fixtures/shout.gleam");
 
 const STATUS: &str = r#"import pank/status as s
 pub fn render(data: s.Status) -> s.Rows { [[s.Remaining(data.phase, "")]] }"#;
-
-const SESSION: [&str; 9] = [
-    "session_start",
-    "model_change",
-    "turn_start",
-    "message user",
-    "tool_start",
-    "tool_end",
-    "message assistant",
-    "turn_end done",
-    "session_end",
-];
 
 struct Fixture {
     cwd: path::PathBuf,
@@ -73,38 +51,12 @@ fn select_role(settings: &str, name: &str) -> String {
     settings.replace("subagents:", &field)
 }
 
-fn trace(file: &path::Path) -> String {
-    format!(
-        r#"(define out (open-output-file "{}"))
-(define (record event)
-  (define detail (or (ui-field event "role") (ui-field event "outcome")))
-  (display (string-append (ui-field event "agent") " " (ui-field event "name")
-                          (if detail (string-append " " detail) "") "\n") out)
-  (flush-output-port out)
-  #f)
-(for-each (lambda (name) (on name record))
-  '("session_start" "session_end" "turn_start" "turn_end" "message"
-    "tool_start" "tool_end" "model_change" "job_start" "job_end"))"#,
-        file.display()
-    )
-}
-
-fn sequence(log: &str, agent: &str) -> Vec<String> {
-    let prefix = format!("{agent} ");
-    log.lines()
-        .filter_map(|line| line.strip_prefix(&prefix))
-        .map(str::to_owned)
-        .collect()
-}
-
-fn expected() -> Vec<String> {
-    SESSION.into_iter().map(str::to_owned).collect()
-}
-
 async fn fixture(name: &str, extensions: &[(&str, &str)]) -> Fixture {
     let server = net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let id = std::process::id();
     let root = env::temp_dir().join(format!("pank-extensions-{name}-{id}"));
+    let listeners = root.join("listeners");
+    fs::create_dir_all(listeners).await.expect("listeners");
     fs::create_dir_all(&root).await.expect("directory");
     for (file, source) in extensions.iter().chain(&[("config.gleam", CONFIG)]) {
         let path = root.join(file);
@@ -306,12 +258,9 @@ async fn terminal_session() {
 }
 
 #[tokio::test]
-async fn sessions_emit_matching_events_and_run_registered_tools() {
-    let log = env::temp_dir().join(format!("pank-trace-{}", std::process::id()));
-    let source = trace(&log);
+async fn sessions_run_registered_tools_during_turns() {
     let sources = [
-        ("trace.scm", source.as_str()),
-        ("shout.scm", SHOUT),
+        ("listeners/shout.gleam", SHOUT),
         ("statusline.gleam", STATUS),
     ];
     let fixture = fixture("trace", &sources).await;
@@ -319,37 +268,39 @@ async fn sessions_emit_matching_events_and_run_registered_tools() {
     let run = async {
         let output = headless(&fixture, "hello").await;
         success(&output);
-        let main = fs::read_to_string(&log).await.expect("headless trace");
-        assert_eq!(sequence(&main, "main"), expected(), "{main}");
         let delegated = headless(&fixture, "delegate").await;
         success(&delegated);
-        let worker = fs::read_to_string(&log).await.expect("worker trace");
-        assert_eq!(sequence(&worker, "builder"), expected(), "{worker}");
         let interaction = terminal(&fixture).await;
         success(&interaction);
-        let interactive = fs::read_to_string(&log).await.expect("terminal trace");
-        assert_eq!(sequence(&interactive, "main"), expected(), "{interactive}");
     };
     bounded(server, run).await;
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
-    fs::remove_file(log).await.expect("cleanup trace");
 }
 
 #[tokio::test]
 async fn handlers_run_independently_and_steer_the_session() {
+    let steer = r#"import pank/listener as l
+pub fn register() { l.Registered(False, [l.Turns]) }
+pub fn update(sent: Bool, event: l.Event, _: l.Text) {
+  case sent, event {
+    False, l.TurnStarted(_) -> l.Updated(True, [l.Steer("change course")])
+    _, _ -> l.Updated(sent, [])
+  }
+}"#;
+    let notice = r#"import pank/listener as l
+pub fn register() { l.Registered("", [l.Turns]) }
+pub fn update(state: String, event: l.Event, _: l.Text) {
+  case event {
+    l.TurnStarted(_) -> l.Updated(state, [l.Notice("heard turn")])
+    _ -> l.Updated(state, [])
+  }
+}"#;
     let fixture = fixture(
         "steer",
         &[
-            ("a-broken.scm", r#"(on "message" (lambda (event) (error "broken handler")))"#),
-            (
-                "b-steer.scm",
-                r#"(on "message" (lambda (event)
-                  (if (equal? (ui-field event "text") "hello") (action-steer "change course") #f)))"#,
-            ),
-            (
-                "c-notice.scm",
-                r#"(on "message" (lambda (event) (action-notice (string-append "heard " (ui-field event "text")))))"#,
-            ),
+            ("listeners/broken.gleam", "broken handler"),
+            ("listeners/steer.gleam", steer),
+            ("listeners/notice.gleam", notice),
         ],
     )
     .await;
@@ -365,23 +316,15 @@ async fn handlers_run_independently_and_steer_the_session() {
     let output = bounded(provider, process).await;
     success(&output);
     let notices = String::from_utf8_lossy(&output.stderr);
-    for text in [
-        "a-broken.scm: message:",
-        "broken handler",
-        "heard hello",
-        "heard change course",
-        "heard second",
-    ] {
+    for text in ["broken", "heard turn"] {
         assert!(notices.contains(text), "{text}: {notices}");
     }
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
 
 #[tokio::test]
-async fn compaction_reports_the_trigger_before_continuation() {
-    let source = r#"(on "session_compact" (lambda (event)
-        (action-notice (string-append "compacted: " (ui-field event "trigger")))))"#;
-    let fixture = fixture("compaction", &[("observe.scm", source)]).await;
+async fn compaction_preserves_the_note_before_continuation() {
+    let fixture = fixture("compaction", &[]).await;
     let provider = async {
         let (first, _) = capture(&fixture.server).await;
         let args = serde_json::json!({"note":"preserve this fact"});
@@ -395,15 +338,15 @@ async fn compaction_reports_the_trigger_before_continuation() {
     let process = headless(&fixture, "hello");
     let output = bounded(provider, process).await;
     success(&output);
-    let notices = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(notices.matches("compacted: agent").count(), 1, "{notices}");
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
 
-#[tokio::test]
-async fn cancelled_compaction_has_no_error() {
+fn event_fixture() -> (
+    pank::events::Emitter,
+    tokio::sync::mpsc::UnboundedReceiver<pank::events::Command>,
+) {
     use pank::events;
-    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
     let (notices, _) = tokio::sync::mpsc::unbounded_channel();
     let directory = std::path::Path::new("missing-listeners");
     let evaluator = pank_gleam::session(directory, |_| {
@@ -416,6 +359,13 @@ async fn cancelled_compaction_has_no_error() {
     let session = "test".to_owned();
     let connected = Some(bus);
     let emitter = events::emitter(connected, agent, session, queue);
+    (emitter, receiver)
+}
+
+#[tokio::test]
+async fn compaction_reports_each_trigger_and_outcome() {
+    use pank::events;
+    let (emitter, mut receiver) = event_fixture();
     let attempt = std::future::pending::<Result<(), &str>>();
     let cancelled = tokio::select! {
         biased;
@@ -434,7 +384,6 @@ async fn cancelled_compaction_has_no_error() {
         let event = match receiver.try_recv().expect("outcome") {
             events::Command::Event(event) => Some(event),
             events::Command::Call { .. }
-            | events::Command::Receive { .. }
             | events::Command::Settle(_)
             | events::Command::Tools { .. } => None,
         }
@@ -445,27 +394,36 @@ async fn cancelled_compaction_has_no_error() {
         assert_eq!(field("reason"), Some(reason));
         assert_eq!(field("error"), error);
     }
+    let completed = async { Ok::<(), &str>(()) };
+    events::compaction(&emitter, events::Trigger::Agent, None, completed)
+        .await
+        .expect("compact");
+    let command = receiver.try_recv().expect("completion");
+    assert!(
+        matches!(command,events::Command::Event(event) if event.name=="session_compact" && event.payload.get("trigger").and_then(serde_json::Value::as_str)==Some("agent"))
+    );
     assert!(receiver.is_empty());
 }
 
 #[tokio::test]
 async fn handlers_cancel_the_running_turn() {
-    let source = r#"(on "tool_start" (lambda (event) (action-cancel)))
-      (on "turn_end" (lambda (event) (action-notice (string-append "ended " (ui-field event "outcome")))))"#;
-    let fixture = fixture("cancel", &[("cancel.scm", source)]).await;
-    let provider = async {
-        let (first, _) = capture(&fixture.server).await;
-        let arguments = serde_json::json!({"command":"sleep 20"});
-        respond(first, &[call("bash", "sleep", &arguments)], 100).await;
-        std::future::pending::<()>().await;
-    };
-    let process = headless(&fixture, "hello");
-    let output = bounded(provider, process).await;
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{errors}");
-    assert!(errors.contains("Cancelled by an extension"), "{errors}");
-    assert!(errors.contains("ended cancelled"), "{errors}");
-    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
+    use pank::events;
+    let (emitter, mut receiver) = event_fixture();
+    let turn = events::begin_turn(&emitter, events::TurnOrigin::User);
+    let command = receiver.try_recv().expect("turn start");
+    if let events::Command::Event(event) = command {
+        events::apply(&event, events::Action::Cancel);
+    }
+    let cancellation = events::cancelled(&emitter);
+    let deadline = Duration::from_secs(1);
+    tokio::time::timeout(deadline, cancellation)
+        .await
+        .expect("cancelled");
+    drop(turn);
+    let ended = receiver.try_recv().expect("turn end");
+    assert!(
+        matches!(ended,events::Command::Event(event) if event.name=="turn_end" && event.payload.get("outcome").and_then(serde_json::Value::as_str)==Some("cancelled"))
+    );
 }
 
 fn tool_names(body: &serde_json::Value) -> std::collections::BTreeSet<&str> {
@@ -841,145 +799,22 @@ pub fn settings() {{ c.Settings(..c.defaults(), models: [c.preset("{first}"), c.
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
 
-async fn flag_report(fixture: &Fixture, args: &[&str], expected: &str) {
-    let mut flags = args.to_vec();
-    flags.extend(["-p", "flags"]);
-    let server = async {
-        let (socket, _) = capture(&fixture.server).await;
-        let data = serde_json::json!({});
-        let request = call("report_flags", "flags", &data);
-        respond(socket, &[request], 100).await;
-        let (next, body) = capture(&fixture.server).await;
-        let message = last(&body);
-        assert!(message.contains(expected), "{message}");
-        let done = reply("finished");
-        respond(next, &[done], 100).await;
-        std::future::pending::<()>().await;
-    };
-    let task = cli(fixture, &flags);
-    let output = bounded(server, task).await;
-    success(&output);
-}
 #[tokio::test]
-async fn extension_flags_reach_scheme_and_redact_text() {
-    let fixture = fixture("flags", &[("flags.scm", FLAG_AGENT)]).await;
+async fn retired_extensions_do_not_add_flags_or_run() {
+    let source = r#"(extension-flag "report-rows" "integer" 3 "Set the row count")"#;
+    let fixture = fixture("retired", &[("flags.scm", source)]).await;
     let help = cli(&fixture, &["--help"]).await;
     success(&help);
-    let text = String::from_utf8_lossy(&help.stdout);
-    for item in [
-        "--report-expanded",
-        "Expand the report",
-        "--report-rows",
-        "--report-label",
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("report-rows"));
+    for args in [
+        ["--report-rows", "7", "--show-config"],
+        ["-e", "flags.scm", "--show-config"],
     ] {
-        assert!(text.contains(item), "{text}");
-    }
-    assert!(!text.contains("fixture-label"));
-    flag_report(&fixture, &[], "compact:4:fixture-label").await;
-    let flags = [
-        "--report-expanded",
-        "--report-rows=7",
-        "--report-label",
-        "local-label",
-    ];
-    flag_report(&fixture, &flags, "expanded:8:local-label").await;
-    let mut config_args = flags.to_vec();
-    config_args.push("--show-config");
-    let preview = cli(&fixture, &config_args).await;
-    success(&preview);
-    let report = String::from_utf8_lossy(&preview.stdout);
-    assert!(!report.contains("local-label") && !report.contains("fixture-label"));
-    let settings: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("preview");
-    let expected = serde_json::json!({
-        "report-expanded": {"source":"cli", "value":true},
-        "report-rows": {"source":"cli", "value":7_isize},
-        "report-label": {"source":"cli", "value":"[redacted]"}
-    });
-    assert_eq!(settings.get("extensions").expect("flags"), &expected);
-    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
-}
-
-#[tokio::test]
-async fn extension_flags_ignore_quoted_data() {
-    let source = r#"(define example '(extension-flag "quoted" "integer" 5 "Quoted"))
-        (define nested (quote ((extension-flag "nested" "boolean" #f "Nested"))))
-        (define template `((extension-flag "template" "integer" 4 "Template")))
-        (define syntax-example #'(extension-flag "syntax-data" "integer" 1 "Syntax data"))
-        (define actual (extension-flag "actual" "boolean" #f "Real option"))"#;
-    let fixture = fixture("flag-data", &[("flags.scm", source)]).await;
-    let output = cli(&fixture, &["--help"]).await;
-    success(&output);
-    let help = String::from_utf8_lossy(&output.stdout);
-    assert!(help.contains("--actual"));
-    for name in ["--quoted", "--nested", "--template", "--syntax-data"] {
-        assert!(!help.contains(name), "unexpected {name}");
+        let rejected = cli(&fixture, &args).await;
+        assert!(!rejected.status.success());
     }
     fs::remove_dir_all(&fixture.root).await.expect("cleanup");
 }
-
-#[tokio::test]
-async fn extension_flags_follow_discovery_and_explicit_selection() {
-    let fixture = fixture("flag-discovery", &[("flags.scm", FLAG_AGENT)]).await;
-    let help = cli(&fixture, &["--no-extensions", "--help"]).await;
-    success(&help);
-    let text = String::from_utf8_lossy(&help.stdout);
-    assert!(!text.contains("--report-expanded"));
-    let rejected = cli(
-        &fixture,
-        &["--no-extensions", "--report-expanded", "--show-config"],
-    )
-    .await;
-    let error = String::from_utf8_lossy(&rejected.stderr);
-    assert!(
-        !rejected.status.success() && error.contains("--report-expanded"),
-        "{error}"
-    );
-    let disabled = cli(&fixture, &["--no-extensions", "--show-config"]).await;
-    success(&disabled);
-    let report = String::from_utf8_lossy(&disabled.stdout);
-    assert!(!report.contains("report-expanded"));
-    let flags = ["--no-extensions", "--report-expanded", "-e", "flags.scm"];
-    flag_report(&fixture, &flags, "expanded:4:fixture-label").await;
-    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
-}
-
-#[tokio::test]
-async fn extension_flags_fail_before_provider_contact() {
-    let fixture = fixture("invalid-flags", &[("flags.scm", FLAG_AGENT)]).await;
-    let file = fixture.root.join("extra.scm");
-    for (name, kind, expected) in [
-        ("model", "integer", "Duplicate flag --model"),
-        ("report-rows", "integer", "Duplicate flag --report-rows"),
-        ("Bad_name", "integer", "Invalid extension-flag"),
-        ("wrong-default", "boolean", "Invalid extension-flag"),
-        ("wrong-type", "unknown", "Invalid extension-flag"),
-    ] {
-        let source = format!(r#"(extension-flag "{name}" "{kind}" 1 "Fixture")"#);
-        fs::write(&file, source).await.expect("declaration");
-        let output = tokio::select! {
-            result = headless(&fixture, "local only") => result,
-            _ = fixture.server.accept() => panic!("invalid declaration reached provider"),
-        };
-        let reason = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && reason.contains(expected),
-            "{reason}"
-        );
-    }
-    fs::remove_file(&file)
-        .await
-        .expect("remove invalid declaration");
-    for arg in ["--report-expanded=maybe", "--report-rows=invalid"] {
-        let output = cli(&fixture, &[arg, "--show-config"]).await;
-        let reason = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && reason.contains("invalid value"),
-            "{reason}"
-        );
-    }
-    fs::remove_dir_all(&fixture.root).await.expect("cleanup");
-}
-
 #[tokio::test]
 async fn isolated_previews() {
     let mut fixture = fixture("preview", &[("selected.gleam", NAMED)]).await;
@@ -1302,7 +1137,7 @@ async fn workspace_child(server: &net::TcpListener) {
 
 #[tokio::test]
 async fn terminated_worker_keeps_its_workspace_transcript() {
-    let fixture = fixture("workspace", &[("shout.scm", SHOUT)]).await;
+    let fixture = fixture("workspace", &[("listeners/shout.gleam", SHOUT)]).await;
     let config = CONFIG.replace(
         "..builder, load_agents_md: c.NoAgentsMd",
         "..builder, load_agents_md: c.ProjectAgentsMd",
@@ -1326,7 +1161,7 @@ async fn terminated_worker_keeps_its_workspace_transcript() {
 
 #[tokio::test]
 async fn worker_hands_off_within_its_context_window() {
-    let fixture = fixture("window", &[("shout.scm", SHOUT)]).await;
+    let fixture = fixture("window", &[("listeners/shout.gleam", SHOUT)]).await;
 
     let settings = CONFIG.replace("builder", "worker");
     let config = fixture.root.join("config.gleam");

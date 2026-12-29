@@ -137,12 +137,12 @@ async fn invalid_worker_policy_reports_failure_to_the_parent() {
 }
 
 #[tokio::test]
-async fn scheme_can_suppress_worker_notices() {
+async fn gleam_can_suppress_worker_notices() {
     run(Scenario::Silent).await;
 }
 
 #[tokio::test]
-async fn scheme_formats_typed_worker_settlement() {
+async fn gleam_formats_typed_worker_settlement() {
     run(Scenario::Policy).await;
 }
 
@@ -543,7 +543,7 @@ async fn steer_during_failure(server: &net::TcpListener) {
 }
 
 #[tokio::test]
-async fn dispatch_uses_the_advertised_scheme_limit() {
+async fn dispatch_uses_the_advertised_gleam_limit() {
     run(Scenario::Limit).await;
 }
 

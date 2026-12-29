@@ -53,7 +53,7 @@ async fn files() {
 
 async fn paths() {
     let home = env::var_os("HOME").expect("fixture home");
-    let prompt = path::PathBuf::from(home).join("prompt.scm");
+    let prompt = path::PathBuf::from(home).join("prompt.txt");
     call(
         "write",
         serde_json::json!({"path":prompt,"content":"draft"}),
@@ -67,7 +67,7 @@ async fn paths() {
     )
     .await
     .expect("write through symlink");
-    for value in ["../home/prompt.scm", "./prompt-link"] {
+    for value in ["../home/prompt.txt", "./prompt-link"] {
         let text = call("read", serde_json::json!({"path":value}))
             .await
             .expect("read");
@@ -112,7 +112,7 @@ async fn commands() {
     let cwd = shell("pwd").await;
     let expected = format!("{}\n", env::current_dir().expect("cwd").display());
     assert_eq!(cwd.get("stdout"), Some(&serde_json::json!(expected)));
-    let outside = shell(r#"cat "$HOME/prompt.scm""#).await;
+    let outside = shell(r#"cat "$HOME/prompt.txt""#).await;
     assert_eq!(outside.get("stdout"), Some(&serde_json::json!("changed")));
     assert!(matches!(call("bash", serde_json::json!({"command":"while :; do printf xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done"})).await, Err(tools::Error::Shell(pank::shell::Error::Output(_)))));
 }
@@ -219,13 +219,14 @@ async fn edits() {
 async fn code() {
     fs::write("left", "first unused").expect("left");
     fs::write("right", "second").expect("right");
-    let source =
-        r#"(define (run a b c) (if b "unexpected" (string-append c ":" (substring a 0 5))))"#;
+    let source = r#"const [a,b,c] = files; return b ? "unexpected" : c + ":" + a.slice(0,5)"#;
     let args = serde_json::json!({"paths":["left","absent","right"],"source":source});
     let result = call("codemode", args).await.expect("filter");
     assert!(result.starts_with("File 2:"));
     assert!(result.ends_with("second:first"));
     assert!(!result.contains("unused"));
-    let invalid = serde_json::json!({"paths":[],"source":"(define (run) 7)"});
-    call("codemode", invalid).await.expect_err("string only");
+    let invalid = serde_json::json!({"paths":[],"source":"return 7", "language":"scheme"});
+    call("codemode", invalid)
+        .await
+        .expect_err("unsupported language");
 }

@@ -14,13 +14,12 @@
 
 **Rust provides capabilities. Extensions define behavior.**
 
-- Define application policy and agent workflows in Gleam under `extensions/`.
+- Define application policy and agent workflows in standard Gleam under `extensions/src/`.
 - Give each decision one owner.
 - Keep Rust independent of specific providers and integrations.
 - Add a typed Rust capability only when existing capabilities cannot do the job.
 - Give bundled and user extensions the same public API.
 - Keep extensions independently replaceable while Pank is running.
-- Use Steel only for unported features.
 - Remove the old implementation at cutover.
 
 ### Data flow

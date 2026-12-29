@@ -6,12 +6,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Wrap},
 };
-use serde_json::Value;
 use std::collections::BTreeMap;
-use steel::{
-    rvals::SteelVal,
-    steel_vm::{engine::Engine, register_fn::RegisterFn as _},
-};
 
 pub const ROLES: &[(&str, Role)] = &[
     ("accent", Role::Accent),
@@ -87,40 +82,6 @@ struct List<Card> {
     cards: BTreeMap<usize, (Paragraph<'static>, usize)>,
     count: usize,
     width: u16,
-}
-
-fn string(value: &str) -> SteelVal {
-    let owned = value.to_owned();
-    let text = owned.into();
-    SteelVal::StringV(text)
-}
-
-fn list(items: impl Iterator<Item = SteelVal>) -> SteelVal {
-    let values = items.collect();
-    SteelVal::ListV(values)
-}
-
-pub fn data(value: &Value) -> SteelVal {
-    match value {
-        Value::String(text) => string(text),
-        Value::Bool(flag) => SteelVal::BoolV(*flag),
-        Value::Number(number) => {
-            let digits = number.to_string();
-            string(&digits)
-        }
-        Value::Null => SteelVal::BoolV(false),
-        Value::Array(values) => {
-            let items = values.iter().map(data);
-            list(items)
-        }
-        Value::Object(fields) => {
-            let pairs = fields.iter().map(|(key, item)| {
-                let pair = [string(key), data(item)].into_iter();
-                list(pair)
-            });
-            list(pairs)
-        }
-    }
 }
 
 pub fn markdown_blocks(source: &str) -> Vec<chat::MarkdownBlock> {
@@ -520,31 +481,6 @@ pub fn take_columns(mut text: String, mut columns: usize) -> String {
         text.truncate(offset);
     }
     text
-}
-
-pub fn register(engine: &mut Engine) {
-    engine.register_fn("ui-width", |text: String| {
-        let source = text.as_str();
-        unicode_width::UnicodeWidthStr::width(source)
-    });
-    engine.register_fn("ui-take-columns", take_columns);
-    engine.register_fn("ui-trim", |text: String| text.trim().to_owned());
-    engine.register_fn("ui-split", |source: String, delimiter: String| {
-        let pieces = source.split(&delimiter).map(string);
-        list(pieces)
-    });
-    engine.register_fn("ui-prefix", |source: String, prefix: String| {
-        source.starts_with(&prefix)
-    });
-    engine.register_fn("ui-json", |source: String| {
-        match serde_json::from_str::<Value>(&source) {
-            Ok(value) => data(&value),
-            Err(error) => {
-                tracing::debug!(%error);
-                SteelVal::BoolV(false)
-            }
-        }
-    });
 }
 
 pub fn roles(value: &str) -> Result<Vec<Role>, Error> {

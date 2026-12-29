@@ -1,4 +1,4 @@
-use crate::config::{self, Script};
+use crate::config;
 use clap::ValueEnum as _;
 use std::{ffi, io, path};
 
@@ -102,18 +102,6 @@ pub fn source(extension: Extension) -> &'static str {
     }
 }
 
-fn chain(extension: Extension) -> Vec<Extension> {
-    let name = file(extension);
-    if path::Path::new(name)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("gleam"))
-    {
-        return Vec::new();
-    }
-
-    vec![extension]
-}
-
 pub fn location(extension: Extension, directory: &path::Path) -> io::Result<path::PathBuf> {
     let name = file(extension);
     if matches!(extension, Extension::Config) {
@@ -125,95 +113,30 @@ pub fn location(extension: Extension, directory: &path::Path) -> io::Result<path
     Ok(path)
 }
 
-fn assemble(extension: Extension, local: Vec<Script>) -> Vec<Script> {
-    let bundled = source(extension);
-    config::layers(bundled, local)
-}
-
-#[must_use]
-pub fn bundled(extension: Extension) -> Vec<Script> {
-    chain(extension)
-        .into_iter()
-        .flat_map(|module| {
-            let local = Vec::new();
-            assemble(module, local)
-        })
-        .collect()
-}
-
-pub async fn module(extension: Extension, path: Option<&path::Path>) -> io::Result<Vec<Script>> {
-    let name = file(extension);
-    let local = match path {
-        Some(script) => config::source(script, name).await?,
-        None => Vec::new(),
-    };
-    let scripts = assemble(extension, local);
-    Ok(scripts)
-}
-
-pub async fn scripts(extension: Extension, directory: &path::Path) -> io::Result<Vec<Script>> {
-    let mut scripts = Vec::new();
-    for item in chain(extension) {
-        let path = location(item, directory)?;
-        let file = path.as_path();
-        let source = Some(file);
-        let assembly = module(item, source);
-        let layers = Box::pin(assembly).await?;
-        scripts.extend(layers);
-    }
-    Ok(scripts)
-}
-
-#[must_use]
-pub fn is_bundled(name: &str) -> bool {
-    Extension::value_variants()
-        .iter()
-        .any(|item| !matches!(item, Extension::Block) && file(*item) == name)
-}
-
-#[must_use]
-pub fn customized(scripts: &[Script]) -> bool {
-    scripts
-        .iter()
-        .any(|script| !matches!(script, Script::Embedded(_)))
-}
-
 fn basename(extension: Extension) -> &'static str {
     let name = file(extension);
     name.rsplit_once('/').map_or(name, |(_, base)| base)
 }
 
 pub fn explicit(path: &path::Path) -> io::Result<String> {
-    if path
-        .parent()
-        .is_some_and(|parent| parent.ends_with("providers"))
-        && let Some(file) = path.file_name().and_then(ffi::OsStr::to_str)
-    {
-        if path.extension().is_some_and(|kind| kind == "scm") {
-            let reason = format!("Replace providers/{file} with a Gleam provider");
-            let error = io::Error::other(reason);
-            return Err(error);
-        }
-        if path.extension().is_some_and(|kind| kind == "gleam") {
-            return Ok(format!("{}{file}", config::PROVIDERS));
-        }
-    }
     let invalid = || {
-        let message = format!("Expected a Gleam or Scheme extension: {}", path.display());
+        let message = format!("Expected a Gleam extension: {}", path.display());
         io::Error::other(message)
     };
     let name = path
         .file_name()
         .and_then(ffi::OsStr::to_str)
-        .filter(|_name| {
-            path.extension()
-                .is_some_and(|kind| kind == "scm" || kind == "gleam")
-        })
+        .filter(|_| path.extension().is_some_and(|kind| kind == "gleam"))
         .ok_or_else(invalid)?;
     if path
         .parent()
+        .is_some_and(|parent| parent.ends_with(config::PROVIDERS))
+    {
+        return Ok(format!("{}{name}", config::PROVIDERS));
+    }
+    if path
+        .parent()
         .is_some_and(|parent| parent.ends_with(config::LISTENERS))
-        && path.extension().is_some_and(|kind| kind == "gleam")
     {
         if config::listener_id(name).is_none() {
             let reason = format!("Expected a snake_case listener name: {name}");
@@ -223,18 +146,13 @@ pub fn explicit(path: &path::Path) -> io::Result<String> {
         let key = format!("{}{name}", config::LISTENERS);
         return Ok(key);
     }
-    config::check_migration(name)?;
     if name == file(Extension::Config) {
         let error = io::Error::other("Use --config for config.gleam");
         return Err(error);
     }
-    let provider = path
-        .parent()
-        .is_some_and(|parent| parent.ends_with("providers"));
     let module = Extension::value_variants()
         .iter()
         .filter(|item| !matches!(item, Extension::Config | Extension::Block))
-        .filter(|item| !provider || file(**item).starts_with(config::PROVIDERS))
         .filter(|item| {
             let candidate = basename(**item);
             name == candidate
@@ -245,46 +163,7 @@ pub fn explicit(path: &path::Path) -> io::Result<String> {
         .max_by_key(|item| basename(**item).len());
     let key = match module {
         Some(item) => file(*item).to_owned(),
-        None if provider => format!("{}{name}", config::PROVIDERS),
         None => name.to_owned(),
     };
     Ok(key)
-}
-pub async fn flags(
-    directory: Option<&path::Path>,
-    files: &[path::PathBuf],
-    no_mcp: bool,
-) -> io::Result<Vec<crate::flags::Declaration>> {
-    let mut paths = Vec::new();
-    if let Some(root) = directory {
-        let names = config::names(root).await?;
-
-        for name in names {
-            if name != "config.scm" && !(no_mcp && name == "mcp.gleam") {
-                let file = root.join(name);
-                paths.push(file);
-            }
-        }
-    }
-    for file in files {
-        let name = explicit(file)?;
-        if path::Path::new(&name)
-            .extension()
-            .is_none_or(|ext| ext != "gleam")
-            && (!no_mcp || name != "mcp.gleam")
-        {
-            let path = file.clone();
-            paths.push(path);
-        }
-    }
-    let mut declarations = Vec::new();
-    for file in paths {
-        let source = crate::local_text::read(&file)
-            .await
-            .map_err(|error| io::Error::other(format!("{}: {error}", file.display())))?;
-        let flags = crate::flags::parse(&source)
-            .map_err(|error| io::Error::other(format!("{}: {error}", file.display())))?;
-        declarations.extend(flags);
-    }
-    Ok(declarations)
 }

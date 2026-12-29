@@ -36,12 +36,16 @@ pub fn prepare(home: &path::Path, port: u16) {
     std::fs::write(file, content).expect("credentials");
     let providers = home.join("extensions/providers");
     std::fs::create_dir_all(&providers).expect("providers");
-    let provider = format!(
-        r#"(register-provider "codex" (list
-            (cons 'endpoint "http://127.0.0.1:{port}/responses")
-            (cons 'status-endpoint "http://127.0.0.1:{port}/usage")))"#
-    );
-    let definition = providers.join("codex.scm");
+    let provider = include_str!("../../extensions/src/providers/codex.gleam")
+        .replace(
+            "https://chatgpt.com/backend-api/codex/responses",
+            &format!("http://127.0.0.1:{port}/responses"),
+        )
+        .replace(
+            "https://chatgpt.com/backend-api/wham/usage",
+            &format!("http://127.0.0.1:{port}/usage"),
+        );
+    let definition = providers.join("codex.gleam");
     std::fs::write(definition, provider).expect("provider");
 }
 

@@ -182,7 +182,7 @@ async fn streaming_navigation() {
 }
 
 #[tokio::test]
-async fn scheme_blocks() {
+async fn gleam_blocks() {
     let blocks = blocks::compose();
     Box::pin(blocks).await;
     let scrolling = blocks::scroll();

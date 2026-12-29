@@ -1,34 +1,11 @@
 use clap::ValueEnum as _;
-use pank::{
-    hooks,
-    modules::{self, Extension},
-};
+use pank::modules::{self, Extension};
 use std::path;
 use tokio::fs;
 
 fn root(name: &str) -> path::PathBuf {
     let id = std::process::id();
     std::env::temp_dir().join(format!("pank-overrides-{name}-{id}"))
-}
-
-async fn result(
-    name: &str,
-    extension: Extension,
-    code: &str,
-    function: &'static str,
-    args: &[&str],
-) -> Option<String> {
-    let directory = root(name);
-    let module = modules::file(extension);
-    let file = directory.join(module);
-    let parent = file.parent().expect("parent");
-    fs::create_dir_all(parent).await.expect("directory");
-    fs::write(&file, code).await.expect("override");
-    let assembly = modules::scripts(extension, &directory).await;
-    let scripts = assembly.expect("scripts");
-    let outcome = hooks::invoke(scripts, function, args).await;
-    fs::remove_dir_all(directory).await.expect("cleanup");
-    outcome.expect("result")
 }
 
 #[tokio::test]
@@ -54,24 +31,6 @@ async fn constants_reach_bundled_functions() {
         assert!(
             matches!(reply,pank_gleam::contracts::context::Decision::Text(text) if text.contains(&remaining))
         );
-    }
-}
-
-#[tokio::test]
-async fn helpers_reach_bundled_functions() {
-    let extension = Extension::Commands;
-    for code in [
-        r#"(define (base-alias command) (string-append "helper " command))"#,
-        r#"(define (base-alias . commands) (string-append "helper " (car commands)))"#,
-        r#"(define (base-alias command . rest) (string-append "helper " command))"#,
-        r#"(define base-alias (lambda (command) (string-append "helper " command)))"#,
-        r#"(begin (define label "helper ") (define (base-alias command) (string-append label command)))"#,
-        "; \u{b7} multibyte
-           (define original base-alias)
-           (define (base-alias command) (if (original command) \"native\" (string-append \"helper \" command)))",
-    ] {
-        let reply = result("helper", extension, code, "handle-command", &["/hello"]).await;
-        assert_eq!(reply.as_deref(), Some("helper /hello"), "{code}");
     }
 }
 
@@ -136,32 +95,30 @@ async fn woodpecker_poll_sets_the_timer() {
 }
 
 #[tokio::test]
-async fn rejects_scheme_provider_files() {
+async fn discovers_only_gleam_providers() {
     let directory = root("provider");
     let providers = directory.join("providers");
     fs::create_dir_all(&providers).await.expect("directory");
     let path = providers.join("legacy.scm");
     fs::write(path, "").await.expect("provider");
-    let error = pank::config::providers(&directory)
+    let local = providers.join("local.gleam");
+    fs::write(local, "").await.expect("provider");
+    let names = pank::config::providers(&directory)
         .await
-        .expect_err("legacy provider");
-    assert!(error.to_string().contains("providers/legacy.gleam"));
+        .expect("providers");
+    assert_eq!(
+        names.into_iter().collect::<Vec<_>>(),
+        ["providers/local.gleam"]
+    );
     fs::remove_dir_all(directory).await.expect("cleanup");
 }
 
-#[tokio::test]
-async fn full_copies_load_for_every_module() {
+#[test]
+fn bundled_modules_have_gleam_sources() {
     for extension in Extension::value_variants() {
         let name = modules::file(*extension);
-        if std::path::Path::new(name)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("gleam"))
-        {
-            continue;
-        }
-        let bundled = modules::source(*extension);
-        let code = format!("{bundled}\n(define (loaded) \"yes\")");
-        let text = result("copy", *extension, &code, "loaded", &[]).await;
-        assert_eq!(text.as_deref(), Some("yes"), "{extension:?}");
+        let file = path::Path::new(name);
+        assert!(file.extension().is_some_and(|ext| ext == "gleam"));
+        assert_ne!(modules::source(*extension), "");
     }
 }

@@ -27,7 +27,7 @@ fn language(name: &str) -> Option<Language<'_>> {
             "//",
             "as async await break case class const default else export extends for from function if import in interface let new of return switch throw type var while",
         ),
-        "scm" | "scheme" | "steel" => (
+        "scm" | "scheme" => (
             ";",
             "and begin cond define else if lambda let map or quote set!",
         ),

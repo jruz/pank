@@ -66,5 +66,5 @@ def main [source: path] {
         log error $"($row.location): Rust policy: ($row.id)"
     }
     if ($current | is-not-empty) { exit 1 }
-    log ok "Rust–Scheme boundary: no findings"
+    log ok "Rust–Gleam boundary: no findings"
 }

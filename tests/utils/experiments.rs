@@ -43,7 +43,7 @@ async fn serve(server: &net::TcpListener) {
             assert!(input.contains("alpha") && !input.contains("beta"));
             let read = json!({"path":"guide/SKILL.md"});
             let code =
-                json!({"paths":["guide/note.md","guide/missing"],"source":"(define (run a b) a)"});
+                json!({"paths":["guide/note.md","guide/missing"],"source":"return files[0]"});
             let missing = json!({"path":"guide/absent"});
             let calls = [
                 call("read", "read", &read),

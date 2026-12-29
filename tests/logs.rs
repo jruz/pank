@@ -170,8 +170,8 @@ async fn failed_requests_correlate_attempts_with_the_failure() {
 #[tokio::test]
 async fn completed_requests_exclude_the_conversation() {
     let fixture = fixture("http://127.0.0.1:PORT").await;
-    let extension = r#"(on "message" (lambda (event) (error "sentinel-extension")))"#;
-    let file = fixture.home.join("broken.scm");
+    let extension = "sentinel-extension";
+    let file = fixture.home.join("accounts.gleam");
     fs::write(file, extension).expect("extension");
     let response = answer();
     let mut child = command(&fixture);
@@ -183,8 +183,8 @@ async fn completed_requests_exclude_the_conversation() {
     let entries = recorded(&fixture);
     entry(&entries, "request_completed");
     let failure = entry(&entries, "extension_failed");
-    assert_eq!(text(failure, "extension"), "broken.scm");
-    assert_eq!(text(failure, "operation"), "message");
+    assert_eq!(text(failure, "extension"), "accounts.gleam");
+    assert_eq!(text(failure, "operation"), "load");
     assert_eq!(text(failure, "failure"), "script failed");
     clean(&fixture);
 }

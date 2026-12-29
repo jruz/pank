@@ -157,7 +157,7 @@ async fn last_change(home: &Path, port: u16) -> Vec<Change> {
 
 async fn workspace(name: &str) -> PathBuf {
     let home = directory(name).await;
-    for path in ["extensions", "work/.git", ".local/share/steel"] {
+    for path in ["extensions/listeners", "work/.git"] {
         let folder = home.join(path);
         fs::create_dir_all(folder).await.expect("folder");
     }
@@ -200,8 +200,8 @@ async fn process_restarts_keep_the_prefix_and_identify_changes() {
     let path = resolved.display().to_string();
     assert_eq!(edited, [Change::Instructions { files: vec![path] }]);
 
-    let tool = home.join("extensions/shout.scm");
-    let source = r#"(register-tool "shout" "Repeat text" "{\"type\":\"object\"}" (lambda (arguments) "loud"))"#;
+    let tool = home.join("extensions/listeners/shout.gleam");
+    let source = include_str!("fixtures/shout.gleam");
     fs::write(tool, source).await.expect("tool");
     let repeated = answer(&server, missed);
     restart(&home, port, "fourth", repeated).await;

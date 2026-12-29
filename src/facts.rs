@@ -52,7 +52,7 @@ pub fn snapshot(
     let (short, long) = crate::measurements::windows(data, provider, clock);
     serde_json::json!({
         "account":crate::measurements::account(&model.published,provider),
-        "usage":crate::measurements::steel_usage(data,provider),
+        "usage":crate::measurements::usage_fact(data,provider),
         "limits":{"short":short,"long":long},
         "terminal": terminal,
         "status": crate::measurements::state(data),

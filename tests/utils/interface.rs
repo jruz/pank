@@ -44,9 +44,6 @@ pub async fn commands(name: &str, resume: bool) {
 }
 
 async fn command_loop(resume: bool) {
-    fs::create_dir_all("../.local/share/steel")
-        .await
-        .expect("steel");
     fs::create_dir(".codex").await.expect("rules");
     fs::write(".codex/AGENTS.md", "fixture-project-codex")
         .await

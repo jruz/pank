@@ -112,16 +112,6 @@ pub async fn read_gleam(directory: &path::Path, extension: Extension) -> io::Res
         if let Some(text) = config::optional(&path).await? {
             return Ok(text);
         }
-        let legacy = path.with_extension("scm");
-        if tokio::fs::try_exists(&legacy).await? {
-            let stem = match name.strip_suffix(".gleam") {
-                Some(prefix) => prefix,
-                None => name,
-            };
-            let reason = format!("Replace {stem}.scm with {name}");
-            let error = io::Error::other(reason);
-            return Err(error);
-        }
     }
     let bundled = modules::source(extension).to_owned();
     Ok(bundled)

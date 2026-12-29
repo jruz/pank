@@ -40,7 +40,7 @@ if {$argv eq "performance" || $benchmark} {
 if {$argv ni {command-output completion performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
-file mkdir $home/extensions $home/.local/share/steel $home/fixture
+file mkdir $home/extensions $home/fixture
 exec git -C $home/fixture init -q
 set example [open $home/fixture/example.txt w]
 puts $example "fixture-stage"
@@ -158,16 +158,6 @@ proc codexProfile {cache models} {
     global home
     providerFile $home/extensions codex Codex $cache $models
 }
-proc extension {name code} {
-    global home
-    set path $home/extensions/$name.scm
-    if {$name in {keybindings input mouse}} {set path $home/extensions/$name.gleam}
-
-    set file [open $path.tmp w]
-    puts $file $code
-    close $file
-    file rename -force $path.tmp $path
-}
 proc settings {fields} {
     return [string map [list FIELDS $fields] {import pank/config as c
 
@@ -244,14 +234,6 @@ proc touch {name} {
 proc marker {name} {
     global home
     until {[file exists $home/$name]} {Missing marker: $name}
-}
-proc signal {name} {
-    global home
-    return "(open-output-file \"$home/$name\")"
-}
-proc held {name} {
-    global home
-    return "(let wait () (unless (path-exists? \"$home/$name\") (wait)))"
 }
 proc types {text slow} {
     global pane
@@ -475,12 +457,6 @@ try {
     screen "│ x "
     set directory $home/.config/pank
     file mkdir $directory
-    proc local {name code} {
-        global directory
-        set file [open $directory/$name.scm w]
-        puts $file $code
-        close $file
-    }
     statusFile $directory {import pank/facts
 import pank/status as s
 pub fn render(data: s.Status) -> s.Rows {
@@ -676,14 +652,6 @@ pub fn render(viewport: l.Viewport) -> l.Layout { render(viewport) }}
     file copy target/docker/debug/pank $home/pank
     set directory $home/.config/pank
     file mkdir $directory/providers
-    proc local {name code} {
-        global directory
-        set path $directory/$name.scm
-        set file [open $path.tmp w]
-        puts $file $code
-        close $file
-        file rename -force $path.tmp $path
-    }
     proc used {} {
         global home
         set clock [string trim [exec ps -o time= -p [exec pgrep -f "^$home/pank"]]]
@@ -699,7 +667,6 @@ pub fn render(viewport: l.Viewport) -> l.Layout { render(viewport) }}
         after 500
         until {[set spent [spent]] <= 1} {$name still uses the processor: $spent of 4 seconds}
     }
-    set loop "(let loop () (box (vector 1)) (loop))"
     proc bar {text} {
         global directory
         statusFile $directory [string map [list TEXT $text] {import pank/status as s
@@ -711,7 +678,6 @@ pub fn render(_data: s.Status) -> s.Rows { [[s.Remaining("TEXT", "")]] }}]
         if {$code ne ""} {set extra {p.Stream(_) -> 123}}
         providerFile $directory acme $label 0 {[]} $extra
     }
-    proc hook {name code} {local hook "[signal $name] (on \"turn_start\" (lambda (event) #f)) $code"}
     proc headless {file} {
         global home
         if {![catch {exec -ignorestderr env -u PANK_CONFIG_DIR -u PANK_EXTENSIONS_DIR -u PANK_PROJECT -u CODEX_HOME HOME=$home timeout 60 $home/pank -p hello 2>@1} result options]} {
@@ -777,21 +743,18 @@ pub fn render(data: i.Facts) -> i.View { render(data) }}
     screen "second version"
     absent "Statusline error"
     provider first ""
-    provider second $loop
+    provider second invalid
     puts [screen "providers/acme.gleam: error: Type mismatch"]
     idle acme.gleam
     provider third ""
     absent "Provider error"
-    hook hook-working ""
-    marker hook-working
-    hook hook-looping $loop
-    marker hook-looping
-    puts [screen "hook.scm: extension timed out"]
-    idle hook.scm
-    hook hook-corrected ""
-    marker hook-corrected
+    writeModule $directory/help.gleam {import pank/help as h
+pub fn render() -> h.View { render() }}
+    puts [screen "Evaluation limit exceeded"]
+    idle help.gleam
+    writeModule $directory/help.gleam [bundledView help {}]
     exec tmux send-keys -t $pane /clear Enter
-    absent "timed out"
+    absent "Evaluation limit exceeded"
     set cores [exec nproc]
     for {set index 0} {$index < 4 * $cores} {incr index} {
         lappend spinners [exec timeout 120 sh -c "while :; do :; done" &]
@@ -799,9 +762,8 @@ pub fn render(data: i.Facts) -> i.View { render(data) }}
     foreach round {1 2 3} {
         bar "busy round $round"
         provider "busy $round" ""
-        hook hook-busy-$round ""
+        writeModule $directory/help.gleam [bundledView help [list {Keyboard shortcuts} "Help round $round"]]
         screen "busy round $round"
-        marker hook-busy-$round
         absent "Statusline error"
         absent "Provider error"
     }
@@ -979,9 +941,6 @@ pub fn render(data: i.Facts) -> i.View { render(data) }}
         puts $out [string map {{directory = "messenger"} {directory = "team"}} [read $src]]
         close $src
         close $out
-        extension hook "(on \"message\" (lambda (event)
-            (when (equal? (ui-field event \"text\") \"hold late\") [held late-cancelled])
-            #f))"
     }
     if {$argv in {provider reload}} {promptFile $home/extensions "repo: "}
     if {$argv eq "presets"} {
@@ -1105,10 +1064,10 @@ pub fn render(data: s.Status) -> s.Rows {
     set keyFile [open extensions/src/keybindings.gleam]
     set customBindings [read $keyFile]
     close $keyFile
-    extension keybindings {import pank/editor as e
+    gleam keybindings {import pank/editor as e
 pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())], [], []) }}
     screen "Keybindings error"
-    extension keybindings [string map [list {e.Key("p")} {e.Key("l")}] $customBindings]
+    gleam keybindings [string map [list {e.Key("p")} {e.Key("l")}] $customBindings]
     absent "Keybindings error"
     codexProfile 1800 {[p.Model("gpt-6.3-astra",136000,["low","medium","high","xhigh","max","ultra","persistent","experimental"]), p.Model("gpt-6.1-sol",500000,["medium"]), p.Model("gpt-6.1-terra",500000,["high","xhigh"])]}
     screen "Context: ━━━━━━━━━━ 100%"
@@ -1377,20 +1336,20 @@ stop"} {error "Expected one stop"}
     exec tmux send-keys -t $pane C-u
     absent "│  ? "
     press $question "Any view" 500
-    extension help {(define shortcuts '(("Team" ("F9" "Team action"))))}
+    gleam help [bundledView help {{Any view} Team Ctrl+1 F9 {Show or hide main tools} {Team action}}]
     puts [screen "Team action"]
     absent "Any view"
-    extension help {(define (shortcut-row shortcut) (string-append "helper " (car shortcut)))}
+    gleam help [bundledView help {Ctrl+1 {helper Ctrl+1}}]
     puts [screen "helper Ctrl+1"]
     absent "Team action"
-    file delete $home/extensions/help.scm
+    file delete $home/extensions/help.gleam
     screen "Show or hide main tools"
     press {1b} "alpha" 500
     press $main "Tools · Main" 500
     exec tmux resize-window -t $pane -x 120 -y 40
     gleam activityline [bundledView activityline {{activityline_seconds = 5} {activityline_seconds = 600}}]
     exec tmux send-keys -t $pane launch Enter
-    set live [screen "● script  (define (run text) (let loop () (loop)))"]
+    set live [screen "● script  while (true) {}"]
     puts $live
     foreach row {"● codemode" "✓ read  example.txt" "● bash  until test -f ../fail-job" "● bash  until test -f ../pass-job"} {
         screen $row
@@ -1408,13 +1367,13 @@ stop"} {error "Expected one stop"}
         set previous $index
     }
     screen "✗ codemode"
-    set settled [screen "✗ script  (define (run text) (let loop () (loop)))"]
+    set settled [screen "✗ script  while (true) {}"]
     puts $settled
     foreach forbidden {"at launch" "Job " "exit status"} {
         if {[string first $forbidden $settled] >= 0} {error "Unexpected $forbidden: $settled"}
     }
     if {![regexp {✓ bash  printf shared  [0-9]{1,3}ms} $settled]} {error "Missing elapsed time: $settled"}
-    set shared [join {"✓ bash  printf shared" "" "✓ codemode" "✓ read  example.txt" "✓ script  (define (run text) text)" "" "background_start" "✓ bash  true" "✗ bash  exit 3"} "\n"]
+    set shared [join {"✓ bash  printf shared" "" "✓ codemode" "✓ read  example.txt" "✓ script  return files[0]" "" "background_start" "✓ bash  true" "✗ bash  exit 3"} "\n"]
     if {[string first $shared [rows $settled]] < 0} {error "Unexpected main rows: [rows $settled]"}
     press $agents "Tools · Subagents" 500
     screen "✗ bash  exit 3"
@@ -1462,7 +1421,7 @@ stop"} {error "Expected one stop"}
     set replayed [screen "Ctrl+O output · Esc close"]
     puts $replayed
     if {[string first $shared [rows $replayed]] < 0} {error "Replay differs: [rows $replayed]"}
-    foreach row {"✗ codemode" "✗ script  (define (run text) (let loop () (loop)))" "✓ bash  until test -f ../pass-job; do sleep 0.05; done"} {
+    foreach row {"✗ codemode" "✗ script  while (true) {}" "✓ bash  until test -f ../pass-job; do sleep 0.05; done"} {
         if {[lsearch -exact [split [rows $replayed] "\n"] $row] < 0} {error "Missing replayed row $row: $replayed"}
     }
     if {[regexp -all {until test} $replayed] != 2} {error "Duplicate replayed rows: $replayed"}
@@ -1507,13 +1466,18 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane Escape
     herdr idle
     file delete $home/extensions/agent.gleam
-    extension hook "[signal start-hook] (on \"turn_start\" (lambda (event) 42))"
-    marker start-hook
+    file mkdir $home/extensions/listeners
+    gleam listeners/turns {import pank/listener as l
+pub fn register() { l.Registered("", [l.Turns]) }
+pub fn update(state: String, event: l.Event, _: l.Text) {
+  case event {
+    l.TurnStarted(_) -> l.Updated(state, [l.Notice("turn_start: working")])
+    l.TurnFinished(l.Cancelled) -> l.Updated(state, [l.Notice("turn_end: cancelled")])
+    _ -> l.Updated(state, [])
+  }
+}}
     exec tmux send-keys -t $pane hang Enter
-    screen "hook.scm: turn_start: Expected"
-    extension hook "[signal end-hook] (on \"turn_end\" (lambda (event)
-        (action-notice (string-append \"turn_end: \" (ui-field event \"outcome\")))))"
-    marker end-hook
+    screen "turn_start: working"
     screen "changed: streaming tokens=123456"
     exec tmux send-keys -t $pane "/tools 1" Enter
     screen "Tools · Main"
@@ -1616,7 +1580,6 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "queued: cancel late"
     set pane $second
     exec tmux send-keys -t $pane Escape
-    touch late-cancelled
     settled "urgent received: cancel late"
     puts [capture]
     absent "unread"
@@ -1905,9 +1868,9 @@ pub fn render(_data) { c.ActivityOutput(5, [c.Text("Custom activity")]) }}
     file delete $home/extensions/activityline.gleam
     set invalid {import pank/editor as e
 pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())], [], []) }}
-    extension keybindings $invalid
+    gleam keybindings $invalid
     screen "Keybindings error"
-    extension keybindings {import pank/editor as e
+    gleam keybindings {import pank/editor as e
 pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("Esc")], e.Edit(e.Chat)), e.Rule([e.Key("F(4)")], e.Edit(e.Compact))], [], []) }}
     absent "Keybindings error"
     binding F4 "Tools · Main"
@@ -1915,7 +1878,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("Esc")], e.Edit(e.Ch
     exec tmux send-keys -t $pane -l "\033\[<0;3;2M\033\[<0;3;2m"
     binding F4 "Tools · Main"
     binding Escape "repo:"
-    extension keybindings $invalid
+    gleam keybindings $invalid
     screen "Keybindings error"
     file delete $home/extensions/keybindings.gleam
     absent "Keybindings error"
@@ -1925,13 +1888,17 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("Esc")], e.Edit(e.Ch
     absent "Interface error"
     absent "Keybindings error"
     statuses {idle}
-    extension preview {(define (render-preview state) (string-append "custom card: " state))}
+    gleam preview {import pank/preview as p
+pub fn render(state: String) -> p.Preview { p.Card("custom card: " <> state) }}
     exec tmux send-keys -t $pane "/preview pending" Enter
     screen "custom card: pending"
-    extension commands {(define (handle-command cmd) (if (equal? cmd "/hello") "custom response" #f))}
-    exec tmux send-keys -t $pane /hello Enter
+    gleam commands [bundledView commands {{c.Send(draft)} {case draft {
+    "hello" -> c.Notice("custom response")
+    _ -> c.Send(draft)
+  }}}]
+    exec tmux send-keys -t $pane hello Enter
     screen "custom response"
-    file delete $home/extensions/commands.scm
+    file delete $home/extensions/commands.gleam
     exec tmux send-keys -t $pane /clear Enter
     managed "0 of 0"
     rule $home/fixture/.pank/AGENTS.md fixture-reloaded
@@ -1977,7 +1944,7 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "repo: first"
     promptFile $home/extensions "live: "
     screen "live: first"
-    extension input {pub fn render(_data) { 42 }}
+    gleam input {pub fn render(_data) { 42 }}
     screen "Input error"
     screen "live: first"
     exec tmux send-keys -t $pane Enter
@@ -2180,15 +2147,9 @@ pub fn render(data: s.Status) -> s.Rows {
     absent "alpha answered"
     exec tmux send-keys -t $pane "beta prompt" Enter
     settled "beta answered"
-    extension commands "(define (handle-command command)
-        (begin [signal picker-requested] [held picker-released] #f))"
-    exec tmux send-keys -t $pane /resume Enter
-    marker picker-requested
-    types kept "commands.scm:"
-    touch picker-released
+    exec tmux send-keys -t $pane /resume Enter kept
     screen "Sessions · 2"
     screen "› just now  beta prompt"
-    file delete $home/extensions/commands.scm
     exec tmux send-keys -t $pane Down
     puts [screen "› just now  alpha prompt"]
     exec tmux send-keys -t $pane Up
@@ -2298,25 +2259,21 @@ pub fn render(data: s.Status) -> s.Rows {
     screen " alpha"
     statusRow {"new: " <> data.phase}
     screen "new: idle"
-    extension commands "(define (handle-command command)
-        (if (equal? command \"/slow\") (begin [signal alias-running] (let loop () (loop))) #f))"
-    exec tmux send-keys -t $pane /slow Enter
-    marker alias-running
-    types next "commands.scm:"
+    gleam commands [bundledView commands {{c.Send(draft)} {case draft {
+    "slow" -> transform(draft)
+    _ -> c.Send(draft)
+  }}}]
+    exec tmux send-keys -t $pane slow Enter
+    types next "commands.gleam:"
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace
-    screen "commands.scm: extension timed out"
-    file delete $home/extensions/commands.scm
-    extension hook "[signal hook-loaded] (on \"turn_start\" (lambda (event) (begin [signal hook-running] (let loop () (loop)))))"
-    marker hook-loaded
+    screen "Evaluation limit exceeded"
+    file delete $home/extensions/commands.gleam
     exec tmux send-keys -t $pane stall Enter
-    marker hook-running
-    types next "hook.scm:"
+    types next "Reasoning"
     screen " stall\n"
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace
     absent "Reasoning"
     screen waiting
-    screen "hook.scm: turn_start: extension timed out"
-    file delete $home/extensions/hook.scm
     screen "new: streaming"
     statusRow {"changed: " <> data.phase}
     screen "changed: streaming"
@@ -2624,13 +2581,12 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     touch continuation-steered
     settled "unrelated answer"
     screen "│ pending "
-    extension hook {(on "job_end" (lambda (event)
-        (action-tool-notice (string-append "Delivered " (ui-field event "notice")))))}
-    launchJobs {{while ! test -f ../release-job; do sleep 0.05; done}} single 20
+    launchJobs {{while ! test -f ../release-job; do sleep 0.05; done}} single 20 {
+        {d.Field("ui", text)} {d.Field("ui", d.Str("Delivered " <> job(row, "notice")))}
+    }
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
     screen "Background job 2"
     screen "jobs: 2"
-    file delete $home/extensions/agent.gleam
     exec tmux send-keys -t $pane /handoff Enter
     screen "changed: streaming"
     puts [screen "jobs: 1"]
@@ -2651,7 +2607,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     puts $delivered
     exec tmux send-keys -t $pane Escape
     absent "Background job 2 finished"
-    file delete $home/extensions/context.gleam $home/extensions/interface.gleam $home/extensions/hook.scm
+    file delete $home/extensions/context.gleam $home/extensions/interface.gleam $home/extensions/agent.gleam
     file copy -force examples/plan/facts.gleam $home/extensions/facts.gleam
     file copy -force examples/plan/statusline.gleam $home/extensions/statusline.gleam
     screen "PLAN.md: ────────── not-available"

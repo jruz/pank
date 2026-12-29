@@ -1,6 +1,5 @@
 use crate::provider::Provider;
 use std::{error, io, process, sync::atomic, time};
-use steel::SteelErr;
 
 static SEQUENCE: atomic::AtomicU64 = atomic::AtomicU64::new(1);
 
@@ -77,12 +76,6 @@ pub const fn stage_name(stage: Stage) -> &'static str {
         Stage::Send => "send",
         Stage::Stream => "stream",
     }
-}
-
-pub fn script(operation: &str, extension: Option<&str>, error: &SteelErr) {
-    let name = error.kind().to_string();
-    let kind = name.as_str();
-    tracing::warn!(event = "script_failed", operation, extension, kind);
 }
 
 pub fn extension(extension: &str, operation: &str, failure: &str) {

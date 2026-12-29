@@ -331,7 +331,7 @@ shell<span v-bind="target('chat.table.border')"> │ </span>1.2s  <span v-bind="
                 <span v-bind="target('tools.success')">✓</span>
                 <span v-bind="target('tools.name')">read</span>
                 &nbsp;<span v-bind="target('tools.command')"
-                  >extensions/tool-view.scm</span
+                  >extensions/src/tool_view.gleam</span
                 >
                 &nbsp;<span v-bind="target('tools.duration')">3ms</span>
                 <div v-if="ui.output">
@@ -350,7 +350,8 @@ shell<span v-bind="target('chat.table.border')"> │ </span>1.2s  <span v-bind="
                 <div v-if="ui.output">
                   <span class="muted">── Result</span><br />Exit 2<br /><span
                     v-bind="target('tools.error')"
-                    >extensions/tool-view.scm:18: trailing whitespace.</span
+                    >extensions/src/tool_view.gleam:18: trailing
+                    whitespace.</span
                   >
                 </div>
                 <p>
@@ -372,7 +373,7 @@ shell<span v-bind="target('chat.table.border')"> │ </span>1.2s  <span v-bind="
                 <span v-bind="target('tools.success')">✓</span>
                 <span v-bind="target('tools.name')">read</span>
                 &nbsp;<span v-bind="target('tools.command')"
-                  >extensions/activityline.scm</span
+                  >extensions/src/activityline.gleam</span
                 >
                 &nbsp;<span v-bind="target('tools.duration')">4ms</span>
               </div>
@@ -528,12 +529,12 @@ shell<span v-bind="target('chat.table.border')"> │ </span>1.2s  <span v-bind="
             </div>
             <template v-if="tab === 'Colors'">
               <div
-                v-for="(items,title) in {'Theme · theme.scm':names,'Terminal · ANSI':ansi}"
+                v-for="(items,title) in {'Theme · theme.gleam':names,'Terminal · ANSI':ansi}"
                 class="group"
               >
                 <h2>{{ title }}</h2>
                 <p v-if="items === ansi">
-                  Terminal preview only. Not exported to Scheme.
+                  Terminal preview only. Not exported to Gleam.
                 </p>
                 <label v-for="name in items" class="swatch">
                   <i
@@ -551,12 +552,12 @@ shell<span v-bind="target('chat.table.border')"> │ </span>1.2s  <span v-bind="
               </div></template
             >
             <div class="group">
-              <h2>Scheme overrides</h2>
+              <h2>Gleam overrides</h2>
               <textarea
                 readonly
-                aria-label="Scheme overrides"
+                aria-label="Gleam overrides"
                 rows="12"
-                :value="scheme"
+                :value="gleam"
                 @focus="$event.target.select()"
               ></textarea>
             </div>

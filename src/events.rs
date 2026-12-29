@@ -7,32 +7,6 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const NAMES: [&str; 23] = [
-    "agent_settled",
-    "attempt_end",
-    "command",
-    "session_start",
-    "session_compact",
-    "session_compact_failed",
-    "session_end",
-    "turn_start",
-    "turn_end",
-    "message",
-    "model_change",
-    "thinking_level_select",
-    "prompt_closed",
-    "prompt_opened",
-    "request_accepted",
-    "job_start",
-    "job_end",
-    "response",
-    "timer",
-    "tool_start",
-    "tool_end",
-    "tool_progress",
-    "worker_transition",
-];
-
 #[derive(Debug, thiserror::Error)]
 #[error("Extension host stopped: {0}")]
 pub struct Error(String);
@@ -219,14 +193,10 @@ pub struct Delivery {
 pub struct Registration(u64);
 #[derive(Clone)]
 pub enum Offer {
-    Hidden(String),
     Listener {
         definition: Value,
         name: String,
         endpoint: crate::listeners::registry::Endpoint,
-    },
-    Missing {
-        prefix: String,
     },
     Tool {
         definition: Value,
@@ -243,12 +213,6 @@ pub enum Command {
         reply: oneshot::Sender<Result<String, String>>,
     },
     Event(Box<Delivery>),
-    Receive {
-        registration: Registration,
-        name: String,
-        reply: oneshot::Sender<Result<String, String>>,
-        response: Value,
-    },
     Settle(oneshot::Sender<()>),
     Tools {
         reply: oneshot::Sender<Vec<Offer>>,
@@ -289,11 +253,6 @@ pub struct Progress {
 }
 
 pub type Turn = scopeguard::ScopeGuard<Progress, fn(Progress)>;
-
-#[must_use]
-pub fn known(name: &str) -> bool {
-    NAMES.contains(&name)
-}
 
 #[must_use]
 pub fn channel(
@@ -761,7 +720,7 @@ fn reserve(
     offers: &[Offer],
 ) {
     for offer in offers {
-        if let Offer::Tool { name, .. } | Offer::Hidden(name) = offer {
+        if let Offer::Tool { name, .. } = offer {
             let key = name.clone();
             names.insert(key);
         }

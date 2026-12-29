@@ -8,7 +8,7 @@ use std::io::{IsTerminal as _, Write as _};
 
 use std::process::ExitCode;
 
-use clap::{CommandFactory as _, FromArgMatches as _, Parser as _, builder::TypedValueParser as _};
+use clap::{Parser as _, builder::TypedValueParser as _};
 use commands::version;
 use pank::{logs, modules, sessions, terminal};
 use tracing::level_filters::LevelFilter;
@@ -47,7 +47,7 @@ struct Arguments {
         short = 'e',
         long,
         value_name = "PATH",
-        help = "Load a Gleam view (theme.gleam), a listener (listeners/<id>.gleam), a provider (providers/<id>.gleam), or a trusted Scheme extension. Scheme files run in argument order."
+        help = "Load a Gleam extension, listener (listeners/<id>.gleam), or provider (providers/<id>.gleam)."
     )]
     extension: Vec<std::path::PathBuf>,
     #[arg(
@@ -174,7 +174,7 @@ async fn configure(args: &mut Arguments) -> std::io::Result<()> {
             return Err(failure);
         }
         let source = path.clone();
-        files.entry(name).or_insert_with(Vec::new).push(source);
+        files.insert(name, source);
     }
     let hashes = &mut args.options.prompt_files;
     for value in args
@@ -245,67 +245,6 @@ async fn converse(mut arguments: Arguments) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn discovery() -> Arguments {
-    let mut args = std::env::args_os();
-    let executable = args.next();
-    let mut selected = Vec::from_iter(executable);
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--") => break,
-            Some("--extension" | "-e" | "--extensions-dir") => {
-                selected.push(arg);
-                let value = args.next();
-                selected.extend(value);
-            }
-            Some("--no-extensions" | "--no-mcp") => selected.push(arg),
-            Some(key)
-                if key.starts_with("--extension=")
-                    || key.starts_with("--extensions-dir=")
-                    || key.starts_with("-e") =>
-            {
-                selected.push(arg);
-            }
-            _ => {}
-        }
-    }
-    Arguments::parse_from(selected)
-}
-
-async fn parse() -> std::io::Result<Arguments> {
-    let base = Arguments::command();
-    if std::env::args_os().nth(1).is_some_and(|first| {
-        matches!(first.to_str(), Some("-V" | "--version"))
-            || base
-                .get_subcommands()
-                .any(|command| first == command.get_name())
-    }) {
-        let arguments = Arguments::parse();
-        return Ok(arguments);
-    }
-    let selection = discovery();
-    let directory = if selection.no_extensions {
-        None
-    } else if let Some(dir) = selection
-        .extensions_dir
-        .or_else(|| pank::config::variable("PANK_EXTENSIONS_DIR"))
-    {
-        Some(dir)
-    } else {
-        let root = pank::config::directory().map_err(std::io::Error::other)?;
-        Some(root)
-    };
-    let root = directory.as_deref();
-    let flags = modules::flags(root, &selection.extension, selection.options.no_mcp).await?;
-    let command = pank::flags::extend(base, &flags)?;
-    let mut matches = command.get_matches();
-    let mut args = match Arguments::from_arg_matches_mut(&mut matches) {
-        Ok(args) => args,
-        Err(error) => error.exit(),
-    };
-    args.options.flags = pank::flags::settings(flags, &mut matches);
-    Ok(args)
-}
-
 fn main() -> ExitCode {
     if std::env::args_os()
         .next()
@@ -326,14 +265,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let parsing = parse();
-    let arguments = match runtime.block_on(parsing) {
-        Ok(args) => args,
-        Err(error) => {
-            eprintln!("{error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let arguments = Arguments::parse();
     if let Some(command) = arguments.command {
         let output = run(command);
         print!("{}", output.text);

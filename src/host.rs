@@ -1,23 +1,14 @@
 use crate::{
     accounts,
-    capabilities::{
-        api::{self, Behavior, Registrations, Tool},
-        render,
-    },
-    config::{self, Script},
-    diagnostics,
+    capabilities::api,
+    config, diagnostics,
     events::{self, Action, Bus, Command, Delivery, Notice, Offer},
     extensions, logs,
-    modules::{self, Extension},
-    pending::{self, Fetch, Pending, Route},
+    modules::Extension,
     servers::{self, Servers},
     settings_policy,
-    transport::{self, Authentication, Transport},
     watch::{self as files, Changes},
-    watchdog,
 };
-use clap::ValueEnum as _;
-use futures_util::future::BoxFuture;
 use pank_gleam::{
     Session as GleamSession,
     contracts::{
@@ -30,71 +21,15 @@ use pank_gleam::{
     },
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io, path, time::Duration};
-use steel::{rvals::SteelVal, steel_vm::engine::Engine};
+use std::path;
 use tokio::sync::{mpsc, oneshot};
 
 pub type Notices = mpsc::UnboundedReceiver<Notice>;
-type Reply = oneshot::Sender<Result<String, String>>;
-type Sources = BTreeMap<String, Result<Vec<Script>, String>>;
-
-#[derive(Debug, thiserror::Error)]
-enum Error {
-    #[error("Expected #f, an action or a list of actions")]
-    Action,
-    #[error("Invalid request: {0}")]
-    Arguments(#[from] serde_json::Error),
-
-    #[error("Expected text")]
-    Output,
-    #[error(transparent)]
-    Pending(#[from] pending::Error),
-    #[error("Remote tool output exceeds 65536 bytes")]
-    RemoteOutput,
-    #[error("Expected a tool-request")]
-    Request,
-    #[error("{0}")]
-    Script(String),
-
-    #[error(transparent)]
-    Watchdog(#[from] watchdog::Error),
-}
-
-struct Loaded {
-    engine: Engine,
-    registration: events::Registration,
-    registrations: Registrations,
-    scripts: Vec<Script>,
-}
-
-struct Unit {
-    loaded: Option<Loaded>,
-    source: Result<Vec<Script>, String>,
-}
 
 struct AccountsUnit {
     feature: Option<Feature<AccountRequest, AccountDecision>>,
     observed: Observed,
     source: Option<Result<String, String>>,
-}
-
-enum Request {
-    Fetch(Fetch),
-    Session(Action),
-    Timer { delay: Duration, key: String },
-}
-
-enum Call {
-    Finished(String),
-    Mcp(BoxFuture<'static, Result<String, String>>),
-    Sent(
-        events::Registration,
-        BoxFuture<'static, Result<Value, Error>>,
-    ),
-}
-
-struct Resources {
-    pending: Pending,
 }
 
 struct Host {
@@ -103,93 +38,12 @@ struct Host {
     directory: path::PathBuf,
     handlers: Vec<crate::provider_handlers::Unit>,
     port: Option<u16>,
-    resources: Resources,
     servers: Servers,
     session: GleamSession,
-    units: BTreeMap<String, Unit>,
     waiting: Vec<(
         oneshot::Sender<Vec<Offer>>,
         std::collections::BTreeSet<String>,
     )>,
-}
-
-const fn failure(error: &Error) -> &'static str {
-    match error {
-        Error::Action => "invalid action",
-        Error::Arguments(_) | Error::Request => "invalid request",
-        Error::Output | Error::RemoteOutput => "invalid output",
-        Error::Pending(_) => "request failed",
-        Error::Script(_) => "script failed",
-        Error::Watchdog(watchdog::Error::Timeout) => "extension timed out",
-        Error::Watchdog(_) => "extension task failed",
-    }
-}
-
-fn text(result: io::Result<Vec<Script>>) -> Result<Vec<Script>, String> {
-    result.map_err(|error| error.to_string())
-}
-
-async fn discover(directory: &path::Path) -> io::Result<Sources> {
-    let mut sources = Sources::new();
-    for extension in Extension::value_variants() {
-        if matches!(
-            extension,
-            Extension::Accounts
-                | Extension::Block
-                | Extension::Config
-                | Extension::Models
-                | Extension::Statusline
-        ) {
-            continue;
-        }
-        if let Ok(scripts) = modules::scripts(*extension, directory).await
-            && config::registers(&scripts)
-        {
-            let name = modules::file(*extension).to_owned();
-            let source = Ok(scripts);
-            sources.insert(name, source);
-        }
-    }
-    for name in config::names(directory).await? {
-        if modules::is_bundled(&name) {
-            continue;
-        }
-        let file = directory.join(&name);
-        let scripts = config::source(&file, &name).await;
-        if scripts
-            .as_ref()
-            .is_ok_and(|loaded| !config::registers(loaded))
-        {
-            continue;
-        }
-        let source = text(scripts);
-        sources.insert(name, source);
-    }
-    Ok(sources)
-}
-
-fn evaluate(mut engine: Engine, scripts: Vec<Script>) -> Result<Loaded, Error> {
-    let failure = |error: io::Error| {
-        let reason = error.to_string();
-        Error::Script(reason)
-    };
-    let registered = api::prepare(&mut engine).map_err(failure)?;
-    for script in scripts.clone() {
-        config::evaluate(&mut engine, script).map_err(failure)?;
-    }
-    let registrations = registered.borrow().clone();
-    Ok(Loaded {
-        engine,
-        registration: events::registration(),
-        registrations,
-        scripts,
-    })
-}
-
-async fn load(scripts: Vec<Script>) -> Result<Loaded, Error> {
-    let engine = Engine::new();
-    let control = engine.get_thread_state_controller();
-    watchdog::run(control, move || evaluate(engine, scripts)).await?
 }
 
 async fn refresh_accounts(host: &mut Host) {
@@ -267,239 +121,6 @@ async fn refresh(host: &mut Host) {
     crate::provider_handlers::refresh(&mut host.handlers, &host.directory, &host.bus).await;
     refresh_mcp_config(host).await;
     refresh_accounts(host).await;
-    let sources = match discover(&host.directory).await {
-        Ok(sources) => sources,
-        Err(error) => {
-            let directory = host.directory.display().to_string();
-            let reason = error.to_string();
-            report(&host.bus, &directory, &reason);
-            return;
-        }
-    };
-    host.units.retain(|name, _| sources.contains_key(name));
-    let changed = sources
-        .into_iter()
-        .filter(|(name, source)| {
-            host.units
-                .get(name)
-                .is_none_or(|unit| unit.source != *source)
-        })
-        .map(|(name, source)| async move {
-            let outcome = match source.clone() {
-                Ok(scripts) => load(scripts).await.map_err(|error| {
-                    let cause = failure(&error);
-                    diagnostics::extension(&name, "load", cause);
-                    error.to_string()
-                }),
-                Err(reason) => {
-                    diagnostics::extension(&name, "load", "cannot read extension");
-                    Err(reason)
-                }
-            };
-            (name, source, outcome)
-        });
-    let results = futures_util::future::join_all(changed).await;
-    for (name, source, outcome) in results {
-        let previous = host.units.remove(&name).and_then(|unit| unit.loaded);
-        let loaded = match outcome {
-            Ok(candidate) => Some(candidate),
-            Err(reason) => {
-                report(&host.bus, &name, &reason);
-                previous
-            }
-        };
-        host.units.insert(name, Unit { loaded, source });
-    }
-}
-
-async fn invoke(
-    unit: &mut Unit,
-    function: SteelVal,
-    argument: SteelVal,
-) -> Result<SteelVal, Error> {
-    let stopped = || {
-        let reason = "extension is not loaded".to_owned();
-        Error::Script(reason)
-    };
-    let Loaded {
-        mut engine,
-        registration,
-        registrations,
-        scripts,
-    } = unit.loaded.take().ok_or_else(stopped)?;
-    let control = engine.get_thread_state_controller();
-    let work = move || {
-        let result = engine
-            .call_function_with_args(function, vec![argument])
-            .map_err(|error| error.to_string());
-        (engine, result)
-    };
-    match watchdog::run(control, work).await {
-        Ok((settled, result)) => {
-            unit.loaded = Some(Loaded {
-                engine: settled,
-                registration,
-                registrations,
-                scripts,
-            });
-            result.map_err(Error::Script)
-        }
-        Err(error) => {
-            let restarted = load(scripts).await?;
-            unit.loaded = Some(restarted);
-            let interrupted = Error::Watchdog(error);
-            Err(interrupted)
-        }
-    }
-}
-
-fn fields(value: &SteelVal) -> Option<Vec<&str>> {
-    let SteelVal::ListV(items) = value else {
-        return None;
-    };
-    items
-        .iter()
-        .map(|item| {
-            let SteelVal::StringV(field) = item else {
-                return None;
-            };
-            let text = field.as_str();
-            Some(text)
-        })
-        .collect()
-}
-
-fn action(value: &SteelVal) -> Result<Request, Error> {
-    let fields = fields(value).ok_or(Error::Action)?;
-    let parsed = match *fields {
-        ["cancel"] => Action::Cancel,
-        [name @ ("fetch" | "request"), key, raw] => {
-            let route = if name == "request" {
-                Route::Provider
-            } else {
-                Route::Direct
-            };
-            let transport = serde_json::from_str(raw).map_err(|error| {
-                tracing::error!(%error);
-                Error::Action
-            })?;
-            let key = key.to_owned();
-            let request = Request::Fetch(Fetch {
-                body: None,
-                key,
-                route,
-                transport,
-            });
-            return Ok(request);
-        }
-        ["timer", key, milliseconds] => {
-            let wait = milliseconds.parse().map_err(|error| {
-                tracing::error!(%error);
-                Error::Action
-            })?;
-            let delay = Duration::from_millis(wait);
-            let key = key.to_owned();
-            return Ok(Request::Timer { delay, key });
-        }
-        ["fact", name, raw] => {
-            let fact = serde_json::from_str(raw).map_err(|error| {
-                tracing::error!(%error);
-                Error::Action
-            })?;
-            let key = name.to_owned();
-            let notice = Notice::Fact(key, fact);
-            Action::Notice(notice)
-        }
-        ["submit", content] if !content.trim().is_empty() => {
-            let message = content.to_owned();
-            let notice = Notice::Submit(message);
-            Action::Notice(notice)
-        }
-        ["refresh-quotas", name] => {
-            let provider = name.to_owned();
-            let notice = Notice::Quotas(provider);
-            Action::Notice(notice)
-        }
-        ["notice", content] => {
-            let text = content.to_owned();
-            let notice = Notice::Feedback(text);
-            Action::Notice(notice)
-        }
-        ["tool-notice", content] => {
-            let text = content.to_owned();
-            let notice = Notice::Tool(text);
-            Action::Notice(notice)
-        }
-        ["steer", content] if !content.trim().is_empty() => {
-            let message = content.to_owned();
-            Action::Steer(message)
-        }
-        ["steer-turn", content] if !content.trim().is_empty() => {
-            let message = content.to_owned();
-            Action::SteerTurn(message)
-        }
-        _ => return Err(Error::Action),
-    };
-    let request = Request::Session(parsed);
-    Ok(request)
-}
-
-fn actions(value: &SteelVal) -> Result<Vec<Request>, Error> {
-    if matches!(value, SteelVal::BoolV(false) | SteelVal::Void) {
-        let none = Vec::new();
-        return Ok(none);
-    }
-    let SteelVal::ListV(items) = value else {
-        return Err(Error::Action);
-    };
-    if matches!(items.first(), Some(SteelVal::StringV(_))) {
-        let single = action(value)?;
-        return Ok(vec![single]);
-    }
-    items.iter().map(action).collect()
-}
-
-fn perform(resources: &mut Resources, delivery: &Delivery, request: Request) -> Result<(), Error> {
-    match request {
-        Request::Fetch(fetch) => {
-            pending::fetch(&mut resources.pending, &delivery.source, fetch)?;
-        }
-        Request::Timer { delay, key } => {
-            pending::timer(&mut resources.pending, &delivery.source, key, delay);
-        }
-        Request::Session(action) => events::apply(delivery, action),
-    }
-    Ok(())
-}
-
-async fn handle(
-    unit: &mut Unit,
-    resources: &mut Resources,
-    delivery: &Delivery,
-    function: SteelVal,
-) -> Result<(), Error> {
-    let payload = render::data(&delivery.payload);
-    let value = invoke(unit, function, payload).await?;
-    for requested in actions(&value)? {
-        perform(resources, delivery, requested)?;
-    }
-    Ok(())
-}
-
-fn subscriptions(unit: &Unit, event: &str) -> Vec<usize> {
-    unit.loaded
-        .iter()
-        .flat_map(|loaded| loaded.registrations.handlers.iter().enumerate())
-        .filter(|(_, handler)| handler.event == event)
-        .map(|(index, _)| index)
-        .collect()
-}
-
-fn subscriber(unit: &Unit, index: usize) -> Option<SteelVal> {
-    let loaded = unit.loaded.as_ref()?;
-    let handler = loaded.registrations.handlers.get(index)?;
-    let function = handler.function.clone();
-    Some(function)
 }
 
 fn account_event(delivery: &Delivery) -> Option<AccountEvent> {
@@ -659,265 +280,27 @@ async fn deliver_accounts(host: &mut Host, delivery: &Delivery) {
 async fn deliver(host: &mut Host, delivery: &Delivery) {
     crate::provider_handlers::deliver(&mut host.handlers, delivery, host.port);
     deliver_accounts(host, delivery).await;
-    for (name, unit) in &mut host.units {
-        for index in subscriptions(unit, &delivery.name) {
-            let Some(function) = subscriber(unit, index) else {
-                continue;
-            };
-            if let Err(error) = handle(unit, &mut host.resources, delivery, function).await {
-                let cause = failure(&error);
-                diagnostics::extension(name, &delivery.name, cause);
-                let reason = format!("{}: {error}", delivery.name);
-                report(&host.bus, name, &reason);
-            }
-        }
-    }
 }
 
-fn registered(unit: &Unit) -> impl Iterator<Item = &Tool> {
-    unit.loaded
-        .iter()
-        .flat_map(|loaded| &loaded.registrations.tools)
-}
-
-async fn offer(tool: &Tool, registration: events::Registration) -> Result<Offer, transport::Error> {
-    let available = match &tool.behavior {
-        Behavior::Local(_) => true,
-        Behavior::Remote { authentication, .. } => transport::available(authentication).await?,
-    };
-    let name = tool.name.clone();
-    if !available {
-        let hidden = Offer::Hidden(name);
-        return Ok(hidden);
-    }
-    let definition = tool.definition.clone();
-    Ok(Offer::Tool {
-        definition,
-        name,
-        registration,
-    })
-}
-
-async fn offers(units: &BTreeMap<String, Unit>, bus: &Bus) -> Vec<Offer> {
-    let mut offers = Vec::new();
-    for (file, unit) in units {
-        let Some(active) = unit.loaded.as_ref() else {
-            continue;
-        };
-        for tool in registered(unit) {
-            match offer(tool, active.registration).await {
-                Ok(offered) => offers.push(offered),
-                Err(error) => {
-                    diagnostics::extension(file, "tool", "cannot read key");
-                    let reason = error.to_string();
-                    report(bus, file, &reason);
-                    let name = tool.name.clone();
-                    let hidden = Offer::Hidden(name);
-                    offers.push(hidden);
-                }
-            }
-        }
-    }
-    offers
-}
-
-async fn answer_waiting(host: &mut Host) {
+fn answer_waiting(host: &mut Host) {
     if host.waiting.is_empty() || servers::connecting(&host.servers) {
         return;
     }
-    for (reply, mut reserved) in std::mem::take(&mut host.waiting) {
+    for (reply, reserved) in std::mem::take(&mut host.waiting) {
         if reply.is_closed() {
             continue;
-        }
-        let mut tools = offers(&host.units, &host.bus).await;
-        for tool in &tools {
-            match tool {
-                Offer::Tool { name, .. } | Offer::Listener { name, .. } | Offer::Hidden(name) => {
-                    let key = name.clone();
-                    reserved.insert(key);
-                }
-                Offer::Missing { .. } => {}
-            }
         }
         if let Err(reason) = servers::publish(&mut host.servers, &reserved) {
             report(&host.bus, "mcp.gleam", &reason);
         }
-        let served = servers::offers(&host.servers);
-        tools.extend(served);
-        answer(reply, tools);
+        let served = servers::offers(&host.servers).collect();
+        answer(reply, served);
     }
-}
-
-fn provided(unit: &Unit, name: &str) -> Option<Behavior> {
-    registered(unit)
-        .find(|tool| tool.name == name)
-        .map(|tool| tool.behavior.clone())
-}
-
-fn provider<'host>(
-    units: &'host mut BTreeMap<String, Unit>,
-    name: &str,
-) -> Result<(&'host mut Unit, Behavior), Error> {
-    units
-        .values_mut()
-        .rev()
-        .find_map(|unit| provided(unit, name).map(|behavior| (unit, behavior)))
-        .ok_or_else(|| {
-            let reason = format!("unknown tool {name}");
-            Error::Script(reason)
-        })
-}
-
-fn post(name: &str, authentication: Authentication, value: &SteelVal) -> Result<Fetch, Error> {
-    let fields = fields(value).ok_or(Error::Request)?;
-    let ["post", url, headers, body] = *fields else {
-        return Err(Error::Request);
-    };
-    let transport = Transport {
-        authentication,
-        endpoint: url.to_owned(),
-        headers: serde_json::from_str(headers)?,
-        session_headers: Vec::new(),
-    };
-    let content = body.to_owned();
-    Ok(Fetch {
-        body: Some(content),
-        key: name.to_owned(),
-        route: Route::Direct,
-        transport,
-    })
-}
-
-async fn call(
-    host: &mut Host,
-    registration: events::Registration,
-    name: &str,
-    arguments: &str,
-) -> Result<Call, Error> {
-    let parsed = serde_json::from_str(arguments).map_err(|error| {
-        let reason = format!("Invalid arguments: {error}");
-        Error::Script(reason)
-    })?;
-    if let Some(sent) = servers::call(&host.servers, registration, name, &parsed) {
-        let call = Call::Mcp(sent);
-        return Ok(call);
-    }
-    let data = render::data(&parsed);
-    let (unit, behavior) = provider(&mut host.units, name)?;
-    if !unit
-        .loaded
-        .as_ref()
-        .is_some_and(|active| active.registration == registration)
-    {
-        let reason = String::from("Tool registration replaced");
-        let error = Error::Script(reason);
-        return Err(error);
-    }
-    match behavior {
-        Behavior::Local(function) => {
-            let value = invoke(unit, function, data).await?;
-            let SteelVal::StringV(content) = value else {
-                return Err(Error::Output);
-            };
-            let text = content.to_string();
-            let finished = Call::Finished(text);
-            Ok(finished)
-        }
-        Behavior::Remote {
-            authentication,
-            prepare,
-            ..
-        } => {
-            let value = invoke(unit, prepare, data).await?;
-            let request = post(name, authentication, &value)?;
-            let response = pending::exchange(&mut host.resources.pending, request)?;
-            let pending = Box::pin(async move {
-                let event = response.await;
-                let encoded = serde_json::to_value(event)?;
-                Ok(encoded)
-            });
-
-            let sent = Call::Sent(registration, pending);
-            Ok(sent)
-        }
-    }
-}
-
-async fn receive(
-    host: &mut Host,
-    name: &str,
-    registration: events::Registration,
-    response: &Value,
-) -> Result<String, Error> {
-    let data = render::data(response);
-    let (unit, behavior) = provider(&mut host.units, name)?;
-    if !unit
-        .loaded
-        .as_ref()
-        .is_some_and(|loaded| loaded.registration == registration)
-    {
-        let reason = String::from("Tool registration replaced");
-        let error = Error::Script(reason);
-        return Err(error);
-    }
-    let Behavior::Remote { receive, .. } = behavior else {
-        return Err(Error::Request);
-    };
-    let value = invoke(unit, receive, data).await?;
-    remote_output(value)
-}
-
-fn remote_output(value: SteelVal) -> Result<String, Error> {
-    let SteelVal::StringV(content) = value else {
-        return Err(Error::Output);
-    };
-    if !crate::bounded::fits(&content) {
-        return Err(Error::RemoteOutput);
-    }
-    let text = content.to_string();
-    Ok(text)
 }
 
 fn answer<T>(reply: oneshot::Sender<T>, value: T) {
     if let Err(_abandoned) = reply.send(value) {
         tracing::debug!("Extension request abandoned");
-    }
-}
-
-fn explained(error: &Error) -> String {
-    let cause = failure(error);
-    diagnostics::handler("tool", cause);
-    error.to_string()
-}
-
-async fn relay(
-    commands: mpsc::UnboundedSender<Command>,
-    name: String,
-    registration: events::Registration,
-    response: BoxFuture<'static, Result<Value, Error>>,
-    mut reply: Reply,
-) {
-    let outcome = tokio::select! {
-        () = reply.closed() => return,
-        outcome = response => outcome,
-    };
-    let received = match outcome {
-        Ok(received) => received,
-        Err(error) => {
-            let reason = explained(&error);
-            let failed = Err(reason);
-            answer(reply, failed);
-            return;
-        }
-    };
-    let command = Command::Receive {
-        registration,
-        name,
-        reply,
-        response: received,
-    };
-    if let Err(error) = commands.send(command) {
-        tracing::error!(%error);
     }
 }
 
@@ -928,38 +311,30 @@ async fn execute(host: &mut Host, command: Command) {
             arguments,
             name,
             mut reply,
-        } => match call(host, registration, &name, &arguments).await {
-            Ok(Call::Finished(text)) => {
-                let result = Ok(text);
-                answer(reply, result);
-            }
-            Ok(Call::Mcp(response)) => {
-                tokio::spawn(async move {
-                    tokio::select! {biased;()=reply.closed()=>(),result=response=>answer(reply,result)}
-                });
-            }
-            Ok(Call::Sent(registration, response)) => {
-                let commands = host.bus.commands.clone();
-                let delivery = relay(commands, name, registration, response, reply);
-                tokio::spawn(delivery);
-            }
-            Err(error) => {
-                let reason = explained(&error);
-                let result = Err(reason);
-                answer(reply, result);
-            }
-        },
-        Command::Event(delivery) => deliver(host, &delivery).await,
-        Command::Receive {
-            registration,
-            name,
-            reply,
-            response,
         } => {
-            let outcome = receive(host, &name, registration, &response).await;
-            let result = outcome.map_err(|error| explained(&error));
-            answer(reply, result);
+            let result = serde_json::from_str(&arguments)
+                .map_err(|error| format!("Invalid arguments: {error}"))
+                .and_then(|parsed| {
+                    servers::call(&host.servers, registration, &name, &parsed)
+                        .ok_or_else(|| String::from("Tool registration replaced"))
+                });
+            match result {
+                Ok(response) => {
+                    tokio::spawn(async move {
+                        tokio::select! {
+                        biased;
+                        () = reply.closed() => (),
+                        outcome = response => answer(reply, outcome),
+                        }
+                    });
+                }
+                Err(reason) => {
+                    let failure = Err(reason);
+                    answer(reply, failure);
+                }
+            }
         }
+        Command::Event(delivery) => deliver(host, &delivery).await,
         Command::Settle(reply) => {
             let settled = ();
             answer(reply, settled);
@@ -986,7 +361,7 @@ async fn serve(
                 None => return,
             },
         }
-        answer_waiting(&mut host).await;
+        answer_waiting(&mut host);
     }
 }
 
@@ -1020,13 +395,8 @@ pub fn start(
         },
         bus: bus.clone(),
         directory: directory.to_owned(),
-
-        resources: Resources {
-            pending: pending::new(local_port),
-        },
         servers,
         session: session.clone(),
-        units: BTreeMap::new(),
         waiting: Vec::new(),
     };
     let reporter = bus.clone();

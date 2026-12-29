@@ -1,5 +1,5 @@
 use crate::{
-    bounded, code_budget, command_output, hooks,
+    bounded, code_budget, command_output,
     images::{self, Input, Report},
     javascript, jobs,
     lifecycle::{self, Tool},
@@ -63,8 +63,8 @@ enum Request {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Code {
-    #[serde(default)]
-    language: Language,
+    #[serde(default, rename = "language")]
+    _language: Language,
     max_output_bytes: Option<usize>,
     paths: Vec<Source>,
     source: String,
@@ -74,9 +74,8 @@ struct Code {
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Language {
-    JavaScript,
     #[default]
-    Scheme,
+    JavaScript,
 }
 
 #[derive(serde::Deserialize)]
@@ -133,8 +132,6 @@ pub enum Query {
 pub struct Registry {
     pub actions: std::collections::BTreeMap<String, Capability>,
     pub definitions: serde_json::Value,
-    pub missing: Vec<String>,
-    pub unavailable: std::collections::BTreeSet<String>,
 }
 
 pub async fn registry(path: Option<&Path>) -> Result<Registry, Error> {
@@ -191,8 +188,6 @@ fn decode(json: serde_json::Value) -> Result<Registry, Error> {
     Ok(Registry {
         actions,
         definitions,
-        missing: Vec::new(),
-        unavailable: std::collections::BTreeSet::new(),
     })
 }
 
@@ -490,10 +485,6 @@ async fn read_only(
 
 fn limits(code: &Code) -> Result<(code_budget::Preview, std::time::Duration), Error> {
     let preview = code_budget::preview(code.max_output_bytes).map_err(Error::Code)?;
-    if matches!(code.language, Language::Scheme) && code.timeout_ms.is_some() {
-        let error = Error::Code("timeout_ms requires language javascript");
-        return Err(error);
-    }
     let limit = code_budget::execution(code.timeout_ms).map_err(Error::Code)?;
     if code.source.len() > 0x0001_0000 {
         let error = Error::Code("expected up to 65536 source bytes");
@@ -547,7 +538,6 @@ where
     let (paths, requests): (Vec<_>, Vec<_>) = requests
         .map(|request| (request.path.display().to_string(), request))
         .unzip();
-    let scheme = matches!(code.language, Language::Scheme);
     let reads =
         requests
             .into_iter()
@@ -556,12 +546,7 @@ where
             .map(|(index, (request, decision))| {
                 let task = async move {
                     decision.map_err(Error::Denied)?;
-                    let input = source(request, cwd, observer, call, registry).await?;
-                    if scheme && matches!(input, Input::Image(_)) {
-                        let error = Error::Code("image inputs require JavaScript");
-                        return Err(error);
-                    }
-                    Ok(input)
+                    source(request, cwd, observer, call, registry).await
                 };
                 track(progress, index, task)
             });
@@ -599,15 +584,7 @@ where
         return Err(error);
     }
     let script = files.len();
-    let evaluation = evaluate(
-        code.language,
-        code.source,
-        limit,
-        files,
-        paths,
-        preview,
-        access,
-    );
+    let evaluation = evaluate(code.source, limit, files, paths, preview, access);
     let result = track(progress, script, evaluation).await?;
     code_report(result, report, preview, registry).await
 }
@@ -642,7 +619,6 @@ async fn code_report(
 }
 
 async fn evaluate<R, F>(
-    language: Language,
     source: String,
     limit: std::time::Duration,
     files: Vec<Option<Input>>,
@@ -654,25 +630,11 @@ where
     R: Fn(javascript::Tool, String) -> F + Send + Sync,
     F: Future<Output = Result<javascript::Output, String>> + Send,
 {
-    match language {
-        Language::Scheme => {
-            let inputs = files
-                .into_iter()
-                .map(|file| file.map(images::display))
-                .collect();
-            hooks::code(source, inputs)
-                .await
-                .map(images::plain)
-                .map_err(Error::Code)
-        }
-        Language::JavaScript => {
-            let inputs = files
-                .into_iter()
-                .map(|file| file.map(images::value))
-                .collect();
-            javascript::run(source, limit, inputs, paths, preview, access)
-                .await
-                .map_err(|error| script_error(&error))
-        }
-    }
+    let inputs = files
+        .into_iter()
+        .map(|file| file.map(images::value))
+        .collect();
+    javascript::run(source, limit, inputs, paths, preview, access)
+        .await
+        .map_err(|error| script_error(&error))
 }

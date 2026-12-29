@@ -115,12 +115,6 @@ pub fn panel(session: &Session, root: &Path, name: &str) -> io::Result<Panel> {
             return Err(error);
         }
     };
-    let legacy = path.with_extension("scm");
-    if !path.try_exists()? && legacy.try_exists()? {
-        let reason = format!("Replace {name}.scm with {file}");
-        let error = io::Error::other(reason);
-        return Err(error);
-    }
     let source = live::Source::Selected(path);
     live::start(session, source, &panel::VIEW)
 }
