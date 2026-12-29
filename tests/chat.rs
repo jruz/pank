@@ -344,7 +344,7 @@ async fn chat_table(server: &net::TcpListener) {
             .len()
             > 1
     );
-    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"chat feedback\\n| Task | State |\\n\"}\n\ndata: {\"type\":\"fixture.text\",\"fragment\":\"| :- | -: |\\n| live | ok |\n\n**[Pank](https://pank.jruz.mini)** *[Docs](https://example.org/a(b))* http://example.org/plain.\n`https://example.org/literal`\n```\nhttps://example.org/fenced\n```\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("chat feedback");
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"fixture.text\",\"fragment\":\"chat feedback\\n| Task | State |\\n\"}\n\ndata: {\"type\":\"fixture.text\",\"fragment\":\"| :- | -: |\\n| live | ok |\\n\\n**[Pank](https://pank.jruz.mini)** *[Docs](https://example.org/a(b))* http://example.org/plain.\\n`https://example.org/literal`\\n```\\nhttps://example.org/fenced\\n```\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("chat feedback");
 }
 
 fn child_call(name: &str, id: &str, arguments: &serde_json::Value) -> serde_json::Value {
@@ -530,7 +530,7 @@ fn verify_fast(model: &str, body: &serde_json::Value) {
                 .iter()
                 .filter_map(|tool| tool.get("name")?.as_str())
                 .collect::<Vec<_>>();
-            assert_eq!(names, ["sessions_read", "read"]);
+            assert_eq!(names, ["read", "sessions_read"]);
             assert_eq!(effort, "medium");
             assert_eq!(tier.expect("Fast"), "priority");
         }
@@ -1048,7 +1048,17 @@ async fn handoffs(server: &net::TcpListener) {
     let (steered, body, _) = capture(server).await;
     let messages = body.get("input").expect("steering").to_string();
     assert_eq!(messages.matches("change direction").count(), 1);
-    assert!(!messages.contains("cancel continuation"));
+    let entries = body
+        .get("input")
+        .and_then(serde_json::Value::as_array)
+        .expect("messages");
+    let (page, rest) = entries.split_first().expect("recovery page");
+    assert!(page.to_string().contains("## Conversation"));
+    assert!(
+        !rest
+            .iter()
+            .any(|entry| entry.to_string().contains("cancel continuation"))
+    );
     respond(steered, "unrelated answer").await;
     let (manual, manual_id) = reference_request(server, "Running job IDs: 1, 2").await;
     assert_eq!(manual_id, original);

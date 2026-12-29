@@ -26,15 +26,22 @@ pub fn session(pointer: &str) -> &str {
 
 async fn handed_off(server: &net::TcpListener, messages: &[&str]) -> (net::TcpStream, String) {
     let (socket, body, _) = super::capture(server).await;
-    let (pointer, restored) = input(&body).split_last().expect("restored context");
+    let worker = messages.contains(&super::BUILD);
+    let (pointer, restored, role) = if worker {
+        let (resume, instructions) = input(&body).split_last().expect("worker context");
+        (resume, instructions, "developer")
+    } else {
+        let (page, steering) = input(&body).split_first().expect("restored context");
+        (page, steering, "user")
+    };
     let kept: Vec<_> = messages
         .iter()
         .map(|text| json!({"role":"user","content":text}))
         .collect();
     assert_eq!(restored, kept, "{body}");
-    assert_eq!(pointer.get("role"), Some(&json!("developer")));
+    assert_eq!(pointer.get("role"), Some(&json!(role)));
     let offered = body.get("tools").expect("tools").to_string();
-    if messages.contains(&super::BUILD) {
+    if worker {
         assert!(
             !offered.contains("sessions_") && !offered.contains("subagents_"),
             "{offered}"
@@ -43,7 +50,15 @@ async fn handed_off(server: &net::TcpListener, messages: &[&str]) -> (net::TcpSt
     } else {
         assert!(offered.contains("sessions_read"), "{offered}");
     }
-    (socket, super::messenger::latest(&body))
+    (
+        socket,
+        pointer
+            .get("content")
+            .expect("content")
+            .as_str()
+            .expect("projection")
+            .to_owned(),
+    )
 }
 
 async fn recalled(
@@ -124,12 +139,12 @@ pub async fn fixture(server: &net::TcpListener) {
     let (resumed, continued, _) = super::capture(server).await;
     let kept = json!({"role":"user","content":"keep this steering"});
     let working = input(&continued);
-    assert_eq!(working.first(), Some(&kept));
+    assert_eq!(working.get(1), Some(&kept));
     assert!(
         working
             .iter()
-            .any(|item| item.get("role") == Some(&json!("developer"))
-                && item.to_string().contains("sessions_read"))
+            .any(|item| item.get("role") == Some(&json!("user"))
+                && item.to_string().contains("## Conversation"))
     );
     assert_eq!(working.iter().filter(|item| **item == kept).count(), 1);
     let reported = json!({"role":"assistant","content":"both continued"});

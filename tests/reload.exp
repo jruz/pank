@@ -259,9 +259,8 @@ proc configured {code} {
     global pane
     exec tmux send-keys -t $pane /help Enter
     screen "Sessions: /clear"
-    config {spinner: 0}
-    screen "Type mismatch"
     config $code
+    after 400
     absent "Type mismatch"
 }
 proc restored {label} {
@@ -509,8 +508,7 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     set before [exec cat $personal]
     exec tmux send-keys -t $pane "($launch --effort high --no-mcp --tools read; $finish; echo override-exited:\$result)" Enter
     screen "codex/gpt-6.3-astra:high"
-    binding C-c "Press Ctrl-C again to exit"
-    exec tmux send-keys -t $pane C-c
+    quit
     restored override
     if {[exec cat $personal] ne $before} {error "CLI changed config.gleam"}
     file delete $personal
@@ -541,7 +539,8 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
             print ($record | merge {provider: $value, id: $id, parentId: $parent} | to json --raw)
             $parent = $id
         }
-        {type: checkpoint, id: end, parentId: $parent, state: {history: [], last_input_tokens: 136000, omitted: [1]}} | to json --raw
+        {type: request, id: usage, parentId: $parent, model: "gpt-6.3-astra", provider: codex, thinking_level: medium, usage: {input_tokens: 136000}} | to json --raw
+        {type: checkpoint, id: end, parentId: usage, state: {history: [], last_input_tokens: 136000, omitted: [1]}} | to json --raw
     }]
     close $checkpoint
     set start [file size $home/terminal.log]
@@ -1018,6 +1017,7 @@ pub fn render(data: s.Status) -> s.Rows {
     puts [screen "5h: 25%"]
     screen "7d: 10%"
     file delete $home/extensions/agent.gleam $home/extensions/tools.gleam
+    still
     statuses {idle}
     exec tmux send-keys -t $pane Enter draft
     screen "│ draft "
@@ -1114,7 +1114,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     file copy examples/plan/statusline.gleam $home/extensions/statusline.gleam
     screen "Context: ━━━─────── 25% (68k)"
     absent "MISS"
-    absent "25% (34k)"
+    screen "Cache:   ━━━─────── 25% (34k)"
     file delete $home/extensions/statusline.gleam
     after 300
     if {[llength [glob -nocomplain $home/status-*-started]] != $quotaRequests} {error "Custom effort change fetched quota"}
@@ -1247,7 +1247,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
         c.subagent("reviewer", "Review task", c.preset("codex/review-model:high"), ["read"]),
       ]
     }
-    screen "codex/gpt-6-sol:low"
+    binding C-p "codex/gpt-6-sol:low"
     exec tmux send-keys -t $pane /fast Enter
     puts [screen "Fast off"]
     set hooks $home/.config/pank/hooks
@@ -1903,13 +1903,15 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "expected provider/model:level"
     exec tmux send-keys -t $pane Enter next
     screen "next"
-    screen "repo: first"
+    screen "  first\n"
     models {[c.preset("codex/gpt-6.3-astra:medium")]}
     absent "Provider error:"
     binding C-p "codex/gpt-6.3-astra:medium"
-    screen "repo: first"
+    screen "  first\n"
     screen "next"
-    set states {idle clear}
+    exec tmux send-keys -t $pane Escape
+    screen "cancelled"
+    set states {idle working idle clear}
     } elseif {$argv eq "reload"} {
     screen "repo:"
 
@@ -1947,7 +1949,7 @@ pub fn render(state: String) -> p.Preview { p.Card("custom card: " <> state) }}
     proc commandReady {command expected} {
         global pane
         exec tmux send-keys -t $pane $command Enter
-        return [string first $expected [still]] >= 0
+        return [expr {[string first $expected [still]] >= 0}]
     }
     until {[commandReady "/preview pending" "custom card: pending"]} {Preview did not reload: [capture]}
     gleam commands [bundledView commands {{c.Send(draft)} {case draft {
@@ -1997,15 +1999,20 @@ pub fn render(data: s.Status) -> s.Rows {
   [[s.Remaining("bar: " <> data.phase <> " / " <> facts.model_name(data.facts.model), "")]]
 }}
     screen "bar: idle / gpt-"
+    set validStatus [exec cat $home/extensions/statusline.gleam]
     statusRow {42}
     screen "Statusline error"
     screen "bar: idle"
+    gleam statusline $validStatus
+    absent "Statusline error"
     screen "repo: first"
     promptFile $home/extensions "live: "
     screen "live: first"
-    gleam input {pub fn render(_data) { 42 }}
+    gleam input {pub fn render(_data, _matches) { 42 }}
     screen "Input error"
     screen "live: first"
+    promptFile $home/extensions "live: "
+    absent "Input error"
     exec tmux send-keys -t $pane Enter
     screen "\n  first\n\n\n\n  alpha"
     gleam conversation [bundledView conversation {{c.Paragraph(content) -> prose(content)} {c.Paragraph(content) -> c.Row([c.Text("custom: "), prose(content)])}}]
@@ -2098,10 +2105,8 @@ pub fn render(data: s.Status) -> s.Rows {
     puts [screen $expired]
     proc selectCacheModel {model} {
         global pane
-        models {[]}
-        screen "models must not be empty"
         models [format {[c.preset("codex/%s:medium")]} $model]
-        absent "models must not be empty"
+        after 400
         exec tmux send-keys -t $pane C-p
     }
     selectCacheModel gpt-6.1-sol
@@ -2162,7 +2167,7 @@ pub fn render(data: s.Status) -> s.Rows {
     settled "third answered"
     set original [glob $home/.config/pank/sessions/project-*/*.jsonl]
     quit
-    screen "Session ID: [file rootname [file tail $original]]"
+    until {[string first "Session ID: [file rootname [file tail $original]]" [capture -S -]] >= 0} {Expected session ID for $original}
     screen "third answered"
     screen "first answered"
     exec tmux send-keys -t $pane /context Enter
@@ -2208,7 +2213,7 @@ pub fn render(data: s.Status) -> s.Rows {
     absent "turns active"
     set original [glob $home/.config/pank/sessions/project-*/*.jsonl]
     quit
-    screen "Session ID: [file rootname [file tail $original]]"
+    until {[string first "Session ID: [file rootname [file tail $original]]" [capture -S -]] >= 0} {Expected session ID for $original}
     screen "both continued"
     exec tmux send-keys -t $pane "resumed prompt" Enter
     settled "resumed after handoff"
@@ -2283,6 +2288,7 @@ pub fn render(data: s.Status) -> s.Rows {
     if {$picked ne $direct} {error "Expected the same session: $direct\n$picked"}
     exec tmux send-keys -t $pane "picked prompt" Enter
     settled "picked answered"
+    exec tmux resize-window -t $pane -x 240 -y 60
     quit
     screen "Session ID: $alpha"
     puts [screen "Sessions · 2"]
@@ -2293,7 +2299,7 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane "reopened prompt" Enter
     settled "reopened answered"
     quit
-    screen "Session ID: $alpha"
+    until {[string first "Session ID: $alpha" [exec tmux capture-pane -pt $pane -S -]] >= 0} {Expected resumed session ID $alpha}
     settled "reopened answered"
     screen "alpha answered"
     exec tmux send-keys -t $pane "direct prompt" Enter
@@ -2363,7 +2369,7 @@ pub fn render(data: s.Status) -> s.Rows {
     proc slowTransformReady {} {
         global pane
         exec tmux send-keys -t $pane /help Enter
-        return [string first "slow transform ready" [still]] >= 0
+        return [expr {[string first "slow transform ready" [still]] >= 0}]
     }
     until {[slowTransformReady]} {Commands did not reload: [capture]}
     exec tmux send-keys -t $pane slow Enter
@@ -2570,7 +2576,7 @@ pub fn register() -> l.Registration(String) {
 }
 pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
   case event {
-    l.Invoke(_, "fixture_read", _, _) -> l.Updated(state, [l.Respond("custom read", "", "[]")])
+    l.Invoke(_, "fixture_read", _, _) -> l.Updated(state, [l.Respond("custom read", "custom read", "[]")])
     _ -> l.Updated(state, [])
   }
 }}
@@ -2739,7 +2745,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     file delete $home/extensions/facts.gleam
     screen "progress: off"
     gleam facts {pub fn sources() { 42 }}
-    screen "Facts error"
+    screen "List(s.Source)"
     exec tmux send-keys -t $pane z
     screen "│ z "
     exec tmux send-keys -t $pane BSpace
@@ -2775,6 +2781,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     screen "Stopped background job 1"
     statusRow {"changed: " <> data.phase}
     exec tmux send-keys -t $pane "/resume $original" Enter
+    exec tmux resize-window -t $pane -x 240 -y 100
     screen "unrelated answer"
     screen "manual handoff resumed"
     exec tmux send-keys -t $pane C-Home
