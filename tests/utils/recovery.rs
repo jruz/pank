@@ -53,7 +53,11 @@ async fn setup(port: u16, case: Case) -> Core {
             fs::write("AGENTS.md", "fixture-resumed")
                 .await
                 .expect("project");
-            let registry = include_str!("../../extensions/src/tools.gleam").replace("read(),", "");
+            let tools = include_str!("../../extensions/src/tools.gleam");
+            let (before, after) = tools
+                .split_once("read(strategy),")
+                .expect("built-in read registration");
+            let registry = format!("{before}{after}");
             fs::write(&handlers, registry).await.expect("registry");
             let directory = directory.join("listeners");
             fs::create_dir(&directory).await.expect("listeners");
