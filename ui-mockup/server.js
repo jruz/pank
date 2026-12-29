@@ -26,4 +26,3 @@ const server = Bun.serve({
 });
 
 watch(import.meta.dir, () => server.publish("reload", "reload"));
-console.log(`http://127.0.0.1:${server.port}`);

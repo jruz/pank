@@ -5,6 +5,12 @@
 - Migrate existing data instead of keeping legacy code paths.
 - Test terminal behavior through `tests/reload.exp`.
 
+## UI mockup
+
+- `just ui-mockup::run` starts the preview.
+- Let the recipe register its random Tailnet port with apps-route.
+- Verify and share `https://pank.jruz.mini/` instead of a localhost URL.
+
 ## Personal configuration
 
 - Personal Pank config lives in `~/dev/projects/agent-config/pank/`.
