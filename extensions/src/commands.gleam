@@ -481,13 +481,13 @@ fn messenger_report(ctx: c.Environment) -> String {
           <> " in "
           <> directory
           <> "\nMailbox: "
-          <> c.number(unread)
+          <> d.decimal(unread)
           <> " unread, "
-          <> c.number(received)
+          <> d.decimal(received)
           <> " received, "
-          <> c.number(sent)
+          <> d.decimal(sent)
           <> " sent, "
-          <> c.number(acknowledged)
+          <> d.decimal(acknowledged)
           <> " acknowledged\nSessions:"
           <> sessions
           <> "\nRecent:"
@@ -503,7 +503,7 @@ fn elapsed(now: Int, time: Int) -> String {
     delta if delta > 0 -> delta
     _ -> 0
   }
-  c.number(seconds) <> "s ago"
+  d.decimal(seconds) <> "s ago"
 }
 
 fn watch_rows(watches: List(d.Json), now: Int) -> String {
@@ -613,7 +613,7 @@ fn group_lines(items: List(c.Command), groups: List(String)) -> List(String) {
     [] -> []
     [group, ..rest] -> {
       let entries = group_entries(items, group)
-      let line = group <> ": " <> c.join(entries, "  ")
+      let line = group <> ": " <> d.join(entries, "  ")
       [line, ..group_lines(items, rest)]
     }
   }
@@ -632,7 +632,7 @@ fn help_report() -> String {
     "Edit: Ctrl+A/E line start/end  Alt+B/F word left/right  Ctrl+W and Alt+D delete a word  Ctrl+U/K delete to line start/end  Ctrl+Y paste",
     "Enter sends or steers. Shift+Enter or Ctrl+J adds a line. Esc cancels. Esc twice stops background jobs. Press twice while idle to exit.",
   ]
-  c.join(command_lines, "\n") <> "\n" <> c.join(footer, "\n")
+  d.join(command_lines, "\n") <> "\n" <> d.join(footer, "\n")
 }
 
 pub fn execute(id: String, _args: String, ctx: c.Environment) -> String {
@@ -679,7 +679,7 @@ pub fn subagent_report(agents: List(c.Subagent)) -> String {
     [] -> "No subagents."
     items -> {
       let rows = subagent_rows(items)
-      "Subagents:\n" <> c.join(rows, "\n")
+      "Subagents:\n" <> d.join(rows, "\n")
     }
   }
 }

@@ -113,31 +113,3 @@ pub type Subagent {
     cwd: Optional(String),
   )
 }
-
-pub fn number(n: Int) -> String {
-  case n < 0 {
-    True -> "-" <> number(0 - n)
-    False ->
-      case n {
-        0 -> "0"
-        1 -> "1"
-        2 -> "2"
-        3 -> "3"
-        4 -> "4"
-        5 -> "5"
-        6 -> "6"
-        7 -> "7"
-        8 -> "8"
-        9 -> "9"
-        _ -> number(n / 10) <> number(n % 10)
-      }
-  }
-}
-
-pub fn join(items: List(String), separator: String) -> String {
-  case items {
-    [] -> ""
-    [only] -> only
-    [first, ..rest] -> first <> separator <> join(rest, separator)
-  }
-}
