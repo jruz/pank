@@ -352,7 +352,7 @@ const initial = () => ({
   output: true,
   phase: "Tool call",
   state: "Running",
-  pipeline: "Running · step 2/4: tests",
+  pipeline: "Running",
   visible: [
     "You",
     "Pank",
@@ -363,6 +363,7 @@ const initial = () => ({
     "Link",
     "List",
     "Follow-up",
+    "CI card",
     "Spinner",
     "Agent name",
     "Model",
@@ -389,10 +390,11 @@ const phases = [
   "Idle",
 ];
 const pipelines = {
-  pending: "Pending · waiting for a runner",
-  running: "Running · step 2/4: tests",
-  failed: "Failed · tests exited 1",
-  unavailable: "Monitoring unavailable",
+  Pending: "status.warning",
+  Running: "tools.name",
+  "✓ Passed": "tools.success",
+  "✗ Failed": "messages.error",
+  "Monitoring unavailable": "status.warning",
 };
 const slug = (name) => name.toLowerCase().replaceAll(" ", "-");
 const options = (names) =>
@@ -406,7 +408,13 @@ const choices = {
   phase: options(phases),
   state: options(["Running", "Success", "Failed"]),
   output: { on: true, off: false },
-  pipeline: pipelines,
+  pipeline: {
+    pending: "Pending",
+    running: "Running",
+    passed: "✓ Passed",
+    failed: "✗ Failed",
+    unavailable: "Monitoring unavailable",
+  },
 };
 const indicators = ["Cache miss", "Unread", "CI", "Retrying"];
 const toggles = options([
@@ -659,6 +667,7 @@ Vue.createApp({
       linkLabel,
       copyLink,
       choices,
+      pipelines,
       palette,
       style,
       panels,

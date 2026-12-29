@@ -120,7 +120,7 @@
                   <div v-if="show('Recipe')">
                     Run
                     <span v-bind="target('chat.inline_code')"
-                      >just mockups::run</span
+                      >just ui-mockup::run</span
                     >
                     to start the preview.
                   </div>
@@ -209,8 +209,12 @@ shell<span v-bind="target('chat.table.border')"> │ </span>1.2s  <span v-bind="
                 the full conversation is kept.
               </div>
               <div v-if="show('CI card')">
-                Sample pipeline · owner/repo #42 · main @ a1b2c3d<br />&nbsp; {{
-                ui.pipeline }}
+                <span v-bind="target('tools.name')">CI</span>&nbsp; jruz/clot ·
+                main · #7 ·
+                <span v-bind="target(pipelines[ui.pipeline])"
+                  >{{ ui.pipeline }}</span
+                >
+                <span class="muted"> · 268dff8</span>
               </div>
               <div
                 v-if="show('Queued') && show('You')"
