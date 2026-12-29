@@ -127,7 +127,7 @@ async fn fixture(root: &path::Path, name: &str, data: &serde_json::Value, second
     .expect("fixture timestamp task");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn journal_recovery_matches_metadata_and_preserves_originals() {
     let root = root().await;
     let history = serde_json::json!([
@@ -316,7 +316,7 @@ async fn branches_share_a_prefix_and_reject_stale_appends() {
     fs::remove_dir_all(root).await.expect("cleanup");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn incomplete_tail_restores_pending_calls_without_repeating_results() {
     use serde_json::json;
     use tokio::io::AsyncWriteExt as _;

@@ -14,7 +14,13 @@ async fn traffic(
 ) -> Result<chat::Reply, chat::Error> {
     let mut index: usize = 0;
     let mut id: usize = 0;
+    let burst = time::Duration::from_millis(16);
+    let mut frames = tokio::time::interval(burst);
+    frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while !channels.updates.is_closed() {
+        if id.is_multiple_of(10) {
+            frames.tick().await;
+        }
         let call = id.to_string();
         let started = chat::Update::Started {
             call: call.clone(),
@@ -101,7 +107,10 @@ pub async fn run(view: super::View) {
             let text = super::frame(&display);
             if arrived(index, &text) {
                 let passed = count.load(atomic::Ordering::Relaxed) - start;
-                assert!(passed < INPUT_INTERVAL, "input {index}: {passed} updates");
+                assert!(
+                    passed < INPUT_INTERVAL,
+                    "input {index}: {passed} updates\n{text}"
+                );
                 index += 1;
                 sent = None;
             }
