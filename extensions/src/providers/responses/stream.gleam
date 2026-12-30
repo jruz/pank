@@ -52,7 +52,10 @@ pub fn decode(raw: document.Json) -> p.Reply {
       }
     }
     document.Str("response.failed") | document.Str("response.incomplete") ->
-      p.Failed(document.get(raw, "response"))
+      case document.get(raw, "response") {
+        document.Obj(_) as response -> p.Failed(response)
+        _ -> p.Invalid("Invalid failure: expected object at /response")
+      }
     document.Str("error") | document.Str("error.nested") | document.Null ->
       error(raw)
     document.Str(_) -> p.Ignore
