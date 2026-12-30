@@ -5,9 +5,9 @@ use lib/agents.nu
 const SCRIPT = path self
 const MESSAGE = 'Pank restarted. Verify the running revision and continue the previous task if work remains. Do not repeat the restart.'
 
-def foreground [address: string, deadline: datetime]: nothing -> record {
+def foreground [address: string, deadline: datetime, --exited: int]: nothing -> record {
     mut current = agents terminal $address
-    while $current.pid == null or $current.cwd == null or $current.name == null {
+    while $current.pid == null or $current.pid == $exited or $current.cwd == null or $current.name == null {
         assert ((date now) < $deadline) $'Herdr did not report a foreground process for ($address). Check the terminal before retrying.'
         sleep 100ms
         $current = agents terminal $address
@@ -47,7 +47,7 @@ def stop [address: string, target: record]: nothing -> nothing {
 def interrupt [address: string, target: record]: nothing -> nothing {
     let keys = ^herdr-core keys $address ctrl+c ctrl+c
     ^timeout 20 tail $'--pid=($target.pid)' --follow /dev/null
-    let shell = foreground $address ((date now) + 20sec)
+    let shell = foreground $address ((date now) + 20sec) --exited $target.pid
     assert equal $shell.shell $target.shell 'The terminal shell changed during restart'
     assert equal $shell.pid $target.shell 'Another process has the foreground; launch cancelled'
     assert equal $shell.cwd $target.cwd 'The shell changed directory; launch cancelled'
