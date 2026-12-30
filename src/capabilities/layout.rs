@@ -212,6 +212,28 @@ fn prepare(message: Message, width: u16) -> Prepared {
     }
 }
 
+fn card_inset(area: Rect) -> Padding {
+    surface_padding(area, 1, 1)
+}
+
+fn footer(output: &chat::ConversationOutput, colors: &Palette, area: Rect) -> Option<Prepared> {
+    let chat::RenderedItem::Assistant { footer, .. } = output.items.last()? else {
+        return None;
+    };
+    if matches!(footer, chat::Node::Empty) {
+        return None;
+    }
+    let inset = card_inset(area);
+    let document = render_content(footer, colors, area.width, inset.left);
+    let message = Message {
+        destinations: document.destinations,
+        inset,
+        lines: document.lines,
+        style: Style::new(),
+    };
+    Some(prepare(message, area.width))
+}
+
 fn widget(
     id: usize,
     row: &Row,
@@ -265,7 +287,7 @@ fn widget(
                 .collect();
             Message {
                 destinations: render::Destinations::new(),
-                inset: surface_padding(area, 1, 1),
+                inset: card_inset(area),
                 lines,
                 style: Style::new(),
             }
@@ -290,6 +312,7 @@ fn widget(
                         id: item_id,
                         frame,
                         content,
+                        ..
                     } if *item_id == id => Some((*frame, content)),
                     chat::RenderedItem::User { .. } | chat::RenderedItem::Assistant { .. } => None,
                 })
@@ -477,6 +500,11 @@ pub fn render(
             cache.rows.insert(key, stored);
             prepared
         };
+        let height = prepared.height;
+        blocks.push((total, height, prepared));
+        total += height;
+    }
+    if let Some(prepared) = output.and_then(|data| footer(data, colors, area)) {
         let height = prepared.height;
         blocks.push((total, height, prepared));
         total += height;

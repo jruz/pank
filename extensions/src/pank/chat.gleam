@@ -62,7 +62,7 @@ pub type ConversationSnapshot {
 
 pub type RenderedItem {
   RenderedUser(id: Int, content: Node)
-  RenderedAssistant(id: Int, frame: ResponseFrame, content: Node)
+  RenderedAssistant(id: Int, frame: ResponseFrame, content: Node, footer: Node)
 }
 
 pub type CacheWindow {

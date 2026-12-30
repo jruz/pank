@@ -43,10 +43,10 @@ fn render_item(item: c.ConversationItem) -> c.RenderedItem {
     c.AssistantMessage(id, width, blocks, elapsed_minutes) -> {
       let frame = conversation.response(width)
       let content = case frame.highlight {
-        True -> conversation.reply(blocks, elapsed_minutes)
+        True -> conversation.markdown(blocks)
         False -> c.Empty
       }
-      c.RenderedAssistant(id, frame, content)
+      c.RenderedAssistant(id, frame, content, conversation.footer(elapsed_minutes))
     }
   }
 }
@@ -262,6 +262,7 @@ pub enum RenderedItem {
         id: usize,
         frame: ResponseFrame,
         content: Node,
+        footer: Node,
     },
 }
 
@@ -1111,10 +1112,11 @@ fn decode_rendered_item(value: &Value) -> Result<RenderedItem, String> {
             id: decode_usize(id, "RenderedUser.id")?,
             content: decode_node(content)?,
         }),
-        (1, [id, frame, content]) => Ok(RenderedItem::Assistant {
+        (1, [id, frame, content, footer]) => Ok(RenderedItem::Assistant {
             id: decode_usize(id, "RenderedAssistant.id")?,
             frame: decode_response_frame(frame)?,
             content: decode_node(content)?,
+            footer: decode_node(footer)?,
         }),
         _ => {
             let error = "Invalid RenderedItem".to_owned();
@@ -1385,7 +1387,12 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("RenderedUser", &["id: Int", "content: Node"]),
             (
                 "RenderedAssistant",
-                &["id: Int", "frame: ResponseFrame", "content: Node"],
+                &[
+                    "id: Int",
+                    "frame: ResponseFrame",
+                    "content: Node",
+                    "footer: Node",
+                ],
             ),
         ],
     )?;

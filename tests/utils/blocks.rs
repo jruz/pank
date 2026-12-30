@@ -373,7 +373,7 @@ pub async fn hidden() {
             "conversation",
             r#"pub fn response(_width) { c.ResponseFrame(False,0,0,True) }
 pub fn markdown(_blocks) { c.Text("fresh-conversation") }
-pub fn reply(blocks, _minutes) { markdown(blocks) }"#,
+pub fn footer(_minutes) { c.Empty }"#,
         ),
         (
             "messages",

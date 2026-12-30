@@ -2,17 +2,11 @@ import pank/chat as c
 import pank/list
 import pank/status as s
 
-pub fn reply(
-  blocks: List(c.MarkdownBlock),
-  elapsed_minutes: s.Optional(Int),
-) -> c.Node {
-  let content = markdown(blocks)
+pub fn footer(elapsed_minutes: s.Optional(Int)) -> c.Node {
   case elapsed_minutes {
-    s.Present(minutes) if minutes >= 5 -> {
-      let age = c.Text("Last reply " <> s.elapsed_age(minutes))
-      c.Column([content, c.Target("chat.quote", age)])
-    }
-    _ -> content
+    s.Present(minutes) if minutes >= 5 ->
+      c.Target("chat.quote", c.Text(s.elapsed_age(minutes)))
+    _ -> c.Empty
   }
 }
 
