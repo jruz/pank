@@ -238,11 +238,13 @@ struct Rejected {
 enum Wake {
     Renewed,
     Reset,
+    Steered,
     Switched(events::Choice),
 }
 
 enum Completion {
     Finished(Round, Record),
+    Steered,
     Switched(events::Choice),
 }
 
@@ -2528,6 +2530,7 @@ async fn wait(retry: retry::Retry, output: &mpsc::Sender<Update>) -> Result<(), 
 async fn hold(
     link: &Link<'_>,
     emitter: &Emitter,
+    steering: &Steering,
     runtime: &mut Runtime,
     rejected: Rejected,
 ) -> Result<Wake, Error> {
@@ -2544,6 +2547,7 @@ async fn hold(
     let update = Update::Waiting(delay);
     link.output.send(update).await?;
     let wake = tokio::select! {
+        () = steering::ready(steering) => Wake::Steered,
         () = pause::elapsed(until) => Wake::Reset,
         renewed = events::renewed(emitter, name, observed) => renewed.map(|()| Wake::Renewed)?,
         choice = events::reselected(emitter, link.provider) => Wake::Switched(choice?),
@@ -2551,6 +2555,7 @@ async fn hold(
     let reason = match &wake {
         Wake::Renewed => "account",
         Wake::Reset => "reset",
+        Wake::Steered => "message",
         Wake::Switched(_) => "model",
     };
     tracing::info!(event = "request_resumed", reason);
@@ -2608,10 +2613,16 @@ async fn complete_round(
                 resets_at,
             };
             let span = diagnostics::enter(&mut trace, Stage::Response);
-            let holding = hold(link, emitter, runtime, rejected).instrument(span);
+            let holding = hold(link, emitter, &turn.steering, runtime, rejected).instrument(span);
             match holding.await? {
                 Wake::Renewed => rejections = 0,
                 Wake::Reset => {}
+                Wake::Steered => {
+                    for _ in 0..steering::waiting(&turn.steering) {
+                        deliver_steering(emitter, input, link.output, &turn.steering).await?;
+                    }
+                    return Ok(Completion::Steered);
+                }
                 Wake::Switched(choice) => {
                     let completion = Completion::Switched(choice);
                     return Ok(completion);
@@ -2697,6 +2708,7 @@ async fn converse(
         let completing = complete_round(&link, &turn, runtime, input, state, notes);
         let (Round { items, session }, mut record) = match completing.await? {
             Completion::Finished(round, record) => (round, record),
+            Completion::Steered => continue,
             Completion::Switched(choice) => {
                 turn.context = choice.context;
                 selected = choice.provider;

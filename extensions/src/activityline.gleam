@@ -198,6 +198,23 @@ fn pause_text(pause: c.Pause) -> String {
   <> pause_moment(pause.now, pause.until)
 }
 
+fn pause_rows(pauses: List(c.Pause)) -> List(c.Node) {
+  case pauses {
+    [] -> []
+    [pause, ..rest] -> {
+      let row = delay_row(pause.agent, pause_text(pause))
+      let tail = pause_rows(rest)
+      case pause.agent {
+        s.Present(_) -> [row, ..tail]
+        s.Absent -> {
+          let keys = "Esc cancel · Ctrl+P switch · Send to retry"
+          [row, delay_row(s.Absent, keys), ..tail]
+        }
+      }
+    }
+  }
+}
+
 fn delay_row(agent: s.Optional(String), message: String) -> c.Node {
   let prefix = case agent {
     s.Present(name) ->
@@ -244,11 +261,7 @@ pub fn render(data: c.ActivitySnapshot) -> c.ActivityOutput {
     c.Streaming(True, _) -> 0
     _ -> activityline_seconds
   }
-  let pauses =
-    list.map(data.pauses, fn(p) {
-      let text = pause_text(p)
-      delay_row(p.agent, text)
-    })
+  let pauses = pause_rows(data.pauses)
   let retries =
     list.map(data.retries, fn(r) {
       let text = retry_text(r)

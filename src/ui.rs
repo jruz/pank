@@ -153,10 +153,12 @@ pub fn init(cwd: &path::Path) -> Model {
 
 #[must_use]
 pub fn phase(model: &Model) -> &'static str {
-    if model.state == herdr::State::Working {
-        "streaming"
-    } else {
+    if model.state != herdr::State::Working {
         "idle"
+    } else if matches!(model.transcript.delay, Some(Delay::Paused(_))) {
+        "quota-paused"
+    } else {
+        "streaming"
     }
 }
 

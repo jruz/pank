@@ -168,6 +168,7 @@ pub enum Condition {
     Empty,
     Draft(String),
     Prefix(String),
+    QuotaPaused,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub enum KeyBehavior {
@@ -281,6 +282,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Empty", &[]),
             ("Draft", &["String"]),
             ("Prefix", &["String"]),
+            ("QuotaPaused", &[]),
         ],
     )?;
     schema::variants(
@@ -391,6 +393,7 @@ fn condition(value: &Value) -> Result<Condition, String> {
             let value = s.to_string();
             Condition::Prefix(value)
         }
+        (11, []) => Condition::QuotaPaused,
         _ => {
             let reason = "Expected a complete key condition".to_owned();
             return Err(reason);

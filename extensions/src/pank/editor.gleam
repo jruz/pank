@@ -66,6 +66,7 @@ pub type Condition {
   Empty
   Draft(String)
   Prefix(String)
+  QuotaPaused
 }
 
 pub type Rule(a) {
