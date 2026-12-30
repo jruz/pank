@@ -3,7 +3,7 @@ use lib/targets.nu [TARGETS]
 
 
 def cargo-set-version [version: string]: nothing -> nothing {
-    ^sandbox cargo set-version $version
+    ^sandbox cargo set-version --workspace $version
 }
 
 
@@ -75,8 +75,10 @@ def is-manifest-current [version: string]: nothing -> bool {
 
 
 def commit-manifest [version: string]: nothing -> nothing {
-    ^git add -- Cargo.toml Cargo.lock release.json
-    ^git commit --only --message $"[tool] Release: ($version)" -- Cargo.toml Cargo.lock release.json
+    let members = open Cargo.toml | get workspace.members | each {|dir| $dir | path join Cargo.toml }
+    let files = [Cargo.toml Cargo.lock ...$members release.json]
+    ^git add -- ...$files
+    ^git commit --only --message $"[tool] Release: ($version)" -- ...$files
 }
 
 

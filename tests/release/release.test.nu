@@ -31,12 +31,20 @@ def fixture []: nothing -> record {
     '[package]
 name = "fixture"
 version = "0.1.0"
+
+[workspace]
+members = ["crates/member"]
 ' | save Cargo.toml
+    mkdir crates/member
+    '[package]
+name = "member"
+version = "0.1.0"
+' | save crates/member/Cargo.toml
     'version = "0.1.0"' | save Cargo.lock
     '[]' | save $state
     write-build-script
     write-mocks ($root | path join bin)
-    ^git add Cargo.toml Cargo.lock scripts/build.nu
+    ^git add Cargo.toml Cargo.lock crates/member/Cargo.toml scripts/build.nu
     ^git commit --quiet --message initial
     push-fixture
     {
@@ -79,8 +87,9 @@ def write-build-script []: nothing -> nothing {
 def write-mocks [bin: path]: nothing -> nothing {
     let sandbox = ($bin | path join sandbox)
     '#!/usr/bin/env nu
-        def main [cargo: string, action: string, version: string] {
-            for file in [Cargo.toml Cargo.lock] {
+        def main [cargo: string, action: string, version: string, --workspace] {
+            let members = if $workspace { [crates/member/Cargo.toml] } else { [] }
+            for file in [Cargo.toml Cargo.lock ...$members] {
                 open --raw $file | str replace "0.1.0" $version | save --force $file
             }
         }
@@ -203,7 +212,9 @@ def test-release-rebuilds-once-if-main-advances []: nothing -> nothing {
     assert equal (builds $f) [$f.base $parent]
     assert equal (open --raw $"($f.state).checks" | lines) [$f.base $parent]
     let files = (^git --git-dir $f.remote diff-tree --no-commit-id --name-only -r $head)
-    assert equal ($files | lines) [Cargo.lock Cargo.toml release.json]
+    assert equal ($files | lines) [Cargo.lock Cargo.toml crates/member/Cargo.toml release.json]
+    let member = (^git --git-dir $f.remote show $"($head):crates/member/Cargo.toml")
+    assert equal ($member | from toml | get package.version) $VERSION
     let version_file = (^git --git-dir $f.remote show main:Cargo.toml)
     assert equal ($version_file | from toml | get package.version) $VERSION
     let manifest = (^git --git-dir $f.remote show main:release.json | from json)
