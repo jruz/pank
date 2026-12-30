@@ -354,3 +354,75 @@ pub fn windows(
             .map(|w| window(w, now)),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Measurements, answered, begin, snapshot};
+    use crate::{chat, provider, requests};
+    use serde_json::json;
+
+    fn request(sent: u64, cached: u32) -> requests::Record {
+        requests::Record {
+            changed: None,
+            fingerprint: None,
+            model: "model".into(),
+            provider: "test".into(),
+            received: None,
+            sent: Some(sent),
+            thinking_level: "low".into(),
+            usage: Some(json!({
+                "input_tokens": 100,
+                "input_tokens_details": {"cached_tokens": cached}
+            })),
+        }
+    }
+
+    fn expected(sent: u64, cached: u32, missed: bool) -> serde_json::Value {
+        json!([{
+            "provider": "test", "model": "model", "input": 100_u32,
+            "sent": sent, "cached": cached, "missed": missed
+        }])
+    }
+
+    fn assert_replay(
+        data: &mut Measurements,
+        metrics: chat::Metrics,
+        expected: &serde_json::Value,
+    ) {
+        let update = metrics.clone();
+        answered(data, update);
+        let progress = snapshot(data);
+        assert_eq!(progress.get("requests"), Some(expected));
+        answered(data, metrics);
+        assert_eq!(snapshot(data), progress);
+    }
+
+    #[test]
+    fn progress_and_completion_count_each_request_once_per_turn() -> Result<(), provider::Error> {
+        let provider = provider::preset("test/model:low")?;
+        let mut data = Measurements::default();
+        begin(&mut data, &provider);
+        let mut progress = chat::Metrics {
+            cache: vec![request(1, 0)],
+            missed: true,
+            ..chat::Metrics::default()
+        };
+        let first = expected(1, 0, false);
+        let initial = progress.clone();
+        assert_replay(&mut data, initial, &first);
+
+        let next = request(2, 0);
+        progress.cache.push(next);
+        let second = expected(2, 0, true);
+        assert_replay(&mut data, progress, &second);
+
+        begin(&mut data, &provider);
+        let completion = chat::Metrics {
+            cache: vec![request(3, 80)],
+            ..chat::Metrics::default()
+        };
+        let third = expected(3, 80, false);
+        assert_replay(&mut data, completion, &third);
+        Ok(())
+    }
+}
