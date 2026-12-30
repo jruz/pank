@@ -5,21 +5,17 @@ use tracing::level_filters::LevelFilter;
 
 #[derive(Debug, clap::Parser)]
 #[command(version = commands::version::text(), about = "A programmable terminal coding assistant")]
+#[command(next_display_order = 2)]
 pub struct Arguments {
     #[command(subcommand)]
     pub command: Option<Command>,
     #[arg(
         long,
         value_name = "FILE",
+        display_order = 0,
         help = "Read user settings from this file independently of extension discovery"
     )]
     pub config: Option<std::path::PathBuf>,
-    #[arg(
-        long = "continue",
-        short = 'c',
-        help = "Resume the latest conversation in this project, or start fresh if none exists"
-    )]
-    pub continue_session: bool,
     #[arg(
         short = 'e',
         long,
@@ -71,6 +67,23 @@ pub struct Arguments {
         help = "Send one prompt with tools enabled, print the reply and exit. Piped stdin also runs one turn."
     )]
     pub print: Option<String>,
+    #[command(flatten)]
+    pub session: Session,
+    #[arg(long, group = "preview")]
+    pub show_config: bool,
+    #[arg(long, group = "preview")]
+    pub show_prompt: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct Session {
+    #[arg(
+        long = "continue",
+        short = 'c',
+        display_order = 1,
+        help = "Resume the latest conversation in this project, or start fresh if none exists"
+    )]
+    continue_session: bool,
     #[arg(
         long,
         value_name = "ID",
@@ -79,7 +92,7 @@ pub struct Arguments {
         conflicts_with_all = ["continue_session", "resume"],
         help = "Pick a saved conversation in this project and start a new one that can read it, or use the one with this ID"
     )]
-    pub reference: Option<String>,
+    reference: Option<String>,
     #[arg(
         long,
         value_name = "ID",
@@ -88,13 +101,9 @@ pub struct Arguments {
         conflicts_with = "continue_session",
         help = "Pick a saved conversation in this project, or resume the one with this ID"
     )]
-    pub resume: Option<String>,
+    resume: Option<String>,
     #[arg(long, value_name = "UUID", value_parser = sessions::identifier, conflicts_with_all = ["continue_session", "reference", "resume"], help = "Create or resume this exact conversation")]
-    pub session_id: Option<sessions::Identifier>,
-    #[arg(long, group = "preview")]
-    pub show_config: bool,
-    #[arg(long, group = "preview")]
-    pub show_prompt: bool,
+    session_id: Option<sessions::Identifier>,
 }
 
 #[derive(Clone, Copy, Debug, clap::Subcommand)]
@@ -111,19 +120,20 @@ pub enum Command {
 }
 
 pub fn opening(arguments: &Arguments) -> sessions::Opening {
-    if let Some(id) = &arguments.session_id {
+    let session = &arguments.session;
+    if let Some(id) = &session.session_id {
         let selected = id.clone();
         return sessions::Opening::Exact(selected);
     }
-    if let Some(id) = &arguments.resume {
+    if let Some(id) = &session.resume {
         let selected = id.clone();
         return sessions::Opening::Resume(selected);
     }
-    if let Some(id) = &arguments.reference {
+    if let Some(id) = &session.reference {
         let selected = id.clone();
         return sessions::Opening::Reference(selected);
     }
-    if arguments.continue_session {
+    if session.continue_session {
         return sessions::Opening::Latest;
     }
     sessions::Opening::Fresh
