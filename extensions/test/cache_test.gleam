@@ -23,6 +23,8 @@ pub fn reference_minimum_test() {
       s.Present(20_000),
       minimum,
     )
+  let active = s.Timing(..data, lifetime: 3900)
+  assert cache.render(s.Present(active)) == s.Hidden
   assert cache.render(s.Present(data))
     == s.Expired(
       "messages.reference",

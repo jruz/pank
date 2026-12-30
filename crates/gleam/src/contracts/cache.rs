@@ -20,7 +20,6 @@ pub struct Timing {
 pub enum Notice {
     #[default]
     Hidden,
-    Countdown(chat::MessageRow),
     Expired(chat::MessageRow),
 }
 
@@ -75,17 +74,12 @@ pub(super) fn render(
     };
     match (record.shape.index, record.fields.as_ref()) {
         (0, []) => Ok(Notice::Hidden),
-        (index @ (1 | 2), [Value::Text(target), Value::Text(message)]) => {
+        (1, [Value::Text(target), Value::Text(message)]) => {
             let row = chat::MessageRow {
                 target: target.to_string(),
                 text: message.to_string(),
             };
-            let notice = if index == 1 {
-                Notice::Countdown(row)
-            } else {
-                Notice::Expired(row)
-            };
-            Ok(notice)
+            Ok(Notice::Expired(row))
         }
         _ => {
             let message = "Invalid cache notice".to_owned();

@@ -2154,7 +2154,7 @@ pub fn render(data: s.Status) -> s.Rows {
     absent $expired
     codexProfile [expr {$age + 300}] {[]}
     selectCacheModel gpt-6.3-astra
-    puts [screen "Prompt cache may expire in 5 min"]
+    absent "Prompt cache may expire"
     codexProfile $age {[]}
     selectCacheModel gpt-6.3-astra
     puts [screen $expired]

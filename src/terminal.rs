@@ -1085,7 +1085,7 @@ fn system_line(views: &Views, colors: &theme::Palette) -> Vec<ratatui::text::Lin
     };
     match live::value(&views.cache) {
         cache::Notice::Hidden => {}
-        cache::Notice::Countdown(row) | cache::Notice::Expired(row) => rows.push(row),
+        cache::Notice::Expired(row) => rows.push(row),
     }
     message_rows(&rows, colors)
 }

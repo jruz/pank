@@ -216,7 +216,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "CacheNotice",
         &[
             ("Hidden", &[]),
-            ("Countdown", &["target: String", "text: String"]),
             ("Expired", &["target: String", "text: String"]),
         ],
     )?;

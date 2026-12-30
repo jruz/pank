@@ -216,7 +216,6 @@ pub type Timing {
 
 pub type CacheNotice {
   Hidden
-  Countdown(target: String, text: String)
   Expired(target: String, text: String)
 }
 

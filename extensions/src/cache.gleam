@@ -1,7 +1,5 @@
 import pank/status as s
 
-const cache_warning_seconds = 300
-
 pub fn render(input: s.Optional(s.Timing)) -> s.CacheNotice {
   case input {
     s.Absent -> s.Hidden
@@ -13,18 +11,8 @@ pub fn render(input: s.Optional(s.Timing)) -> s.CacheNotice {
     ))
       if tokens < minimum
     -> s.Hidden
-    s.Present(data) -> {
-      let left = data.sent + data.lifetime - data.now
-      case left {
-        n if n > cache_warning_seconds -> s.Hidden
-        n if n > 0 ->
-          s.Countdown(
-            "messages.cache",
-            "Prompt cache may expire in " <> s.number({ n + 59 } / 60) <> " min",
-          )
-        _ -> expired(data.received, data.now)
-      }
-    }
+    s.Present(data) if data.now < data.sent + data.lifetime -> s.Hidden
+    s.Present(data) -> expired(data.received, data.now)
   }
 }
 
