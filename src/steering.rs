@@ -100,3 +100,32 @@ pub async fn ready(queue: &Steering) {
         tracing::error!(%error);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::steering;
+
+    #[test]
+    fn cancelling_a_turn_preserves_session_order_and_rejects_late_delivery() {
+        let queue = steering::Steering::default();
+        let before = "before".to_string();
+        steering::push(&queue, before);
+        steering::begin_turn(&queue, 1);
+        let cancelled = "cancelled".to_string();
+        steering::push_to_turn(&queue, 1, cancelled);
+        let during = "during".to_string();
+        steering::push(&queue, during);
+        assert_eq!(steering::queued(&queue), ["before", "cancelled", "during"]);
+
+        steering::end_turn(&queue);
+        assert_eq!(steering::queued(&queue), ["before", "during"]);
+        let late = "late".to_string();
+        steering::push_to_turn(&queue, 1, late);
+        steering::begin_turn(&queue, 2);
+        let stale = "stale".to_string();
+        steering::push_to_turn(&queue, 1, stale);
+        let current = "current".to_string();
+        steering::push_to_turn(&queue, 2, current);
+        assert_eq!(steering::take(&queue), ["before", "during", "current"]);
+    }
+}

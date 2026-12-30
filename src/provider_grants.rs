@@ -76,3 +76,84 @@ pub fn permits(grant: Option<&Grant>, saved: &str, auth: &Authentication, endpoi
     matches_credential(scope, auth)
         && Url::parse(base).is_ok_and(|trusted| trusted.origin() == url.origin())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Credential, Grant, permits};
+    use crate::transport::Authentication;
+
+    const ENDPOINT: &str = "https://api.example.test/v1/messages";
+
+    fn grant(credential: Credential) -> Grant {
+        Grant {
+            credential,
+            endpoint_command: None,
+            handler: None,
+            origin: "https://api.example.test".to_string(),
+            owner: "test".to_string(),
+        }
+    }
+
+    #[test]
+    fn authenticated_requests_require_the_granted_kind_and_variable() {
+        let key = "TEST_KEY".to_string();
+        let credential = Credential::Bearer(key);
+        let scope = grant(credential);
+        let bearer_key = "TEST_KEY".to_string();
+        let bearer = Authentication::Bearer(bearer_key);
+        let other_key = "OTHER_KEY".to_string();
+        let other = Authentication::Bearer(other_key);
+        let header = Authentication::Header {
+            name: "X-Test".to_string(),
+            variable: "TEST_KEY".to_string(),
+        };
+        let chat = Authentication::Chatgpt;
+        assert!(permits(Some(&scope), "", &bearer, ENDPOINT));
+        assert!(!permits(None, "", &bearer, ENDPOINT));
+        assert!(!permits(Some(&scope), "", &other, ENDPOINT));
+        assert!(!permits(Some(&scope), "", &header, ENDPOINT));
+        assert!(!permits(Some(&scope), "", &chat, ENDPOINT));
+
+        let account = grant(Credential::Chatgpt);
+        assert!(permits(Some(&account), "", &chat, ENDPOINT));
+        assert!(!permits(Some(&account), "", &bearer, ENDPOINT));
+    }
+
+    #[test]
+    fn anonymous_requests_still_require_https_without_user_info() {
+        let auth = Authentication::None;
+        assert!(permits(None, "", &auth, ENDPOINT));
+        for endpoint in [
+            "not a URL",
+            "http://api.example.test",
+            "https://user@api.example.test",
+            "https://:test@api.example.test",
+        ] {
+            assert!(!permits(None, "", &auth, endpoint), "{endpoint}");
+        }
+    }
+
+    #[test]
+    fn only_a_configurable_endpoint_can_replace_the_granted_origin() {
+        let fixed = grant(Credential::Chatgpt);
+        let auth = Authentication::Chatgpt;
+        let saved = "https://custom.example.test/base";
+        let custom = "https://custom.example.test/v1/messages";
+        let port = "https://api.example.test:8443/v1/messages";
+        assert!(!permits(Some(&fixed), saved, &auth, custom));
+        assert!(!permits(Some(&fixed), "", &auth, port));
+
+        let command = "fixture".to_string();
+        let handler = "test".to_string();
+        let configurable = Grant {
+            endpoint_command: Some(command),
+            handler: Some(handler),
+            ..fixed
+        };
+        let scope = Some(&configurable);
+        assert!(permits(scope, "", &auth, ENDPOINT));
+        assert!(permits(scope, saved, &auth, custom));
+        assert!(!permits(scope, saved, &auth, ENDPOINT));
+        assert!(!permits(scope, "not a URL", &auth, ENDPOINT));
+    }
+}
