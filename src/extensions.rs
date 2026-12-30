@@ -72,6 +72,11 @@ pub const fn response_timeout(settings: &Settings) -> Option<std::time::Duration
 }
 
 #[must_use]
+pub const fn reference_min_tokens(settings: &Settings) -> u32 {
+    settings.selection.reference_min_tokens
+}
+
+#[must_use]
 pub const fn resume_after_limit(settings: &Settings) -> bool {
     settings.selection.resume_after_limit
 }

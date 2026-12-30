@@ -209,6 +209,8 @@ pub type Timing {
     lifetime: Int,
     now: Int,
     received: Optional(Int),
+    input_tokens: Optional(Int),
+    reference_min_tokens: Int,
   )
 }
 

@@ -56,6 +56,7 @@ pub struct Prepared {
     pub edit_strategy: edit::Strategy,
     pub presets: Vec<Provider>,
     pub profile: instructions::Profile,
+    pub reference_min_tokens: u32,
     pub request_retries: u32,
     pub response_timeout: Option<Duration>,
     pub resume_after_limit: bool,
@@ -664,6 +665,10 @@ fn compute_bindings(
             settings.resume_after_limit != defaults.resume_after_limit,
             "resume-after-limit",
         ),
+        (
+            settings.reference_min_tokens != defaults.reference_min_tokens,
+            "reference-min-tokens",
+        ),
         (settings.spinner != defaults.spinner, "spinner"),
         (
             settings.system_prompt != defaults.system_prompt,
@@ -781,6 +786,7 @@ fn assemble(
         request_retries: settings.request_retries,
         response_timeout,
         resume_after_limit: settings.resume_after_limit,
+        reference_min_tokens: settings.reference_min_tokens,
         role,
         roles: all_roles,
         sources,

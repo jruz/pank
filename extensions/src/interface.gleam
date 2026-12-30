@@ -41,13 +41,13 @@ pub fn render(prompt: i.Prompt) -> i.Interface {
   )
 }
 
-fn compact(reason: String, tokens: i.Tokens) -> String {
+fn context(action: String, tokens: i.Tokens) -> String {
   let suffix = case tokens {
     i.Unknown -> ""
     i.Count(n) if n < 1000 -> " · " <> status.number(n) <> " tokens"
     i.Count(n) -> " · " <> status.number({ n + 500 } / 1000) <> "k tokens"
   }
-  "Context compacted " <> reason <> suffix
+  "Context " <> action <> suffix
 }
 
 pub fn feedback(event: i.Event) -> String {
@@ -64,10 +64,10 @@ pub fn feedback(event: i.Event) -> String {
     i.Startup(detail) -> detail <> ". Starting fresh.\n"
     i.Selection(detail) -> "Cannot save selection: " <> detail <> "\n"
     i.Save(detail) -> "\nCannot save conversation: " <> detail
-    i.Continued(tokens) -> compact("with fresh context", tokens)
-    i.Manual(tokens) -> compact("via /compact", tokens)
-    i.Agent(tokens) -> compact("by agent", tokens)
-    i.Budget(tokens) -> compact("at budget limit", tokens)
+    i.Continued(tokens) -> context("referenced", tokens)
+    i.Manual(tokens) -> context("compacted via /compact", tokens)
+    i.Agent(tokens) -> context("compacted by agent", tokens)
+    i.Budget(tokens) -> context("compacted at budget limit", tokens)
     i.Oversized ->
       "Message text and current state exceed the context budget. Nothing was removed. Shorten the message or reduce the included context."
     i.Turn -> "Choose a completed turn: /omit N or /restore N."

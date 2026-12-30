@@ -81,6 +81,7 @@ fn report(
         "request-retries": extensions::request_retries(settings),
         "response-timeout": extensions::response_timeout(settings).map_or(0, |limit| limit.as_secs()),
         "resume-after-limit": extensions::resume_after_limit(settings),
+        "reference-min-tokens": extensions::reference_min_tokens(settings),
         "sources": {
             "skills": source(!options.skills.is_empty(), "skills"),
             "load-skills": source(options.no_skills, if bindings.contains("no-skills") { "no-skills" } else { "load-skills" }),
@@ -91,6 +92,7 @@ fn report(
             "request-retries": origin("request-retries"),
             "response-timeout": origin("response-timeout"),
             "resume-after-limit": origin("resume-after-limit"),
+            "reference-min-tokens": origin("reference-min-tokens"),
             "model": source(model_override, "models"),
             "effort": source(model_override || options.effort.is_some(), "models"),
             "fast": source(model_override || options.fast.is_some(), "models"),

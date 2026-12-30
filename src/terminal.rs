@@ -947,17 +947,27 @@ fn cache_window(
 fn cache_timing(
     window: Option<chat_view::CacheWindow>,
     model: &ui::Model,
+    settings: &extensions::Settings,
+    provider: &crate::provider::Provider,
 ) -> Option<cache::Timing> {
     let window = window?;
     let received = model.transcript.received;
-    Some(cache::Timing { window, received })
+    let input_tokens =
+        measurements::usage(&model.measurements, provider).and_then(|usage| usage.input);
+    let reference_min_tokens = extensions::reference_min_tokens(settings);
+    Some(cache::Timing {
+        window,
+        received,
+        input_tokens,
+        reference_min_tokens,
+    })
 }
 
 pub fn expired_reference(screen: &Screen) -> impl Future<Output = Result<bool, Error>> + use<> {
     let views = &screen.views;
     let provider = extensions::active(&views.settings);
     let window = cache_window(views, &screen.model, &provider);
-    let timing = cache_timing(window, &screen.model);
+    let timing = cache_timing(window, &screen.model, &views.settings, &provider);
     let query = live::query(&views.cache, timing);
     async move {
         let notice = query.await?;
@@ -1534,7 +1544,7 @@ fn update_views(
     if is_visible(views, Extension::Messages) {
         let snapshot = messages_snapshot(views, model, &provider);
         let cache_window = snapshot.cache.clone();
-        let timing = cache_timing(cache_window, model);
+        let timing = cache_timing(cache_window, model, &views.settings, &provider);
         live::update(&views.cache, timing);
         live::update(&views.messages, snapshot);
     }

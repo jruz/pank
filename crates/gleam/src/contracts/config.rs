@@ -86,6 +86,7 @@ pub struct Settings {
     pub request_retries: u32,
     pub response_timeout: u32,
     pub resume_after_limit: bool,
+    pub reference_min_tokens: u32,
     pub spinner: bool,
     pub system_prompt: String,
     pub load_agents_md: AgentsMd,
@@ -338,6 +339,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "request_retries: Int",
                 "response_timeout: Int",
                 "resume_after_limit: Bool",
+                "reference_min_tokens: Int",
                 "spinner: Bool",
                 "system_prompt: String",
                 "load_agents_md: AgentsMd",
@@ -718,6 +720,7 @@ pub(super) fn settings(program: &run::Program, modules: &[Module]) -> Result<Set
             request_retries,
             response_timeout,
             resume_after_limit,
+            reference_min_tokens,
             spinner,
             system_prompt,
             load_agents_md,
@@ -759,6 +762,7 @@ pub(super) fn settings(program: &run::Program, modules: &[Module]) -> Result<Set
     let request_retries = u32_value(request_retries, "request_retries")?;
     let response_timeout = u32_value(response_timeout, "response_timeout")?;
     let resume_after_limit = bool_value(resume_after_limit, "resume_after_limit")?;
+    let reference_min_tokens = u32_value(reference_min_tokens, "reference_min_tokens")?;
     let spinner = bool_value(spinner, "spinner")?;
     let system_prompt = nonempty_string(system_prompt, "system_prompt")?;
     let load_agents_md = agents_md(load_agents_md)?;
@@ -774,6 +778,7 @@ pub(super) fn settings(program: &run::Program, modules: &[Module]) -> Result<Set
         request_retries,
         response_timeout,
         resume_after_limit,
+        reference_min_tokens,
         spinner,
         system_prompt,
         load_agents_md,

@@ -1,7 +1,7 @@
 use super::{Contract, Request, chat, sources, status};
 use crate::{
     Module,
-    boundary::{self, optional, text},
+    boundary::{self, count, optional, text},
     host,
     run::{self, Value},
     schema,
@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub struct Timing {
     pub window: chat::CacheWindow,
     pub received: Option<u64>,
+    pub input_tokens: Option<u32>,
+    pub reference_min_tokens: u32,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -46,13 +48,19 @@ fn seconds(value: u64) -> Value {
     Value::Integer(bounded)
 }
 
-pub(super) const TIMING: [schema::Field<Timing>; 6] = [
+pub(super) const TIMING: [schema::Field<Timing>; 8] = [
     ("provider: String", |t| text(&t.window.provider)),
     ("cached: Bool", |t| Value::Boolean(t.window.cached)),
     ("sent: Int", |t| seconds(t.window.sent)),
     ("lifetime: Int", |t| seconds(t.window.lifetime)),
     ("now: Int", |t| seconds(t.window.now)),
     ("received: Optional(Int)", |t| optional(t.received, seconds)),
+    ("input_tokens: Optional(Int)", |t| {
+        optional(t.input_tokens, count)
+    }),
+    ("reference_min_tokens: Int", |t| {
+        count(t.reference_min_tokens)
+    }),
 ];
 
 pub(super) fn render(
