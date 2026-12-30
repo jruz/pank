@@ -238,21 +238,34 @@ fn widget(
                 .iter()
                 .map(|badge| {
                     let color = match badge.tone {
-                        Tone::Active => colors.accent,
+                        Tone::Active => colors.number,
                         Tone::Negative => labels.error,
                         Tone::Positive => colors.string,
                         Tone::Quiet => colors.muted,
                     };
-                    Line::from(vec![
-                        badge.prefix.clone().fg(colors.muted),
-                        badge.label.clone().fg(color).bold(),
-                        badge.suffix.clone().fg(colors.muted),
-                    ])
+                    let mut line = if let Some((heading, detail)) = badge.prefix.split_once("  ")
+                        && let Some((icon, title)) = heading.split_once(' ')
+                    {
+                        Line::from(vec![
+                            icon.to_owned().fg(color),
+                            " ".into(),
+                            title.to_owned().fg(colors.accent).bold(),
+                            "  ".into(),
+                            detail.to_owned().fg(colors.muted),
+                        ])
+                    } else {
+                        Line::from(vec![badge.prefix.clone().fg(colors.muted)])
+                    };
+                    let label = badge.label.clone().fg(color).bold();
+                    let suffix = badge.suffix.clone().fg(colors.muted);
+                    line.push_span(label);
+                    line.push_span(suffix);
+                    line
                 })
                 .collect();
             Message {
                 destinations: render::Destinations::new(),
-                inset: surface_padding(area, 1, 0),
+                inset: surface_padding(area, 1, 1),
                 lines,
                 style: Style::new(),
             }

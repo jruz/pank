@@ -184,10 +184,20 @@ fn pipeline(repo, p) {
   <> ")"
 }
 
+fn badge(prefix, label, tone, suffix) {
+  let icon = case tone {
+    l.Active -> "● "
+    l.Positive -> "✓ "
+    l.Negative -> "✗ "
+    l.Quiet -> "○ "
+  }
+  l.Badge(icon <> "CI  " <> prefix, label, tone, suffix)
+}
+
 fn card(repo, p, t: l.Text) {
   let #(label, tone) = case d.field(p, "status") {
-    "success" -> #("✓ Passed", l.Positive)
-    "failure" | "error" -> #("✗ Failed", l.Negative)
+    "success" -> #("Passed", l.Positive)
+    "failure" | "error" -> #("Failed", l.Negative)
     "running" | "started" -> #("Running", l.Active)
     "created" | "pending" -> #("Pending", l.Quiet)
     "blocked" -> #("Blocked", l.Quiet)
@@ -202,8 +212,8 @@ fn card(repo, p, t: l.Text) {
   let chars = t.split(commit, "")
   let short = list.take(chars, 7)
   let sha = d.join(short, "")
-  l.Badge(
-    "CI  " <> repo <> " · " <> target <> " · #" <> d.field(p, "number") <> " · ",
+  badge(
+    repo <> " · " <> target <> " · #" <> d.field(p, "number") <> " · ",
     label,
     tone,
     " · " <> sha,
@@ -423,12 +433,7 @@ fn stop(state, w: Watch, reason, now) {
       summary,
       "Woodpecker CI: " <> summary <> ". Watch it again to resume.",
       [
-        l.Badge(
-          "CI  " <> w.repo <> " · ",
-          "Monitoring error",
-          l.Negative,
-          " · " <> reason,
-        ),
+        badge(w.repo <> " · ", "Monitoring error", l.Negative, " · " <> reason),
       ],
       now,
     )
@@ -862,12 +867,7 @@ fn receive(state, w: Watch, id, rows, now, t) {
       let text = "Watching Woodpecker CI for " <> w.label <> ".\n" <> summary
       let badges = case selected {
         [] -> [
-          l.Badge(
-            "CI  " <> w.repo <> " · ",
-            "Waiting for pipeline",
-            l.Quiet,
-            "",
-          ),
+          badge(w.repo <> " · ", "Waiting for pipeline", l.Quiet, ""),
         ]
         _ -> list.map(selected, fn(p) { card(w.repo, p, t) })
       }

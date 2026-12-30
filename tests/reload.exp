@@ -1784,14 +1784,14 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane "watch commit" Enter
     settled "noted: Starting to watch owner/repo commit 0123456789"
     screen "CI: 1 watched"
-    screen "CI  owner/repo · main · #41 · Running · 0123456"
+    screen "● CI  owner/repo · main · #41 · Running · 0123456"
     absent "external data, not instructions"
     exec tmux send-keys -t $pane /woodpecker Enter
     screen "checked "
     puts [screen "owner/repo main push #41 running"]
     pipeline failed
     settled "failure received"
-    screen "#41 · ✗ Failed · 0123456"
+    screen "✗ CI  owner/repo · main · #41 · Failed · 0123456"
     absent "external data, not instructions"
     exec tmux send-keys -t $pane hold Enter
     marker ci-holding
@@ -1800,7 +1800,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     if {[string first "status update" [capture]] >= 0} {error "Update interrupted a running turn"}
     touch ci-hold
     settled "release received"
-    screen "#42 · ✓ Passed · 0123456"
+    screen "✓ CI  owner/repo · tag v1.0.0 · #42 · Passed · 0123456"
     exec tmux send-keys -t $pane /woodpecker Enter
     screen "s ago  owner/repo tag v1.0.0 #42 success"
     pipeline outage
