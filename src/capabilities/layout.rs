@@ -231,7 +231,8 @@ fn footer(output: &chat::ConversationOutput, colors: &Palette, area: Rect) -> Op
         lines: document.lines,
         style: Style::new(),
     };
-    Some(prepare(message, area.width))
+    let prepared = prepare(message, area.width);
+    Some(prepared)
 }
 
 fn widget(

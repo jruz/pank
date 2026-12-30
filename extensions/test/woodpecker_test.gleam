@@ -43,12 +43,15 @@ fn details(children) {
       d.Field("status", d.Str("failure")),
     ])
   let failure = fetched(baseline.state, key, d.Arr([pipeline]))
-  let assert [
-    l.Publish(..),
-    l.Report(..),
-    l.Fetch(job, l.Get("/api/repos/7/pipelines/4")),
-    l.Timer(..),
-  ] = failure.effects
+  let job = case failure.effects {
+    [
+      l.Publish(..),
+      l.Report(..),
+      l.Fetch(job, l.Get("/api/repos/7/pipelines/4")),
+      l.Timer(..),
+    ] -> job
+    _ -> panic as "Expected a pipeline details request"
+  }
   let workflow =
     d.Obj([d.Field("name", d.Str("ci")), d.Field("children", d.Arr(children))])
   fetched(failure.state, job, d.Obj([d.Field("workflows", d.Arr([workflow]))]))
@@ -70,10 +73,16 @@ const header =
 const unavailable =
   "ci / lint: exit 1\nLog excerpts:\nLog unavailable: missing or invalid step ID\nFull step log: woodpecker-cli pipeline log show org/repo 4 2\n\n"
 
+fn submission(effects) {
+  case effects {
+    [l.SubmitWith(message, [_]), l.Publish(..), l.Report(..)] -> message
+    _ -> panic as "Expected a single diagnosis without further downloads"
+  }
+}
+
 pub fn missing_id_finishes_without_download_test() {
   let result = details([step("lint", [])])
-  let assert [l.SubmitWith(message, [_]), l.Publish(..), l.Report(..)] =
-    result.effects
+  let message = submission(result.effects)
   assert message == header <> unavailable
   assert fetched(
       result.state,
@@ -92,14 +101,16 @@ pub fn only_positive_step_ids_download_test() {
       step("lint", [d.Field("id", d.Num(-1))]),
       step("lint", []),
     ])
-  let assert [
-    l.Publish(..),
-    l.Report(..),
-    l.Fetch(job, l.Get("/api/repos/7/logs/4/12/download")),
-  ] = first.effects
+  let job = case first.effects {
+    [
+      l.Publish(..),
+      l.Report(..),
+      l.Fetch(job, l.Get("/api/repos/7/logs/4/12/download")),
+    ] -> job
+    _ -> panic as "Expected a single valid step log request"
+  }
   let done = fetched(first.state, job, d.Str("not found"))
-  let assert [l.SubmitWith(message, [_]), l.Publish(..), l.Report(..)] =
-    done.effects
+  let message = submission(done.effects)
   let valid =
     "ci / build: exit 1\nLog excerpts:\nL1: not found\n\nFull step log: woodpecker-cli pipeline log show org/repo 4 2\n\n"
   assert message

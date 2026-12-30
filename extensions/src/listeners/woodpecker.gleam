@@ -696,7 +696,8 @@ fn failed_steps(response, command, t) {
               d.decimal(extra) <> " more failed steps: " <> command <> "\n"
             False -> ""
           }
-          next_log(list.take(steps, step_limit), omitted, command, t)
+          let selected = list.take(steps, step_limit)
+          next_log(selected, omitted, command, t)
         }
       }
     }
@@ -734,7 +735,8 @@ fn analyze(task, response, command, t) {
   case task {
     Details -> failed_steps(response, command, t)
     Logs(step, rest, report) -> {
-      let text = report <> step_report(step, evidence(response, t), command, t)
+      let excerpts = evidence(response, t)
+      let text = report <> step_report(step, excerpts, command, t)
       next_log(rest, text, command, t)
     }
   }

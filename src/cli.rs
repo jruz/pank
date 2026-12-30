@@ -68,7 +68,7 @@ pub struct Arguments {
     )]
     pub print: Option<String>,
     #[command(flatten)]
-    pub session: Session,
+    pub session: Selectors,
     #[arg(long, group = "preview")]
     pub show_config: bool,
     #[arg(long, group = "preview")]
@@ -76,7 +76,7 @@ pub struct Arguments {
 }
 
 #[derive(Debug, clap::Args)]
-pub struct Session {
+pub struct Selectors {
     #[arg(
         long = "continue",
         short = 'c',

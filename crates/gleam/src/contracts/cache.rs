@@ -79,7 +79,8 @@ pub(super) fn render(
                 target: target.to_string(),
                 text: message.to_string(),
             };
-            Ok(Notice::Expired(row))
+            let notice = Notice::Expired(row);
+            Ok(notice)
         }
         _ => {
             let message = "Invalid cache notice".to_owned();

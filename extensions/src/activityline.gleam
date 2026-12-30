@@ -202,7 +202,8 @@ fn pause_rows(pauses: List(c.Pause)) -> List(c.Node) {
   case pauses {
     [] -> []
     [pause, ..rest] -> {
-      let row = delay_row(pause.agent, pause_text(pause))
+      let text = pause_text(pause)
+      let row = delay_row(pause.agent, text)
       let tail = pause_rows(rest)
       case pause.agent {
         s.Present(_) -> [row, ..tail]

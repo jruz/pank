@@ -411,7 +411,10 @@ async fn contend_release(execution: &mut session::Execution) {
     let foreground = session::retire(execution).expect("retire");
     let locked = session::job_snapshot(&foreground).await;
     assert_eq!(pank::jobs::counts(&locked), (0, 1));
-    while let Some(event) = futures_util::FutureExt::now_or_never(session::poll(None, execution)) {
+    while let Some(event) = {
+        let pending = session::poll(None, execution);
+        futures_util::FutureExt::now_or_never(pending)
+    } {
         assert!(matches!(
             event.expect("pending job change"),
             session::Event::JobsChanged

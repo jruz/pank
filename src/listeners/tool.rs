@@ -13,10 +13,6 @@ pub struct Completion {
     response: Response,
 }
 
-pub(super) fn into_parts(completion: Completion) -> (Vec<Effect>, Response) {
-    (completion.effects, completion.response)
-}
-
 pub enum Step {
     Exchange(Exchange),
     Finish(Completion),
@@ -25,6 +21,10 @@ pub enum Step {
 pub enum Exchange {
     Mailbox(MailboxRequest),
     Service(Operation),
+}
+
+pub fn into_parts(completion: Completion) -> (Vec<Effect>, Response) {
+    (completion.effects, completion.response)
 }
 
 pub fn validate(mut effects: Vec<Effect>) -> Result<Step, String> {
