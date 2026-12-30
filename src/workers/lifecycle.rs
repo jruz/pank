@@ -12,8 +12,8 @@ pub enum Next {
 }
 
 pub struct Transition {
-    pub event: WorkerState,
-    pub next: Next,
+    event: WorkerState,
+    next: Next,
 }
 
 pub fn transition(lifecycle: &Lifecycle, queued: usize, turn: &TurnResult) -> Transition {
@@ -32,6 +32,10 @@ pub fn transition(lifecycle: &Lifecycle, queued: usize, turn: &TurnResult) -> Tr
         _ => Next::Settle(Destination::Ready),
     };
     Transition { event, next }
+}
+
+pub fn into_parts(transition: Transition) -> (WorkerState, Next) {
+    (transition.event, transition.next)
 }
 
 pub fn finish(turn: TurnResult, delivery: Delivery) -> Result<(), Error> {

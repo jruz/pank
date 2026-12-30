@@ -418,13 +418,14 @@ fn apply_transition(
     turn: &model::TurnResult,
     transition: lifecycle::Transition,
 ) {
-    let resuming = matches!(transition.next, lifecycle::Next::Resume);
+    let (event, next) = lifecycle::into_parts(transition);
+    let resuming = matches!(next, lifecycle::Next::Resume);
     let report = settlement::settle(worker, turn, resuming);
     let settlement = sync::Arc::new(report);
     let notice = sync::Arc::clone(&settlement);
     let delivery = settlement::delivery(worker, notice);
     pool.policies.push(delivery);
-    match transition.next {
+    match next {
         lifecycle::Next::Resume => {
             worker.state =
                 execution::begin(&mut pool.tasks, session, &worker.registry, &worker.pending);
@@ -441,7 +442,7 @@ fn apply_transition(
             settlement::answer_waiters(worker);
         }
     }
-    model::notify(pool, &worker.session, &worker.name, transition.event);
+    model::notify(pool, &worker.session, &worker.name, event);
     if resuming {
         model::notify(
             pool,
