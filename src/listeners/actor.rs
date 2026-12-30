@@ -489,7 +489,8 @@ async fn answer(
         }
     };
     let keys = worklist.keys().cloned().collect();
-    let changes = stage(setup, None, completion.effects, keys, stop)
+    let (effects, response) = tool::into_parts(completion);
+    let changes = stage(setup, None, effects, keys, stop)
         .await
         .map_err(|error| error.to_string())?;
     if *stop.borrow() {
@@ -497,7 +498,7 @@ async fn answer(
         return Err(reason);
     }
     commit(setup, state, worklist, changes);
-    completion.response
+    response
 }
 
 async fn tool_update(

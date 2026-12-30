@@ -9,8 +9,12 @@ use tokio::sync::watch;
 pub type Response = Result<serde_json::Value, String>;
 
 pub struct Completion {
-    pub effects: Vec<Effect>,
-    pub response: Response,
+    effects: Vec<Effect>,
+    response: Response,
+}
+
+pub(super) fn into_parts(completion: Completion) -> (Vec<Effect>, Response) {
+    (completion.effects, completion.response)
 }
 
 pub enum Step {
