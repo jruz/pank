@@ -41,12 +41,15 @@ install restart='no':
 
 test:
     nu --commands '\
-        let failed = [test-gleam test-nushell] \
+        let failed = [test-gleam test-nushell test-lib] \
             | par-each {|suite| try { ^just $suite; null } catch { $suite } } \
             | compact; \
         if ($failed | is-not-empty) { \
             error make {msg: ($failed | str join " ")} \
         }'
+
+test-lib:
+    sandbox cargo test --locked --lib
 
 test-rust:
     just rust::test
@@ -64,7 +67,7 @@ test-ui:
     just rust::test --test ui
 
 test-e2e:
-    just test-rust
+    sandbox cargo nextest run --filter-expr 'not kind(lib)'
     nu scripts/nushell-test.nu tests
     expect tests/reload.exp
 
