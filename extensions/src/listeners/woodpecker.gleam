@@ -661,10 +661,25 @@ const step_limit = 5
 
 type LogPlan {
   Complete(String)
-  Download(step: Step, remaining: List(Step), report: String)
+  Download(id: Int, step: Step, remaining: List(Step), report: String)
 }
 
-fn failed_steps(response, command) {
+fn next_log(steps: List(Step), report, command, t) {
+  case steps {
+    [] -> Complete(report)
+    [step, ..rest] ->
+      case d.get(step.data, "id") {
+        d.Num(id) if id > 0 -> Download(id, step, rest, report)
+        _ -> {
+          let reason = "Log unavailable: missing or invalid step ID"
+          let text = report <> step_report(step, reason, command, t)
+          next_log(rest, text, command, t)
+        }
+      }
+  }
+}
+
+fn failed_steps(response, command, t) {
   case response {
     l.Received(d.Obj(_) as data) -> {
       let workflows = d.array(data, "workflows")
@@ -674,14 +689,14 @@ fn failed_steps(response, command) {
           Complete(
             "No failed steps reported; this may be a pipeline-level failure.",
           )
-        [step, ..rest] -> {
+        [_, ..] -> {
           let extra = list.length(steps) - step_limit
           let omitted = case extra > 0 {
             True ->
               d.decimal(extra) <> " more failed steps: " <> command <> "\n"
             False -> ""
           }
-          Download(step, list.take(rest, step_limit - 1), omitted)
+          next_log(list.take(steps, step_limit), omitted, command, t)
         }
       }
     }
@@ -695,7 +710,7 @@ fn failed_steps(response, command) {
   }
 }
 
-fn step_report(step: Step, response, command, t) {
+fn step_report(step: Step, excerpts, command, t) {
   let child = step.data
   let name = safe(step.workflow <> " / " <> d.field(child, "name"), t)
   let error = case d.get(child, "error") {
@@ -707,7 +722,7 @@ fn step_report(step: Step, response, command, t) {
   <> d.field(child, "exit_code")
   <> error
   <> "\nLog excerpts:\n"
-  <> evidence(response, t)
+  <> excerpts
   <> "\nFull step log: "
   <> command
   <> " "
@@ -717,13 +732,10 @@ fn step_report(step: Step, response, command, t) {
 
 fn analyze(task, response, command, t) {
   case task {
-    Details -> failed_steps(response, command)
+    Details -> failed_steps(response, command, t)
     Logs(step, rest, report) -> {
-      let text = report <> step_report(step, response, command, t)
-      case rest {
-        [] -> Complete(text)
-        [next, ..remaining] -> Download(next, remaining, text)
-      }
+      let text = report <> step_report(step, evidence(response, t), command, t)
+      next_log(rest, text, command, t)
     }
   }
 }
@@ -744,10 +756,10 @@ fn diagnose(state: State, job: Diagnosis, response, now, t) {
   let next = State(..state, diagnoses: remaining)
   case analyze(job.task, response, job.command, t) {
     Complete(report) -> diagnosis(next, job, report, now)
-    Download(step, rest, report) -> {
+    Download(id, step, rest, report) -> {
       let task = Logs(step, rest, report)
       let pending = Diagnosis(..job, task: task)
-      let path = job.base <> "/" <> d.field(step.data, "id") <> "/download"
+      let path = job.base <> "/" <> d.decimal(id) <> "/download"
       finish(State(..next, diagnoses: [pending, ..remaining]), [
         l.Fetch(job.key, l.Get(path)),
       ])
