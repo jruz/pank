@@ -6,7 +6,7 @@ pub type Roles = collections::BTreeMap<String, Result<Role, Error>>;
 
 #[derive(Clone)]
 pub struct Role {
-    pub context: Option<u32>,
+    pub context: std::num::NonZeroU32,
     pub name: String,
     pub profile: instructions::Profile,
     pub provider: provider::Provider,
@@ -77,7 +77,7 @@ pub fn skill_discovery(value: &SkillDiscovery, disabled: bool) -> skills::Discov
 
 pub fn build<Resolve>(subagents: &[Subagent], mut resolve: Resolve) -> Result<Roles, Error>
 where
-    Resolve: FnMut(&str, &Preset) -> Result<(provider::Provider, Option<u32>), Error>,
+    Resolve: FnMut(&str, &Preset) -> Result<(provider::Provider, std::num::NonZeroU32), Error>,
 {
     let mut roles = Roles::new();
     for entry in subagents {

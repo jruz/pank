@@ -231,7 +231,7 @@ pub fn select_model(
     execution: &Execution,
     previous: &provider::Provider,
     provider: &provider::Provider,
-    context: Option<u32>,
+    context: std::num::NonZeroU32,
 ) {
     let emitter = jobs::emitter(&execution.workers.jobs);
     let prior = Some(previous);

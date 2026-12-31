@@ -80,7 +80,15 @@ pub struct Subagent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContextOverride {
+    Provider(String, u32),
+    Model(String, String, u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    pub context_limit: Option<u32>,
+    pub context_overrides: Vec<ContextOverride>,
     pub models: Vec<Preset>,
     pub edit_strategy: String,
     pub request_retries: u32,
@@ -168,7 +176,12 @@ pub enum SelectionOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelRequest {
-    Catalog(Vec<SavedCatalog>, Vec<ProviderCatalog>),
+    Catalog(
+        Vec<SavedCatalog>,
+        Vec<ProviderCatalog>,
+        Option<u32>,
+        Vec<ContextOverride>,
+    ),
     Select {
         action: SelectionAction,
         presets: Vec<ConfiguredPreset>,
@@ -194,8 +207,8 @@ pub fn settings(_: Bool) -> c.Settings {
 const MODELS_ENTRY: &str = "import models
 import pank/config as c
 
-pub fn catalog(input: #(List(c.SavedCatalog), List(c.ProviderCatalog))) -> List(c.ProviderCatalog) {
-  models.providers(input.0, input.1)
+pub fn catalog(input: #(List(c.SavedCatalog), List(c.ProviderCatalog), c.Optional(Int), List(c.ContextOverride))) -> List(c.ProviderCatalog) {
+  models.providers(input.0, input.1) |> c.limit_catalog(input.2, input.3)
 }
 
 pub fn select(
@@ -330,11 +343,24 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     )?;
     schema::variants(
         module,
+        "ContextOverride",
+        &[
+            ("ProviderLimit", &["provider: String", "tokens: Int"]),
+            (
+                "ModelLimit",
+                &["provider: String", "model: String", "tokens: Int"],
+            ),
+        ],
+    )?;
+    schema::variants(
+        module,
         "Settings",
         &[(
             "Settings",
             &[
                 "models: List(Preset)",
+                "context_limit: Optional(Int)",
+                "context_overrides: List(ContextOverride)",
                 "edit_strategy: String",
                 "request_retries: Int",
                 "response_timeout: Int",
@@ -709,6 +735,37 @@ fn subagent(value: &Value) -> Result<Subagent, String> {
     })
 }
 
+fn context_override(value: &Value) -> Result<ContextOverride, String> {
+    match record(value, "context_overrides")? {
+        (0, [provider, tokens]) => {
+            let id = nonempty_string(provider, "ProviderLimit provider")?;
+            let limit = positive_u32(tokens, "ProviderLimit tokens")?;
+            let entry = ContextOverride::Provider(id, limit);
+            Ok(entry)
+        }
+        (1, [provider, model, tokens]) => {
+            let id = nonempty_string(provider, "ModelLimit provider")?;
+            let name = nonempty_string(model, "ModelLimit model")?;
+            let limit = positive_u32(tokens, "ModelLimit tokens")?;
+            let entry = ContextOverride::Model(id, name, limit);
+            Ok(entry)
+        }
+        _ => {
+            let reason = "Invalid context override".into();
+            Err(reason)
+        }
+    }
+}
+
+fn encode_override(entry: &ContextOverride) -> Value {
+    match entry {
+        ContextOverride::Provider(provider, tokens) => variant(0, [text(provider), count(*tokens)]),
+        ContextOverride::Model(provider, model, tokens) => {
+            variant(1, [text(provider), text(model), count(*tokens)])
+        }
+    }
+}
+
 pub(super) fn settings(program: &run::Program, modules: &[Module]) -> Result<Settings, String> {
     let input = Value::Boolean(true);
     let reply = boundary::enter(program, modules, "settings", input)?;
@@ -716,6 +773,8 @@ pub(super) fn settings(program: &run::Program, modules: &[Module]) -> Result<Set
         0,
         [
             Value::List(models),
+            context_limit,
+            Value::List(overrides),
             edit_strategy,
             request_retries,
             response_timeout,
@@ -738,6 +797,12 @@ pub(super) fn settings(program: &run::Program, modules: &[Module]) -> Result<Set
         let reason = "Invalid Settings record".into();
         return Err(reason);
     };
+    let context_limit = optional_value(context_limit, "context_limit", |v| {
+        positive_u32(v, "context_limit")
+    })?;
+    let context_overrides = run::items(overrides)
+        .map(context_override)
+        .collect::<Result<Vec<_>, _>>()?;
     let models = run::items(models)
         .map(preset)
         .collect::<Result<Vec<_>, _>>()?;
@@ -773,6 +838,8 @@ pub(super) fn settings(program: &run::Program, modules: &[Module]) -> Result<Set
     let inject_skills = bool_value(inject_skills, "inject_skills")?;
     let role = optional_value(role, "role", |v| nonempty_string(v, "role"))?;
     Ok(Settings {
+        context_limit,
+        context_overrides,
         models,
         edit_strategy,
         request_retries,
@@ -1023,12 +1090,15 @@ pub(super) fn models(
     request: ModelRequest,
 ) -> Result<ModelReply, String> {
     match request {
-        ModelRequest::Catalog(saved, custom) => {
+        ModelRequest::Catalog(saved, custom, global, overrides) => {
             let encoded = saved.iter().map(encode_saved);
             let stored = run::list(encoded, None);
             let entries = custom.iter().map(encode_catalog);
             let profiles = run::list(entries, None);
-            let fields = [stored, profiles].into();
+            let limit = optional(global, count);
+            let entries = overrides.iter().map(encode_override);
+            let limits = run::list(entries, None);
+            let fields = [stored, profiles, limit, limits].into();
             let input = Value::Tuple(fields);
             let reply = boundary::enter(program, modules, "catalog", input)?;
             let Value::List(items) = reply else {

@@ -128,7 +128,6 @@ pub fn handle(event: p.Event) -> p.Reply {
       p.Windows(window(first, tail))
     }
     p.Rejection(status, body, now) -> reject(status, body, now)
-    p.ResetThreshold(p.ModelId("gpt-6.3-astra")) -> p.ResetAt(250_000)
     p.QuotaSlot(300) -> p.Short
     p.QuotaSlot(10_080) -> p.Long
     _ -> responses.handle("codex", event)

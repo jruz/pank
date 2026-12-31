@@ -22,7 +22,7 @@ pub struct Snapshot {
     pub state: chat::WorkerState,
     pub tokens: Option<u32>,
     pub tools: Arc<History>,
-    pub window: Option<u32>,
+    pub window: std::num::NonZeroU32,
 }
 
 #[derive(Clone)]

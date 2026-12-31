@@ -135,7 +135,7 @@ pub struct Worker {
     pub tokens: Option<u32>,
     pub tools: sync::Arc<tool_log::History>,
     pub waiters: Vec<Waiter>,
-    pub window: Option<u32>,
+    pub window: std::num::NonZeroU32,
 }
 
 #[derive(serde::Serialize)]

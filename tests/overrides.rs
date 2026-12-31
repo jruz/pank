@@ -9,19 +9,84 @@ fn root(name: &str) -> path::PathBuf {
 }
 
 #[tokio::test]
-async fn constants_reach_bundled_functions() {
+async fn context_limits_apply_to_selected_models() {
+    use pank::settings_policy;
+    let worker = path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    let session = pank::handoff::session(worker);
+    let initial = settings_policy::bootstrap(&session).await.expect("catalog");
+    let mut pinned = initial.default;
+    assert_eq!(pinned.details.context.get(), 272_000);
+    let mut sources = initial.sources;
+    let options = pank::config::Options::default();
+    for (fields, expected) in [
+        ("context_limit: c.Present(1)", 1),
+        (
+            r#"context_limit: c.Present(1), context_overrides: [c.ProviderLimit("codex", 50)]"#,
+            50,
+        ),
+        (
+            r#"context_overrides: [c.ModelLimit("codex", "gpt-6.3-astra", 260_000), c.ProviderLimit("codex", 50)]"#,
+            260_000,
+        ),
+        ("context_limit: c.Present(1_000_000)", 272_000),
+    ] {
+        sources.config = format!(
+            "import pank/config as c\npub fn settings() {{ c.Settings(..c.defaults(), {fields}) }}"
+        );
+        let candidate = sources.clone();
+        let prepared = settings_policy::evaluate_sources(&session, candidate, &options)
+            .await
+            .expect("settings");
+        assert_eq!(prepared.default.details.context.get(), expected);
+        settings_policy::refresh_context(&mut pinned, &prepared.catalog).expect("reload");
+        assert_eq!(pinned.details.context.get(), expected);
+    }
+}
+
+#[tokio::test]
+async fn missing_window_requires_a_positive_context_limit() {
+    use pank::settings_policy;
+    let worker = path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    let session = pank::handoff::session(worker);
+    let initial = settings_policy::bootstrap(&session).await.expect("catalog");
+    let mut sources = initial.sources;
+    let options = pank::config::Options::default();
+    for limit in [
+        "c.Absent",
+        "c.Present(0)",
+        "c.Present(-1)",
+        "c.Present(8000)",
+    ] {
+        sources.config = format!(
+            r#"import pank/config as c
+pub fn settings() {{ c.Settings(..c.defaults(), models: [c.preset("codex/gpt-reserve:low")], context_limit: {limit}) }}"#
+        );
+        let candidate = sources.clone();
+        let result = settings_policy::evaluate_sources(&session, candidate, &options).await;
+        if limit == "c.Present(8000)" {
+            let prepared = result.expect("configured limit");
+            assert_eq!(prepared.default.details.context.get(), 8000);
+        } else {
+            let reason = result.err().expect("missing or invalid limit").to_string();
+            assert!(reason.contains("context_limit"), "{reason}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn usage_reports_the_effective_context_limit() {
     let worker = path::Path::new(env!("CARGO_BIN_EXE_pank"));
     let mut session = pank::handoff::session(worker);
-    let source = pank_gleam::contracts::context::SOURCE.replace("400_000", "1000");
+    let source = pank_gleam::contracts::context::SOURCE;
     let contract = &pank_gleam::contracts::context::POLICY;
-    let mut feature = pank_gleam::contracts::load(&mut session, contract, &source)
+    let mut feature = pank_gleam::contracts::load(&mut session, contract, source)
         .await
         .expect("load");
     for (input, expected) in [(Some(400), "600"), (Some(0), "1000"), (None, "--")] {
         let event = pank_gleam::contracts::context::Event::Usage {
             summary: String::new(),
             input,
-            window: None,
+            window: std::num::NonZeroU32::new(1000).expect("window"),
             requests: Vec::new(),
         };
         let reply = pank_gleam::contracts::request(&mut feature, event)

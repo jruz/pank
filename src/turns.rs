@@ -83,7 +83,7 @@ pub fn overlay(
     manager: &Manager,
     width: usize,
     input: Option<u32>,
-    window: Option<u32>,
+    window: std::num::NonZeroU32,
 ) -> Overlay {
     let active = manager.rows.iter().filter(|turn| turn.included).count();
     let heading = Heading::Context {

@@ -94,22 +94,13 @@ pub type Event {
   )
   Workflow(command: String, pending: Bool, empty: Bool)
   Answer(continuation: Bool, text: String)
-  Limit(
-    input: Int,
-    added: Int,
-    window: status.Optional(Int),
-    reset_threshold: status.Optional(Int),
-  )
-  Projected(
-    bytes: Int,
-    window: status.Optional(Int),
-    reset_threshold: status.Optional(Int),
-  )
+  Limit(input: Int, added: Int, window: Int)
+  Projected(bytes: Int, window: Int)
   Cache(List(Request))
   Usage(
     summary: String,
     input: status.Optional(Int),
-    window: status.Optional(Int),
+    window: Int,
     requests: List(Request),
   )
   PageSize
@@ -150,7 +141,7 @@ pub type Heading {
     total: Int,
     notice: String,
     input: status.Optional(Int),
-    window: status.Optional(Int),
+    window: Int,
   )
   Sessions(
     command: String,

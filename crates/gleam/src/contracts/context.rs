@@ -259,19 +259,17 @@ pub enum Event {
     Limit {
         input: u32,
         added: usize,
-        window: Option<u32>,
-        reset_threshold: Option<std::num::NonZeroU32>,
+        window: std::num::NonZeroU32,
     },
     Projected {
         bytes: usize,
-        window: Option<u32>,
-        reset_threshold: Option<std::num::NonZeroU32>,
+        window: std::num::NonZeroU32,
     },
     Cache(Vec<Report>),
     Usage {
         summary: String,
         input: Option<u32>,
-        window: Option<u32>,
+        window: std::num::NonZeroU32,
         requests: Vec<Report>,
     },
     PageSize,
@@ -421,28 +419,8 @@ fn event(data: &Event) -> Value {
             input,
             added,
             window,
-            reset_threshold,
-        } => variant(
-            8,
-            [
-                count(*input),
-                size(*added),
-                optional(*window, count),
-                optional(*reset_threshold, threshold),
-            ],
-        ),
-        Event::Projected {
-            bytes,
-            window,
-            reset_threshold,
-        } => variant(
-            9,
-            [
-                size(*bytes),
-                optional(*window, count),
-                optional(*reset_threshold, threshold),
-            ],
-        ),
+        } => variant(8, [count(*input), size(*added), threshold(*window)]),
+        Event::Projected { bytes, window } => variant(9, [size(*bytes), threshold(*window)]),
         Event::Cache(rows) => variant(10, [reports(rows)]),
         Event::Usage {
             summary,
@@ -454,7 +432,7 @@ fn event(data: &Event) -> Value {
             [
                 text(summary),
                 optional(*input, count),
-                optional(*window, count),
+                threshold(*window),
                 reports(requests),
             ],
         ),
@@ -567,7 +545,7 @@ pub enum Heading {
         total: usize,
         notice: String,
         input: Option<u32>,
-        window: Option<u32>,
+        window: std::num::NonZeroU32,
     },
     Sessions {
         command: String,
@@ -629,7 +607,7 @@ fn heading(data: &Heading) -> Value {
                 size(*total),
                 text(notice),
                 optional(*input, count),
-                optional(*window, count),
+                threshold(*window),
             ],
         ),
         Heading::Sessions {
@@ -892,30 +870,15 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 &["command: String", "pending: Bool", "empty: Bool"],
             ),
             ("Answer", &["continuation: Bool", "text: String"]),
-            (
-                "Limit",
-                &[
-                    "input: Int",
-                    "added: Int",
-                    "window: pank/status.Optional(Int)",
-                    "reset_threshold: pank/status.Optional(Int)",
-                ],
-            ),
-            (
-                "Projected",
-                &[
-                    "bytes: Int",
-                    "window: pank/status.Optional(Int)",
-                    "reset_threshold: pank/status.Optional(Int)",
-                ],
-            ),
+            ("Limit", &["input: Int", "added: Int", "window: Int"]),
+            ("Projected", &["bytes: Int", "window: Int"]),
             ("Cache", &["List(Request)"]),
             (
                 "Usage",
                 &[
                     "summary: String",
                     "input: pank/status.Optional(Int)",
-                    "window: pank/status.Optional(Int)",
+                    "window: Int",
                     "requests: List(Request)",
                 ],
             ),
@@ -967,7 +930,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                     "total: Int",
                     "notice: String",
                     "input: pank/status.Optional(Int)",
-                    "window: pank/status.Optional(Int)",
+                    "window: Int",
                 ],
             ),
             (

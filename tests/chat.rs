@@ -50,6 +50,8 @@ use tokio::{
     sync::mpsc,
 };
 
+const WINDOW: std::num::NonZeroU32 = std::num::NonZeroU32::new(272_000).expect("window");
+
 const BUILD: &str = "## Phase 1: Build\n\nKeep this original scope even if PLAN.md is renumbered. Do not select work by the old number.";
 const REVIEW: &str = "## Phase 2: Review\n\nKeep this original scope even if PLAN.md is renumbered. Do not select work by the old number.";
 
@@ -283,7 +285,14 @@ async fn provider_revisions_follow_accepted_configuration() {
     let client = reqwest::Client::new();
     let local = Some(port);
     let (sender, _receiver) = mpsc::channel(16);
-    let turn = chat::send(&client, local, &selected, &mut conversation, &sender);
+    let turn = chat::send(
+        WINDOW,
+        &client,
+        local,
+        &selected,
+        &mut conversation,
+        &sender,
+    );
     let mock = async {
         let (socket, _, _) = capture(&server).await;
         respond(socket, "usable").await;
@@ -304,7 +313,14 @@ async fn nonterminal_completion_never_commits_partial_output() {
     let provider = provider::preset("codex/test:low").expect("provider");
     let mut conversation = Conversation::default();
     let (sender, mut receiver) = mpsc::channel(16);
-    let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
+    let turn = chat::send(
+        WINDOW,
+        &client,
+        local,
+        &provider,
+        &mut conversation,
+        &sender,
+    );
     let mock = async {
         let (mut socket, _, _) = capture(&server).await;
         let delta = serde_json::json!({"type":"response.output_text.delta","delta":"partial"});
@@ -1192,8 +1208,9 @@ async fn turns(port: u16) {
     let instructions = extensions.join("instructions.gleam");
     let roles = pank::roles::Roles::new();
     let local = Some(port);
-    let parent = pank::orchestration::parent(roles, None, &client, local, &handlers, &instructions)
-        .expect("parent");
+    let parent =
+        pank::orchestration::parent(roles, WINDOW, &client, local, &handlers, &instructions)
+            .expect("parent");
     let mut history = Conversation::default();
     for (prompt, expected) in [("first", "alpha"), ("second", "beta")] {
         let directory = root.clone();
@@ -1226,7 +1243,7 @@ async fn automatic_tool_continuation_beyond_128_requests() {
         .push(serde_json::json!({"role":"user","content":"long turn"}));
     let (sender, _receiver) = mpsc::channel(512);
     let local = Some(port);
-    let send = chat::send(&client, local, &provider, &mut history, &sender);
+    let send = chat::send(WINDOW, &client, local, &provider, &mut history, &sender);
     let serve = async {
         for index in 0_usize..128 {
             let (mut socket, body, _) = capture(&server).await;
@@ -1344,7 +1361,7 @@ async fn live_policy() {
     let first = "first".to_owned();
     steering::push(&steering, first);
     let turn = chat::Turn {
-        context: None,
+        context: WINDOW,
         agent: chat::Agent::Main(None),
         origin: pank::events::TurnOrigin::User,
         registry: &registry,
@@ -1445,7 +1462,7 @@ async fn tool_continuation() {
     };
     let (sender, mut receiver) = mpsc::channel(8);
     let local = Some(port);
-    let turn = chat::send(&client, local, &provider, &mut history, &sender);
+    let turn = chat::send(WINDOW, &client, local, &provider, &mut history, &sender);
     let ((), result) = tokio::join!(mock, turn);
     result.expect("tool");
     tokio::fs::remove_file(path).await.expect("cleanup");
@@ -1507,7 +1524,7 @@ async fn delegation_channel_errors_are_distinct() {
         let channel = Some(delegation);
         let turn = chat::Turn {
             agent: chat::Agent::Main(channel),
-            context: None,
+            context: WINDOW,
             handlers: None,
             origin: pank::events::TurnOrigin::User,
             progress: None,
@@ -1928,7 +1945,14 @@ async fn caching_preserves_prefix_and_distinguishes_unreported_reads() {
             Ok::<(), chat::Error>(())
         };
         let local = Some(port);
-        let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
+        let turn = chat::send(
+            WINDOW,
+            &client,
+            local,
+            &provider,
+            &mut conversation,
+            &sender,
+        );
         let ((), metrics) = tokio::try_join!(mock, turn).expect("request");
         assert_eq!(
             chat::cache_report(&metrics.cache, 0, None).await,
@@ -1961,7 +1985,14 @@ async fn malformed_quota_reset_preserves_reply_and_usage() {
     let mut conversation = Conversation::default();
     let (sender, mut receiver) = mpsc::channel(8);
     let local = Some(port);
-    let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
+    let turn = chat::send(
+        WINDOW,
+        &client,
+        local,
+        &provider,
+        &mut conversation,
+        &sender,
+    );
     let ((), result) = tokio::join!(mock, turn);
     let window = result.expect("reply").five_hour.expect("quota");
     assert_eq!(window.reset_at, None);
@@ -1996,7 +2027,7 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
         socket.write_all(bytes).await.expect("reply");
         let (mut final_socket, next, _) = capture(&server).await;
         assert_eq!(next.get("instructions"), first.get("instructions"));
-        let report = "Context: 1 of 1 turns active. Omitted: []\nLast request: 170000 input tokens left against Pank's 400000 budget.\nRequest 1: input 230000, cached 210000, written 1000";
+        let report = "Context: 1 of 1 turns active. Omitted: []\nLast request: 42000 input tokens left against Pank's 272000 budget.\nRequest 1: input 230000, cached 210000, written 1000";
         let expected = serde_json::json!([user,call,{"type":"function_call_output","call_id":"status","output":report}]);
         assert_eq!(next.get("input"), Some(&expected));
         final_socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("finish");
@@ -2008,7 +2039,14 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("bundled provider");
     let (sender, _receiver) = mpsc::channel(8);
     let local = Some(port);
-    let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
+    let turn = chat::send(
+        WINDOW,
+        &client,
+        local,
+        &provider,
+        &mut conversation,
+        &sender,
+    );
     let ((), metrics) = tokio::try_join!(mock, turn).expect("metrics");
     assert_eq!(metrics.cache.len(), 2);
     assert!(conversation.omitted.is_empty());
@@ -2054,7 +2092,14 @@ async fn stop_reminder_only_reaches_next_request_above_target() {
             socket.write_all(bytes).await.expect("reply");
         };
         let local = Some(port);
-        let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
+        let turn = chat::send(
+            WINDOW,
+            &client,
+            local,
+            &provider,
+            &mut conversation,
+            &sender,
+        );
         let ((), result) = tokio::join!(mock, turn);
         result.expect("request");
         assert_eq!(conversation.history, archive);
@@ -2101,7 +2146,14 @@ async fn replay_fixture(fixture: &serde_json::Value) -> chat::Metrics {
     let mut conversation = Conversation::default();
     let (sender, mut receiver) = mpsc::channel(8);
     let local = Some(port);
-    let turn = chat::send(&client, local, &provider, &mut conversation, &sender);
+    let turn = chat::send(
+        WINDOW,
+        &client,
+        local,
+        &provider,
+        &mut conversation,
+        &sender,
+    );
     let ((), result) = tokio::join!(mock, turn);
     let metrics = result.expect("valid reply survives optional metadata");
     assert!(matches!(

@@ -14,6 +14,7 @@ pub fn snapshot(
     width: u16,
 ) -> Result<status::Status, io::Error> {
     let details = extensions::model_details(settings);
+    let context = details.context.get();
     let now = crate::facts::clock();
     let (short, long) = measurements::windows(&model.measurements, provider, now);
     let name = provider.name.clone();
@@ -32,7 +33,7 @@ pub fn snapshot(
             .values()
             .filter_map(|setting| setting.mode.clone())
             .collect(),
-        context: details.context,
+        context: Some(context),
         usage: measurements::usage(&model.measurements, provider),
         short,
         long,

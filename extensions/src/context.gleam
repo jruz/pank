@@ -1,10 +1,6 @@
 import pank/context as c
 import pank/status as s
 
-const context_budget = 400_000
-
-const window_percent = 75
-
 const bytes_per_token = 3
 
 const cache_rows = 10
@@ -14,19 +10,6 @@ const session_page_bytes = 32_000
 const instructions =
   "To continue with fresh context when necessary, reply with exactly /handoff and nothing else."
 
-pub fn budget(window) {
-  case window {
-    s.Absent -> context_budget
-    s.Present(size) -> {
-      let limit = size * window_percent / 100
-      case limit < context_budget {
-        True -> limit
-        False -> context_budget
-      }
-    }
-  }
-}
-
 fn remaining(size, used) {
   case size > used {
     True -> size - used
@@ -34,12 +17,7 @@ fn remaining(size, used) {
   }
 }
 
-fn limit(input, added, window, reset_threshold) {
-  let shared = budget(window)
-  let threshold = case reset_threshold {
-    s.Present(tokens) if tokens < shared -> tokens
-    _ -> shared
-  }
+fn limit(input, added, threshold) {
   case input + added / bytes_per_token >= threshold {
     True -> c.Compact
     False -> c.Skip
@@ -321,8 +299,7 @@ fn cache(rows) {
   }
 }
 
-fn report(summary, input, window, rows) {
-  let size = budget(window)
+fn report(summary, input, size, rows) {
   let left = case input {
     s.Absent -> "--"
     s.Present(n) -> remaining(size, n) |> s.number
@@ -473,9 +450,8 @@ pub fn decide(event: c.Event) -> c.Decision {
     c.Workflow(command, _, empty) -> workflow(command, empty)
     c.Answer(False, "/handoff") -> c.Handoff
     c.Answer(_, _) -> c.Skip
-    c.Limit(input, added, window, threshold) ->
-      limit(input, added, window, threshold)
-    c.Projected(bytes, window, threshold) -> limit(0, bytes, window, threshold)
+    c.Limit(input, added, threshold) -> limit(input, added, threshold)
+    c.Projected(bytes, threshold) -> limit(0, bytes, threshold)
     c.Cache(rows) -> c.Text(cache(rows))
     c.Usage(summary, input, window, rows) ->
       c.Text(report(summary, input, window, rows))
@@ -493,8 +469,7 @@ fn compact(n) {
   }
 }
 
-fn context_title(active, total, input, window) {
-  let size = budget(window)
+fn context_title(active, total, input, size) {
   let left = case input {
     s.Absent -> compact(size) <> " token budget"
     s.Present(n) ->

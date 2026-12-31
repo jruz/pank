@@ -82,8 +82,9 @@ pub async fn run(view: super::View) {
     let client = reqwest::Client::new();
     let directory = path::Path::new("extensions");
     let roles = roles::Roles::new();
+    let window = std::num::NonZeroU32::new(272_000).expect("window");
     let parent =
-        orchestration::parent(roles, None, &client, None, directory, directory).expect("parent");
+        orchestration::parent(roles, window, &client, None, directory, directory).expect("parent");
     let count = atomic::AtomicUsize::new(0);
     let (keys, mut rx) = mpsc::unbounded_channel();
     let (sends, mut enqueued) = mpsc::unbounded_channel();

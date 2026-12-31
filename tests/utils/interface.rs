@@ -314,7 +314,7 @@ fn worker(id: u8, role: &str, assignment: &str, output: &str, state: &str) -> to
         state: worker_state,
         tokens,
         tools: sync::Arc::new(history),
-        window: None,
+        window: std::num::NonZeroU32::new(400_000).expect("window"),
     }
 }
 

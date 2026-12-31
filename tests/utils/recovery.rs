@@ -88,8 +88,16 @@ async fn setup(port: u16, case: Case) -> Core {
     let definitions = extensions::configured_roles(&mut settings).expect("roles");
     let client = reqwest::Client::new();
     let local = Some(port);
-    let parent = orchestration::parent(definitions, None, &client, local, &handlers, &instructions)
-        .expect("parent");
+    let window = std::num::NonZeroU32::new(272_000).expect("window");
+    let parent = orchestration::parent(
+        definitions,
+        window,
+        &client,
+        local,
+        &handlers,
+        &instructions,
+    )
+    .expect("parent");
     let provider = provider::preset("codex/gpt-6.3-astra:medium").expect("provider");
     let root = path::PathBuf::from("../.config/pank/sessions");
     let project = format!("fixture-{port}");

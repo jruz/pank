@@ -32,7 +32,6 @@ pub fn handle(name: String, event: p.Event) -> p.Reply {
       p.Content(document.Str(document.join(texts, "\n")))
     }
     p.Rejection(status, raw, _) -> rejection.decode(status, raw)
-    p.ResetThreshold(_) -> p.SharedBudget
     p.QuotaSlot(_) -> p.Untracked
     p.Status(_) -> p.Windows([])
     _ -> p.Invalid("Unsupported provider operation for " <> name)

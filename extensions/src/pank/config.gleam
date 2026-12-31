@@ -86,9 +86,16 @@ pub fn subagent(
   )
 }
 
+pub type ContextOverride {
+  ProviderLimit(provider: String, tokens: Int)
+  ModelLimit(provider: String, model: String, tokens: Int)
+}
+
 pub type Settings {
   Settings(
     models: List(Preset),
+    context_limit: Optional(Int),
+    context_overrides: List(ContextOverride),
     edit_strategy: String,
     request_retries: Int,
     response_timeout: Int,
@@ -111,6 +118,8 @@ pub type Settings {
 pub fn defaults() -> Settings {
   Settings(
     models: [preset("codex/gpt-6.3-astra:medium")],
+    context_limit: Absent,
+    context_overrides: [],
     edit_strategy: "all",
     request_retries: 6,
     response_timeout: 300,
@@ -158,6 +167,52 @@ pub type ProviderCatalog {
     cache_seconds: Optional(Int),
     models: List(ModelSpec),
   )
+}
+
+fn configured_limit(provider, model, overrides, fallback) {
+  case overrides {
+    [] -> fallback
+    [ModelLimit(p, m, tokens), ..] if p == provider && m == model ->
+      Present(tokens)
+    [ProviderLimit(p, tokens), ..rest] if p == provider ->
+      configured_limit(provider, model, rest, Present(tokens))
+    [_, ..rest] -> configured_limit(provider, model, rest, fallback)
+  }
+}
+
+pub fn effective_limit(provider, model, window, global, overrides) {
+  case window, configured_limit(provider, model, overrides, global) {
+    Present(size), Present(limit) if size < limit -> window
+    _, Absent -> window
+    _, limit -> limit
+  }
+}
+
+fn limit_models(provider, models: List(ModelSpec), global, overrides) {
+  case models {
+    [] -> []
+    [model, ..rest] -> {
+      let limit =
+        effective_limit(provider, model.name, model.context, global, overrides)
+      [
+        ModelSpec(..model, context: limit),
+        ..limit_models(provider, rest, global, overrides)
+      ]
+    }
+  }
+}
+
+pub fn limit_catalog(catalog: List(ProviderCatalog), global, overrides) {
+  case catalog {
+    [] -> []
+    [provider, ..rest] -> {
+      let models = limit_models(provider.id, provider.models, global, overrides)
+      [
+        ProviderCatalog(..provider, models: models),
+        ..limit_catalog(rest, global, overrides)
+      ]
+    }
+  }
 }
 
 pub type SavedCatalog {

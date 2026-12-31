@@ -154,7 +154,7 @@ pub enum Agent<'session> {
 
 pub struct Turn<'session> {
     pub agent: Agent<'session>,
-    pub context: Option<u32>,
+    pub context: std::num::NonZeroU32,
     pub handlers: Option<&'session std::path::Path>,
     pub origin: events::TurnOrigin,
     pub progress: Option<tokio::sync::watch::Sender<Metrics>>,
@@ -219,7 +219,6 @@ enum Source {
 }
 
 struct Assembled {
-    reset_threshold: Option<std::num::NonZeroU32>,
     restriction: Option<String>,
     runtime: Runtime,
 }
@@ -981,7 +980,7 @@ async fn stream(
 pub async fn usage_report(
     input: &Conversation,
     metrics: &Metrics,
-    window: Option<u32>,
+    window: std::num::NonZeroU32,
     handlers: Option<&std::path::Path>,
 ) -> String {
     let summary = context::report(input);
@@ -991,7 +990,7 @@ pub async fn usage_report(
 async fn usage_snapshot(
     summary: String,
     metrics: &Metrics,
-    window: Option<u32>,
+    window: std::num::NonZeroU32,
     handlers: Option<&std::path::Path>,
 ) -> String {
     let input = metrics.usage.as_ref().and_then(requests::input);
@@ -1695,6 +1694,7 @@ async fn finish_tool(
 
 #[tracing::instrument(skip_all)]
 pub async fn send(
+    context: std::num::NonZeroU32,
     client: &reqwest::Client,
     local_port: Option<u16>,
     provider: &Provider,
@@ -1704,7 +1704,7 @@ pub async fn send(
     let registry = jobs::Registry::default();
     let steering = Steering::default();
     let turn = Turn {
-        context: None,
+        context,
         agent: Agent::Main(None),
         handlers: None,
         origin: events::TurnOrigin::User,
@@ -1771,9 +1771,7 @@ async fn assemble(
     }
     let fresh = restriction.is_none();
     runtime::select_tools(&mut runtime, names, fresh, options)?;
-    let reset_threshold = runtime::reset_threshold(&mut runtime, provider)?;
     let assembled = Assembled {
-        reset_threshold,
         restriction,
         runtime,
     };
@@ -1828,7 +1826,6 @@ async fn hand_off(
                 input: tokens,
                 added,
                 window: turn.context,
-                reset_threshold: active.reset_threshold,
             },
         )
         .await?
@@ -2083,7 +2080,6 @@ async fn compact(
         ContextEvent::Projected {
             bytes: restored,
             window: turn.context,
-            reset_threshold: active.reset_threshold,
         },
     )
     .await?

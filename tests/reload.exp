@@ -881,7 +881,8 @@ pub fn render() -> h.View { render() }}
     starts 2
     if {![string match "*--resume stand-in --resume-session-at=reply-3" [string trim [recorded arguments]]]} {error "Session was not resumed: [recorded arguments]"}
     if {[string first "conversation-history" [recorded received]] >= 0} {error "Resumed session replayed its history"}
-    contextFile $directory {400_000 3000 {Continue the previous conversation.} {fixture pointer}}
+    writeModule $directory/config.gleam [settings {models: [c.preset("claude/claude-sonnet-5-6:low")], load_agents_md: c.NoAgentsMd, context_limit: c.Present(3000)}]
+    contextFile $directory {{Continue the previous conversation.} {fixture pointer}}
     exec tmux send-keys -t $pane tools Enter
     screen "Context compacted at budget limit"
     settled "Reply 1"
@@ -969,7 +970,7 @@ pub fn render() -> h.View { render() }}
         proc reloadPresets {presets} {
             config {spinner: 0}
             screen "Type mismatch"
-            models $presets
+            models $presets {context_overrides: [c.ModelLimit("codex", "gpt-reserve", 100_000)]}
             still
             absent "Provider error:"
         }
@@ -2065,7 +2066,7 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 200000, cached 50000, written --"
     exec tmux send-keys -t $pane /usage Enter
-    screen "4000 input tokens left against Pank's 204000 budget"
+    screen "72000 input tokens left against Pank's 272000 budget"
     gleam agent [bundledView agent {{t.Timeout -> d.Num(60)} {t.Timeout -> d.Num(1)}}]
     exec tmux send-keys -t $pane deadline Enter
     screen "deadline verified"
@@ -2179,7 +2180,7 @@ pub fn render(data: s.Status) -> s.Rows {
         settled "$turn answered"
     }
     exec tmux send-keys -t $pane /context Enter
-    screen "Context: 2 of 2 turns active · 4k of 204k tokens left after the last request"
+    screen "Context: 2 of 2 turns active · 72k of 272k tokens left after the last request"
     herdr blocked "Select context turns"
     puts [screen "› ✓ 1  first prompt"]
     screen "✓ 2  second prompt"

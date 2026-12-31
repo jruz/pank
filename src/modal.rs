@@ -15,7 +15,7 @@ use ratatui::{
 
 use pank_gleam::contracts::chat;
 use pank_gleam::contracts::context as policy;
-use std::{collections::BTreeMap, io, num::NonZeroU32, sync::Arc};
+use std::{io, num::NonZeroU32, sync::Arc};
 use unicode_width::UnicodeWidthStr as _;
 
 pub type ToolsView = live::View<chat::ToolsSnapshot, Option<chat::ToolsOutput>>;
@@ -349,7 +349,7 @@ fn entry_item(history: &tool_log::History, index: usize) -> Option<chat::ToolCar
     }
 }
 
-fn worker_item(worker: &tool_log::Snapshot, budget: NonZeroU32) -> chat::ToolCardItem {
+fn worker_item(worker: &tool_log::Snapshot) -> chat::ToolCardItem {
     let card = chat::WorkerCard {
         id: worker.id.clone(),
         session: worker.session.clone(),
@@ -360,7 +360,7 @@ fn worker_item(worker: &tool_log::Snapshot, budget: NonZeroU32) -> chat::ToolCar
         message: worker.message.clone(),
         output: worker.output.clone(),
         tokens: worker.tokens,
-        budget,
+        budget: worker.window,
         settlement: worker.settlement.clone(),
     };
     let boxed = Box::new(card);
@@ -368,35 +368,29 @@ fn worker_item(worker: &tool_log::Snapshot, budget: NonZeroU32) -> chat::ToolCar
 }
 
 #[must_use]
-pub fn tools_snapshot(
-    history: &History,
-    width: usize,
-    worker_limit: usize,
-    budgets: &BTreeMap<Option<u32>, NonZeroU32>,
-) -> Option<chat::ToolsSnapshot> {
+pub fn tools_snapshot(history: &History, width: usize, worker_limit: usize) -> chat::ToolsSnapshot {
     if history.help.is_some() || history.selector.is_some() || history.mode == Mode::Chat {
-        return Some(chat::ToolsSnapshot {
+        return chat::ToolsSnapshot {
             mode: chat::ToolMode::Main,
             expanded: false,
             width,
             items: Vec::new(),
-        });
+        };
     }
     if history.mode != Mode::Full {
         let items = tool_log::recent(&history.log)
             .filter_map(|index| entry_item(&history.log, index))
             .collect();
-        return Some(chat::ToolsSnapshot {
+        return chat::ToolsSnapshot {
             mode: chat::ToolMode::Main,
             expanded: history.expanded,
             width,
             items,
-        });
+        };
     }
     let mut items = Vec::new();
     for worker in &history.workers {
-        let budget = *budgets.get(&worker.window)?;
-        let header = worker_item(worker, budget);
+        let header = worker_item(worker);
         items.push(header);
         for index in tool_log::recent(&worker.tools).take(worker_limit) {
             if let Some(item) = entry_item(&worker.tools, index) {
@@ -404,19 +398,19 @@ pub fn tools_snapshot(
             }
         }
     }
-    Some(chat::ToolsSnapshot {
+    chat::ToolsSnapshot {
         mode: chat::ToolMode::Subagents,
         expanded: history.worker_expanded,
         width,
         items,
-    })
+    }
 }
 
 pub fn update(
     view: &View,
     history: &History,
     input: Option<u32>,
-    window: Option<u32>,
+    window: NonZeroU32,
     columns: u16,
 ) -> io::Result<()> {
     if let Some(selector) = &history.selector {

@@ -2,17 +2,15 @@ import context
 import lifecycle
 import pank/context as c
 import pank/lifecycle as hook
-import pank/status
 import pank/stop as s
 import stop
 
 pub fn compaction_counts_added_bytes_at_budget_boundary_test() {
-  let window = status.Present(100_000)
-  assert context.decide(c.Limit(74_999, 2, window, status.Absent)) == c.Skip
-  assert context.decide(c.Limit(74_999, 3, window, status.Absent)) == c.Compact
-  assert context.decide(c.Projected(224_999, window, status.Absent)) == c.Skip
-  assert context.decide(c.Projected(225_000, window, status.Absent))
-    == c.Compact
+  let window = 75_000
+  assert context.decide(c.Limit(74_999, 2, window)) == c.Skip
+  assert context.decide(c.Limit(74_999, 3, window)) == c.Compact
+  assert context.decide(c.Projected(224_999, window)) == c.Skip
+  assert context.decide(c.Projected(225_000, window)) == c.Compact
 }
 
 pub fn continuation_cannot_trigger_another_handoff_test() {

@@ -73,7 +73,6 @@ pub enum Event {
         status: Json,
         details: Json,
     },
-    ResetThreshold(domain::ModelId),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -118,7 +117,6 @@ pub enum Reply {
     Activity(Json, Box<State>),
     Record(Json),
     Invocation(Option<(Json, Json)>),
-    ResetThreshold(Option<std::num::NonZeroU32>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -361,7 +359,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                     "details: pank/document.Json",
                 ],
             ),
-            ("ResetThreshold", &["ModelId"]),
         ],
     )?;
     schema::variants(
@@ -411,8 +408,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Record", &[JSON]),
             ("Call", &[JSON, JSON]),
             ("NoCall", &[]),
-            ("SharedBudget", &[]),
-            ("ResetAt", &["tokens: Int"]),
         ],
     )
 }
@@ -504,11 +499,6 @@ fn event(input: &Event) -> Result<Value, String> {
                 encode(details)?,
             ],
         ),
-        Event::ResetThreshold(model) => {
-            let name = domain::model_name(model);
-            let id = variant(0, [text(name)]);
-            variant(20, [id])
-        }
     };
     Ok(data)
 }
@@ -645,19 +635,6 @@ pub(super) fn handle(
         }
         (28, []) => {
             let reply = Reply::Invocation(None);
-            Ok(reply)
-        }
-        (29, []) => {
-            let reply = Reply::ResetThreshold(None);
-            Ok(reply)
-        }
-        (30, [Value::Integer(tokens)]) => {
-            let raw = u32::try_from(*tokens)
-                .map_err(|error| format!("Invalid reset threshold {tokens}: {error}"))?;
-            let threshold = std::num::NonZeroU32::new(raw)
-                .ok_or_else(|| "Reset threshold must be positive".to_owned())?;
-            let limit = Some(threshold);
-            let reply = Reply::ResetThreshold(limit);
             Ok(reply)
         }
         _ => {

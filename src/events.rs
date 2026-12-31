@@ -230,7 +230,7 @@ pub struct Bus {
 
 #[derive(Clone)]
 pub struct Choice {
-    pub context: Option<u32>,
+    pub context: std::num::NonZeroU32,
     pub provider: provider::Provider,
 }
 
@@ -520,7 +520,11 @@ pub fn progress(emitter: &Emitter, tool: &str, change: &Change) {
     emit(emitter, &event);
 }
 
-pub fn select_model(emitter: &Emitter, provider: &provider::Provider, context: Option<u32>) {
+pub fn select_model(
+    emitter: &Emitter,
+    provider: &provider::Provider,
+    context: std::num::NonZeroU32,
+) {
     update_model(emitter, None, provider, context);
 }
 
@@ -528,7 +532,7 @@ pub fn update_model(
     emitter: &Emitter,
     explicit_previous: Option<&provider::Provider>,
     provider: &provider::Provider,
-    context: Option<u32>,
+    context: std::num::NonZeroU32,
 ) {
     enum Change {
         Model,

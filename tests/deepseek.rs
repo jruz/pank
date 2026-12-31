@@ -67,7 +67,8 @@ async fn turn(
     let selected = provider::preset(preset).expect("preset");
     let (sender, mut receiver) = mpsc::channel(256);
     let local = Some(port);
-    let result = chat::send(&client, local, &selected, conversation, &sender).await;
+    let window = std::num::NonZeroU32::new(272_000).expect("window");
+    let result = chat::send(window, &client, local, &selected, conversation, &sender).await;
     drop(sender);
     let mut updates = Vec::new();
     while let Some(update) = receiver.recv().await {

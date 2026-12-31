@@ -366,6 +366,14 @@ pub async fn refresh(settings: &mut Settings) {
         let outcome = result
             .map_err(io::Error::other)
             .and_then(std::convert::identity);
+        let outcome = outcome.and_then(|candidate| {
+            if let Some(selection) = &candidate
+                && generation(settings).is_some()
+            {
+                settings_policy::refresh_context(&mut settings.conversation, &selection.catalog)?;
+            }
+            Ok(candidate)
+        });
         publish(settings, outcome);
         return;
     }

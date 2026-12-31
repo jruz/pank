@@ -150,10 +150,6 @@ pub struct Screen {
     views: Views,
 }
 
-type BudgetView = live::View<
-    Vec<Option<u32>>,
-    Option<std::collections::BTreeMap<Option<u32>, std::num::NonZeroU32>>,
->;
 type ConversationView =
     live::View<chat_view::ConversationSnapshot, Option<chat_view::ConversationOutput>>;
 type MessagesView = live::View<chat_view::MessagesSnapshot, Option<Vec<chat_view::MessageRow>>>;
@@ -176,7 +172,6 @@ struct Views {
     activity_until: Option<tokio::time::Instant>,
     bindings: prompt::Keys,
     blocks: Vec<(String, appearance::Panel)>,
-    budget: BudgetView,
     bus: Bus,
     cache: live::View<Option<cache::Timing>, cache::Notice>,
     colors: theme::Palette,
@@ -305,7 +300,7 @@ fn is_visible(views: &Views, extension: Extension) -> bool {
     views.visible.contains(&extension)
 }
 
-fn budget_source(root: &std::path::Path) -> live::Source {
+fn context_source(root: &std::path::Path) -> live::Source {
     const BUNDLED: &str = policy::SOURCE;
     match config::gleam(handoff::FILE) {
         Some(path) => {
@@ -318,17 +313,6 @@ fn budget_source(root: &std::path::Path) -> live::Source {
         }
         None => live::Source::Bundled(BUNDLED),
     }
-}
-
-async fn start_budget(
-    session: &pank_gleam::Session,
-    root: &std::path::Path,
-) -> io::Result<BudgetView> {
-    let source = budget_source(root);
-    let mut view = live::start(session, source, &chat_view::EFFECTIVE_BUDGET)?;
-    live::update(&view, vec![None]);
-    live::changed(&mut view).await?;
-    Ok(view)
 }
 
 async fn start_conversation(
@@ -404,10 +388,9 @@ async fn start_tools(
 async fn start_chat_views(
     session: &pank_gleam::Session,
     root: &std::path::Path,
-) -> io::Result<(ActivityView, BudgetView, MessagesView, ConversationView)> {
+) -> io::Result<(ActivityView, MessagesView, ConversationView)> {
     tokio::try_join!(
         start_activity(session, root),
-        start_budget(session, root),
         start_messages(session, root),
         start_conversation(session, root),
     )
@@ -417,7 +400,7 @@ async fn load_overlays(
     session: &pank_gleam::Session,
     directory: &std::path::Path,
 ) -> io::Result<Box<Overlays>> {
-    let source = budget_source(directory);
+    let source = context_source(directory);
     let context = live::start(session, source, &policy::VIEW)?;
     let (help, tools) = tokio::try_join!(
         command_host::start_help(session, directory),
@@ -512,7 +495,7 @@ pub async fn new_screen(
     let prompt_state = prompt_input(&model);
     let overlays = load_overlays(&session, extensions);
     let (
-        (activity, budget, messages, responses),
+        (activity, messages, responses),
         (bindings, mouse, mut prompt),
         (wording, interface),
         (commands, preview),
@@ -554,7 +537,6 @@ pub async fn new_screen(
         notices,
         refresh: tokio::time::interval(REFRESH),
         activity,
-        budget,
         completion: completion::Menu::default(),
         activity_until: None,
         messages,
@@ -994,7 +976,6 @@ fn messages_snapshot(
         views.layout_error.clone(),
         live::error(&views.theme, "Theme"),
         live::error(&views.wording, "Interface"),
-        live::error(&views.budget, "Budget"),
         live::error(&views.overlays.tools, "Tool view"),
         crate::facts::error(&views.facts),
         views.theme_error.clone(),
@@ -1527,13 +1508,6 @@ fn update_views(
         window,
         area.width,
     )?;
-    let mut windows = std::collections::BTreeSet::from([None]);
-    windows.insert(extensions::model_details(&views.settings).context);
-    for worker in &model.transcript.tools.workers {
-        windows.insert(worker.window);
-    }
-    let window_list = windows.into_iter().collect::<Vec<_>>();
-    live::update(&views.budget, window_list);
     if is_visible(views, Extension::Conversation) {
         let show_age = !is_visible(views, Extension::Messages)
             || !matches!(live::value(&views.cache), cache::Notice::Expired(_));
@@ -1552,19 +1526,13 @@ fn update_views(
         let snapshot = activity_snapshot(views, model, area.width);
         live::update(&views.activity, snapshot);
     }
-    let Some(budgets) = live::value(&views.budget) else {
-        return Ok(prepared);
-    };
     let modal_width = usize::from(area.width).saturating_sub(6);
     let tools_data = modal::tools_snapshot(
         &model.transcript.tools,
         modal_width,
         views.interface.worker_limit,
-        &budgets,
     );
-    if let Some(snapshot) = tools_data {
-        live::update(&views.overlays.tools, snapshot);
-    }
+    live::update(&views.overlays.tools, tools_data);
     Ok(prepared)
 }
 fn view(
@@ -1807,19 +1775,13 @@ fn settings_event(
 }
 
 async fn chat_views_changed(
-    (messages, activity, responses, budget): (
-        &mut MessagesView,
-        &mut ActivityView,
-        &mut ConversationView,
-        &mut BudgetView,
-    ),
+    (messages, activity, responses): (&mut MessagesView, &mut ActivityView, &mut ConversationView),
     (show_messages, show_activity, show_conversation): (bool, bool, bool),
 ) -> io::Result<()> {
     tokio::select! {
         result = live::changed(messages), if show_messages => result,
         result = live::changed(activity), if show_activity => result,
         result = live::changed(responses), if show_conversation => result,
-        result = live::changed(budget) => result,
     }
 }
 
@@ -1873,7 +1835,6 @@ async fn background(
                 &mut screen.views.messages,
                 &mut screen.views.activity,
                 &mut screen.views.responses,
-                &mut screen.views.budget,
             ),
             show_chat,
         ) => {

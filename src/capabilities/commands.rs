@@ -204,6 +204,7 @@ fn setting_entry(provider: &provider::Provider, key: &str) -> Option<commands::S
 fn model_info(settings: &extensions::Settings) -> commands::ModelInfo {
     let active = extensions::active(settings);
     let details = extensions::model_details(settings);
+    let context = details.context.to_string();
     commands::ModelInfo {
         provider: active.name.clone(),
         name: active.model.clone(),
@@ -212,7 +213,7 @@ fn model_info(settings: &extensions::Settings) -> commands::ModelInfo {
         reasoning_summary: setting_entry(&active, "reasoning-summary"),
         verbosity: setting_entry(&active, "verbosity"),
         service_tier: setting_entry(&active, "service-tier"),
-        context: details.context.map(|value| value.to_string()),
+        context: Some(context),
         maximum: active.maximum,
     }
 }

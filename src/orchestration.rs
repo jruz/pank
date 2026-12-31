@@ -6,7 +6,7 @@ use std::{env, path};
 use tokio::sync::mpsc;
 
 pub struct Parent {
-    pub context: Option<u32>,
+    pub context: std::num::NonZeroU32,
     pub launch: model::Launch,
     pub roles: roles::Roles,
     pub tools: Option<std::collections::BTreeSet<String>>,
@@ -52,7 +52,7 @@ pub fn configured(
 
 pub fn parent(
     roles: roles::Roles,
-    context: Option<u32>,
+    context: std::num::NonZeroU32,
     client: &reqwest::Client,
     port: Option<u16>,
     handlers: &path::Path,

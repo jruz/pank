@@ -85,7 +85,6 @@ pub type Event {
     status: document.Json,
     details: document.Json,
   )
-  ResetThreshold(ModelId)
 }
 
 pub type State {
@@ -132,6 +131,4 @@ pub type Reply {
   Record(document.Json)
   Call(document.Json, document.Json)
   NoCall
-  SharedBudget
-  ResetAt(tokens: Int)
 }

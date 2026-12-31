@@ -269,7 +269,8 @@ async fn send(server: &net::TcpListener, conversation: &mut Conversation, text: 
     let local = Some(port);
     let cached: u32 = 2048;
     let expected = Some(cached);
-    let request = chat::send(&client, local, &provider, conversation, &sender);
+    let window = std::num::NonZeroU32::new(272_000).expect("window");
+    let request = chat::send(window, &client, local, &provider, conversation, &sender);
     let turn: BoxFuture<'_, Result<chat::Metrics, chat::Error>> = Box::pin(request);
     let reply = answer(server, expected);
     let (result, body) = tokio::join!(turn, reply);

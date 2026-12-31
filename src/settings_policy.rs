@@ -26,7 +26,7 @@ pub struct AllowedSettings(HashMap<String, Vec<String>>);
 #[derive(Clone)]
 pub struct Details {
     pub cache_seconds: Option<u32>,
-    pub context: Option<u32>,
+    pub context: std::num::NonZeroU32,
     pub label: String,
 }
 
@@ -157,7 +157,8 @@ pub async fn evaluate_sources(
     .map_err(io::Error::other)?;
     let saved = sources.saved.clone();
     let custom = crate::providers::declarations(&mut session, &sources.providers).await?;
-    let request = ModelRequest::Catalog(saved, custom);
+    let overrides = settings.context_overrides.clone();
+    let request = ModelRequest::Catalog(saved, custom, settings.context_limit, overrides);
     let ModelReply::Catalog(catalog) = contracts::request(&mut models_feature, request)
         .await
         .map_err(io::Error::other)?
@@ -462,6 +463,7 @@ fn resolve_preset(catalog: &[ProviderCatalog], preset: &Preset) -> io::Result<Pr
     for (name, setting) in &provider.settings {
         require_setting(&allowed, &provider, name, &setting.value)?;
     }
+    context_limit(provider_id, spec)?;
     Ok(provider)
 }
 
@@ -498,6 +500,30 @@ pub fn require_setting(
     }
 }
 
+fn context_limit(provider: &str, spec: &ModelSpec) -> io::Result<std::num::NonZeroU32> {
+    spec.context
+        .and_then(std::num::NonZeroU32::new)
+        .ok_or_else(|| {
+            let reason = format!(
+                "{provider}/{} has no context window. Set context_limit in config.gleam.",
+                spec.name
+            );
+            io::Error::other(reason)
+        })
+}
+
+pub fn refresh_context(choice: &mut Choice, catalog: &[ProviderCatalog]) -> io::Result<()> {
+    let preset = &choice.preset;
+    let model = catalog
+        .iter()
+        .find(|entry| entry.id == preset.name)
+        .and_then(|entry| entry.models.iter().find(|spec| spec.name == preset.model));
+    if let Some(spec) = model {
+        choice.details.context = context_limit(&preset.name, spec)?;
+    }
+    Ok(())
+}
+
 pub fn model_choice(catalog: &[ProviderCatalog], preset: Provider) -> io::Result<Choice> {
     let provider = find_provider(catalog, &preset.name)?;
     let spec = find_model(provider, &preset.model)?;
@@ -509,7 +535,7 @@ pub fn model_choice(catalog: &[ProviderCatalog], preset: Provider) -> io::Result
         allowed,
         details: Details {
             cache_seconds: provider.cache_seconds,
-            context: spec.context,
+            context: context_limit(&preset.name, spec)?,
             label: provider.label.clone(),
         },
         levels: spec.levels.clone(),
@@ -584,7 +610,7 @@ fn build_roles(
         })?;
         let context = find_provider(catalog, &provider.name)
             .and_then(|entry| find_model(entry, &provider.model))
-            .map(|spec| spec.context)
+            .and_then(|spec| context_limit(&provider.name, spec))
             .map_err(|error| {
                 let reason = error.to_string();
                 roles::Error::Config(reason)
@@ -649,6 +675,14 @@ fn compute_bindings(
 
     let pairs = [
         (settings.models != defaults.models, "models"),
+        (
+            settings.context_limit != defaults.context_limit,
+            "context-limit",
+        ),
+        (
+            settings.context_overrides != defaults.context_overrides,
+            "context-overrides",
+        ),
         (
             settings.edit_strategy != defaults.edit_strategy,
             "edit-strategy",

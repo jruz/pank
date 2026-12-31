@@ -485,7 +485,7 @@ async fn role_request(
                 }));
                 let args = serde_json::json!({"path":"AGENTS.md"});
                 let read = call("read", "rules", &args);
-                respond(socket, &[read], 204_000).await;
+                respond(socket, &[read], 272_000).await;
                 continue;
             } else {
                 reply("finished")
@@ -1184,7 +1184,10 @@ async fn terminated_worker_keeps_its_workspace_transcript() {
 async fn worker_hands_off_within_its_context_window() {
     let fixture = fixture("window", &[("listeners/shout.gleam", SHOUT)]).await;
 
-    let settings = CONFIG.replace("builder", "worker");
+    let settings = CONFIG.replace("builder", "worker").replace(
+        "..c.defaults(),",
+        r#"..c.defaults(), context_overrides: [c.ModelLimit("codex", "gpt-6.3-astra", 200_000)],"#,
+    );
     let config = fixture.root.join("config.gleam");
     fs::write(config, settings).await.expect("worker role");
     let file = fixture.root.join("large.txt");

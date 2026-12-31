@@ -7,7 +7,7 @@ use crate::{
     schema::{self, Field},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, marker::PhantomData, num::NonZeroU32};
+use std::{marker::PhantomData, num::NonZeroU32};
 
 const SOURCE: &str = include_str!("../../../../extensions/src/pank/chat.gleam");
 
@@ -26,13 +26,6 @@ const VALID_ROLES: &[&str] = &[
     "underline",
     "warning",
 ];
-
-const BUDGET_ENTRY: &str = "import context
-import pank/list
-import pank/status as s
-pub fn render(windows: List(s.Optional(Int))) -> List(Int) {
-  list.map(windows, context.budget)
-}";
 
 const CONVERSATION_ENTRY: &str = "import conversation
 import pank/chat as c
@@ -84,28 +77,6 @@ fn feature_modules(name: &'static str, source: &str, entry: &'static str) -> Vec
     ]
 }
 
-pub type BudgetMap = BTreeMap<Option<u32>, NonZeroU32>;
-
-pub const EFFECTIVE_BUDGET: Contract<Vec<Option<u32>>, Option<BudgetMap>> = Contract {
-    modules: |source| {
-        vec![
-            host::module("pank/facts", host::FACTS),
-            host::module("pank/sources", super::sources::SOURCE),
-            host::module("pank/status", status::SOURCE),
-            host::module("pank/context", super::context::TYPES),
-            super::list_module(),
-            host::module("context", source),
-            host::module("pank_entry", BUDGET_ENTRY),
-        ]
-    },
-    request: |windows| {
-        let input = Input::Budget(windows);
-        let request = Box::new(input);
-        Request::Chat(request)
-    },
-    reply: PhantomData,
-};
-
 pub const CONVERSATION: Contract<ConversationSnapshot, Option<ConversationOutput>> = Contract {
     modules: |source| feature_modules("conversation", source, CONVERSATION_ENTRY),
     request: |data| {
@@ -150,7 +121,6 @@ pub const TOOLS: Contract<ToolsSnapshot, Option<ToolsOutput>> = Contract {
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Input {
     Activity(Box<ActivitySnapshot>),
-    Budget(Vec<Option<u32>>),
     Conversation(ConversationSnapshot),
     Messages(MessagesSnapshot),
     Tools(ToolsSnapshot),
@@ -1158,35 +1128,6 @@ fn decode_tool_panel(value: &Value) -> Result<ToolPanel, String> {
     })
 }
 
-fn render_budget(
-    program: &run::Program,
-    modules: &[Module],
-    windows: &[Option<u32>],
-) -> Result<BTreeMap<Option<u32>, NonZeroU32>, String> {
-    let input = list_val(windows, |w| optional(*w, count));
-    let Value::List(items) = boundary::enter(program, modules, "render", input)? else {
-        let error = "Expected budget list".to_owned();
-        return Err(error);
-    };
-    let values: Vec<NonZeroU32> = run::items(&items)
-        .map(|item| {
-            let Value::Integer(number) = item else {
-                let error = "Expected Int budget".to_owned();
-                return Err(error);
-            };
-            let raw = u32::try_from(*number)
-                .map_err(|error| format!("Invalid budget: {number}: {error}"))?;
-            NonZeroU32::new(raw).ok_or_else(|| "Budget must be positive".to_owned())
-        })
-        .collect::<Result<_, _>>()?;
-    if values.len() != windows.len() {
-        let error = "Budget count mismatch".to_owned();
-        return Err(error);
-    }
-    let budgets = windows.iter().copied().zip(values).collect();
-    Ok(budgets)
-}
-
 fn render_conversation(
     program: &run::Program,
     modules: &[Module],
@@ -1272,10 +1213,6 @@ pub(super) fn answer(
     input: Input,
 ) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     match input {
-        Input::Budget(windows) => {
-            let result = render_budget(program, modules, &windows);
-            rmp_serde::to_vec(&result)
-        }
         Input::Conversation(snapshot) => {
             let result = render_conversation(program, modules, &snapshot);
             rmp_serde::to_vec(&result)
