@@ -78,8 +78,8 @@ pub fn mixed_baseline_displays_only_active_pipelines_test() {
   let first = baseline(rows)
   assert displayed(first.effects)
     == [
-      l.Badge("○ CI  org/repo · main · #6 · ", "Pending", l.Quiet, " · abc"),
-      l.Badge("● CI  org/repo · main · #4 · ", "Running", l.Active, " · abc"),
+      l.Badge("○ CI  org/repo · main · #6 · abc · ", "Pending", l.Quiet, ""),
+      l.Badge("● CI  org/repo · main · #4 · abc · ", "Running", l.Active, ""),
     ]
   let unchanged = fetched(first.state, branch, d.Arr(rows))
   let assert [l.Publish(..), l.Report(..), l.Timer(..)] = unchanged.effects

@@ -212,11 +212,12 @@ fn card(repo, p, t: l.Text) {
   let chars = t.split(commit, "")
   let short = list.take(chars, 7)
   let sha = d.join(short, "")
+  let number = d.field(p, "number")
   badge(
-    repo <> " · " <> target <> " · #" <> d.field(p, "number") <> " · ",
+    repo <> " · " <> target <> " · #" <> number <> " · " <> sha <> " · ",
     label,
     tone,
-    " · " <> sha,
+    "",
   )
 }
 
