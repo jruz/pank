@@ -128,7 +128,9 @@ fn user(
     let failed = status.is_some();
     lines.extend(status);
     if matches!(delivery, Delivery::Refused(_)) {
-        lines.push(Line::from(labels.refusal_hint.clone()));
+        let hint = labels.refusal_hint.clone();
+        let line = Line::from(hint);
+        lines.push(line);
     }
     let mut inset = surface_padding(area, padding, 1);
     if failed {

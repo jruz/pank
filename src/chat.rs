@@ -501,7 +501,8 @@ async fn rejected(
         }
         Ok(_) => {
             let action = runtime::Error::Action("rejection");
-            let source = Box::new(Error::Runtime(action));
+            let error = Error::Runtime(action);
+            let source = Box::new(error);
             Error::Unexplained { source, status }
         }
         Err(error) => {

@@ -319,14 +319,14 @@ fn choose(views: &Views) -> Option<Sample> {
             catalogs.push((name.to_owned(), catalog));
         }
     }
-    catalogs.extend(
-        views
-            .blocks
-            .iter()
-            .map(|(name, view)| (format!("block.{name}"), live::scenarios(view))),
-    );
+    let blocks = views
+        .blocks
+        .iter()
+        .map(|(name, view)| (format!("block.{name}"), live::scenarios(view)));
+    catalogs.extend(blocks);
     let catalogs: crate::listeners::debug::Surfaces = catalogs.into_iter().collect();
-    let key = crate::listeners::registry::surfaces(&views.listeners, catalogs.clone())?;
+    let surfaces = catalogs.clone();
+    let key = crate::listeners::registry::surfaces(&views.listeners, surfaces)?;
     let (owner, name) = key.strip_prefix("ui.")?.rsplit_once('.')?;
     let (owner, catalog) = catalogs.into_iter().find(|(id, _)| id == owner)?;
     Some(Sample {
@@ -446,16 +446,15 @@ async fn start_activity(
 ) -> io::Result<ActivityView> {
     let source = appearance::source(root, Extension::Activityline);
     let mut view = live::start(session, source, &chat_view::ACTIVITY)?;
-    live::update(
-        &view,
-        chat_view::Activity::Live(Box::new(chat_view::ActivitySnapshot {
-            session: chat_view::SessionActivity::Idle,
-            pauses: Vec::new(),
-            retries: Vec::new(),
-            call: None,
-            width: 80,
-        })),
-    );
+    let snapshot = Box::new(chat_view::ActivitySnapshot {
+        session: chat_view::SessionActivity::Idle,
+        pauses: Vec::new(),
+        retries: Vec::new(),
+        call: None,
+        width: 80,
+    });
+    let activity = chat_view::Activity::Live(snapshot);
+    live::update(&view, activity);
     live::changed(&mut view).await?;
     Ok(view)
 }
@@ -630,7 +629,8 @@ pub async fn new_screen(
         cache,
         notices,
         animation: {
-            let mut timer = tokio::time::interval(Duration::from_millis(100));
+            let period = Duration::from_millis(100);
+            let mut timer = tokio::time::interval(period);
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             timer
         },
@@ -718,13 +718,14 @@ fn visible_call(views: &mut Views, model: &ui::Model) -> Option<tool_log::Call> 
 }
 
 fn activity_snapshot(views: &mut Views, model: &ui::Model, width: u16) -> chat_view::Activity {
+    let width = width.saturating_sub(2);
     if let Some(sample) = &views.sample
         && matches!(selected(views), Some(Preview::Activity(_)))
     {
         return chat_view::Activity::Sample {
             name: sample.name.clone(),
             frame: model.spinner,
-            width: usize::from(width.saturating_sub(2)),
+            width: usize::from(width),
         };
     }
     let session = if model.state == State::Working {
@@ -746,14 +747,14 @@ fn activity_snapshot(views: &mut Views, model: &ui::Model, width: u16) -> chat_v
         })
         .collect();
     let call = visible_call(views, model).and_then(|visible| tool_log::live_call(&visible));
-    let width = width.saturating_sub(2);
-    chat_view::Activity::Live(Box::new(chat_view::ActivitySnapshot {
+    let snapshot = Box::new(chat_view::ActivitySnapshot {
         session,
         pauses,
         retries,
         call,
         width: usize::from(width),
-    }))
+    });
+    chat_view::Activity::Live(snapshot)
 }
 
 fn activity(
@@ -1063,6 +1064,13 @@ pub fn expired_reference(screen: &Screen) -> impl Future<Output = Result<bool, E
     }
 }
 
+fn copied_lines(views: &Views, model: &ui::Model) -> Vec<String> {
+    match model.copied_until {
+        Some(_) => split_nonempty(&views.interface.copied),
+        None => Vec::new(),
+    }
+}
+
 fn messages_snapshot(
     views: &Views,
     model: &ui::Model,
@@ -1146,10 +1154,7 @@ fn messages_snapshot(
         let hint = views.interface.cancelled.trim().to_owned();
         hints.push(hint);
     }
-    let copied = match model.copied_until {
-        Some(_) => split_nonempty(&views.interface.copied),
-        None => Vec::new(),
-    };
+    let copied = copied_lines(views, model);
     for (name, renderer) in views.blocks.iter().chain(&views.pending) {
         if let Some(reason) = live::error(renderer, "Panel") {
             errors.push(format!("Block error: {name}: {reason}"));
@@ -1157,7 +1162,8 @@ fn messages_snapshot(
     }
     let cache = cache_window(views, model, provider);
     if let Some(Preview::Interface(data)) = selected(views) {
-        hints.push(data.prompt.clone());
+        let prompt = data.prompt.clone();
+        hints.push(prompt);
     }
     let hints = hints.join(" | ");
     let errors = errors.join(" | ");
@@ -1326,7 +1332,8 @@ fn component_content(
                         sample.owner.strip_prefix("block.") == Some(name)
                     }) =>
                 {
-                    Some(rows.clone())
+                    let panel = rows.clone();
+                    Some(panel)
                 }
                 _ => live::value(renderer),
             };
@@ -1694,7 +1701,8 @@ fn prepare_scene(
                 width: area.width.min(size.width),
                 height: area.height.min(size.height),
             };
-            (viewport, appearance::prepare(layout.clone()))
+            let layout = layout.clone();
+            (viewport, appearance::prepare(layout))
         }
         _ => (area, prepared),
     };
@@ -1844,7 +1852,8 @@ fn view(
                 let reading = (transcript, &scroll);
                 scroll_label = paint_captions(frame, region, line, reading, drawing);
             }
-            layout::completion(frame, border, std::mem::take(&mut scene.menu));
+            let menu = std::mem::take(&mut scene.menu);
+            layout::completion(frame, border, menu);
             layout::hyperlinks(frame, &mut views.conversation);
             if !loading {
                 let renderers = modal_renderers(views);
@@ -2045,7 +2054,8 @@ async fn background(
     execution: &mut session::Execution,
     turn: Option<&mut session::Turn<'_>>,
 ) -> Result<ui::Message<'static>, Error> {
-    let animate = animating(screen, turn.is_some());
+    let active = turn.is_some();
+    let animate = animating(screen, active);
     let expiration = expiry(screen);
     let expired = Box::pin(expiration);
     let refresh = ui::Message::Refresh;
@@ -3678,13 +3688,14 @@ pub async fn present(
 ) -> Result<ui::TurnOutcome, Error> {
     loop {
         paint(terminal, screen, execution)?;
-        let message = input(events, screen, execution, Some(turn)).await?;
+        let active = Some(&mut *turn);
+        let message = input(events, screen, execution, active).await?;
         let updated = matches!(message, ui::Message::Agent(session::Event::Update(_)));
         if !updated {
             apply_ready(screen, turn);
         }
-        let active = Some(&mut *turn);
-        if let Outcome::End(completed) = effect(screen, execution, active, message).await? {
+        let current = Some(&mut *turn);
+        if let Outcome::End(completed) = effect(screen, execution, current, message).await? {
             return Ok(completed);
         }
         if updated {

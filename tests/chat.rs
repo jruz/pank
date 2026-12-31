@@ -983,17 +983,16 @@ async fn reject(mut socket: net::TcpStream, code: &str, message: &str) {
     let response = format!(
         "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}"
     );
-    socket.write_all(response.as_bytes()).await.expect("reject");
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("reject");
 }
 
 async fn stream_error(mut socket: net::TcpStream, event: &serde_json::Value) {
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
     );
-    socket
-        .write_all(response.as_bytes())
-        .await
-        .expect("failure");
+    let bytes = response.as_bytes();
+    socket.write_all(bytes).await.expect("failure");
 }
 
 async fn rejections(server: &net::TcpListener) {
@@ -1040,10 +1039,8 @@ async fn previews(server: &net::TcpListener) {
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
         );
-        socket
-            .write_all(response.as_bytes())
-            .await
-            .expect("preview");
+        let bytes = response.as_bytes();
+        socket.write_all(bytes).await.expect("preview");
     }
     let (socket, body, _) = capture(server).await;
     let input = body.get("input").expect("input").to_string();

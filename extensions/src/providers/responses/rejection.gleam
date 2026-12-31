@@ -1,8 +1,8 @@
 import pank/document
 import pank/provider as p
 
-fn prompt_rejection(value: document.Json) -> Bool {
-  case value {
+fn prompt_rejection(error: document.Json, field: String) -> Bool {
+  case document.get(error, field) {
     document.Str("invalid_prompt")
     | document.Str("prompt_rejected")
     | document.Str("content_policy_violation") -> True
@@ -12,11 +12,9 @@ fn prompt_rejection(value: document.Json) -> Bool {
 
 pub fn classify(error: document.Json, otherwise: p.Reply) -> p.Reply {
   let rejected =
-    prompt_rejection(document.get(error, "code"))
-    || prompt_rejection(document.get(error, "type"))
+    prompt_rejection(error, "code") || prompt_rejection(error, "type")
   case document.get(error, "message"), rejected {
-    document.Str(message), True if message != "" ->
-      p.Refused(message)
+    document.Str(message), True if message != "" -> p.Refused(message)
     _, _ -> otherwise
   }
 }
@@ -31,5 +29,6 @@ pub fn decode(status: String, body: document.Json) -> p.Reply {
     _, _ -> ""
   }
   let failure = p.Rejected("HTTP " <> status <> detail)
-  classify(document.get(body, "error"), failure)
+  let error = document.get(body, "error")
+  classify(error, failure)
 }

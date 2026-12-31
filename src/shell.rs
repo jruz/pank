@@ -46,6 +46,11 @@ where
     Ok(text)
 }
 
+pub fn launch_gleam(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+    command.arg0("pank-gleam");
+    spawn(command)
+}
+
 pub fn spawn(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
     command.spawn()
 }

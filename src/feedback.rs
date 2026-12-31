@@ -62,17 +62,23 @@ pub fn clear_previews(feedback: &mut Feedback) {
 }
 
 pub fn preview(feedback: &mut Feedback, text: &str) {
-    if !text.trim().is_empty() {
-        prepend_entry(feedback, Entry::Preview(text.trim().to_owned()));
+    let text = text.trim();
+    if !text.is_empty() {
+        let message = text.to_owned();
+        let entry = Entry::Preview(message);
+        prepend_entry(feedback, entry);
     }
 }
 
 pub fn prepend(feedback: &mut Feedback, text: &str) {
-    if text.trim().is_empty() {
+    let text = text.trim();
+    if text.is_empty() {
         clear(feedback);
         return;
     }
-    prepend_entry(feedback, Entry::Live(text.trim().to_owned()));
+    let message = text.to_owned();
+    let entry = Entry::Live(message);
+    prepend_entry(feedback, entry);
 }
 
 fn prepend_entry(feedback: &mut Feedback, entry: Entry) {

@@ -57,7 +57,9 @@ pub enum Row {
 }
 
 pub fn preview(view: &mut Transcript, row: Row) {
-    view.rows.push(Row::Preview(Box::new(row)));
+    let row = Box::new(row);
+    let preview = Row::Preview(row);
+    view.rows.push(preview);
 }
 
 pub fn clear_previews(view: &mut Transcript) {
@@ -128,7 +130,10 @@ pub fn append(view: &mut Transcript, row: Update) {
             view.stream = StreamState::Idle;
         }
         Update::Resumed => view.delay = None,
-        Update::SteeredCards(rows) => view.rows.push(Row::Cards(rows)),
+        Update::SteeredCards(rows) => {
+            let cards = Row::Cards(rows);
+            view.rows.push(cards);
+        }
         Update::Steered(message) => {
             dequeue(view, &message);
             user(view, message, Delivery::Sending);

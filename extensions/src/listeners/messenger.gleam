@@ -113,11 +113,13 @@ fn card(entry, status, t: l.Text) {
     False, _ -> #("sender", "↓ ")
   }
   let path = field(entry, peer <> "ProjectPath")
-  let short = case t.split(field(entry, peer <> "Id"), "-") {
+  let peer_id = field(entry, peer <> "Id")
+  let short = case t.split(peer_id, "-") {
     [part, ..] -> part
     [] -> panic as "Missing session ID"
   }
-  let lines = t.split(field(entry, "message"), "\n")
+  let message = field(entry, "message")
+  let lines = t.split(message, "\n")
   let header =
     c.Row([
       c.Text(" "),
@@ -145,8 +147,10 @@ fn cards(batch, history, t) {
         [row, ..] -> card(row, " · Acknowledged", t)
         [] -> []
       }
-      let current = list.append(before, card(entry, "", t))
-      list.append(current, cards(rest, history, t))
+      let rows = card(entry, "", t)
+      let current = list.append(before, rows)
+      let remaining = cards(rest, history, t)
+      list.append(current, remaining)
     }
   }
 }
@@ -170,10 +174,11 @@ fn deliver(state: State, rows, prefix, stage, effect, t) {
         False -> item
       }
     })
-  finish(
-    State(..state, history: history, introduced: state.introduced || introduce),
-    effect(body, cards(batch, state.history, t)),
-  )
+  let next =
+    State(..state, history: history, introduced: state.introduced || introduce)
+  let previews = cards(batch, state.history, t)
+  let delivery = effect(body, previews)
+  finish(next, delivery)
 }
 
 fn waiting(state: State, t) {

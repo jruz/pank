@@ -4,10 +4,6 @@ use tokio::process;
 
 static SESSION: OnceLock<Session> = OnceLock::new();
 
-fn launch(command: &mut process::Command) -> io::Result<process::Child> {
-    command.arg0("pank-gleam").spawn()
-}
-
 pub fn current() -> io::Result<Session> {
     SESSION
         .get()
@@ -16,7 +12,10 @@ pub fn current() -> io::Result<Session> {
 }
 
 #[must_use]
-pub fn shared(worker: &Path) -> Session {
+pub fn shared(
+    worker: &Path,
+    launch: fn(&mut process::Command) -> io::Result<process::Child>,
+) -> Session {
     SESSION
         .get_or_init(|| pank_gleam::session(worker, launch))
         .clone()

@@ -44,11 +44,13 @@ pub enum Feedback {
 }
 
 pub(in crate::listeners) fn selection() -> Selection {
-    let (sender, receiver) = watch::channel(State::default());
+    let state = State::default();
+    let (sender, receiver) = watch::channel(state);
+    let surfaces = Surfaces::new();
     Selection {
         receiver,
         sender,
-        surfaces: watch::Sender::new(Surfaces::new()),
+        surfaces: watch::Sender::new(surfaces),
     }
 }
 
@@ -95,21 +97,18 @@ fn execute(view: View<'_>, action: Action) -> Result<Feedback, String> {
     };
     match action {
         Action::List => {
-            let names = snapshot
-                .iter()
-                .flat_map(|(owner, entries)| {
-                    entries.keys().map(move |name| format!("{owner}.{name}"))
-                })
-                .chain(
-                    selection
-                        .surfaces
-                        .borrow()
-                        .iter()
-                        .flat_map(|(owner, entries)| {
-                            entries.keys().map(move |name| format!("ui.{owner}.{name}"))
-                        }),
-                )
-                .collect::<Vec<_>>();
+            let listeners = snapshot.iter().flat_map(|(owner, entries)| {
+                entries.keys().map(move |name| format!("{owner}.{name}"))
+            });
+            let names = {
+                let surfaces = selection.surfaces.borrow();
+                let scenarios = surfaces.iter().flat_map(|(owner, entries)| {
+                    entries.keys().map(move |name| format!("ui.{owner}.{name}"))
+                });
+                let all = listeners.chain(scenarios).collect::<Vec<_>>();
+                drop(surfaces);
+                all
+            };
             if names.is_empty() {
                 let reason = "No UI scenarios available".into();
                 return Err(reason);
@@ -121,11 +120,11 @@ fn execute(view: View<'_>, action: Action) -> Result<Feedback, String> {
         Action::Show { scenario } => {
             if let Some((_, preview)) = find(&snapshot, &scenario) {
                 selection.sender.send_modify(|state| {
-                    state
-                        .pending
-                        .extend(preview.rows.iter().cloned().map(Event::Present));
+                    let events = preview.rows.iter().cloned().map(Event::Present);
+                    state.pending.extend(events);
                     if !preview.facts.is_empty() || preview.rows.is_empty() {
-                        state.selected = Some(scenario.clone());
+                        let selected = scenario.clone();
+                        state.selected = Some(selected);
                     }
                 });
             } else {
@@ -180,17 +179,20 @@ fn show_surface(selection: &Selection, key: String) -> Result<(), String> {
     };
     selection.sender.send_modify(|state| match preview {
         Surface::Notice(text) => {
-            let notice = Presentation::Notice(text.clone());
-            state.pending.push(Event::Present(notice));
+            let text = text.clone();
+            let notice = Presentation::Notice(text);
+            let event = Event::Present(notice);
+            state.pending.push(event);
         }
         Surface::Conversation(lines, output) => {
             for (item, text) in output.items.iter().zip(lines) {
+                let text = text.clone();
                 let event = match item {
                     RenderedItem::User { .. } => {
-                        let message = Presentation::Message(text.clone());
+                        let message = Presentation::Message(text);
                         Event::Present(message)
                     }
-                    RenderedItem::Assistant { .. } => Event::Assistant(text.clone()),
+                    RenderedItem::Assistant { .. } => Event::Assistant(text),
                 };
                 state.pending.push(event);
             }

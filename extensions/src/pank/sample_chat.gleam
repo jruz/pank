@@ -37,7 +37,8 @@ pub fn activityline(frame: Int, width: Int) {
 
 pub fn activity_frame(request: #(String, Int, Int)) {
   let #(name, frame, width) = request
-  find_activity(activityline(frame, width), name)
+  let samples = activityline(frame, width)
+  find_activity(samples, name)
 }
 
 fn find_activity(samples, name) {

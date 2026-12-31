@@ -401,10 +401,11 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
         session::Event::Finished(Err(error)) => {
             model.state = herdr::State::Error;
             let reason = error.to_string();
+            let message = reason.clone();
             let delivery = if matches!(error, chat::Error::Refused { .. }) {
-                transcript::Delivery::Refused(reason.clone())
+                transcript::Delivery::Refused(message)
             } else {
-                transcript::Delivery::Failed(reason.clone())
+                transcript::Delivery::Failed(message)
             };
             if !transcript::settle(&mut model.transcript, &delivery) {
                 let notice = format!(" [error: {reason}]");

@@ -449,7 +449,8 @@ pub const fn strategy(runtime: &Runtime) -> crate::edit::Strategy {
 }
 
 pub fn initialize(worker: &std::path::Path) {
-    drop(crate::gleam_session::shared(worker));
+    let session = crate::gleam_session::shared(worker, crate::shell::launch_gleam);
+    drop(session);
 }
 
 pub async fn adapter_policy(selected: Option<&Provider>) -> Result<Adapter, Error> {

@@ -788,7 +788,8 @@ mod tests {
         let other = View(other);
         let list = super::tool(&view, r#"{"action":"list"}"#);
         assert!(matches!(list, Ok(debug::Feedback::Listed(names)) if names == "listener.notice"));
-        let sample = pank_gleam::contracts::scenario::Preview::Messages(Vec::new());
+        let messages = Vec::new();
+        let sample = pank_gleam::contracts::scenario::Preview::Messages(messages);
         let catalog = BTreeMap::from([("feedback".into(), sample)]);
         let names = BTreeMap::from([("messages".into(), Arc::new(catalog))]);
         assert!(super::surfaces(&view, names.clone()).is_none());

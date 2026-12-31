@@ -64,7 +64,8 @@ async fn quota_reset_resumes_the_same_turn_once_without_input() {
     };
     let prompt = json!({"role":"user","content":"original"});
     let mut history = Conversation::default();
-    history.history.push(prompt.clone());
+    let original = prompt.clone();
+    history.history.push(original);
     let (sender, mut updates) = mpsc::channel(16);
     let run = chat::run_turn(
         &client,

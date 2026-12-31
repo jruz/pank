@@ -12,14 +12,17 @@ fn delta(value: document.Json) -> p.Reply {
 fn error(raw: document.Json) -> p.Reply {
   case document.get(raw, "message"), document.child(raw, "error", "message") {
     document.Str(s), _ -> rejection.classify(raw, p.Failure(s))
-    document.Null, document.Str(s) ->
-      rejection.classify(document.get(raw, "error"), p.Failure(s))
+    document.Null, document.Str(s) -> {
+      let nested = document.get(raw, "error")
+      rejection.classify(nested, p.Failure(s))
+    }
     _, _ -> p.Invalid("Invalid error event: expected string at /message")
   }
 }
 
 fn failed(response: document.Json) -> p.Reply {
-  rejection.classify(document.get(response, "error"), p.Failed(response))
+  let cause = document.get(response, "error")
+  rejection.classify(cause, p.Failed(response))
 }
 
 fn completed(fields: List(document.Field)) -> Bool {

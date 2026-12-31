@@ -46,7 +46,7 @@ pub struct Projection {
 
 #[must_use]
 pub fn session(worker: &Path) -> gleam::Session {
-    gleam_session::shared(worker)
+    gleam_session::shared(worker, crate::shell::launch_gleam)
 }
 
 pub fn decide(
