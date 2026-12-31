@@ -737,9 +737,12 @@ pub fn body(
     instructions: &str,
     input: &str,
     key: Option<&str>,
+    elapsed: std::time::Duration,
 ) -> Result<Value, Error> {
     let name = provider.model.clone();
+    let seconds = elapsed.as_secs();
     let build = Build {
+        elapsed_seconds: i64::try_from(seconds).map_err(std::io::Error::other)?,
         model: pank_gleam::domain::model(name)?,
         effort: provider::thinking_text(&provider.effort).to_owned(),
         instructions: instructions.to_owned(),

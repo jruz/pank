@@ -10,6 +10,23 @@ fn setting(req: p.Request, name: String) {
   document.child(req.settings, name, "value")
 }
 
+fn persistent(req: p.Request) {
+  let remaining = 86_400 - req.elapsed_seconds
+  let budget = case remaining > 0 {
+    True ->
+      "Time remaining in this turn: "
+      <> document.decimal(remaining)
+      <> " seconds."
+    False ->
+      "The turn budget has expired. Report progress and any remaining work now."
+  }
+  let goal =
+    "<persistent_mode>\nWork through the requested task, verify the result, and correct problems within scope before finishing. Respect approval requirements and stop when the task is complete or blocked.\n"
+  let instructions =
+    req.instructions <> "\n\n" <> goal <> budget <> "\n</persistent_mode>"
+  p.Request(..req, effort: p.Effort("disabled"), instructions: instructions)
+}
+
 fn build(req: p.Request) {
   let reasoning = case setting(req, "reasoning-summary") {
     document.Null | document.Str("none") -> []
@@ -29,7 +46,11 @@ fn build(req: p.Request) {
     tier -> [document.Field("service_tier", tier), ..options]
   }
   let input = history.portable(req.history, [])
-  request.body(req, input, reasoning, options)
+  let wire = case req.effort {
+    p.Effort("persistent") -> persistent(req)
+    _ -> req
+  }
+  request.body(wire, input, reasoning, options)
 }
 
 fn pair(major: Int, unit: String, minor: Int, suffix: String) {

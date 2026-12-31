@@ -17,6 +17,7 @@ pub type Request {
     tools: document.Json,
     settings: document.Json,
     cache: document.Json,
+    elapsed_seconds: Int,
   )
 }
 

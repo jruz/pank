@@ -183,8 +183,12 @@ async fn codex_requests_identify_the_session() {
     assert!(!headers.contains("authorization: "));
     assert_eq!(
         body.pointer("/reasoning/effort"),
-        Some(&serde_json::json!("persistent"))
+        Some(&serde_json::json!("disabled"))
     );
+    assert!(body.pointer("/reasoning/experimental").is_none());
+    let tools = body.pointer("/tools").expect("tool definitions");
+    let tools = tools.as_array().expect("tool array");
+    assert!(tools.iter().all(|tool| tool["type"] != "clock"));
 }
 
 #[tokio::test]

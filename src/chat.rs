@@ -204,6 +204,7 @@ struct Link<'turn> {
 struct Notes<'turn> {
     completion: Option<&'turn serde_json::Value>,
     reminder: Option<&'turn serde_json::Value>,
+    started: time::Instant,
 }
 
 enum Projection {
@@ -384,6 +385,7 @@ async fn request(
     let Notes {
         completion,
         reminder,
+        started,
     } = notes;
     // Keep the prefix identical as ordinary turns and tool results are appended.
     let omitted = format!("{:?}", input.omitted);
@@ -410,7 +412,8 @@ async fn request(
         serde_json::json!({"model":provider.model})
     } else {
         let serialized = serde_json::to_string(&replay)?;
-        runtime::body(runtime, provider, &instructions, &serialized, key)?
+        let elapsed = started.elapsed();
+        runtime::body(runtime, provider, &instructions, &serialized, key, elapsed)?
     };
     let sent = time::SystemTime::now()
         .duration_since(time::UNIX_EPOCH)?
@@ -2664,6 +2667,7 @@ async fn converse(
     mut turn: Turn<'_>,
     policy: Policy,
 ) -> Result<Reply, Error> {
+    let started = time::Instant::now();
     let handlers = turn.handlers;
     let registry = turn.registry;
     let mut metrics = Metrics::default();
@@ -2688,11 +2692,10 @@ async fn converse(
         let notices = jobs::for_request(registry).await;
         let notice = notices.as_ref();
         let completion = completion_notice(runtime, notice)?;
-        let stop = note.as_ref();
-        let notification = completion.as_ref();
         let notes = Notes {
-            completion: notification,
-            reminder: stop,
+            completion: completion.as_ref(),
+            reminder: note.as_ref(),
+            started,
         };
         let retries = permitted_retries(runtime, &selected, policy)?;
         let link = Link {

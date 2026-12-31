@@ -11,6 +11,7 @@ use serde_json::Value as Json;
 
 #[derive(Serialize, Deserialize)]
 pub struct Build {
+    pub elapsed_seconds: i64,
     pub model: domain::ModelId,
     pub effort: String,
     pub instructions: String,
@@ -229,6 +230,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "tools: pank/document.Json",
                 "settings: pank/document.Json",
                 "cache: pank/document.Json",
+                "elapsed_seconds: Int",
             ],
         )],
     )?;
@@ -428,6 +430,7 @@ fn event(input: &Event) -> Result<Value, String> {
                     encode(&b.tools)?,
                     encode(&b.settings)?,
                     encode(&serde_json::json!(b.cache))?,
+                    count(b.elapsed_seconds),
                 ],
             );
             variant(0, [request])
