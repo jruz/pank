@@ -19,7 +19,7 @@ def register [port: int] {
     }
 }
 
-def main [] {
+def main []: nothing -> nothing {
     let catalog = (^sandbox cargo run --locked --package pank-gleam --example styleguide)
     $catalog | save --force tmp/scenarios.json
     let ip = (^tailscale ip -4 | str trim)
@@ -31,9 +31,9 @@ def main [] {
         -- bun styleguide/server.js | str trim)
     try {
         register $port
-        let status = (^docker wait $container | str trim | into int)
-        assert equal $status 0 'Styleguide server exited unexpectedly'
+        let status = ^docker wait $container
+        assert equal ($status | str trim | into int) 0 'Styleguide server exited unexpectedly'
     } finally {
-        ^docker stop --timeout 1 $container | ignore
+        ^docker stop --timeout 1 $container
     }
 }

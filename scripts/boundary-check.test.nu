@@ -1,6 +1,7 @@
 use std/assert
 
-def check [source: string, --renderer] {
+def check [--renderer]: string -> record {
+    let source = $in
     const CHECKER = path self boundary-check.nu
     let root = (mktemp --directory)
     let src = ($root | path join src)
@@ -12,7 +13,7 @@ def check [source: string, --renderer] {
     $result
 }
 
-def test-policy-rules [] {
+def test-policy-rules []: nothing -> nothing {
     let source = [
         'fn render_card() {'
         'let key = KeyCode::Enter;'
@@ -31,22 +32,25 @@ def test-policy-rules [] {
         'if entry.label == "shell" { show(entry); }'
         '}'
     ] | str join (char nl)
-    let result = (check $source)
+    let result = ($source | check)
     assert equal $result.exit_code 1
-    for rule in [keybinding command ui-text color layout widget tool-view tool-schema provider-wire context-budget feedback worker-policy job-dispatch job-delivery] {
+    for rule in [
+        keybinding command ui-text color layout widget tool-view tool-schema
+        provider-wire context-budget feedback worker-policy job-dispatch job-delivery
+    ] {
         assert str contains $result.stderr $"view.rs render_card ($rule) "
     }
 }
 
-def test-capability-rendering [] {
+def test-capability-rendering []: nothing -> nothing {
     let source = 'fn draw() { frame.render_widget(Paragraph::new(content), area); }'
-    let result = (check $source --renderer)
+    let result = ($source | check --renderer)
     assert equal $result.exit_code 0
 }
 
-def test-every-occurrence [] {
+def test-every-occurrence []: nothing -> nothing {
     let original = 'let key = KeyCode::Enter;'
-    let result = (check $"($original)\n($original)")
+    let result = ($"($original)\n($original)" | check)
     assert equal $result.exit_code 1
     assert str contains $result.stderr 'view.rs:1'
     assert str contains $result.stderr 'view.rs:2'

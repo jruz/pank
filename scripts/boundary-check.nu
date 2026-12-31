@@ -21,46 +21,49 @@ const RULES = [
     [tool-view '\b(?:label|name|tool|tool_name)\s*(?:==|!=)\s*"|\.get\("(?:command|commands|source|paths|stdout|stderr)"\)|\brender_(?:shell|codemode|background|tool)\(']
 ]
 
-def rules-for [file: string, text: string] {
+def rules-for [file: string, text: string]: nothing -> table {
     let ui = ($text =~ '\bratatui\b|\btranscript::|\b(?:Span|Line|Paragraph|Block)::|\brender_\w+\(')
-    $RULES | where {|rule|
-        match $rule.name {
-            keybinding => ($file not-in $INPUT)
-            command-arm => ($text =~ '\bmatch\s+(?:command|route|draft|words)\b')
-            tool-view => $ui
-            layout | widget => ($file not-in $RENDERERS)
-            _ => true
-        }
-    }
+    $RULES | where (match $it.name {
+        keybinding => ($file not-in $INPUT)
+        command-arm => ($text =~ '\bmatch\s+(?:command|route|draft|words)\b')
+        tool-view => $ui
+        layout | widget => ($file not-in $RENDERERS)
+        _ => true
+    })
 }
 
-def inspect-file [source: path, file: path] {
+def inspect-file [source: path, file: path]: nothing -> list<record> {
     let relative = ($file | path relative-to $source)
     let text = (open --raw $file)
     let rules = (rules-for $relative $text)
     let pattern = ($rules.pattern | str join '|')
     mut scope = 'module'
     mut findings = []
-    for row in ($text | lines | enumerate | where {|row| $row.item =~ '\bfn\s+\w+|^\}' or $row.item =~ $pattern }) {
+    for row in ($text | lines | enumerate | where item =~ '\bfn\s+\w+|^\}' or item =~ $pattern) {
         let code = ($row.item | str trim)
         if ($code | str starts-with '//') { continue }
         if $row.item == '}' { $scope = 'module' }
         let function = ($code | parse --regex '^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?<name>\w+)')
         if ($function | is-not-empty) { $scope = $function.0.name }
-        for rule in ($rules | where {|rule| $code =~ $rule.pattern }) {
+        for rule in ($rules | where $code =~ $it.pattern) {
             let id = $"($relative) ($scope) ($rule.name) ($code)"
-            $findings = ($findings | append {id: $id, location: $"($relative):($row.index + 1)"})
+            let location = $"($relative):($row.index + 1)"
+            $findings ++= [
+                {id: $id, location: $location}
+            ]
         }
     }
     $findings
 }
 
-export def findings [source: path] {
+export def findings [source: path]: nothing -> list<record> {
     let root = ($source | path expand --strict)
     glob ($root | path join '**/*.rs') | sort | each {|file| inspect-file $root $file } | flatten
 }
 
-def main [source: path] {
+def main [
+    source: path # Rust source directory
+]: nothing -> nothing {
     let current = (findings $source)
     for row in $current {
         log error $"($row.location): Rust policy: ($row.id)"

@@ -7,7 +7,7 @@ const MESSAGE = 'Pank restarted. Verify the running revision and continue the pr
 
 def foreground [address: string, deadline: datetime, --exited: int]: nothing -> record {
     mut current = agents terminal $address
-    while $current.pid == null or $current.pid == $exited or $current.cwd == null or $current.name == null {
+    while $current.pid == null or ($exited != null and $current.pid == $exited) or $current.cwd == null or $current.name == null {
         assert ((date now) < $deadline) $'Herdr did not report a foreground process for ($address). Check the terminal before retrying.'
         sleep 100ms
         $current = agents terminal $address
@@ -34,7 +34,7 @@ def identity [file: path]: nothing -> string {
 def stop [address: string, target: record]: nothing -> nothing {
     let before = foreground $address ((date now) + 20sec)
     if $before.state == working {
-        let result = ^herdr-core wait $address --timeout 120
+        ^herdr-core wait $address --timeout 120
     }
     let current = foreground $address ((date now) + 20sec)
     assert equal $current.shell $target.shell
@@ -45,16 +45,12 @@ def stop [address: string, target: record]: nothing -> nothing {
 }
 
 def interrupt [address: string, target: record]: nothing -> nothing {
-    let keys = ^herdr-core keys $address ctrl+c ctrl+c
+    ^herdr-core keys $address ctrl+c ctrl+c
     ^timeout 20 tail $'--pid=($target.pid)' --follow /dev/null
     let shell = foreground $address ((date now) + 20sec) --exited $target.pid
     assert equal $shell.shell $target.shell 'The terminal shell changed during restart'
     assert equal $shell.pid $target.shell 'Another process has the foreground; launch cancelled'
     assert equal $shell.cwd $target.cwd 'The shell changed directory; launch cancelled'
-}
-
-def resume [address: string, target: record]: nothing -> nothing {
-    let sent = ^herdr-core send $address $'~/.cargo/bin/pank --resume ($target.session)'
 }
 
 def ready [current: record, target: record]: nothing -> bool {
@@ -76,7 +72,7 @@ def wait-for-idle [address: string, target: record]: nothing -> record {
     while not (ready $current $target) {
         let remaining = $deadline - (date now)
         assert ($remaining > 0sec) $'Pank did not become idle in ($address) within 20 seconds'
-        let event = job recv --timeout $remaining
+        job recv --timeout $remaining
         $current = foreground $address $deadline
     }
     job kill $events
@@ -91,10 +87,13 @@ def verify [address: string, target: record]: nothing -> nothing {
     log ok $'Verified Pank process ($pid) in session ($target.session)'
 }
 
-def "main resume" [address: string, snapshot: string]: nothing -> nothing {
+def "main resume" [
+    address: string # Herdr terminal address
+    snapshot: string # JSON snapshot of the session and installed binary
+]: nothing -> nothing {
     let target = $snapshot | from json
     stop $address $target
-    resume $address $target
+    ^herdr-core send $address $'~/.cargo/bin/pank --resume ($target.session)'
     verify $address $target
     let sent = ^herdr-core send $address --if idle $MESSAGE
     assert ($sent | from json | get started) 'Herdr did not start a continuation turn'
@@ -113,7 +112,9 @@ def restart-target [address: string]: nothing -> record {
     }
 }
 
-def "main agent" [project: string]: nothing -> nothing {
+def "main agent" [
+    project: string # PID, absolute directory or project name
+]: nothing -> nothing {
     let matches = agents select-target $project
     assert ($matches | is-not-empty) 'No local Pank found; check just agent-list'
     assert equal ($matches | length) 1 'Multiple Pank agents match; specify a PID or unique project path'
@@ -128,7 +129,7 @@ def "main agent" [project: string]: nothing -> nothing {
     let status = agents status $target $current
     assert ($status in [done idle]) $"Cannot restart Pank ($target.pid): ($status)"
     interrupt $address $target
-    let sent = ^env --unset=HC_TERMINAL_ID herdr-core send $address '~/.cargo/bin/pank --continue'
+    ^env --unset=HC_TERMINAL_ID herdr-core send $address '~/.cargo/bin/pank --continue'
     let started = wait-for-idle $address $target
     assert equal (identity $'/proc/($started.pid)/exe') $binary
     log ok $'Restarted Pank ($started.pid) in ($started.cwd)'

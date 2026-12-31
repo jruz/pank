@@ -8,8 +8,8 @@ def worktree-path [name: string]: nothing -> string {
 }
 
 def "main add" [
-    name: string
-    base: string
+    name: string # New branch and worktree name
+    base: string # Start from local or remote main
 ]: nothing -> nothing {
     let path = (worktree-path $name)
     assert ($base in [local remote]) 'Choose local or remote as the worktree base.'
@@ -35,7 +35,7 @@ def worktree-head [name: string]: nothing -> string {
 
 def delete-remote-branch [branch: string, head: string]: nothing -> nothing {
     let remote = (^git ls-remote --branches origin $branch)
-    if not ($remote | is-empty) {
+    if ($remote | is-not-empty) {
         ^git push $"--force-with-lease=($branch):($head)" --delete origin $branch
     }
 }
@@ -45,7 +45,7 @@ def remove-worktree [name: string, delete_remote: bool]: nothing -> nothing {
     let merged = (^git log refs/heads/main --fixed-strings
         --grep $"Worktree-Head: ($head)"
         '--format=%(trailers:key=Worktree-Head,valueonly)')
-    assert (not ($merged | is-empty) and $head in ($merged | lines)) 'Squash the current worktree commit into main first.'
+    assert (($merged | is-not-empty) and $head in ($merged | lines)) 'Squash the current worktree commit into main first.'
     let branch = $"refs/heads/($name)"
     if $delete_remote {
         delete-remote-branch $branch $head
@@ -55,9 +55,9 @@ def remove-worktree [name: string, delete_remote: bool]: nothing -> nothing {
 }
 
 def "main merge" [
-    name: string
-    title: string
-    --delete-remote
+    name: string # Worktree to merge
+    title: string # Squash commit message
+    --delete-remote # Delete the matching branch on origin
 ]: nothing -> nothing {
     let head = (worktree-head $name)
     assert ((^git status --porcelain) | is-empty) 'Commit or stash main changes first.'
@@ -67,8 +67,8 @@ def "main merge" [
 }
 
 def "main remove" [
-    name: string
-    --delete-remote
+    name: string # Merged worktree to remove
+    --delete-remote # Delete the matching branch on origin
 ]: nothing -> nothing {
     remove-worktree $name $delete_remote
 }
@@ -77,7 +77,7 @@ def main []: nothing -> nothing {
     let trees = (^git worktree list --porcelain)
     let paths = ($trees
         | split row "\n\n"
-        | where {|tree| $tree !~ '\nbare\b' }
+        | where $it !~ '\nbare\b'
         | parse --regex '^worktree (?<path>[^\n]+)'
         | get path)
     for path in $paths {

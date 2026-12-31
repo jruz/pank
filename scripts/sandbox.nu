@@ -301,7 +301,6 @@ def repository-mounts [root: path]: nothing -> list<string> {
 def run-sandbox [request: record]: record -> nothing {
     let project = $in
     let root = $project.root
-    let config = $project.config
     let relative = ($env.PWD | path relative-to $root)
     let runtime = (runtime-of $request.command)
     let workspace = if $runtime == "gleam" { $root } else { "/app" }
@@ -334,7 +333,7 @@ def run-sandbox [request: record]: record -> nothing {
         ...(repository-mounts $root)
         ...($caches | bind-mounts)
         ...(runtime-env $runtime)
-        ...($config | configured-mounts $root $workspace)
+        ...($project.config | configured-mounts $root $workspace)
         ...$request.docker_options
         $image
         ...$command)

@@ -28,19 +28,7 @@ def fixture []: nothing -> record {
     ^git --git-dir $remote config user.name Fixture
     ^git --git-dir $remote config user.email fixture@example.com
     ^git remote add origin $"file://($remote)"
-    '[package]
-name = "fixture"
-version = "0.1.0"
-
-[workspace]
-members = ["crates/member"]
-' | save Cargo.toml
-    mkdir crates/member
-    '[package]
-name = "member"
-version = "0.1.0"
-' | save crates/member/Cargo.toml
-    'version = "0.1.0"' | save Cargo.lock
+    write-workspace
     '[]' | save $state
     write-build-script
     write-mocks ($root | path join bin)
@@ -59,6 +47,23 @@ version = "0.1.0"
 
 def push-fixture []: nothing -> nothing {
     ^git push --quiet origin main
+}
+
+
+def write-workspace []: nothing -> nothing {
+    '[package]
+name = "fixture"
+version = "0.1.0"
+
+[workspace]
+members = ["crates/member"]
+' | save Cargo.toml
+    mkdir crates/member
+    '[package]
+name = "member"
+version = "0.1.0"
+' | save crates/member/Cargo.toml
+    'version = "0.1.0"' | save Cargo.lock
 }
 
 

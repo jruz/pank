@@ -1,3 +1,4 @@
+use std/assert
 use lib/log.nu
 
 const LAYERS = {
@@ -73,7 +74,7 @@ def split-group []: string -> list<string> {
     mut items = []
     for char in ($in | split chars) {
         if $char == ',' and $depth == 0 {
-            $items = ($items | append $current)
+            $items ++= [$current]
             $current = ''
             continue
         }
@@ -100,23 +101,27 @@ def imports [parent: string]: string -> list<string> {
     let grouped = ($code
         | parse --regex '(?s)\buse\s+(?<path>(?:crate|super)::[^;]*);'
         | get path
-        | str replace --all --regex '\s+as\s+\w+' ''
-        | str replace --all --regex '\s+' ''
+        | str replace --all --regex '\s+(?:as\s+\w+)?' ''
         | each { expand-import }
         | flatten)
     let inline = ($code | parse --regex '\b(?<path>(?:crate|super)(?:::\w+)+)' | get path)
     let base = if $parent == '' { '' } else { $"($parent)/" }
-    ($grouped
-        | append $inline
-        | str replace --regex '^crate::' ''
-        | str replace --regex '^super::' ($base | str replace --all '/' '::')
+    ([$grouped $inline]
+        | flatten
         | str replace --all '::' '/'
+        | each {|path|
+            if ($path | str starts-with 'super/') {
+                $path | str replace --regex '^super/' $base
+            } else {
+                $path | str replace --regex '^crate/' ''
+            }
+        }
         | uniq)
 }
 
 def resolve [modules: list<string>]: string -> list<string> {
     let import = $in
-    $modules | where {|module| $import == $module or ($import | str starts-with $"($module)/") } | sort-by { str length } | last 1
+    $modules | where $import == $it or ($import | str starts-with $"($it)/") | sort-by { str length } | last 1
 }
 
 def rust-dependencies [source: path]: nothing -> table {
@@ -170,24 +175,30 @@ def cycle-violations [source: path]: table -> list<string> {
         return []
     }
     let start = ($cyclic | get name | first)
-    [$"($source): dependency cycle: (follow-cycle $cyclic [$start] | str join ' -> ')"]
+    let cycle = (follow-cycle $cyclic [$start] | str join ' -> ')
+    [$"($source): dependency cycle: ($cycle)"]
 }
 
 # Check that each layer only calls the layers it depends on and that no modules form a cycle
 def main [
     source: path # application Rust sources containing the layer folders
-    runtime: path # Gleam runtime Rust sources
-    extensions: path # Gleam extension sources
+    ...roots: path # Gleam runtime Rust sources followed by Gleam extension sources
 ]: nothing -> nothing {
-    let violations = ($LAYERS
+    assert equal ($roots | length) 2 'Provide the runtime and extension source directories'
+    let runtime = $roots.0
+    let extensions = $roots.1
+    let layers = ($LAYERS
         | items {|name, rule| {root: ($source | path join $name | path expand), name: $name, rule: $rule} }
         | where ($it.root | path exists)
         | each { layer-violations }
-        | flatten
-        | prepend (entrypoint-violations ($source | path join main.rs))
-        | append (rust-dependencies ($source | path expand --strict) | cycle-violations $source)
-        | append (rust-dependencies ($runtime | path expand --strict) | cycle-violations $runtime)
-        | append (gleam-dependencies ($extensions | path expand --strict) | cycle-violations $extensions))
+        | flatten)
+    let violations = [
+        ...(entrypoint-violations ($source | path join main.rs))
+        ...$layers
+        ...(rust-dependencies ($source | path expand --strict) | cycle-violations $source)
+        ...(rust-dependencies ($runtime | path expand --strict) | cycle-violations $runtime)
+        ...(gleam-dependencies ($extensions | path expand --strict) | cycle-violations $extensions)
+    ]
     if ($violations | is-not-empty) {
         for violation in $violations {
             log error $violation

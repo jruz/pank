@@ -15,7 +15,7 @@ def processes []: nothing -> list {
         | lines
         | parse --regex '^\s*(?<pid>\d+) pank$'
         | update pid { into int }
-        | where {|p| installed $p.pid }
+        | where (installed $it.pid)
         | insert cwd {|p| cwd $p.pid }
         | sort-by cwd pid)
 }
@@ -78,10 +78,10 @@ export def select-target [selector: string]: nothing -> list {
     if ($selector | is-empty) { return [] }
     let agents = list
     if $selector =~ '^\d+$' {
-        return ($agents | where {|p| ($p.pid | into string) == $selector })
+        return ($agents | where ($it.pid | into string) == $selector)
     }
     if ($selector | str starts-with '/') {
         return ($agents | where cwd == $selector)
     }
-    $agents | where {|p| $p.cwd | str ends-with $"/($selector)" }
+    $agents | where ($it.cwd | str ends-with $"/($selector)")
 }
