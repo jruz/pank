@@ -1784,6 +1784,7 @@ async fn chat_views_changed(
         result = live::changed(messages), if show_messages => result,
         result = live::changed(activity), if show_activity => result,
         result = live::changed(responses), if show_conversation => result,
+        else => std::future::pending().await,
     }
 }
 
