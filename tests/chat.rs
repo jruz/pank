@@ -28,6 +28,9 @@ mod presets;
 #[path = "utils/progress.rs"]
 mod progress;
 
+#[path = "utils/quota.rs"]
+mod quota;
+
 #[path = "utils/recovery.rs"]
 mod recovery;
 
