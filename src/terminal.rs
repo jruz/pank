@@ -2092,7 +2092,7 @@ async fn background(
                 &mut screen.views.responses,
             ),
             show_chat,
-        ) => {
+        ), if show_chat != (false, false, false) => {
             result?;
             Ok(refresh)
         },
