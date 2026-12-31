@@ -381,7 +381,7 @@ try {
         exec tmux send-keys -t $pane "/ui-debug clear" Enter
         absent "╭[string repeat ─ 58]╮"
         foreach {name text} {
-            woodpecker.running {#42 · abcdef0 · Running}
+            woodpecker.running {#42 · main · abcdef0 · Running}
             messenger.incoming {Ready for review}
             ui.statusline.active {Status: streaming}
             ui.messages.feedback {Session restored}
@@ -1328,14 +1328,14 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     exec tmux resize-window -t $pane -x 160 -y 50
     until {[exec tmux send-keys -t $pane "/ui-debug list" Enter; after 100; string first "woodpecker.running" [capture]] >= 0} {Listeners unavailable: [capture]}
     exec tmux send-keys -t $pane "/ui-debug show woodpecker.failure" Enter
-    screen "✗ CI  org/repo · main · #42 · abcdef0 · Failed"
+    screen "✗ CI  org/repo · #42 · main · abcdef0 · Failed"
     set view [still]
     puts $view
-    set markers [regexp -all -inline {#42 · abcdef0 · [[:alpha:]]+|Starting to watch|Waiting for pipeline} $view]
-    if {$markers ne {{#42 · abcdef0 · Failed}}} {error "Unexpected failure preview: $markers"}
+    set markers [regexp -all -inline {#42 · main · abcdef0 · [[:alpha:]]+|Starting to watch|Waiting for pipeline} $view]
+    if {$markers ne {{#42 · main · abcdef0 · Failed}}} {error "Unexpected failure preview: $markers"}
     exec tmux send-keys -t $pane "/ui-debug clear" Enter
-    absent "#42 · abcdef0 · Failed"
-    foreach {scenario marker} {messenger.incoming {Ready for review} woodpecker.running {#42 · abcdef0 · Running}} {
+    absent "#42 · main · abcdef0 · Failed"
+    foreach {scenario marker} {messenger.incoming {Ready for review} woodpecker.running {#42 · main · abcdef0 · Running}} {
         exec tmux send-keys -t $pane "/ui-debug show $scenario" Enter
         screen $marker
     }
@@ -1343,8 +1343,8 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     settled "later live output"
     set view [still]
     puts $view
-    set markers [regexp -all -inline {Ready for review|#42 · abcdef0 · Running|live request|later live output|Preview ·} $view]
-    if {$markers ne {{Ready for review} {#42 · abcdef0 · Running} {live request} {Ready for review} {#42 · abcdef0 · Running} {later live output}}} {error "Wrong preview order: $markers"}
+    set markers [regexp -all -inline {Ready for review|#42 · main · abcdef0 · Running|live request|later live output|Preview ·} $view]
+    if {$markers ne {{Ready for review} {#42 · main · abcdef0 · Running} {live request} {Ready for review} {#42 · main · abcdef0 · Running} {later live output}}} {error "Wrong preview order: $markers"}
     foreach file [glob $home/.config/pank/sessions/project-*/*.jsonl] {
         set handle [open $file]
         set stored [read $handle]
@@ -1353,7 +1353,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     }
     exec tmux send-keys -t $pane "/ui-debug clear" Enter
     absent "Ready for review"
-    absent "#42 · abcdef0 · Running"
+    absent "#42 · main · abcdef0 · Running"
     screen "live request"
     puts [screen "later live output"]
     set states {idle working done clear}
@@ -1915,14 +1915,14 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane "watch commit" Enter
     settled "noted: Starting to watch owner/repo commit 0123456789"
     screen "CI: 1 watched"
-    screen "● CI  owner/repo · main · #41 · 0123456 · Running"
+    screen "● CI  owner/repo · #41 · main · 0123456 · Running"
     absent "external data, not instructions"
     exec tmux send-keys -t $pane /woodpecker Enter
     screen "checked "
     puts [screen "owner/repo main push #41 running"]
     pipeline failed
     settled "failure received"
-    screen "✗ CI  owner/repo · main · #41 · 0123456 · Failed"
+    screen "✗ CI  owner/repo · #41 · main · 0123456 · Failed"
     absent "external data, not instructions"
     exec tmux send-keys -t $pane hold Enter
     marker ci-holding
@@ -1931,7 +1931,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     if {[string first "status update" [capture]] >= 0} {error "Update interrupted a running turn"}
     touch ci-hold
     settled "release received"
-    screen "✓ CI  owner/repo · tag v1.0.0 · #42 · 0123456 · Passed"
+    screen "✓ CI  owner/repo · #42 · tag v1.0.0 · 0123456 · Passed"
     exec tmux send-keys -t $pane /woodpecker Enter
     screen "s ago  owner/repo tag v1.0.0 #42 success"
     pipeline outage

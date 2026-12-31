@@ -214,7 +214,7 @@ fn card(repo, p, t: l.Text) {
   let sha = d.join(short, "")
   let number = d.field(p, "number")
   badge(
-    repo <> " · " <> target <> " · #" <> number <> " · " <> sha <> " · ",
+    repo <> " · #" <> number <> " · " <> target <> " · " <> sha <> " · ",
     label,
     tone,
     "",
