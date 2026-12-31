@@ -160,14 +160,16 @@ pub fn command(view: &View, arguments: &str) -> Result<debug::Feedback, String> 
     debug::command(available, arguments)
 }
 
-pub fn surfaces(view: &View, names: BTreeSet<String>) -> Option<String> {
+pub fn surfaces(view: &View, names: debug::Surfaces) -> Option<String> {
     let (_, selection) = view.0.as_ref()?;
     debug::surfaces(selection, names)
 }
 
-pub fn rows(view: &View) -> Vec<pank_gleam::contracts::listener::Presentation> {
-    let available = scenarios(view);
-    debug::rows(available)
+pub fn drain(view: &View) -> Vec<debug::Event> {
+    match &view.0 {
+        Some((_, selection)) => debug::drain(selection),
+        None => Vec::new(),
+    }
 }
 
 fn scenarios(view: &View) -> debug::View<'_> {
@@ -786,12 +788,14 @@ mod tests {
         let other = View(other);
         let list = super::tool(&view, r#"{"action":"list"}"#);
         assert!(matches!(list, Ok(debug::Feedback::Listed(names)) if names == "listener.notice"));
-        let names = std::collections::BTreeSet::from([String::from("ui.messages.feedback")]);
+        let sample = pank_gleam::contracts::scenario::Preview::Messages(Vec::new());
+        let catalog = BTreeMap::from([("feedback".into(), sample)]);
+        let names = BTreeMap::from([("messages".into(), Arc::new(catalog))]);
         assert!(super::surfaces(&view, names.clone()).is_none());
         let selected = super::command(&view, "show ui.messages.feedback");
         assert!(matches!(selected, Ok(debug::Feedback::Changed)));
         assert!(super::command(&other, "show ui.messages.feedback").is_err());
-        assert!(super::rows(&view).is_empty());
+        assert!(super::drain(&view).is_empty());
         assert_eq!(
             super::surfaces(&view, names).as_deref(),
             Some("ui.messages.feedback")
@@ -799,17 +803,18 @@ mod tests {
         let shown = super::tool(&view, r#"{"action":"show","scenario":"listener.notice"}"#);
         assert!(matches!(shown, Ok(debug::Feedback::Changed)));
         assert!(super::command(&view, "show missing").is_err());
-        assert!(super::rows(&other).is_empty());
-        assert!(
-            matches!(super::rows(&view).last(), Some(Presentation::Notice(text)) if text == "before")
-        );
+        assert!(super::drain(&other).is_empty());
+        super::command(&view, "show listener.notice").expect("show notice");
         let next = snapshot("after");
         updates.send_replace(next);
+        let events = super::drain(&view);
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| matches!(event, debug::Event::Present(Presentation::Notice(text)) if text == "before")));
+        assert!(super::drain(&view).is_empty());
+        super::command(&view, "clear").expect("clear preview");
+        super::command(&view, "show listener.notice").expect("show notice");
         assert!(
-            matches!(super::rows(&view).last(), Some(Presentation::Notice(text)) if text == "after")
+            matches!(super::drain(&view).as_slice(), [debug::Event::Clear, debug::Event::Present(Presentation::Notice(text))] if text == "after")
         );
-        let cleared = super::command(&view, "clear");
-        assert!(matches!(cleared, Ok(debug::Feedback::Changed)));
-        assert!(super::rows(&view).is_empty());
     }
 }

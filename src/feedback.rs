@@ -10,8 +10,21 @@ pub struct Viewport {
 
 #[derive(Default)]
 pub struct Feedback {
-    pub text: String,
-    pub viewport: Viewport,
+    entries: Vec<Entry>,
+    viewport: Viewport,
+}
+
+enum Entry {
+    Live(String),
+    Preview(String),
+}
+
+pub fn offset(feedback: &Feedback) -> u16 {
+    feedback.viewport.offset
+}
+
+pub fn arrange(feedback: &mut Feedback, viewport: Viewport) {
+    feedback.viewport = viewport;
 }
 
 pub fn reveal(feedback: &mut Feedback) {
@@ -19,20 +32,43 @@ pub fn reveal(feedback: &mut Feedback) {
 }
 
 pub fn clear(feedback: &mut Feedback) {
-    feedback.text.clear();
+    feedback.entries.clear();
     reveal(feedback);
 }
 
+pub fn lines(feedback: &Feedback) -> Vec<String> {
+    feedback
+        .entries
+        .iter()
+        .rev()
+        .flat_map(|entry| match entry {
+            Entry::Live(text) | Entry::Preview(text) => text.lines().map(str::to_owned),
+        })
+        .collect()
+}
+
+pub fn clear_previews(feedback: &mut Feedback) {
+    feedback
+        .entries
+        .retain(|entry| matches!(entry, Entry::Live(_)));
+}
+
+pub fn preview(feedback: &mut Feedback, text: &str) {
+    if !text.trim().is_empty() {
+        prepend_entry(feedback, Entry::Preview(text.trim().to_owned()));
+    }
+}
+
 pub fn prepend(feedback: &mut Feedback, text: &str) {
-    let notice = text.trim();
-    if notice.is_empty() {
+    if text.trim().is_empty() {
         clear(feedback);
         return;
     }
-    if !feedback.text.is_empty() {
-        feedback.text.insert(0, '\n');
-    }
-    feedback.text.insert_str(0, notice);
+    prepend_entry(feedback, Entry::Live(text.trim().to_owned()));
+}
+
+fn prepend_entry(feedback: &mut Feedback, entry: Entry) {
+    feedback.entries.push(entry);
     reveal(feedback);
 }
 

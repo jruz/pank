@@ -446,7 +446,7 @@ fn arrange(model: &mut Model, arrangement: Arrangement) {
     if let Some(changed) = arrangement.surface {
         crate::selection::replace(&mut model.selection, changed);
     }
-    model.feedback.viewport = arrangement.messages;
+    feedback::arrange(&mut model.feedback, arrangement.messages);
     model.scroll_label = arrangement.scroll_label;
     model.transcript.scroll = arrangement.scroll;
     modal::arrange(&mut model.transcript.tools, arrangement.tools);

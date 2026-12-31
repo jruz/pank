@@ -977,7 +977,38 @@ async fn stalled_tool(socket: &mut net::TcpStream) {
     socket.write_all(bytes).await.expect("stalled tool");
 }
 
+async fn previews(server: &net::TcpListener) {
+    for (id, scenario) in [
+        ("incoming", "messenger.incoming"),
+        ("running", "woodpecker.running"),
+    ] {
+        let (mut socket, body, _) = capture(server).await;
+        let input = body.get("input").expect("input").to_string();
+        assert!(!input.contains("Ready for review"));
+        assert!(!input.contains("display_badges"));
+        let args = serde_json::json!({"action":"show","scenario":scenario});
+        let call = child_call("ui_debug", id, &args);
+        let event = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+        );
+        socket
+            .write_all(response.as_bytes())
+            .await
+            .expect("preview");
+    }
+    let (socket, body, _) = capture(server).await;
+    let input = body.get("input").expect("input").to_string();
+    assert_eq!(input.matches("Preview updated").count(), 2);
+    assert!(!input.contains("Ready for review"));
+    assert!(!input.contains("display_badges"));
+    respond(socket, "later live output").await;
+}
+
 async fn fixture(server: &net::TcpListener, scenario: &str) {
+    if scenario == "previews" {
+        return previews(server).await;
+    }
     match scenario {
         "presets" => presets::fixture(server).await,
         "cache" => cache::fixture(server).await,

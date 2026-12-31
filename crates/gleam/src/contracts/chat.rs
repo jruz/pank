@@ -66,7 +66,8 @@ import pank/chat as c
 pub fn render(data: c.ActivitySnapshot) -> c.ActivityOutput {
   activityline.render(data)
 }
-pub fn scenarios(_: Nil) -> List(scenario.Scenario(c.ActivitySnapshot)) { sample_chat.activityline() }";
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(c.ActivitySnapshot)) { sample_chat.activityline(0, 80) }
+pub fn frame(request: #(String, Int, Int)) -> c.ActivitySnapshot { sample_chat.activity_frame(request) }";
 
 const TOOLS_ENTRY: &str = "import pank/scenario
 import pank/sample_chat
@@ -117,10 +118,19 @@ pub const MESSAGES: Contract<MessagesSnapshot, Option<Vec<MessageRow>>> = Contra
     reply: PhantomData,
 };
 
-pub const ACTIVITY: Contract<ActivitySnapshot, Option<ActivityOutput>> = Contract {
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Activity {
+    Live(Box<ActivitySnapshot>),
+    Sample {
+        name: String,
+        frame: usize,
+        width: usize,
+    },
+}
+
+pub const ACTIVITY: Contract<Activity, Option<ActivityOutput>> = Contract {
     modules: |source| feature_modules("activityline", source, ACTIVITY_ENTRY),
     request: |data| {
-        let data = Box::new(data);
         let input = Input::Activity(data);
         let request = Box::new(input);
         Request::Chat(request)
@@ -140,7 +150,7 @@ pub const TOOLS: Contract<ToolsSnapshot, Option<ToolsOutput>> = Contract {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Input {
-    Activity(Box<ActivitySnapshot>),
+    Activity(Activity),
     Conversation(ConversationSnapshot),
     Messages(MessagesSnapshot),
     Tools(ToolsSnapshot),
@@ -1202,9 +1212,15 @@ pub(super) fn messages(
 fn render_activity(
     program: &run::Program,
     modules: &[Module],
-    snapshot: &ActivitySnapshot,
+    snapshot: &Activity,
 ) -> Result<ActivityOutput, String> {
-    let input = schema::encode(snapshot, ACTIVITY_SNAPSHOT);
+    let input = match snapshot {
+        Activity::Live(data) => schema::encode(data.as_ref(), ACTIVITY_SNAPSHOT),
+        Activity::Sample { name, frame, width } => {
+            let args = [text(name), size_val(*frame), size_val(*width)].into();
+            boundary::enter(program, modules, "frame", Value::Tuple(args))?
+        }
+    };
     activity(program, modules, input)
 }
 

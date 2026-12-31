@@ -2,7 +2,7 @@ import pank/chat as c
 import pank/scenario
 import pank/status as s
 
-pub fn activityline() {
+pub fn activityline(frame: Int, width: Int) {
   let call =
     c.LiveCall(
       s.Absent,
@@ -15,11 +15,11 @@ pub fn activityline() {
     scenario.Scenario(
       "running",
       c.ActivitySnapshot(
-        c.Streaming(False, s.Present(1)),
+        c.Streaming(False, s.Present(frame)),
         [],
         [],
         s.Present(call),
-        80,
+        width,
       ),
     ),
     scenario.Scenario(
@@ -29,10 +29,23 @@ pub fn activityline() {
         [],
         [c.Retry(s.Absent, 2, 4, 10, s.Present(503), "Unavailable")],
         s.Absent,
-        80,
+        width,
       ),
     ),
   ]
+}
+
+pub fn activity_frame(request: #(String, Int, Int)) {
+  let #(name, frame, width) = request
+  find_activity(activityline(frame, width), name)
+}
+
+fn find_activity(samples, name) {
+  case samples {
+    [] -> panic as "Unknown activity scenario"
+    [scenario.Scenario(key, data), ..] if key == name -> data
+    [_, ..rest] -> find_activity(rest, name)
+  }
 }
 
 pub fn messages() {

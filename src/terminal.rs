@@ -155,7 +155,7 @@ pub struct Screen {
 type ConversationView =
     live::View<chat_view::ConversationSnapshot, Option<chat_view::ConversationOutput>>;
 type MessagesView = live::View<chat_view::MessagesSnapshot, Option<Vec<chat_view::MessageRow>>>;
-type ActivityView = live::View<chat_view::ActivitySnapshot, Option<chat_view::ActivityOutput>>;
+type ActivityView = live::View<chat_view::Activity, Option<chat_view::ActivityOutput>>;
 
 struct Overlays {
     context: modal::View,
@@ -168,15 +168,6 @@ struct Sample {
     catalog: Arc<Catalog>,
     name: String,
     owner: String,
-}
-
-type PreviewRows = Result<Option<Vec<chat_view::MessageRow>>, pank_gleam::Error>;
-
-struct SampleNotice {
-    catalog: Arc<Catalog>,
-    input: chat_view::MessagesSnapshot,
-    output: Option<PreviewRows>,
-    request: Option<futures_util::future::BoxFuture<'static, PreviewRows>>,
 }
 
 struct Scene {
@@ -199,6 +190,7 @@ struct Views {
     accepted: composition::Layout,
     activity: ActivityView,
     activity_until: Option<tokio::time::Instant>,
+    animation: tokio::time::Interval,
     bindings: prompt::Keys,
     blocks: Vec<(String, appearance::Panel)>,
     bus: Bus,
@@ -229,7 +221,6 @@ struct Views {
     root: std::path::PathBuf,
     roster_request: Option<futures_util::future::BoxFuture<'static, String>>,
     sample: Option<Sample>,
-    sample_notice: Option<SampleNotice>,
     session: pank_gleam::Session,
     settings: Settings,
     status: statusline::View,
@@ -274,6 +265,12 @@ struct PositionedBlock {
 }
 
 pub fn update(screen: &mut Screen, message: ui::Message<'_>) -> ui::Effect {
+    if matches!(
+        message,
+        ui::Message::Agent(session::Event::Update(chat::Update::Finished { .. }))
+    ) {
+        deliver_previews(screen);
+    }
     ui::update(&mut screen.model, message)
 }
 
@@ -328,11 +325,8 @@ fn choose(views: &Views) -> Option<Sample> {
             .iter()
             .map(|(name, view)| (format!("block.{name}"), live::scenarios(view))),
     );
-    let names = catalogs
-        .iter()
-        .flat_map(|(owner, catalog)| catalog.keys().map(move |name| format!("ui.{owner}.{name}")))
-        .collect();
-    let key = crate::listeners::registry::surfaces(&views.listeners, names)?;
+    let catalogs: crate::listeners::debug::Surfaces = catalogs.into_iter().collect();
+    let key = crate::listeners::registry::surfaces(&views.listeners, catalogs.clone())?;
     let (owner, name) = key.strip_prefix("ui.")?.rsplit_once('.')?;
     let (owner, catalog) = catalogs.into_iter().find(|(id, _)| id == owner)?;
     Some(Sample {
@@ -454,13 +448,13 @@ async fn start_activity(
     let mut view = live::start(session, source, &chat_view::ACTIVITY)?;
     live::update(
         &view,
-        chat_view::ActivitySnapshot {
+        chat_view::Activity::Live(Box::new(chat_view::ActivitySnapshot {
             session: chat_view::SessionActivity::Idle,
             pauses: Vec::new(),
             retries: Vec::new(),
             call: None,
             width: 80,
-        },
+        })),
     );
     live::changed(&mut view).await?;
     Ok(view)
@@ -621,7 +615,6 @@ pub async fn new_screen(
     }
     let mut views = Views {
         sample: None,
-        sample_notice: None,
         accepted,
         layout_error: None,
         listeners: crate::listeners::registry::View::default(),
@@ -636,6 +629,11 @@ pub async fn new_screen(
         bus,
         cache,
         notices,
+        animation: {
+            let mut timer = tokio::time::interval(Duration::from_millis(100));
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            timer
+        },
         refresh: tokio::time::interval(REFRESH),
         activity,
         completion: completion::Menu::default(),
@@ -719,11 +717,16 @@ fn visible_call(views: &mut Views, model: &ui::Model) -> Option<tool_log::Call> 
     Some(shown.call)
 }
 
-fn activity_snapshot(
-    views: &mut Views,
-    model: &ui::Model,
-    width: u16,
-) -> chat_view::ActivitySnapshot {
+fn activity_snapshot(views: &mut Views, model: &ui::Model, width: u16) -> chat_view::Activity {
+    if let Some(sample) = &views.sample
+        && matches!(selected(views), Some(Preview::Activity(_)))
+    {
+        return chat_view::Activity::Sample {
+            name: sample.name.clone(),
+            frame: model.spinner,
+            width: usize::from(width.saturating_sub(2)),
+        };
+    }
     let session = if model.state == State::Working {
         chat_view::SessionActivity::Streaming {
             reasoning: model.transcript.reasoning,
@@ -744,13 +747,13 @@ fn activity_snapshot(
         .collect();
     let call = visible_call(views, model).and_then(|visible| tool_log::live_call(&visible));
     let width = width.saturating_sub(2);
-    chat_view::ActivitySnapshot {
+    chat_view::Activity::Live(Box::new(chat_view::ActivitySnapshot {
         session,
         pauses,
         retries,
         call,
         width: usize::from(width),
-    }
+    }))
 }
 
 fn activity(
@@ -759,11 +762,7 @@ fn activity(
     width: u16,
 ) -> Vec<ratatui::text::Line<'static>> {
     let columns = usize::from(width);
-    let active = live::value(&views.activity);
-    let output = match selected(views) {
-        Some(Preview::Activity(output)) => Some(output),
-        _ => active.as_ref(),
-    };
+    let output = live::value(&views.activity);
     let Some(output) = output else {
         return Vec::new();
     };
@@ -1069,7 +1068,7 @@ fn messages_snapshot(
     provider: &crate::provider::Provider,
 ) -> chat_view::MessagesSnapshot {
     let mut hints = Vec::new();
-    let feedback = split_nonempty(&model.feedback.text);
+    let feedback = crate::feedback::lines(&model.feedback);
     if model.exit_until.is_some() {
         let hint = views.interface.exit.clone();
         hints.push(hint);
@@ -1156,6 +1155,9 @@ fn messages_snapshot(
         }
     }
     let cache = cache_window(views, model, provider);
+    if let Some(Preview::Interface(data)) = selected(views) {
+        hints.push(data.prompt.clone());
+    }
     let hints = hints.join(" | ");
     let errors = errors.join(" | ");
     chat_view::MessagesSnapshot {
@@ -1167,51 +1169,7 @@ fn messages_snapshot(
     }
 }
 
-fn request_notice(views: &mut Views) {
-    let (feedback, hints) = match selected(views) {
-        Some(Preview::Notice(text)) => (split_nonempty(text), Vec::new()),
-        Some(Preview::Interface(data)) => (Vec::new(), split_nonempty(&data.prompt)),
-        _ => {
-            views.sample_notice = None;
-            return;
-        }
-    };
-    let input = chat_view::MessagesSnapshot {
-        feedback,
-        hints,
-        errors: Vec::new(),
-        copied: Vec::new(),
-        cache: None,
-    };
-    let catalog = live::scenarios(&views.messages);
-    if views
-        .sample_notice
-        .as_ref()
-        .is_some_and(|notice| notice.input == input && Arc::ptr_eq(&notice.catalog, &catalog))
-    {
-        return;
-    }
-    let query = live::query(&views.messages, input.clone());
-    views.sample_notice = Some(SampleNotice {
-        input,
-        catalog,
-        output: None,
-        request: Some(query.boxed()),
-    });
-}
-
 fn system_line(views: &Views, colors: &theme::Palette) -> Vec<ratatui::text::Line<'static>> {
-    if let Some(output) = views
-        .sample_notice
-        .as_ref()
-        .and_then(|notice| notice.output.as_ref())
-    {
-        match output {
-            Ok(Some(rows)) => return message_rows(rows, colors),
-            Ok(None) => return Vec::new(),
-            Err(error) => return vec![ratatui::text::Line::from(error.to_string())],
-        }
-    }
     if let Some(Preview::Messages(rows)) = selected(views) {
         return message_rows(rows, colors);
     }
@@ -1641,7 +1599,6 @@ fn completion_menu(
 
 fn update_views(
     views: &mut Views,
-    preview: &[crate::transcript::Row],
     model: &ui::Model,
     area: ratatui::layout::Size,
 ) -> io::Result<extensions::Layout> {
@@ -1698,12 +1655,8 @@ fn update_views(
     if is_visible(views, Extension::Conversation) {
         let show_age = !is_visible(views, Extension::Messages)
             || !matches!(live::value(&views.cache), cache::Notice::Expired(_));
-        let snapshot = layout::conversation_snapshot(
-            (&model.transcript, preview),
-            area,
-            &prepared.spacing,
-            show_age,
-        );
+        let snapshot =
+            layout::conversation_snapshot(&model.transcript, area, &prepared.spacing, show_age);
         live::update(&views.responses, snapshot);
     }
     if is_visible(views, Extension::Messages) {
@@ -1768,32 +1721,12 @@ fn prepare_scene(
     })
 }
 
-fn conversation_preview(
-    text: &[String],
-    output: &chat_view::ConversationOutput,
-) -> crate::transcript::Transcript {
-    use crate::transcript::{Delivery, Row, Transcript};
-    let rows = output
-        .items
-        .iter()
-        .zip(text)
-        .map(|(item, line)| match item {
-            chat_view::RenderedItem::User { .. } => Row::User(line.clone(), Delivery::Sent),
-            chat_view::RenderedItem::Assistant { .. } => Row::Assistant(line.clone()),
-        })
-        .collect();
-    Transcript {
-        rows,
-        ..Transcript::default()
-    }
-}
-
 fn paint_blocks(
     frame: &mut ratatui::Frame<'_>,
     views: &mut Views,
     scene: &mut Scene,
     (loading, sample): (bool, Option<&Preview>),
-    (transcript, preview): (&crate::transcript::Transcript, &[crate::transcript::Row]),
+    transcript: &crate::transcript::Transcript,
     scroll: &mut crate::transcript::Scroll,
     messages: &mut crate::feedback::Viewport,
 ) -> Option<ratatui::layout::Rect> {
@@ -1809,14 +1742,11 @@ fn paint_blocks(
                     paint_loading(frame, region, &views.interface, &scene.colors);
                 } else {
                     let live_output = live::value(&views.responses);
-                    let rendered = match sample {
-                        Some(Preview::Conversation(_, output)) => Some(output),
-                        _ => live_output.as_ref(),
-                    };
+                    let rendered = live_output.as_ref();
                     layout::render(
                         frame,
                         region,
-                        (transcript, preview),
+                        transcript,
                         scroll,
                         &scene.colors,
                         (rendered, &mut views.conversation, &scene.labels),
@@ -1865,21 +1795,14 @@ fn view(
     loading: bool,
 ) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size().map_err(io::Error::other)?;
-    let rows = crate::listeners::registry::rows(&views.listeners);
-    let preview = layout::preview(rows);
     views.sample = choose(views);
-    request_notice(views);
-    let prepared = update_views(views, &preview, model, area)?;
+    let prepared = update_views(views, model, area)?;
     let mut scene = prepare_scene(views, model, area, loading, prepared)?;
     let selection = views.sample.take();
     let sample = selection
         .as_ref()
         .and_then(|sample| sample.catalog.get(&sample.name));
-    let isolated = match sample {
-        Some(Preview::Conversation(text, output)) => Some(conversation_preview(text, output)),
-        _ => None,
-    };
-    let transcript = isolated.as_ref().unwrap_or(&model.transcript);
+    let transcript = &model.transcript;
     let mut scroll = transcript.scroll;
     let mut tools = modal::placement(&model.transcript.tools);
     let mut surface = Ok(None);
@@ -1888,7 +1811,7 @@ fn view(
         offset: if sample.is_some() {
             0
         } else {
-            model.feedback.viewport.offset
+            crate::feedback::offset(&model.feedback)
         },
         ..crate::feedback::Viewport::default()
     };
@@ -1903,7 +1826,7 @@ fn view(
                 views,
                 &mut scene,
                 (loading, sample),
-                (transcript, &preview),
+                transcript,
                 &mut scroll,
                 &mut messages,
             );
@@ -1948,6 +1871,7 @@ fn view(
         tools,
     };
     if sample.is_some() {
+        views.sample = selection;
         return Ok(ui::Message::Refresh);
     }
     let layout = ui::Message::Layout(arrangement);
@@ -2097,25 +2021,21 @@ fn settings_event(
 }
 
 async fn chat_views_changed(
-    notice: &mut Option<SampleNotice>,
+    cache: &mut live::View<Option<cache::Timing>, cache::Notice>,
     (messages, activity, responses): (&mut MessagesView, &mut ActivityView, &mut ConversationView),
     (show_messages, show_activity, show_conversation): (bool, bool, bool),
 ) -> io::Result<()> {
     tokio::select! {
-        () = receive_notice(notice) => Ok(()),
+        result = live::changed(cache), if show_messages => result,
         result = live::changed(messages), if show_messages => result,
         result = live::changed(activity), if show_activity => result,
         result = live::changed(responses), if show_conversation => result,
     }
 }
 
-async fn receive_notice(slot: &mut Option<SampleNotice>) {
-    let Some(notice) = slot else {
-        return std::future::pending().await;
-    };
-    let output = requested(notice.request.as_mut()).await;
-    notice.request = None;
-    notice.output = Some(output);
+fn animating(screen: &Screen, working: bool) -> bool {
+    (working && screen.model.spinner_enabled)
+        || matches!(selected(&screen.views), Some(Preview::Activity(_)))
 }
 
 async fn background(
@@ -2123,6 +2043,7 @@ async fn background(
     execution: &mut session::Execution,
     turn: Option<&mut session::Turn<'_>>,
 ) -> Result<ui::Message<'static>, Error> {
+    let animate = animating(screen, turn.is_some());
     let expiration = expiry(screen);
     let expired = Box::pin(expiration);
     let refresh = ui::Message::Refresh;
@@ -2140,6 +2061,7 @@ async fn background(
             Ok(refresh)
         },
         message = expired => Ok(message),
+        _tick = screen.views.animation.tick(), if animate => Ok(ui::Message::Animate),
         result = session::poll(turn, execution) => {
             let event = ui::Message::Agent(result?);
             Ok(event)
@@ -2162,9 +2084,8 @@ async fn background(
             report_notice(screen, notice);
             Ok(refresh)
         },
-        result = live::changed(&mut screen.views.cache), if show_chat.0 => {result?; Ok(refresh)},
         result = chat_views_changed(
-            &mut screen.views.sample_notice,
+            &mut screen.views.cache,
             (
                 &mut screen.views.messages,
                 &mut screen.views.activity,
@@ -2398,7 +2319,7 @@ async fn local_action(
             let result = crate::listeners::registry::command(&screen.views.listeners, arguments);
             match result {
                 Ok(debug::Feedback::Listed(names)) => show_text(screen, &names),
-                Ok(debug::Feedback::Changed) => (),
+                Ok(debug::Feedback::Changed) => deliver_previews(screen),
                 Err(reason) => show_text(screen, &reason),
             }
         }
@@ -2595,7 +2516,7 @@ async fn run_turn(
             let update = session::Event::Update(delta);
             ui::Message::Agent(update)
         };
-        ui::update(&mut screen.model, event);
+        update(screen, event);
     })
     .await;
     result
@@ -3376,6 +3297,38 @@ pub async fn run(
     Ok(())
 }
 
+fn deliver_previews(screen: &mut Screen) {
+    use crate::{
+        listeners::debug::Event,
+        transcript::{self, Delivery, Row},
+    };
+    use pank_gleam::contracts::listener::Presentation;
+    let model = &mut screen.model;
+    for event in crate::listeners::registry::drain(&screen.views.listeners) {
+        match event {
+            Event::Clear => {
+                transcript::clear_previews(&mut model.transcript);
+                crate::feedback::clear_previews(&mut model.feedback);
+            }
+            Event::Assistant(text) => {
+                let row = Row::Assistant(text);
+                transcript::preview(&mut model.transcript, row);
+            }
+            Event::Present(Presentation::Cards(cards)) => {
+                let row = Row::Cards(cards);
+                transcript::preview(&mut model.transcript, row);
+            }
+            Event::Present(Presentation::Message(text)) => {
+                let row = Row::User(text, Delivery::Sent);
+                transcript::preview(&mut model.transcript, row);
+            }
+            Event::Present(Presentation::Notice(text)) => {
+                crate::feedback::preview(&mut model.feedback, &text);
+            }
+        }
+    }
+}
+
 pub fn draw<B>(
     terminal: &mut ratatui::Terminal<B>,
     screen: &mut Screen,
@@ -3385,6 +3338,7 @@ where
     B: ratatui::backend::Backend,
     B::Error: Send + Sync + 'static,
 {
+    deliver_previews(screen);
     if let Some(dialog) = &screen.api_keys {
         let colors = screen.views.colors.clone();
         let state = api_keys::panel(dialog)?;
@@ -3594,7 +3548,7 @@ async fn effect(
     message: ui::Message<'_>,
 ) -> Result<Outcome, Error> {
     let paused = turn.is_some() && ui::paused(&screen.model);
-    let outcome = match ui::update(&mut screen.model, message) {
+    let outcome = match update(screen, message) {
         ui::Effect::SelectModel(action) => {
             let name = match action {
                 editor::SelectionAction::Named(name) => name,
@@ -3707,9 +3661,9 @@ fn dispatch(screen: &mut Screen, turn: Option<&mut session::Turn<'_>>, action: A
 
 fn apply_ready(screen: &mut Screen, turn: &mut session::Turn<'_>) {
     session::drain_ready(turn, |delta| {
-        let update = session::Event::Update(delta);
-        let message = ui::Message::Agent(update);
-        ui::update(&mut screen.model, message);
+        let event = session::Event::Update(delta);
+        let message = ui::Message::Agent(event);
+        update(screen, message);
     });
 }
 
@@ -3720,15 +3674,9 @@ pub async fn present(
     turn: &mut session::Turn<'_>,
     execution: &mut session::Execution,
 ) -> Result<ui::TurnOutcome, Error> {
-    let period = Duration::from_millis(100);
-    let mut animation = tokio::time::interval(period);
-    animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         paint(terminal, screen, execution)?;
-        let message = tokio::select! {
-            _tick = animation.tick(), if screen.model.spinner_enabled => ui::Message::Animate,
-            result = input(events, screen, execution, Some(turn)) => result?,
-        };
+        let message = input(events, screen, execution, Some(turn)).await?;
         let updated = matches!(message, ui::Message::Agent(session::Event::Update(_)));
         if !updated {
             apply_ready(screen, turn);

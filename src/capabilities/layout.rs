@@ -244,6 +244,7 @@ fn widget(
     output: Option<&chat::ConversationOutput>,
 ) -> Prepared {
     let message = match row {
+        Row::Preview(inner) => return widget(id, inner, labels, colors, area, output),
         Row::Compaction(value) => {
             let body = value.clone();
             let style = Style::new().italic();
@@ -377,20 +378,18 @@ fn refresh(
     }
 }
 
-pub fn preview(rows: Vec<pank_gleam::contracts::listener::Presentation>) -> Vec<Row> {
-    use pank_gleam::contracts::listener::Presentation;
-    rows.into_iter()
-        .map(|row| match row {
-            Presentation::Cards(cards) => Row::Cards(cards),
-            Presentation::Message(body) => Row::User(body, Delivery::Sent),
-            Presentation::Notice(body) => Row::Notice(body),
-        })
-        .collect()
+fn content(row: &Row) -> &Row {
+    match row {
+        Row::Preview(inner) => content(inner),
+        Row::Assistant(_) | Row::Cards(_) | Row::Compaction(_) | Row::Notice(_) | Row::User(..) => {
+            row
+        }
+    }
 }
 
-fn visible_window(view: &Transcript, preview: &[Row], page: usize) -> (usize, usize) {
+fn visible_window(view: &Transcript, page: usize) -> (usize, usize) {
     let scroll = &view.scroll;
-    let end = view.rows.len() + view.queued.len() + preview.len();
+    let end = view.rows.len() + view.queued.len();
     let (anchor, limit) = match scroll.position {
         Some(offset) => (scroll.anchor, page + offset + scroll.down + 1),
         None => (end, 0),
@@ -402,7 +401,7 @@ fn visible_window(view: &Transcript, preview: &[Row], page: usize) -> (usize, us
 
 #[must_use]
 pub fn conversation_snapshot(
-    (view, preview): (&Transcript, &[Row]),
+    view: &Transcript,
     area: ratatui::layout::Size,
     spacing: &Spacing,
     show_age: bool,
@@ -416,12 +415,12 @@ pub fn conversation_snapshot(
     }
     let height = usize::from(area.height);
     let page = view.scroll.page.max(height);
-    let (start, count) = visible_window(view, preview, page);
+    let (start, count) = visible_window(view, page);
     let items = view
         .rows
         .iter()
         .chain(&view.queued)
-        .chain(preview)
+        .map(content)
         .enumerate()
         .skip(start)
         .take(count)
@@ -448,7 +447,7 @@ pub fn conversation_snapshot(
                     elapsed_minutes,
                 })
             }
-            Row::Compaction(_) | Row::Cards(_) | Row::Notice(_) => None,
+            Row::Preview(_) | Row::Compaction(_) | Row::Cards(_) | Row::Notice(_) => None,
         })
         .collect();
     chat::ConversationSnapshot { items }
@@ -457,7 +456,7 @@ pub fn conversation_snapshot(
 pub fn render(
     frame: &mut Frame<'_>,
     area: Rect,
-    (view, preview): (&Transcript, &[Row]),
+    view: &Transcript,
     scroll: &mut crate::transcript::Scroll,
     colors: &Palette,
     (output, cache, labels): (Option<&chat::ConversationOutput>, &mut Cache, &Labels),
@@ -475,8 +474,8 @@ pub fn render(
     refresh(cache, output, labels, colors, area);
     let page = usize::from(area.height);
     scroll.page = page;
-    let (window_start, count) = visible_window(view, preview, page);
-    let end = view.rows.len() + view.queued.len() + preview.len();
+    let (window_start, count) = visible_window(view, page);
+    let end = view.rows.len() + view.queued.len();
     let anchor = match scroll.position {
         Some(_) => scroll.anchor,
         None => end,
@@ -485,7 +484,7 @@ pub fn render(
         .rows
         .iter()
         .chain(&view.queued)
-        .chain(preview)
+        .map(content)
         .skip(window_start)
         .take(count)
         .collect::<Vec<_>>();

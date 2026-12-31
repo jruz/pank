@@ -16,7 +16,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         exit
     }
     exec nu --commands {
-        let failed = [startup completion ui replacement command-output logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger]
+        let failed = [startup completion ui previews replacement command-output logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger]
             | par-each --threads 4 {|scenario|
                 try { ^expect tests/reload.exp $scenario out>> /dev/stdout; null } catch { $scenario }
             }
@@ -39,7 +39,7 @@ if {$argv eq "performance" || $benchmark} {
 } else {
     set binary $target/debug/pank
 }
-if {$argv ni {ui replacement command-output completion performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
+if {$argv ni {ui previews replacement command-output completion performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/fixture
@@ -401,6 +401,11 @@ try {
         } {
             exec tmux send-keys -t $pane "/ui-debug show $name" Enter
             puts [screen $text]
+            if {$name eq "ui.activityline.running"} {
+                set spinner {[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ● bash}
+                until {[regexp $spinner [capture] frame]} {Missing activity spinner}
+                until {[regexp $spinner [capture] next] && $frame ne $next} {Activity preview did not animate}
+            }
             if {$name in {woodpecker.running messenger.incoming}} {
                 screen "╭[string repeat ─ 238]╮"
                 screen "Status: idle"
@@ -409,6 +414,13 @@ try {
             until {[capture] eq $idle} {Preview $name did not restore the idle screen: [capture]}
         }
         exec tmux send-keys -t $pane "/ui-debug show ui.statusline.active" Enter
+        screen "Status: streaming"
+        exec tmux send-keys -t $pane "/ui-debug show ui.context.empty" Enter
+        screen "Nothing to compact yet."
+        exec tmux send-keys -t $pane /context Enter
+        screen "0 of 0 turns active"
+        exec tmux send-keys -t $pane Escape
+        absent "Nothing to compact yet."
         screen "Status: streaming"
         statusRow {case data.phase { "streaming" -> panic as "cannot preview" _ -> "candidate" }}
         screen "Scenario active"
@@ -1312,6 +1324,31 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     absent "Context:"
     screen "5h: ━━━━────── 40%"
     set states {idle working done working done working done working done idle clear}
+    } elseif {$argv eq "previews"} {
+    exec tmux resize-window -t $pane -x 160 -y 50
+    until {[exec tmux send-keys -t $pane "/ui-debug list" Enter; after 100; string first "woodpecker.running" [capture]] >= 0} {Listeners unavailable: [capture]}
+    foreach {scenario marker} {messenger.incoming {Ready for review} woodpecker.running {#42 · Running}} {
+        exec tmux send-keys -t $pane "/ui-debug show $scenario" Enter
+        screen $marker
+    }
+    exec tmux send-keys -t $pane "live request" Enter
+    settled "later live output"
+    set view [still]
+    puts $view
+    set markers [regexp -all -inline {Ready for review|#42 · Running|live request|later live output|Preview ·} $view]
+    if {$markers ne {{Ready for review} {#42 · Running} {live request} {Ready for review} {#42 · Running} {later live output}}} {error "Wrong preview order: $markers"}
+    foreach file [glob $home/.config/pank/sessions/project-*/*.jsonl] {
+        set handle [open $file]
+        set stored [read $handle]
+        close $handle
+        if {[regexp {Ready for review|display_badges} $stored]} {error "Preview leaked into storage"}
+    }
+    exec tmux send-keys -t $pane "/ui-debug clear" Enter
+    absent "Ready for review"
+    absent "#42 · Running"
+    screen "live request"
+    puts [screen "later live output"]
+    set states {idle working done clear}
     } elseif {$argv eq "notice"} {
     screen "notice ready"
     exec tmux send-keys -t $pane "notice steering" Enter saved

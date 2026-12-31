@@ -1,19 +1,31 @@
 use pank_gleam::contracts::listener::{Presentation, Preview};
+use pank_gleam::contracts::scenario;
 use pank_gleam::contracts::sources::Facts as CustomFacts;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::watch;
 
 pub(in crate::listeners) type Scenarios = Arc<BTreeMap<String, Preview>>;
 pub(in crate::listeners) type Catalog = BTreeMap<String, Scenarios>;
 
+pub type Surfaces = BTreeMap<String, Arc<scenario::Catalog>>;
+
+pub enum Event {
+    Assistant(String),
+    Clear,
+    Present(Presentation),
+}
+
+#[derive(Default)]
+struct State {
+    pending: Vec<Event>,
+    selected: Option<String>,
+}
+
 #[derive(Clone)]
 pub(in crate::listeners) struct Selection {
-    receiver: watch::Receiver<Option<String>>,
-    sender: watch::Sender<Option<String>>,
-    surfaces: watch::Sender<BTreeSet<String>>,
+    receiver: watch::Receiver<State>,
+    sender: watch::Sender<State>,
+    surfaces: watch::Sender<Surfaces>,
 }
 
 #[derive(serde::Deserialize)]
@@ -32,11 +44,11 @@ pub enum Feedback {
 }
 
 pub(in crate::listeners) fn selection() -> Selection {
-    let (sender, receiver) = watch::channel(None);
+    let (sender, receiver) = watch::channel(State::default());
     Selection {
         receiver,
         sender,
-        surfaces: watch::Sender::new(BTreeSet::new()),
+        surfaces: watch::Sender::new(Surfaces::new()),
     }
 }
 
@@ -81,14 +93,22 @@ fn execute(view: View<'_>, action: Action) -> Result<Feedback, String> {
         let reason = "UI scenarios require a listener session".into();
         return Err(reason);
     };
-    let selected = match action {
+    match action {
         Action::List => {
             let names = snapshot
                 .iter()
                 .flat_map(|(owner, entries)| {
                     entries.keys().map(move |name| format!("{owner}.{name}"))
                 })
-                .chain(selection.surfaces.borrow().iter().cloned())
+                .chain(
+                    selection
+                        .surfaces
+                        .borrow()
+                        .iter()
+                        .flat_map(|(owner, entries)| {
+                            entries.keys().map(move |name| format!("ui.{owner}.{name}"))
+                        }),
+                )
                 .collect::<Vec<_>>();
             if names.is_empty() {
                 let reason = "No UI scenarios available".into();
@@ -99,18 +119,25 @@ fn execute(view: View<'_>, action: Action) -> Result<Feedback, String> {
             return Ok(feedback);
         }
         Action::Show { scenario } => {
-            if find(&snapshot, &scenario).is_none()
-                && !selection.surfaces.borrow().contains(&scenario)
-            {
-                return Err(format!(
-                    "Unknown UI scenario: {scenario}. Use list to discover scenarios."
-                ));
+            if let Some((_, preview)) = find(&snapshot, &scenario) {
+                selection.sender.send_modify(|state| {
+                    state
+                        .pending
+                        .extend(preview.rows.iter().cloned().map(Event::Present));
+                    if !preview.facts.is_empty() || preview.rows.is_empty() {
+                        state.selected = Some(scenario.clone());
+                    }
+                });
+            } else {
+                show_surface(selection, scenario)?;
             }
-            Some(scenario)
         }
-        Action::Clear => None,
-    };
-    selection.sender.send_replace(selected);
+        Action::Clear => selection.sender.send_modify(|state| {
+            state.selected = None;
+            state.pending.clear();
+            state.pending.push(Event::Clear);
+        }),
+    }
     Ok(Feedback::Changed)
 }
 
@@ -120,7 +147,7 @@ pub(in crate::listeners) fn values(
     live: &CustomFacts,
 ) -> CustomFacts {
     let mut values = live.clone();
-    if let Some(key) = selection.receiver.borrow().as_ref()
+    if let Some(key) = selection.receiver.borrow().selected.as_ref()
         && let Some((owner, preview)) = find(snapshot, key)
     {
         let prefix = format!("{owner}.");
@@ -134,34 +161,69 @@ pub(in crate::listeners) fn values(
     values
 }
 
-pub(in crate::listeners) fn rows(view: View<'_>) -> Vec<Presentation> {
-    let mut rows = Vec::new();
-    let Some((snapshot, selection)) = view else {
-        return rows;
-    };
-    let selected = selection.receiver.borrow().clone();
-    if let Some(key) = selected.as_ref()
-        && let Some((_, preview)) = find(&snapshot, key)
-    {
-        let title = format!("Preview · {key}");
-        let notice = Presentation::Notice(title);
-        rows.push(notice);
-        rows.extend_from_slice(&preview.rows);
-    }
-    rows
+fn surface<'catalog>(
+    catalog: &'catalog Surfaces,
+    key: &str,
+) -> Option<&'catalog scenario::Preview> {
+    let (owner, name) = key.strip_prefix("ui.")?.rsplit_once('.')?;
+    catalog.get(owner)?.get(name)
 }
 
-pub(in crate::listeners) fn surfaces(
-    selection: &Selection,
-    names: BTreeSet<String>,
-) -> Option<String> {
-    selection.surfaces.send_if_modified(|current| {
-        if *current == names {
-            return false;
+fn show_surface(selection: &Selection, key: String) -> Result<(), String> {
+    use pank_gleam::contracts::chat::RenderedItem;
+    use scenario::Preview as Surface;
+    let surfaces = selection.surfaces.borrow();
+    let Some(preview) = surface(&surfaces, &key) else {
+        return Err(format!(
+            "Unknown UI scenario: {key}. Use list to discover scenarios."
+        ));
+    };
+    selection.sender.send_modify(|state| match preview {
+        Surface::Notice(text) => {
+            let notice = Presentation::Notice(text.clone());
+            state.pending.push(Event::Present(notice));
         }
-        *current = names;
-        true
+        Surface::Conversation(lines, output) => {
+            for (item, text) in output.items.iter().zip(lines) {
+                let event = match item {
+                    RenderedItem::User { .. } => {
+                        let message = Presentation::Message(text.clone());
+                        Event::Present(message)
+                    }
+                    RenderedItem::Assistant { .. } => Event::Assistant(text.clone()),
+                };
+                state.pending.push(event);
+            }
+        }
+        Surface::Activity(_)
+        | Surface::Cache(_)
+        | Surface::Context(_)
+        | Surface::Help(_)
+        | Surface::Input(..)
+        | Surface::Interface(_)
+        | Surface::Layout(..)
+        | Surface::Log { .. }
+        | Surface::Messages(_)
+        | Surface::Panel(_)
+        | Surface::Status(_)
+        | Surface::Theme(_)
+        | Surface::Tools(_) => state.selected = Some(key),
     });
-    let key = selection.receiver.borrow().clone()?;
-    selection.surfaces.borrow().contains(&key).then_some(key)
+    Ok(())
+}
+
+pub(in crate::listeners) fn drain(selection: &Selection) -> Vec<Event> {
+    let mut pending = Vec::new();
+    selection.sender.send_if_modified(|state| {
+        pending = std::mem::take(&mut state.pending);
+        false
+    });
+    pending
+}
+
+pub(in crate::listeners) fn surfaces(selection: &Selection, catalogs: Surfaces) -> Option<String> {
+    let selected = selection.receiver.borrow().selected.clone();
+    let active = selected.filter(|key| surface(&catalogs, key).is_some());
+    selection.surfaces.send_replace(catalogs);
+    active
 }

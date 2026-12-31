@@ -51,7 +51,26 @@ pub enum Row {
     Cards(Vec<pank_gleam::contracts::listener::Badge>),
     Compaction(String),
     Notice(String),
+    Preview(Box<Self>),
     User(String, Delivery),
+}
+
+pub fn preview(view: &mut Transcript, row: Row) {
+    view.rows.push(Row::Preview(Box::new(row)));
+}
+
+pub fn clear_previews(view: &mut Transcript) {
+    let live = |row: &Row| !matches!(row, Row::Preview(_));
+    let scroll = &mut view.scroll;
+    for index in [&mut scroll.anchor, &mut scroll.seen] {
+        *index -= view
+            .rows
+            .iter()
+            .take(*index)
+            .filter(|row| !live(row))
+            .count();
+    }
+    view.rows.retain(live);
 }
 
 pub fn tool(log: &mut tool_log::History, update: Update) {
@@ -137,7 +156,12 @@ fn speak(view: &mut Transcript, value: String) {
             view.stream = StreamState::Streaming;
         }
         StreamState::Streaming => {
-            if let Some(Row::Assistant(last)) = view.rows.last_mut() {
+            if let Some(Row::Assistant(last)) = view
+                .rows
+                .iter_mut()
+                .rev()
+                .find(|row| !matches!(row, Row::Preview(_)))
+            {
                 last.push_str(&value);
             }
         }
