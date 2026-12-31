@@ -145,7 +145,7 @@ pub enum Action {
     },
     Tool {
         reply: tokio::sync::oneshot::Sender<Result<String, String>>,
-        request: delegation::Request,
+        request: delegation::Action,
     },
 }
 
@@ -869,7 +869,7 @@ async fn assignment(request: &mut Value) -> Result<Policy, Error> {
     Ok(policy)
 }
 
-pub async fn delegation_request(route: &mut Route<'_>) -> Result<delegation::Request, Error> {
+pub async fn delegation_request(route: &mut Route<'_>) -> Result<delegation::Action, Error> {
     let arguments = serde_json::from_str(route.arguments)?;
     let event = Policy::Delegate {
         name: route.name.0.clone(),
@@ -881,10 +881,6 @@ pub async fn delegation_request(route: &mut Route<'_>) -> Result<delegation::Req
         return Err(invalid);
     }
     let action = request.get("action").and_then(Value::as_str);
-    if (action == Some("wait")) != (route.name.0 == "subagents_wait") {
-        let invalid = Error::Action("delegation-wait");
-        return Err(invalid);
-    }
     if action == Some("spawn") {
         let phase_event = assignment(&mut request).await?;
         let message = agent_text(route.agent, phase_event)?;

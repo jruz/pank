@@ -80,23 +80,6 @@ pub fn delivery(
     })
 }
 
-pub fn answer_waiters(worker: &mut model::Worker) {
-    let model::State::Settled(finished) = &worker.state else {
-        return;
-    };
-    let outcome = match finished.destination {
-        model::Destination::Ready => "completed",
-        model::Destination::Failed => "failed",
-        model::Destination::SaveFailed => "save failed",
-    };
-    for reply in worker.waiters.drain(..) {
-        let text = outcome.to_owned();
-        let result = Ok(text);
-        let delivery = reply.send(result);
-        drop(delivery);
-    }
-}
-
 async fn notify(
     file: path::PathBuf,
     settlement: sync::Arc<model::Settlement>,

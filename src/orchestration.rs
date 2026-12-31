@@ -112,18 +112,8 @@ pub fn dispatch(
     action: runtime::Action,
 ) -> Result<(), Error> {
     match action {
-        runtime::Action::Tool {
-            request: crate::delegation::Request::Wait(id),
-            reply,
-        } => {
-            workers::wait(pool, &id, reply);
-            Ok(())
-        }
-        runtime::Action::Tool {
-            request: crate::delegation::Request::Immediate(action),
-            reply,
-        } => {
-            let result = workers::dispatch(pool, &parent.launch, &parent.roles, action)
+        runtime::Action::Tool { request, reply } => {
+            let result = workers::dispatch(pool, &parent.launch, &parent.roles, request)
                 .map_err(|error| format!("Tool failed: {error}"));
             reply.send(result).map_err(|message| {
                 let bytes = match message {

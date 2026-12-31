@@ -171,7 +171,6 @@ async fn tools_contract() {
                 "background_start",
                 "background_status",
                 "background_stop",
-                "background_wait",
                 "bash",
                 "codemode",
                 "context_refresh",

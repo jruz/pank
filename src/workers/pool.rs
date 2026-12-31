@@ -128,7 +128,6 @@ fn spawn(
     let state = execution::begin(&mut pool.tasks, session, &registry, &pending);
     let role_name = name.clone();
     let worker = Worker {
-        waiters: Vec::new(),
         lifecycle: Lifecycle::Active,
         name,
         model: model_name,
@@ -148,22 +147,6 @@ fn spawn(
     pool.entries.insert(id, worker);
     model::notify(pool, &key, &role_name, events::WorkerState::Spawned);
     Ok(key)
-}
-
-pub fn wait(pool: &mut Pool, id: &delegation::Target, reply: model::Waiter) {
-    let child = child_number(pool, id);
-    let worker = child.and_then(|number| pool.entries.get_mut(&number));
-    let Some(worker) = worker else {
-        let key = delegation::key(id).to_owned();
-        let error = Error::Missing(key);
-        let result = Err(format!("Tool failed: {error}"));
-        let delivery = reply.send(result);
-        drop(delivery);
-        return;
-    };
-    worker.waiters.retain(|pending| !pending.is_closed());
-    worker.waiters.push(reply);
-    settlement::answer_waiters(worker);
 }
 
 fn child_number(pool: &Pool, id: &delegation::Target) -> Option<usize> {
@@ -439,7 +422,6 @@ fn apply_transition(
                 settlement,
             };
             worker.state = State::Settled(finished);
-            settlement::answer_waiters(worker);
         }
     }
     model::notify(pool, &worker.session, &worker.name, event);

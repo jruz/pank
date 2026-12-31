@@ -392,15 +392,13 @@ async fn delegation(server: &net::TcpListener, smoke: bool) {
         .get("tools")
         .and_then(serde_json::Value::as_array)
         .expect("tools");
-    assert!(
-        !tools
-            .iter()
-            .any(|tool| tool.get("name").and_then(serde_json::Value::as_str) == Some("subagents"))
-    );
+    assert!(!tools.iter().any(|tool| matches!(
+        tool.get("name").and_then(serde_json::Value::as_str),
+        Some("subagents" | "subagents_wait")
+    )));
     for (name, required) in [
         ("subagents_spawn", serde_json::json!(["phase", "role"])),
         ("subagents_list", serde_json::json!([])),
-        ("subagents_wait", serde_json::json!(["id"])),
         ("subagents_steer", serde_json::json!(["id", "message"])),
         ("subagents_terminate", serde_json::json!(["id"])),
     ] {

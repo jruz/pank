@@ -976,7 +976,6 @@ pub fn settings() { c.Settings(..c.defaults(), system_prompt: "private fixture",
         "background_start",
         "background_list",
         "background_status",
-        "background_wait",
         "background_input",
     ]);
     assert_eq!(offered, expected);

@@ -24,9 +24,14 @@ const INPUT_TOOL: &str = "background_input";
 const RETAIN: usize = 32;
 const TAIL: usize = 4096;
 
+struct Prompt {
+    inspected: bool,
+    version: Arc<()>,
+}
+
 struct Pipe {
     cwd: Option<PathBuf>,
-    prompt: Option<Arc<()>>,
+    prompt: Option<Prompt>,
     stream: std::sync::Weak<tokio::process::ChildStdin>,
 }
 
@@ -134,7 +139,6 @@ struct Approved {
 }
 
 struct Job {
-    changed: Arc<Notify>,
     commands: BTreeMap<usize, Process>,
     file: Option<PathBuf>,
     foreground: Option<oneshot::Sender<Self>>,
@@ -229,7 +233,6 @@ enum Action {
     Launch(Launch),
     Notice { text: String },
     Snapshot { include_completed: bool },
-    Wait { id: u64 },
 }
 
 #[derive(serde::Deserialize)]
@@ -423,17 +426,17 @@ async fn append(registry: &Registry, key: (u64, usize), file: &Arc<std::fs::File
     if let Some(job) = jobs.running.iter_mut().find(|job| job.id == key.0)
         && let Some(process) = job.commands.get_mut(&key.1)
     {
-        if let Some(pipe) = &mut process.input {
-            observe_prompt(pipe);
-            job.changed.notify_waiters();
-        }
+        let interactive = process.input.as_mut().is_some_and(observe_prompt);
         process.tail.extend(bytes);
         let excess = process.tail.len().saturating_sub(TAIL * 4);
         process.tail.drain(..excess);
         if !job.stopped {
             let alert = process.spec.alert.as_ref();
-            let matches =
+            let mut matches =
                 alerts::observe(&mut process.watch, &mut process.spec.ready, alert, bytes);
+            if interactive {
+                matches.push(("interactive", String::new()));
+            }
             let policy_path = job.file.clone();
             drop(jobs);
             let path = policy_path.as_deref();
@@ -515,9 +518,14 @@ fn pipe(stream: &Arc<tokio::process::ChildStdin>, cwd: Option<PathBuf>) -> Pipe 
     }
 }
 
-fn observe_prompt(pipe: &mut Pipe) {
-    let current = Arc::new(());
-    pipe.prompt = Some(current);
+fn observe_prompt(pipe: &mut Pipe) -> bool {
+    let current = Prompt {
+        inspected: false,
+        version: Arc::new(()),
+    };
+    pipe.prompt
+        .replace(current)
+        .is_none_or(|prior| prior.inspected)
 }
 
 fn unavailable() -> Error {
@@ -547,7 +555,8 @@ async fn prompt(
     let mut jobs = registry.shared.lock().await;
     let process = target(&mut jobs, registry, request)?;
     let pipe = process.input.as_ref().ok_or_else(unavailable)?;
-    let current = pipe.prompt.clone().ok_or_else(unavailable)?;
+    let prompt = pipe.prompt.as_ref().ok_or_else(unavailable)?;
+    let current = Arc::clone(&prompt.version);
     pipe.stream.upgrade().ok_or_else(unavailable)?;
     let bytes = process.tail.make_contiguous();
     let output = String::from_utf8_lossy(bytes);
@@ -563,7 +572,7 @@ async fn prompt(
 
 fn write(pipe: &mut Pipe, prompt: &Arc<()>, line: &str) -> Result<(), Error> {
     let current = pipe.prompt.as_ref().ok_or_else(unavailable)?;
-    if !Arc::ptr_eq(current, prompt) {
+    if !Arc::ptr_eq(&current.version, prompt) {
         let error = unavailable();
         return Err(error);
     }
@@ -924,16 +933,23 @@ async fn finish(registry: &Registry, key: (u64, usize), label: State, outcome: O
     process.cancel = None;
     let elapsed = process.started.elapsed();
     process.elapsed = Some(elapsed);
+    let failed = !matches!(label, State::Exited { code: 0_i32, .. } | State::Stopped);
     process.outcome = label;
-    job.changed.notify_waiters();
     let tracking = process.tracking.clone();
     let done = !job.commands.values().any(active);
+    let file = job.file.clone();
+    let early_failure = failed && !done && !job.stopped && job.foreground.is_none();
     if let Some(tracked) = &tracking {
         settle(registry, &mut jobs, tracked, outcome);
     }
     drop(jobs);
     if done {
         complete(registry, key.0).await;
+    }
+    if early_failure {
+        let path = file.as_deref();
+        let event = ("failure", String::new());
+        deliver_alert(registry, key, path, event).await;
     }
 }
 
@@ -1242,7 +1258,6 @@ fn remove_completed(registry: &Registry, jobs: &mut Jobs, id: u64) -> Value {
 
 fn cancel(job: &mut Job) {
     job.stopped = true;
-    job.changed.notify_waiters();
     for process in job.commands.values_mut() {
         process.cancel = None;
     }
@@ -1288,51 +1303,6 @@ fn failures(job: &Job) -> Vec<String> {
         })
         .map(|(&index, process)| command_outcome(index, &process.outcome))
         .collect()
-}
-
-fn wait_result(job: &Job) -> Option<Value> {
-    let mut outcomes = failures(job);
-    for (&index, process) in &job.commands {
-        if active(process)
-            && let Some(pipe) = &process.input
-            && pipe.prompt.is_some()
-        {
-            let prompt = format!("Command {}: input requested", index + 1);
-            outcomes.push(prompt);
-        }
-    }
-    let running = job.commands.values().any(active);
-    if running && outcomes.is_empty() {
-        return None;
-    }
-    let result = json!({"id": job.id, "active": running, "outcomes": outcomes});
-    Some(json!({"wait": result}))
-}
-
-async fn wait(registry: &Registry, id: u64) -> Value {
-    loop {
-        let changed = {
-            let jobs = registry.shared.lock().await;
-            let job = jobs
-                .running
-                .iter()
-                .chain(&jobs.completed)
-                .find(|job| job.id == id && visible(registry, job) && job.foreground.is_none());
-            let Some(job) = job else {
-                return json!({"missing": id});
-            };
-            if job.stopped {
-                return json!({"stopping": id});
-            }
-            if let Some(result) = wait_result(job) {
-                return result;
-            }
-            let notification = Arc::clone(&job.changed).notified_owned();
-            drop(jobs);
-            notification
-        };
-        changed.await;
-    }
 }
 
 async fn wait_for_idle(registry: &Registry, target: Option<u64>) {
@@ -1389,15 +1359,6 @@ where
     if let Action::Notice { text } = action {
         return Ok(text);
     }
-    let caller = registry
-        .invocation
-        .as_ref()
-        .map_or(route, |call| &call.tool);
-    if matches!(action, Action::Wait { .. }) != (caller == "background_wait") {
-        let reason = String::from("Waiting requires background_wait");
-        let error = Error::Denied(reason);
-        return Err(error);
-    }
     let event = apply(registry, file, action, prepare).await?;
     let feedback = Policy::JobFeedback(event);
     policy(file, feedback).await
@@ -1433,19 +1394,26 @@ where
             let response = send_input(registry, file, request);
             Box::pin(response).await?
         }
-        Action::Wait { id } => wait(registry, id).await,
         Action::Inspect { id } => {
-            let jobs = registry.shared.lock().await;
-            let Some(job) = jobs
-                .running
-                .iter()
-                .chain(&jobs.completed)
-                .filter(|job| visible(registry, job))
-                .find(|job| job.id == id)
+            let mut jobs = registry.shared.lock().await;
+            let Jobs {
+                running, completed, ..
+            } = &mut *jobs;
+            let Some(job) = running
+                .iter_mut()
+                .chain(completed)
+                .find(|job| job.id == id && visible(registry, job))
             else {
                 let missing = json!({"missing":id});
                 return Ok(missing);
             };
+            for process in job.commands.values_mut() {
+                if let Some(pipe) = &mut process.input
+                    && let Some(prompt) = &mut pipe.prompt
+                {
+                    prompt.inspected = true;
+                }
+            }
             let mut entry = row(job, true);
             drop(jobs);
             summarize(registry, file, &mut entry).await;
@@ -1532,7 +1500,6 @@ fn start_batch(
         })
         .collect();
     let job = Job {
-        changed: Arc::default(),
         file: file.map(Path::to_owned),
         id,
         mode,
@@ -1646,7 +1613,11 @@ async fn deliver_alert(
     };
     let result = policy::<String>(file, request).await;
     let mut jobs = registry.shared.lock().await;
-    if !jobs.running.iter().any(|job| job.id == id && !job.stopped) {
+    if !jobs
+        .running
+        .iter()
+        .any(|job| job.id == id && !job.stopped && job.commands.values().any(active))
+    {
         return;
     }
     let owner = registry.owner.clone();
@@ -1689,7 +1660,6 @@ async fn launch_foreground(
     let logs = BTreeMap::from([(0, log)]);
     jobs.archives.entry(owner).or_default().insert(id, logs);
     jobs.running.push(Job {
-        changed: Arc::default(),
         id,
         owner: registry.owner.clone(),
         commands: BTreeMap::from([(0, process)]),

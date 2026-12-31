@@ -126,7 +126,7 @@ async fn report_tails_count_characters_and_history_is_opt_in() {
     assert_eq!(
         started,
         format!(
-            "Background job 1\n\n1. Started \u{2014} {command}  [job://1/1]\n2. Started \u{2014} true  [job://1/2]\n\nYou will receive a message when all commands finish."
+            "Background job 1\n\n1. Started \u{2014} {command}  [job://1/1]\n2. Started \u{2014} true  [job://1/2]\n\nPank resumes you when the job finishes, a command fails or interactive output needs attention. Continue other work or end your turn. Do not sleep or poll."
         )
     );
     let report = notice(&registry).await;

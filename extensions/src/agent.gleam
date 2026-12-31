@@ -7,6 +7,9 @@ const blocked =
 const errors =
   "(?i)error(?:\\[E[0-9]+\\]| TS[0-9]+|:| )|warning:|--> |panicked at|assertion|expected:|received:|^ *(?:left|right):|^ *[0-9]+[)] .*:[0-9]+|^ *[❯›]|FAIL(?:ED|URE)?\\b|[✘×]|spec\\.[jt]s:|test\\.[jt]s:|fatal:|CONFLICT|rejected|could not apply|builder for|failed to build|last [0-9]+ log lines|trace:"
 
+const resume_guidance =
+  "Continue other work or end your turn. Do not sleep or poll."
+
 pub fn handle(event: t.Event) -> d.Json {
   case event {
     t.Phase(label) -> d.Str("Phase " <> label)
@@ -61,6 +64,16 @@ pub fn handle(event: t.Event) -> d.Json {
       let items = d.array(row, "commands")
       d.Str(lines(items, "shell"))
     }
+    t.Alert("interactive", reference, _) ->
+      d.Str(
+        reference
+        <> " has fresh interactive output. Inspect background_status before using background_input. Never answer credential prompts.",
+      )
+    t.Alert("failure", reference, _) ->
+      d.Str(
+        reference
+        <> " failed. Other commands are still running. You will be notified when the job finishes.",
+      )
     t.Alert(kind, reference, line) ->
       d.Str(reference <> " " <> kind <> ": " <> line)
     t.SummaryRules ->
@@ -112,7 +125,6 @@ fn expand(names: List(d.Json)) -> List(d.Json) {
       d.Str("background_start"),
       d.Str("background_list"),
       d.Str("background_status"),
-      d.Str("background_wait"),
       d.Str("background_stop"),
       d.Str("background_input"),
       ..expand(rest)
@@ -180,7 +192,7 @@ fn delegation(roles: d.Json, limit: Int) -> d.Json {
   let spawn =
     tool(
       "subagents_spawn",
-      "Spawn a subagent for a PLAN.md phase in its working directory.\nReturns its session UUID, also the stable assignment ID.\nYou will receive a message when the subagent finishes.",
+      "Spawn a subagent for a PLAN.md phase in its working directory.\nReturns its session UUID, also the stable assignment ID.\nPank resumes you automatically on completion or failure, even after you end your turn.",
       [cwd, phase, role, verification],
       [d.Str("phase"), d.Str("role")],
     )
@@ -207,13 +219,6 @@ fn delegation(roles: d.Json, limit: Int) -> d.Json {
       [id, message],
       [d.Str("id"), d.Str("message")],
     )
-  let wait =
-    tool(
-      "subagents_wait",
-      "Wait for a subagent in this session to finish or fail. Cancelling the wait leaves the subagent running.",
-      [id],
-      [d.Str("id")],
-    )
   let close =
     tool(
       "subagents_terminate",
@@ -223,7 +228,7 @@ fn delegation(roles: d.Json, limit: Int) -> d.Json {
     )
   d.Obj([
     d.Field("limit", d.Num(limit)),
-    d.Field("tools", d.Arr([spawn, roster, wait, steer, close])),
+    d.Field("tools", d.Arr([spawn, roster, steer, close])),
   ])
 }
 
@@ -266,7 +271,6 @@ fn request(name: String, args: d.Json) -> d.Json {
       }
     }
     "subagents_list", 0 -> d.Obj([d.Field("action", d.Str("list"))])
-    "subagents_wait", 1 -> d.Obj([d.Field("action", d.Str("wait")), id])
     "subagents_steer", 2 ->
       d.Obj([
         d.Field("action", d.Str("steer")),
@@ -291,10 +295,9 @@ fn response(name: String, args: d.Json, result: d.Json) -> d.Json {
         <> d.string(result)
         <> " ("
         <> d.field(args, "role")
-        <> ") started.",
+        <> ") started.\nPank resumes you when the subagent finishes or fails. "
+        <> resume_guidance,
       )
-    "subagents_wait" ->
-      d.Str("Subagent " <> d.field(args, "id") <> ": " <> d.string(result))
     "subagents_steer" ->
       d.Str("Message queued for subagent " <> d.string(result) <> ".")
     "subagents_terminate" ->
@@ -428,10 +431,6 @@ fn command(route: String, args: d.Json) -> d.Json {
       ])
     "job", _ -> target("inspect", args)
     "stop-job", _ -> target("cancel", args)
-    "background_wait", 1 -> {
-      let id = d.get(args, "id")
-      target("wait", id)
-    }
     "background_status", 1 -> {
       let id = d.get(args, "id")
       target("inspect", id)
@@ -583,17 +582,6 @@ fn feedback(data: d.Json) -> String {
     d.Obj([d.Field("empty", _)]) -> "Expected at least one command"
     d.Obj([d.Field("bytes", n)]) ->
       "Command must be 1-" <> d.string(n) <> " bytes"
-    d.Obj([d.Field("wait", row)]) -> {
-      let state = case d.get(row, "active") {
-        d.Flag(True) -> " running"
-        _ -> " finished"
-      }
-      let detail = case d.array(row, "outcomes") {
-        [] -> " successfully"
-        items -> "\n" <> strings(items, "\n")
-      }
-      "Background job " <> d.field(row, "id") <> state <> detail
-    }
     d.Obj([d.Field("status", row)]) -> job(row, "status")
     _ ->
       case d.get(data, "launch"), d.get(data, "sent"), d.array(data, "rows") {
@@ -604,7 +592,8 @@ fn feedback(data: d.Json) -> String {
           }
           job(row, "launch")
           <> rejected
-          <> "\n\nYou will receive a message when all commands finish."
+          <> "\n\nPank resumes you when the job finishes, a command fails or interactive output needs attention. "
+          <> resume_guidance
         }
         _, d.Num(id), _ ->
           "Sent one line to job://"
