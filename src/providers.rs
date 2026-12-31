@@ -6,11 +6,10 @@ use pank_gleam::{
         provider::{self, Authentication, Event, Profile, Reply},
     },
 };
-use std::{collections::BTreeMap, io, path::Path, sync::OnceLock};
+use std::{collections::BTreeMap, io, path::Path};
 
 static REGISTRY: std::sync::LazyLock<io::Result<Registry>> = std::sync::LazyLock::new(registry);
 
-static SESSION: OnceLock<gleam::Session> = OnceLock::new();
 type Policy = contracts::Feature<Event, Reply>;
 pub type Revisions = BTreeMap<String, std::sync::Arc<str>>;
 struct Loaded {
@@ -113,17 +112,9 @@ pub fn state(adapter: &Adapter) -> Option<Box<provider::State>> {
 pub fn advance(adapter: &mut Adapter, next: Box<provider::State>) {
     adapter.state = Some(next);
 }
-pub fn initialize<Create>(create: Create)
-where
-    Create: FnOnce() -> gleam::Session,
-{
-    SESSION.get_or_init(create);
-}
+
 pub fn session() -> io::Result<gleam::Session> {
-    SESSION
-        .get()
-        .cloned()
-        .ok_or_else(|| io::Error::other("Provider worker not initialized"))
+    crate::gleam_session::current()
 }
 
 async fn load(pool: &mut gleam::Session, name: &str, source: &str) -> io::Result<Loaded> {

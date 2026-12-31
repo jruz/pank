@@ -160,8 +160,7 @@ async fn load_feature(source: Option<&Path>) -> Result<Cached, Error> {
         return Ok(cached);
     }
     drop(slot);
-    let worker = std::env::current_exe()?;
-    let mut session = gleam_session::shared(&worker);
+    let mut session = gleam_session::current()?;
     let feature = contracts::load(&mut session, &LIFECYCLE, &code)
         .await
         .map_err(|error| {

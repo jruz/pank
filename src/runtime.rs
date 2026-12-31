@@ -448,7 +448,7 @@ pub const fn strategy(runtime: &Runtime) -> crate::edit::Strategy {
 }
 
 pub fn initialize(worker: &std::path::Path) {
-    providers::initialize(|| crate::gleam_session::shared(worker));
+    drop(crate::gleam_session::shared(worker));
 }
 
 pub async fn adapter_policy(selected: Option<&Provider>) -> Result<Adapter, Error> {
@@ -549,8 +549,7 @@ pub async fn acp_mcp_servers(
     _directory: Option<&std::path::Path>,
 ) -> Result<Vec<acp::McpServer>, Error> {
     use pank_gleam::contracts::config::McpConnection;
-    let worker = std::env::current_exe()?;
-    let session = crate::gleam_session::shared(&worker);
+    let session = crate::gleam_session::current()?;
     let settings = crate::settings_policy::load_config(&session).await?;
     let servers = settings
         .mcp_servers

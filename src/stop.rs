@@ -52,8 +52,7 @@ async fn call(directory: Option<&Path>, request: Request) -> Result<Reply, Error
     let mut slot = cache().lock().await;
     let unchanged = slot.as_ref().is_some_and(|cached| cached.source == code);
     if !unchanged {
-        let worker = std::env::current_exe()?;
-        let mut session = gleam_session::shared(&worker);
+        let mut session = gleam_session::current()?;
         let feature = contracts::load(&mut session, &STOP_POLICY, &code).await?;
         *slot = Some(Cached {
             feature,

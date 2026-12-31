@@ -199,8 +199,7 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     };
     let resumed = conversation.saved_id.is_some();
     let mut state = session::new(root, project, conversation)?;
-    let worker = std::env::current_exe()?;
-    let session = pank::handoff::session(&worker);
+    let session = pank::gleam_session::current()?;
     let (bus, mut notices) = host::start(&dir, &changes, args.local_port, &session);
     let role = extensions::role(&settings);
     let reason = if resumed {

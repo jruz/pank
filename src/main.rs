@@ -87,8 +87,20 @@ async fn configure(args: &mut Arguments) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
+async fn snapshot_worker() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+    let executable = std::env::current_exe()?;
+    let directory = tempfile::tempdir()?;
+    let worker = directory.path().join("pank-gleam");
+    tokio::fs::copy(executable, &worker).await?;
+    Ok((directory, worker))
+}
+
 async fn converse(mut arguments: Arguments) -> Result<ExitCode, Error> {
-    let worker = std::env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    let worker = std::path::PathBuf::from("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    let (_directory, worker) = snapshot_worker().await?;
     pank::runtime::initialize(&worker);
     configure(&mut arguments).await?;
     if let Some(phase) = arguments.phase.take() {
@@ -115,7 +127,13 @@ async fn converse(mut arguments: Arguments) -> Result<ExitCode, Error> {
         return Ok(code);
     }
     let opening = cli::opening(&arguments);
-    terminal::run(arguments.local_port, arguments.extensions_dir, opening).await?;
+    terminal::run(
+        &worker,
+        arguments.local_port,
+        arguments.extensions_dir,
+        opening,
+    )
+    .await?;
     Ok(ExitCode::SUCCESS)
 }
 

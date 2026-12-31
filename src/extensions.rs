@@ -2,7 +2,7 @@ use crate::config;
 use crate::provider::Provider;
 use crate::settings_policy::{self, Choice, ModelChange, Prepared};
 use crate::watch::{self, Changes};
-use crate::{handoff, roles};
+use crate::{gleam_session, roles};
 use pank_gleam::contracts::config::McpServer;
 use std::{io, path};
 
@@ -275,8 +275,7 @@ pub async fn settings_in(directory: &path::Path) -> io::Result<Settings> {
 }
 
 pub async fn connected_settings(directory: &path::Path, changes: Changes) -> io::Result<Settings> {
-    let worker = std::env::current_exe()?;
-    let session = handoff::session(&worker);
+    let session = gleam_session::current()?;
     let selection = settings_policy::bootstrap(&session).await?;
     let conversation = selection.default.clone();
     let servers = selection.mcp_servers.clone();

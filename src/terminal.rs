@@ -3328,6 +3328,7 @@ async fn handle_command(
 
 #[tracing::instrument]
 pub async fn run(
+    worker: &std::path::Path,
     port: Option<u16>,
     extensions_dir: Option<std::path::PathBuf>,
     opening: sessions::Opening,
@@ -3348,9 +3349,8 @@ pub async fn run(
             layout::enable_hyperlinks(&mut screen.views.conversation, hyperlinks);
             draw(&mut terminal, screen, loading)
         };
-        let worker = std::env::current_exe()?;
         let task = drive(
-            &worker,
+            worker,
             &mut events,
             &mut render,
             port,

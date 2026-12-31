@@ -74,8 +74,7 @@ async fn request(path: Option<&Path>, event: Event) -> Result<Decision, Error> {
         let result = contracts::request(&mut active.feature, event).await?;
         return Ok(result);
     }
-    let worker = std::env::current_exe()?;
-    let mut session = session(&worker);
+    let mut session = gleam_session::current()?;
     let mut feature = contracts::load(&mut session, &context::POLICY, code).await?;
     let result = contracts::request(&mut feature, event).await?;
     *current = Some(Loaded {
@@ -209,8 +208,7 @@ async fn source(directory: Option<&Path>) -> Result<String, Error> {
     Ok(bundled)
 }
 pub async fn feedback(directory: Option<&Path>, event: Feedback) -> Result<String, Error> {
-    let worker = std::env::current_exe()?;
-    let mut session = session(&worker);
+    let mut session = gleam_session::current()?;
     let code = source(directory).await?;
     let mut feature = contracts::load(&mut session, &interface::FEEDBACK, &code)
         .await

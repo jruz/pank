@@ -29,8 +29,7 @@ pub async fn evaluate(policy: &Path, request: Request) -> Result<Reply, String> 
     let code = policy_source(policy)
         .await
         .map_err(|error| error.to_string())?;
-    let worker = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut session = gleam_session::shared(&worker);
+    let mut session = gleam_session::current().map_err(|error| error.to_string())?;
     let mut feature = contracts::load(&mut session, &INSTRUCTIONS, &code)
         .await
         .map_err(|error| error.to_string())?;
