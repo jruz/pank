@@ -247,7 +247,7 @@ fn widget(
         Row::Preview(inner) => return widget(id, inner, labels, colors, area, output),
         Row::Compaction(value) => {
             let body = value.clone();
-            let style = Style::new().italic();
+            let style = Style::new().fg(colors.muted).italic();
             let line = Line::styled(body, style);
             Message {
                 destinations: render::Destinations::new(),
