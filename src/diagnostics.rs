@@ -42,13 +42,18 @@ enum Outcome {
 }
 
 pub struct Trace {
-    pub id: String,
+    id: String,
     outcome: Outcome,
     span: tracing::Span,
     started: time::Instant,
 }
 
 pub type Request = scopeguard::ScopeGuard<Trace, fn(Trace)>;
+
+#[must_use]
+pub fn request_id(request: &Request) -> &str {
+    &request.id
+}
 
 #[must_use]
 pub const fn failure_name(failure: Failure) -> &'static str {
@@ -124,10 +129,10 @@ pub fn network(error: &reqwest::Error) -> Failure {
 
 fn conclude(trace: Trace) {
     let Trace {
-        id: _,
         outcome,
         span,
         started,
+        ..
     } = trace;
     let elapsed_seconds = started.elapsed().as_secs_f64();
     span.in_scope(|| match outcome {

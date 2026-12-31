@@ -21,6 +21,7 @@ pub enum Delivery {
     Cancelled,
     Failed(String),
     Queued,
+    Refused(String),
     Sending,
     Sent,
 }

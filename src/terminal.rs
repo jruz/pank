@@ -1069,7 +1069,7 @@ fn messages_snapshot(
     provider: &crate::provider::Provider,
 ) -> chat_view::MessagesSnapshot {
     let mut hints = Vec::new();
-    let feedback = crate::feedback::lines(&model.feedback);
+    let feedback = crate::feedback::lines(&model.feedback, &views.interface.refusal_hint);
     if model.exit_until.is_some() {
         let hint = views.interface.exit.clone();
         hints.push(hint);
@@ -1201,6 +1201,7 @@ fn delivery_labels(views: &Views) -> Result<layout::Labels, Error> {
     let labels = layout::Labels {
         error,
         failed: views.interface.failed.clone(),
+        refusal_hint: views.interface.refusal_hint.clone(),
         pending: pending
             .iter()
             .map(|role| render::role(role))

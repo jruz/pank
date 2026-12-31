@@ -59,16 +59,14 @@ pub enum Error {
     Pause(#[from] jiff::Error),
     #[error("PLAN.md: {0}")]
     Plan(#[from] std::io::Error),
-    #[error("{message}")]
-    Refused { message: String },
-    #[error("{provider} stopped: {message}")]
-    StreamRejected { provider: String, message: String },
     #[error("Invalid quota header {0}")]
     Quota(String),
     #[error("Cannot schedule a retry: {0}")]
     Random(#[from] getrandom::Error),
     #[error(transparent)]
     Receiver(#[from] mpsc::error::SendError<Update>),
+    #[error("{message}")]
+    Refused { message: String },
     #[error("{}", .0.message)]
     Rejected(Rejection, reqwest::StatusCode, Option<u32>),
     #[error(transparent)]
@@ -87,6 +85,8 @@ pub enum Error {
     Storage(#[from] crate::sessions::Error),
     #[error(transparent)]
     Stream(#[from] eventsource_stream::EventStreamError<reqwest::Error>),
+    #[error("{provider} stopped: {message}")]
+    StreamRejected { provider: String, message: String },
     #[error(transparent)]
     Transport(#[from] transport::Error),
     #[error("Subagent stopped: {0}")]
@@ -477,8 +477,8 @@ async fn explain(
     })?;
     let event = pank_gleam::contracts::provider::Event::Rejection { status, body, now };
     let adapter = runtime::policy(runtime);
-    let reply = runtime::request(adapter, provider, event)?;
-    Ok(reply)
+    let rejection = runtime::request(adapter, provider, event)?;
+    Ok(rejection)
 }
 
 async fn rejected(
@@ -682,13 +682,15 @@ async fn observe<T>(
     let span = diagnostics::enter(trace, stage);
     task.instrument(span).await.map_err(|mut error| {
         let diagnosis = diagnose(&error, stage);
-        let rejection = match &mut error {
-            Error::Refused { message } => Some((message, "prompt")),
-            Error::StreamRejected { message, .. } => Some((message, "stream")),
-            _ => None,
+        let rejection = if let Error::Refused { message } = &mut error {
+            Some((message, "prompt"))
+        } else if let Error::StreamRejected { message, .. } = &mut error {
+            Some((message, "stream"))
+        } else {
+            None
         };
         let category = rejection.map(|(message, category)| {
-            *message = format!("{message} (request ID: {})", trace.id);
+            *message = format!("{message} (request ID: {})", diagnostics::request_id(trace));
             category
         });
         diagnostics::fail(trace, diagnosis, category);

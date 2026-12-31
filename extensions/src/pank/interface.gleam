@@ -23,6 +23,7 @@ pub type Interface {
     pending: List(String),
     overflow: String,
     failed: String,
+    refusal_hint: String,
     copied: String,
     exit: String,
     closing: String,

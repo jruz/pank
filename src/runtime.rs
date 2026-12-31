@@ -44,11 +44,11 @@ pub enum Event {
     Delta { delta: String },
     Failed { response: Value },
     Failure { message: String },
-    Refused { message: String },
     Limits { rate_limits: Value },
     Message,
     Metadata,
     Reasoning(bool),
+    Refused { message: String },
 }
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -780,13 +780,13 @@ pub fn normalize(adapter: &mut Adapter, provider: &Provider, item: &Value) -> Re
 pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<Event, Error> {
     let raw = serde_json::from_str(data)?;
     let event = Input::Stream(raw);
-    let stream = match request(adapter, provider, event)? {
-        Reply::Stream(stream) => stream,
-        Reply::Refused { message } => return Ok(Event::Refused { message }),
-        _ => {
-            let error = Error::Action("response event");
-            return Err(error);
-        }
+    let reply = request(adapter, provider, event)?;
+    if let Reply::Refused { message } = reply {
+        return Ok(Event::Refused { message });
+    }
+    let Reply::Stream(stream) = reply else {
+        let error = Error::Action("response event");
+        return Err(error);
     };
     match stream {
         Stream::Text(delta) => Ok(Event::Delta { delta }),

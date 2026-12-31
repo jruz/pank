@@ -17,6 +17,7 @@ pub struct Feedback {
 enum Entry {
     Live(String),
     Preview(String),
+    RefusalHint,
 }
 
 pub fn offset(feedback: &Feedback) -> u16 {
@@ -36,21 +37,28 @@ pub fn clear(feedback: &mut Feedback) {
     reveal(feedback);
 }
 
-pub fn lines(feedback: &Feedback) -> Vec<String> {
+pub fn refusal_hint(feedback: &mut Feedback) {
+    prepend_entry(feedback, Entry::RefusalHint);
+}
+
+pub fn lines(feedback: &Feedback, refusal_hint: &str) -> Vec<String> {
     feedback
         .entries
         .iter()
         .rev()
-        .flat_map(|entry| match entry {
-            Entry::Live(text) | Entry::Preview(text) => text.lines().map(str::to_owned),
+        .map(|entry| match entry {
+            Entry::Live(text) | Entry::Preview(text) => text.as_str(),
+            Entry::RefusalHint => refusal_hint,
         })
+        .flat_map(str::lines)
+        .map(str::to_owned)
         .collect()
 }
 
 pub fn clear_previews(feedback: &mut Feedback) {
     feedback
         .entries
-        .retain(|entry| matches!(entry, Entry::Live(_)));
+        .retain(|entry| !matches!(entry, Entry::Preview(_)));
 }
 
 pub fn preview(feedback: &mut Feedback, text: &str) {

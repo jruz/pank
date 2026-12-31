@@ -52,6 +52,7 @@ pub struct Labels {
     pub error: ratatui::style::Color,
     pub failed: String,
     pub pending: Vec<render::Role>,
+    pub refusal_hint: String,
 }
 
 fn surface_padding(area: Rect, horizontal: u16, vertical: u16) -> Padding {
@@ -98,7 +99,7 @@ fn user(
 ) -> Message {
     let padding = 2;
     let failure = match delivery {
-        Delivery::Failed(reason) => {
+        Delivery::Failed(reason) | Delivery::Refused(reason) => {
             let text = labels.failed.replace("%reason%", reason);
             Some(text)
         }
@@ -106,7 +107,9 @@ fn user(
     };
     let decoration = match delivery {
         Delivery::Queued | Delivery::Sending => render::combined(&labels.pending, colors),
-        Delivery::Cancelled | Delivery::Failed(_) | Delivery::Sent => Style::new(),
+        Delivery::Cancelled | Delivery::Failed(_) | Delivery::Refused(_) | Delivery::Sent => {
+            Style::new()
+        }
     };
     let render::Document {
         mut lines,
@@ -124,6 +127,9 @@ fn user(
     let status = failure.map(|text| Line::from(text).fg(labels.error));
     let failed = status.is_some();
     lines.extend(status);
+    if matches!(delivery, Delivery::Refused(_)) {
+        lines.push(Line::from(labels.refusal_hint.clone()));
+    }
     let mut inset = surface_padding(area, padding, 1);
     if failed {
         inset.bottom = 0;

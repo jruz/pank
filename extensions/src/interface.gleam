@@ -33,6 +33,7 @@ pub fn render(prompt: i.Prompt) -> i.Interface {
     pending: ["muted", "italic"],
     overflow: " ↑ %above%  ↓ %below%  Alt+PgUp/PgDn or wheel",
     failed: "Not delivered: %reason%",
+    refusal_hint: "Use /reference-this to continue with fresh context.",
     copied: "Selection sent to the terminal clipboard",
     exit: "Press Ctrl-C again to exit",
     closing: "Closing Pank. Stopping any background jobs and subagents…",

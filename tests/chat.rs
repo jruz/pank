@@ -995,12 +995,12 @@ async fn stream_error(mut socket: net::TcpStream, event: &serde_json::Value) {
 
 async fn rejections(server: &net::TcpListener) {
     let first = serde_json::json!([{"role":"user","content":"direct prompt"}]);
-    let socket = request(server, &first).await;
-    reject(socket, "invalid_prompt", "Original refusal").await;
+    let direct = request(server, &first).await;
+    reject(direct, "invalid_prompt", "Original refusal").await;
     let next = serde_json::json!([{"role":"user","content":"read file"}]);
-    let socket = request(server, &next).await;
+    let tool = request(server, &next).await;
     let arguments = serde_json::json!({"path":"example.txt"});
-    exa::call(socket, 1, "read", &arguments).await;
+    exa::call(tool, 1, "read", &arguments).await;
     let (socket, body, _) = capture(server).await;
     assert!(
         body.get("input")
@@ -1010,16 +1010,16 @@ async fn rejections(server: &net::TcpListener) {
     );
     let event = serde_json::json!({"type":"response.failed","response":{"error":{"code":"invalid_prompt","message":"Tool round refused"}}});
     stream_error(socket, &event).await;
-    for event in [
+    for failure in [
         serde_json::json!({"type":"error","message":"Missing code"}),
         serde_json::json!({"type":"error","code":"unchecked-secret","message":"Unknown code"}),
     ] {
-        let (socket, _, _) = capture(server).await;
-        stream_error(socket, &event).await;
+        let (stream, _, _) = capture(server).await;
+        stream_error(stream, &failure).await;
     }
     let last = serde_json::json!([{"role":"user","content":"other error"}]);
-    let socket = request(server, &last).await;
-    reject(socket, "invalid_request_error", "Unknown field").await;
+    let invalid = request(server, &last).await;
+    reject(invalid, "invalid_request_error", "Unknown field").await;
 }
 
 async fn previews(server: &net::TcpListener) {

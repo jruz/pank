@@ -401,8 +401,16 @@ fn agent(model: &mut Model, event: session::Event) -> Effect {
         session::Event::Finished(Err(error)) => {
             model.state = herdr::State::Error;
             let reason = error.to_string();
-            if !transcript::fail(&mut model.transcript, &reason) {
+            let delivery = if matches!(error, chat::Error::Refused { .. }) {
+                transcript::Delivery::Refused(reason.clone())
+            } else {
+                transcript::Delivery::Failed(reason.clone())
+            };
+            if !transcript::settle(&mut model.transcript, &delivery) {
                 let notice = format!(" [error: {reason}]");
+                if matches!(delivery, transcript::Delivery::Refused(_)) {
+                    feedback::refusal_hint(&mut model.feedback);
+                }
                 feedback::prepend(&mut model.feedback, &notice);
             }
             return Effect::End(TurnOutcome::Failed);
