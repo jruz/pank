@@ -229,12 +229,5 @@ pub fn running_scenario_replays_service_responses_test() {
   let initial = woodpecker.register().initial
   let text = helpers()
   let effects = l.replay(initial, running.input, text, woodpecker.update)
-  let cards =
-    list.filter(effects, fn(effect) {
-      case effect {
-        l.Display(_) -> True
-        _ -> False
-      }
-    })
-  let assert [l.Display([l.Badge(_, "Running", l.Active, _)])] = cards
+  let assert [l.Badge(_, "Running", l.Active, _)] = displayed(effects)
 }

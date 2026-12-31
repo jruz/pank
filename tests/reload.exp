@@ -1327,6 +1327,14 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     } elseif {$argv eq "previews"} {
     exec tmux resize-window -t $pane -x 160 -y 50
     until {[exec tmux send-keys -t $pane "/ui-debug list" Enter; after 100; string first "woodpecker.running" [capture]] >= 0} {Listeners unavailable: [capture]}
+    exec tmux send-keys -t $pane "/ui-debug show woodpecker.failure" Enter
+    screen "#42 · Failed"
+    set view [still]
+    puts $view
+    set markers [regexp -all -inline {#42 · [[:alpha:]]+|Starting to watch|Waiting for pipeline} $view]
+    if {$markers ne {{#42 · Failed}}} {error "Unexpected failure preview: $markers"}
+    exec tmux send-keys -t $pane "/ui-debug clear" Enter
+    absent "#42 · Failed"
     foreach {scenario marker} {messenger.incoming {Ready for review} woodpecker.running {#42 · Running}} {
         exec tmux send-keys -t $pane "/ui-debug show $scenario" Enter
         screen $marker

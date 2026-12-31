@@ -143,11 +143,15 @@ pub fn reply(content: String) {
 }
 
 pub type Envelope {
-  Envelope(first: Event, rest: List(Event))
+  Envelope(setup: List(Event), first: Event, rest: List(Event))
 }
 
 pub fn scenario(name: String, first: Event, rest: List(Event)) {
-  scenario.Scenario(name, Envelope(first, rest))
+  scenario_after(name, [], first, rest)
+}
+
+pub fn scenario_after(name, setup, first, rest) {
+  scenario.Scenario(name, Envelope(setup, first, rest))
 }
 
 pub fn replay(
@@ -156,12 +160,21 @@ pub fn replay(
   tools: Text,
   update: fn(a, Event, Text) -> Update(a),
 ) -> List(Effect) {
-  let next = update(initial, events.first, tools)
-  case events.rest {
+  case events.setup {
+    [event, ..remaining] -> {
+      let next = update(initial, event, tools)
+      replay(next.state, Envelope(..events, setup: remaining), tools, update)
+    }
+    [] -> present(initial, events.first, events.rest, tools, update)
+  }
+}
+
+fn present(state, event, rest, tools, update: fn(a, Event, Text) -> Update(a)) {
+  let next = update(state, event, tools)
+  case rest {
     [] -> next.effects
     [first, ..rest] -> {
-      let tail = Envelope(first, rest)
-      let effects = replay(next.state, tail, tools, update)
+      let effects = present(next.state, first, rest, tools, update)
       list.append(next.effects, effects)
     }
   }

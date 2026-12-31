@@ -872,18 +872,8 @@ fn project(mut preview: Preview, item: &Value) -> Result<Preview, String> {
             let row = Presentation::Notice(body);
             preview.rows.push(row);
         }
-        Effect::Respond(result) => {
-            let body = match result {
-                Ok(reply) => reply["content"]
-                    .as_str()
-                    .ok_or("Missing tool content")?
-                    .to_owned(),
-                Err(reason) => reason,
-            };
-            let row = Presentation::Notice(body);
-            preview.rows.push(row);
-        }
-        Effect::Timer { .. }
+        Effect::Respond(_)
+        | Effect::Timer { .. }
         | Effect::CancelTimer(_)
         | Effect::Fetch { .. }
         | Effect::CancelFetch(_)
@@ -967,14 +957,15 @@ mod tests {
     use crate::contracts::scenario::listener_previews as register;
 
     #[test]
-    fn listener_scenarios_are_required_and_render_from_initial_state() -> Result<(), String> {
+    fn listener_scenarios_are_required_and_tool_replies_stay_private() -> Result<(), String> {
         let source = include_str!("../../../../tests/fixtures/shout.gleam");
         let missing = source.replace("pub fn scenarios", "pub fn examples");
         assert!(register(&missing).is_err());
         let scenarios = register(source)?;
-        assert!(
-            matches!(scenarios["loud"].rows.as_slice(), [Presentation::Notice(body)] if body == "LOUD!")
-        );
+        assert!(scenarios["loud"].rows.is_empty());
+        let source = include_str!("../../../../extensions/src/listeners/exa.gleam");
+        let scenarios = register(source)?;
+        assert!(scenarios["unavailable"].rows.is_empty());
         Ok(())
     }
 
@@ -982,15 +973,18 @@ mod tests {
     fn bundled_scenarios_project_cards_and_messages() -> Result<(), String> {
         let source = include_str!("../../../../extensions/src/listeners/woodpecker.gleam");
         let scenarios = register(source)?;
-        assert!(
-            matches!(scenarios["running"].rows.last(), Some(Presentation::Cards(cards)) if cards[0].label == "Running")
-        );
-        assert!(
-            matches!(scenarios["failure"].rows.last(), Some(Presentation::Cards(cards)) if cards[0].label == "Failed")
-        );
-        assert!(
-            matches!(scenarios["monitoring-error"].rows.last(), Some(Presentation::Cards(cards)) if cards[0].label == "Monitoring error")
-        );
+        for (name, label) in [
+            ("waiting", "Waiting for pipeline"),
+            ("pending", "Pending"),
+            ("running", "Running"),
+            ("failure", "Failed"),
+            ("monitoring-error", "Monitoring error"),
+        ] {
+            let [Presentation::Cards(cards)] = scenarios[name].rows.as_slice() else {
+                return Err(format!("Expected one card row for {name}"));
+            };
+            assert!(matches!(cards.as_slice(), [card] if card.label == label));
+        }
         let source = include_str!("../../../../extensions/src/listeners/messenger.gleam");
         let scenarios = register(source)?;
         assert!(

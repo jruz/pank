@@ -942,26 +942,26 @@ fn sample_poll(key, status, now) {
   l.Fetched(key, l.Received(d.Arr([row])), now)
 }
 
-fn sample_watch(key, name, status, changes) {
+pub fn scenarios() {
+  let key = "org/repo branch main"
   let args =
     d.Obj([d.Field("repo", d.Str("org/repo")), d.Field("branch", d.Str("main"))])
   let start = l.Invoke("1", "woodpecker_watch", args, "[]")
   let lookup = l.Fetched(key, l.Received(d.Obj([d.Field("id", d.Num(1))])), 1)
-  let initial = sample_poll(key, status, 2)
-  l.scenario(name, start, [lookup, initial, ..changes])
-}
-
-pub fn scenarios() {
-  let key = "org/repo branch main"
+  let watch = [start, lookup]
+  let waiting = sample_poll(key, "success", 2)
+  let pending = sample_poll(key, "pending", 2)
+  let running = sample_poll(key, "running", 2)
+  let poll = [start, lookup, running, l.Elapsed(key)]
   let failed = sample_poll(key, "failure", 3)
   let details =
     l.Fetched("diagnosis " <> key <> " #42", l.Unavailable("timeout"), 4)
   let denied = l.Fetched(key, l.Refused(403, 0), 3)
   [
-    sample_watch(key, "waiting", "success", []),
-    sample_watch(key, "pending", "pending", []),
-    sample_watch(key, "running", "running", []),
-    sample_watch(key, "failure", "running", [l.Elapsed(key), failed, details]),
-    sample_watch(key, "monitoring-error", "running", [l.Elapsed(key), denied]),
+    l.scenario_after("waiting", watch, waiting, []),
+    l.scenario_after("pending", watch, pending, []),
+    l.scenario_after("running", watch, running, []),
+    l.scenario_after("failure", poll, failed, [details]),
+    l.scenario_after("monitoring-error", poll, denied, []),
   ]
 }
