@@ -27,7 +27,9 @@ const VALID_ROLES: &[&str] = &[
     "warning",
 ];
 
-const CONVERSATION_ENTRY: &str = "import conversation
+const CONVERSATION_ENTRY: &str = "import pank/scenario
+import pank/sample_chat
+import conversation
 import pank/chat as c
 import pank/list
 fn render_item(item: c.ConversationItem) -> c.RenderedItem {
@@ -45,25 +47,35 @@ fn render_item(item: c.ConversationItem) -> c.RenderedItem {
 }
 pub fn render(data: c.ConversationSnapshot) -> #(c.ResponseFrame, List(c.RenderedItem)) {
   #(conversation.response(80), list.map(data.items, render_item))
-}";
+}
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(#(List(String), c.ConversationSnapshot))) { sample_chat.conversation() }";
 
-const MESSAGES_ENTRY: &str = "import messages
+const MESSAGES_ENTRY: &str = "import pank/scenario
+import pank/sample_chat
+import messages
 import pank/chat as c
 pub fn render(data: c.MessagesSnapshot) -> List(c.MessageRow) {
   messages.render(data)
-}";
+}
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(c.MessagesSnapshot)) { sample_chat.messages() }";
 
-const ACTIVITY_ENTRY: &str = "import activityline
+const ACTIVITY_ENTRY: &str = "import pank/scenario
+import pank/sample_chat
+import activityline
 import pank/chat as c
 pub fn render(data: c.ActivitySnapshot) -> c.ActivityOutput {
   activityline.render(data)
-}";
+}
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(c.ActivitySnapshot)) { sample_chat.activityline() }";
 
-const TOOLS_ENTRY: &str = "import tool_view
+const TOOLS_ENTRY: &str = "import pank/scenario
+import pank/sample_chat
+import tool_view
 import pank/chat as c
 pub fn render(data: c.ToolsSnapshot) -> c.ToolsOutput {
   tool_view.render(data)
-}";
+}
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(c.ToolsSnapshot)) { sample_chat.tools() }";
 
 fn feature_modules(name: &'static str, source: &str, entry: &'static str) -> Vec<Module> {
     vec![
@@ -72,6 +84,14 @@ fn feature_modules(name: &'static str, source: &str, entry: &'static str) -> Vec
         host::module("pank/status", status::SOURCE),
         super::list_module(),
         host::module("pank/chat", SOURCE),
+        host::module(
+            "pank/scenario",
+            include_str!("../../../../extensions/src/pank/scenario.gleam"),
+        ),
+        host::module(
+            "pank/sample_chat",
+            include_str!("../../../../extensions/src/pank/sample_chat.gleam"),
+        ),
         host::module(name, source),
         host::module("pank_entry", entry),
     ]
@@ -1134,6 +1154,14 @@ fn render_conversation(
     snapshot: &ConversationSnapshot,
 ) -> Result<ConversationOutput, String> {
     let input = schema::encode(snapshot, CONVERSATION_SNAPSHOT);
+    conversation(program, modules, input)
+}
+
+pub(super) fn conversation(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<ConversationOutput, String> {
     let Value::Tuple(pair) = boundary::enter(program, modules, "render", input)? else {
         let error = "Expected conversation tuple".to_owned();
         return Err(error);
@@ -1156,6 +1184,14 @@ fn render_messages(
     snapshot: &MessagesSnapshot,
 ) -> Result<Vec<MessageRow>, String> {
     let input = schema::encode(snapshot, MESSAGES_SNAPSHOT);
+    messages(program, modules, input)
+}
+
+pub(super) fn messages(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<Vec<MessageRow>, String> {
     let Value::List(items) = boundary::enter(program, modules, "render", input)? else {
         let error = "Expected message rows".to_owned();
         return Err(error);
@@ -1169,6 +1205,14 @@ fn render_activity(
     snapshot: &ActivitySnapshot,
 ) -> Result<ActivityOutput, String> {
     let input = schema::encode(snapshot, ACTIVITY_SNAPSHOT);
+    activity(program, modules, input)
+}
+
+pub(super) fn activity(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<ActivityOutput, String> {
     let Value::Record(record) = boundary::enter(program, modules, "render", input)? else {
         let error = "Expected ActivityOutput".to_owned();
         return Err(error);
@@ -1191,6 +1235,14 @@ fn render_tools(
     snapshot: &ToolsSnapshot,
 ) -> Result<ToolsOutput, String> {
     let input = schema::encode(snapshot, TOOLS_SNAPSHOT);
+    tools(program, modules, input)
+}
+
+pub(super) fn tools(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<ToolsOutput, String> {
     let Value::Record(record) = boundary::enter(program, modules, "render", input)? else {
         let error = "Expected ToolsOutput".to_owned();
         return Err(error);

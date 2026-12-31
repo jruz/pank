@@ -13,8 +13,8 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use pank_gleam::contracts::chat;
 use pank_gleam::contracts::context as policy;
+use pank_gleam::contracts::{chat, scenario::Preview};
 use std::{io, num::NonZeroU32, sync::Arc};
 use unicode_width::UnicodeWidthStr as _;
 
@@ -571,8 +571,8 @@ fn render_help(
         spacing: &view.spacing,
         title: &view.title,
     };
-    let items = [Item::Help];
-    let start = opening(history, &items, scroll.place);
+    let items = &[Item::Help];
+    let start = opening(history, items, scroll.place);
     let moves = (scroll.up, scroll.down);
     let lines = if view.sections.is_empty() {
         let label = view.empty.clone();
@@ -581,7 +581,7 @@ fn render_help(
         help_lines(view, colors)
     };
     let row = render::overlay(frame, &panel, 1, (start, moves), |_| lines.clone());
-    row.map_or(scroll, |position| anchored(&items, position))
+    row.map_or(scroll, |position| anchored(items, position))
 }
 
 fn context_panel(view: &View) -> policy::Panel {
@@ -601,22 +601,18 @@ fn render_tools(
     frame: &mut Frame<'_>,
     history: &History,
     colors: &Palette,
-    view: &ToolsView,
-    limit: usize,
+    output: &chat::ToolsOutput,
+    items: &[Item],
     scroll: Scroll,
 ) -> Scroll {
-    let Some(output) = live::value(view) else {
-        return scroll;
-    };
     let spacing = format!("{} {}", output.panel.horizontal, output.panel.vertical);
     let panel = Panel {
         help: &output.panel.help,
         spacing: &spacing,
         title: &output.panel.title,
     };
-    let items = items(history, limit);
     let width = usize::from(frame.area().width).saturating_sub(6);
-    let start = opening(history, &items, scroll.place);
+    let start = opening(history, items, scroll.place);
     let moves = (scroll.up, scroll.down);
     let count = items.len().max(1);
     let row = render::overlay(frame, &panel, count, (start, moves), |index| {
@@ -634,7 +630,7 @@ fn render_tools(
             }
         }
     });
-    row.map_or(scroll, |position| anchored(&items, position))
+    row.map_or(scroll, |position| anchored(items, position))
 }
 
 pub fn render(
@@ -642,7 +638,22 @@ pub fn render(
     history: &History,
     colors: &Palette,
     renderers: &Renderers<'_>,
+    sample: Option<&Preview>,
 ) -> Scroll {
+    let isolated = History::default();
+    let start = Scroll::default();
+    match sample {
+        Some(Preview::Tools(output)) => {
+            let cards = (0..output.cards.len()).map(Item::Call).collect::<Vec<_>>();
+            return render_tools(frame, &isolated, colors, output, &cards, start);
+        }
+        Some(Preview::Context(content)) => {
+            let cards = (0..content.rows.len()).map(Item::Turn).collect::<Vec<_>>();
+            return render_context(frame, &isolated, colors, content, &cards, start);
+        }
+        Some(Preview::Help(help)) => return render_help(frame, &isolated, colors, help, start),
+        _ => {}
+    }
     let scroll = placement(history);
     if !open(history) {
         return scroll;
@@ -654,17 +665,30 @@ pub fn render(
         return render_help(frame, history, colors, help, scroll);
     }
     let limit = renderers.worker_limit;
+    let items = items(history, limit);
     if history.selector.is_none() {
-        return render_tools(frame, history, colors, renderers.tools, limit, scroll);
+        let Some(output) = live::value(renderers.tools) else {
+            return scroll;
+        };
+        return render_tools(frame, history, colors, &output, &items, scroll);
     }
     let content = context_panel(renderers.context);
+    render_context(frame, history, colors, &content, &items, scroll)
+}
+fn render_context(
+    frame: &mut Frame<'_>,
+    history: &History,
+    colors: &Palette,
+    content: &policy::Panel,
+    items: &[Item],
+    scroll: Scroll,
+) -> Scroll {
     let panel = Panel {
         help: &content.help,
         spacing: &content.spacing,
         title: &content.title,
     };
-    let items = items(history, limit);
-    let start = opening(history, &items, scroll.place);
+    let start = opening(history, items, scroll.place);
     let moves = (scroll.up, scroll.down);
     let count = items.len().max(1);
     let row = render::overlay(frame, &panel, count, (start, moves), |index| {
@@ -672,7 +696,7 @@ pub fn render(
             let label = content.empty.clone();
             return vec![Line::from(label)];
         };
-        match choice_card(&content, *item, colors) {
+        match choice_card(content, *item, colors) {
             Ok(rows) => rows,
             Err(error) => {
                 let message = error.to_string();
@@ -680,7 +704,7 @@ pub fn render(
             }
         }
     });
-    row.map_or(scroll, |position| anchored(&items, position))
+    row.map_or(scroll, |position| anchored(items, position))
 }
 
 pub fn wheel(history: &mut History, direction: Wheel) {

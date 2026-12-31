@@ -118,9 +118,11 @@ pub fn panel(session: &Session, root: &Path, name: &str) -> io::Result<Panel> {
     let source = live::Source::Selected(path);
     live::start(session, source, &panel::VIEW)
 }
-pub fn rows(view: &Panel, colors: &theme::Palette) -> Vec<ratatui::text::Line<'static>> {
-    live::value(view)
-        .into_iter()
+pub fn rows(
+    view: Option<panel::Rows>,
+    colors: &theme::Palette,
+) -> Vec<ratatui::text::Line<'static>> {
+    view.into_iter()
         .flatten()
         .map(|row| {
             let spans = row

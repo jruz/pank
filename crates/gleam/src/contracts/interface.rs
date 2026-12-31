@@ -65,16 +65,28 @@ pub enum Event {
     Budget(Option<u32>),
 }
 const SOURCE: &str = include_str!("../../../../extensions/src/pank/interface.gleam");
-const ENTRY: &str = "import interface
+const ENTRY: &str = "import pank/scenario
+import pank/sample_interface
+import interface
 import pank/interface as i
 pub fn render(data:i.Prompt)->i.Interface{interface.render(data)}
-pub fn feedback(event:i.Event)->String{interface.feedback(event)}";
+pub fn feedback(event:i.Event)->String{interface.feedback(event)}
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(i.Prompt)) { sample_interface.interface() }
+pub fn notices(_: Nil) -> List(scenario.Scenario(i.Event)) { sample_interface.notices() }";
 fn modules(source: &str) -> Vec<Module> {
     vec![
         host::module("pank/facts", host::FACTS),
         host::module("pank/sources", super::sources::SOURCE),
         host::module("pank/status", status::SOURCE),
         host::module("pank/interface", SOURCE),
+        host::module(
+            "pank/scenario",
+            include_str!("../../../../extensions/src/pank/scenario.gleam"),
+        ),
+        host::module(
+            "pank/sample_interface",
+            include_str!("../../../../extensions/src/pank/sample_interface.gleam"),
+        ),
         host::module("interface", source),
         host::module("pank_entry", ENTRY),
     ]
@@ -211,6 +223,13 @@ pub(super) fn feedback(
     input: Event,
 ) -> Result<String, String> {
     let data = event(input);
+    notice(program, modules, data)
+}
+pub(super) fn notice(
+    program: &run::Program,
+    modules: &[Module],
+    data: Value,
+) -> Result<String, String> {
     let reply = boundary::enter(program, modules, "feedback", data)?;
     string(&reply)
 }
@@ -220,6 +239,14 @@ pub(super) fn render(
     prompt: &Prompt,
 ) -> Result<Option<Interface>, String> {
     let input = schema::encode(prompt, PROMPT);
+    snapshot(program, modules, input)
+}
+
+pub(super) fn snapshot(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<Option<Interface>, String> {
     let Value::Record(r) = boundary::enter(program, modules, "render", input)? else {
         return {
             let reason = "Expected interface".into();

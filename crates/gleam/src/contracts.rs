@@ -15,6 +15,7 @@ pub mod lifecycle;
 pub mod listener;
 pub mod panel;
 pub mod provider;
+pub mod scenario;
 pub mod sources;
 pub mod status;
 pub mod stop;
@@ -26,6 +27,7 @@ use std::marker::PhantomData;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
+    Scenarios(scenario::Surface),
     Cache(Option<cache::Timing>),
     Chat(Box<chat::Input>),
     Context(Box<context::Input>),
@@ -58,6 +60,10 @@ pub(super) fn answer(
     request: Request,
 ) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     match request {
+        Request::Scenarios(surface) => {
+            let result = scenario::render(program, modules, &surface);
+            rmp_serde::to_vec(&result)
+        }
         Request::Cache(input) => {
             let result = cache::render(program, modules, input);
             rmp_serde::to_vec(&result)

@@ -103,10 +103,13 @@ pub enum Event {
     },
 }
 
-const ENTRY: &str = "import policy
+const ENTRY: &str = "import pank/scenario
+import pank/sample_log
+import policy
 import pank/tools
 import pank/document
-pub fn handle(event: tools.Event) -> document.Json { policy.handle(event) }";
+pub fn handle(event: tools.Event) -> document.Json { policy.handle(event) }
+pub fn scenarios(_:Nil)->List(scenario.Scenario(#(List(String), tools.Event))){sample_log.log()}";
 
 pub const POLICY: Contract<Event, Json> = Contract {
     modules: |source| {
@@ -118,6 +121,14 @@ pub const POLICY: Contract<Event, Json> = Contract {
             host::module(
                 "pank/tools",
                 include_str!("../../../../extensions/src/pank/tools.gleam"),
+            ),
+            host::module(
+                "pank/scenario",
+                include_str!("../../../../extensions/src/pank/scenario.gleam"),
+            ),
+            host::module(
+                "pank/sample_log",
+                include_str!("../../../../extensions/src/pank/sample_log.gleam"),
             ),
             host::module("policy", source),
             host::module("pank_entry", ENTRY),
@@ -292,6 +303,19 @@ pub(super) fn answer(
     event: Event,
 ) -> Result<Json, String> {
     let input = encode(event)?;
+    handle(program, modules, input)
+}
+pub(super) fn handle(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<Json, String> {
     let reply = boundary::enter(program, modules, "handle", input)?;
     document::decode(&reply)
 }
+
+pub const LOG: Contract<(), std::sync::Arc<super::scenario::Catalog>> = Contract {
+    modules: POLICY.modules,
+    request: |()| super::Request::Scenarios(super::scenario::Surface::Log),
+    reply: std::marker::PhantomData,
+};

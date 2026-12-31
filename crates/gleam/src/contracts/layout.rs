@@ -41,13 +41,24 @@ pub struct Layout {
 }
 
 const SOURCE: &str = include_str!("../../../../extensions/src/pank/layout.gleam");
-const ENTRY: &str = "import layout
+const ENTRY: &str = "import pank/scenario
+import pank/sample_layout
+import layout
 import pank/layout as l
-pub fn render(size:l.Viewport) -> l.Layout {layout.render(size)}";
+pub fn render(size:l.Viewport) -> l.Layout {layout.render(size)}
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(l.Viewport)) { sample_layout.layout() }";
 pub const VIEW: Contract<Viewport, Option<Layout>> = Contract {
     modules: |source| {
         vec![
             host::module("pank/layout", SOURCE),
+            host::module(
+                "pank/scenario",
+                include_str!("../../../../extensions/src/pank/scenario.gleam"),
+            ),
+            host::module(
+                "pank/sample_layout",
+                include_str!("../../../../extensions/src/pank/sample_layout.gleam"),
+            ),
             host::module("layout", source),
             host::module("pank_entry", ENTRY),
         ]
@@ -163,6 +174,36 @@ pub(super) fn render(
             boundary::variant(1, [value])
         }
     };
+    snapshot(program, modules, input)
+}
+
+pub(super) fn dimensions(input: &Value) -> Result<Size, String> {
+    let Value::Record(viewport) = input else {
+        return Err("Expected a viewport".into());
+    };
+    let [Value::Record(size)] = viewport.fields.as_ref() else {
+        return Err("A layout scenario needs viewport dimensions".into());
+    };
+    let [Value::Integer(width), Value::Integer(height)] = size.fields.as_ref() else {
+        return Err("Invalid layout dimensions".into());
+    };
+    let dimension = |value| {
+        u16::try_from(value)
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("Invalid layout dimension: {value}"))
+    };
+    Ok(Size {
+        width: dimension(*width)?,
+        height: dimension(*height)?,
+    })
+}
+
+pub(super) fn snapshot(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<Option<Layout>, String> {
     let Value::Record(r) = boundary::enter(program, modules, "render", input)? else {
         return {
             let reason = "Expected a layout".into();

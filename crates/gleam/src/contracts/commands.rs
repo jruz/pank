@@ -524,9 +524,11 @@ pub fn execute(input: #(String, String, c.Environment)) -> String {
 }
 pub fn subagent_report(agents: List(c.Subagent)) -> String { commands.subagent_report(agents) }";
 
-const HELP_ENTRY: &str = "import pank/help as h
+const HELP_ENTRY: &str = "import pank/scenario
+import pank/help as h
 import help
-pub fn render(_: Nil) -> h.View { help.render() }";
+pub fn render(_: Nil) -> h.View { help.render() }
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(Nil)) { scenario.single(\"shortcuts\") }";
 
 fn command_modules(source: &str) -> Vec<Module> {
     vec![
@@ -544,6 +546,10 @@ fn command_modules(source: &str) -> Vec<Module> {
 fn help_modules(source: &str) -> Vec<Module> {
     vec![
         host::module("pank/help", HELP_SOURCE),
+        host::module(
+            "pank/scenario",
+            include_str!("../../../../extensions/src/pank/scenario.gleam"),
+        ),
         host::module("help", source),
         host::module("pank_entry", HELP_ENTRY),
     ]
@@ -1083,7 +1089,10 @@ fn help_section(value: &Value) -> Result<HelpSection, String> {
     Ok(section)
 }
 
-fn render_help(program: &run::Program, modules: &[Module]) -> Result<Option<HelpView>, String> {
+pub(super) fn render_help(
+    program: &run::Program,
+    modules: &[Module],
+) -> Result<Option<HelpView>, String> {
     let value = boundary::enter(program, modules, "render", Value::Nil)?;
     let (
         _,

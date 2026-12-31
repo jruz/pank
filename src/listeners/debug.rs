@@ -1,6 +1,9 @@
 use pank_gleam::contracts::listener::{Presentation, Preview};
 use pank_gleam::contracts::sources::Facts as CustomFacts;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use tokio::sync::watch;
 
 pub(in crate::listeners) type Scenarios = Arc<BTreeMap<String, Preview>>;
@@ -10,6 +13,7 @@ pub(in crate::listeners) type Catalog = BTreeMap<String, Scenarios>;
 pub(in crate::listeners) struct Selection {
     receiver: watch::Receiver<Option<String>>,
     sender: watch::Sender<Option<String>>,
+    surfaces: watch::Sender<BTreeSet<String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -29,7 +33,11 @@ pub enum Feedback {
 
 pub(in crate::listeners) fn selection() -> Selection {
     let (sender, receiver) = watch::channel(None);
-    Selection { receiver, sender }
+    Selection {
+        receiver,
+        sender,
+        surfaces: watch::Sender::new(BTreeSet::new()),
+    }
 }
 
 pub(in crate::listeners) async fn changed(selection: &mut Selection) {
@@ -80,6 +88,7 @@ fn execute(view: View<'_>, action: Action) -> Result<Feedback, String> {
                 .flat_map(|(owner, entries)| {
                     entries.keys().map(move |name| format!("{owner}.{name}"))
                 })
+                .chain(selection.surfaces.borrow().iter().cloned())
                 .collect::<Vec<_>>();
             if names.is_empty() {
                 let reason = "No UI scenarios available".into();
@@ -90,7 +99,9 @@ fn execute(view: View<'_>, action: Action) -> Result<Feedback, String> {
             return Ok(feedback);
         }
         Action::Show { scenario } => {
-            if find(&snapshot, &scenario).is_none() {
+            if find(&snapshot, &scenario).is_none()
+                && !selection.surfaces.borrow().contains(&scenario)
+            {
                 return Err(format!(
                     "Unknown UI scenario: {scenario}. Use list to discover scenarios."
                 ));
@@ -138,4 +149,19 @@ pub(in crate::listeners) fn rows(view: View<'_>) -> Vec<Presentation> {
         rows.extend_from_slice(&preview.rows);
     }
     rows
+}
+
+pub(in crate::listeners) fn surfaces(
+    selection: &Selection,
+    names: BTreeSet<String>,
+) -> Option<String> {
+    selection.surfaces.send_if_modified(|current| {
+        if *current == names {
+            return false;
+        }
+        *current = names;
+        true
+    });
+    let key = selection.receiver.borrow().clone()?;
+    selection.surfaces.borrow().contains(&key).then_some(key)
 }

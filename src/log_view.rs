@@ -197,27 +197,32 @@ pub async fn handle(view: &mut Viewer, event: Event) -> bool {
 }
 
 pub fn render(frame: &mut Frame<'_>, view: &Viewer, colors: &theme::Palette) {
+    paint(frame, &view.heading, &view.text, view.cursor, colors);
+}
+pub fn paint(
+    frame: &mut Frame<'_>,
+    heading: &str,
+    text: &str,
+    cursor: Option<usize>,
+    colors: &theme::Palette,
+) {
     let area = frame.area();
     let available = area.height.saturating_sub(1);
     let height = usize::from(available);
     let middle = height.midpoint(0);
-    let first = match view.cursor {
-        None => view.text.lines().count().saturating_sub(height),
+    let first = match cursor {
+        None => text.lines().count().saturating_sub(height),
         Some(index) => index.saturating_sub(middle),
     };
-    let mut rows = vec![
-        ratatui::text::Line::from(view.heading.as_str())
-            .fg(colors.accent)
-            .bold(),
-    ];
-    for (index, line) in view.text.lines().enumerate().skip(first).take(height) {
+    let mut rows = vec![ratatui::text::Line::from(heading).fg(colors.accent).bold()];
+    for (index, line) in text.lines().enumerate().skip(first).take(height) {
         let safe = line
             .chars()
             .filter(|ch| !ch.is_control())
             .collect::<String>();
-        let text = format!("{:>6}  {safe}", index + 1);
-        let row = ratatui::text::Line::from(text);
-        rows.push(if view.cursor == Some(index) {
+        let numbered = format!("{:>6}  {safe}", index + 1);
+        let row = ratatui::text::Line::from(numbered);
+        rows.push(if cursor == Some(index) {
             row.reversed()
         } else {
             row

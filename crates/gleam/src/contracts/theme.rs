@@ -21,13 +21,19 @@ pub struct Theme {
     pub targets: BTreeMap<String, Vec<Attribute>>,
 }
 const SOURCE: &str = include_str!("../../../../extensions/src/pank/theme.gleam");
-const ENTRY: &str = "import theme
+const ENTRY: &str = "import pank/scenario
+import theme
 import pank/theme as t
-pub fn render(_input:Bool) -> List(t.Declaration) {theme.render()}";
+pub fn render(_input:Bool) -> List(t.Declaration) {theme.render()}
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(Nil)) { scenario.single(\"palette\") }";
 pub const VIEW: Contract<(), Option<Theme>> = Contract {
     modules: |source| {
         vec![
             host::module("pank/theme", SOURCE),
+            host::module(
+                "pank/scenario",
+                include_str!("../../../../extensions/src/pank/scenario.gleam"),
+            ),
             host::module("theme", source),
             host::module("pank_entry", ENTRY),
         ]

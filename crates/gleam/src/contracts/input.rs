@@ -110,17 +110,28 @@ pub struct View {
 }
 
 const SOURCE: &str = include_str!("../../../../extensions/src/pank/input.gleam");
-const ENTRY: &str = "import pank/input as i
+const ENTRY: &str = "import pank/scenario
+import pank/sample_input
+import pank/input as i
 import input
 pub fn render(request: #(i.Facts, fn(String, String) -> Bool)) -> i.View {
   let #(data, contains_ignore_case) = request
   input.render(data, contains_ignore_case)
-}";
+}
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(#(List(String), i.Facts))) { sample_input.input() }";
 pub const VIEW: Contract<Facts, Arc<View>> = Contract {
     modules: |source| {
         vec![
             host::module("pank/editor", editor::SOURCE),
             host::module("pank/input", SOURCE),
+            host::module(
+                "pank/scenario",
+                include_str!("../../../../extensions/src/pank/scenario.gleam"),
+            ),
+            host::module(
+                "pank/sample_input",
+                include_str!("../../../../extensions/src/pank/sample_input.gleam"),
+            ),
             host::module("input", source),
             host::module("pank_entry", ENTRY),
         ]
@@ -378,6 +389,15 @@ pub(super) fn render(
     facts: &Facts,
 ) -> Result<View, String> {
     let data = schema::encode(facts, FACTS);
+    snapshot(program, modules, data, facts)
+}
+
+pub(super) fn snapshot(
+    program: &run::Program,
+    modules: &[Module],
+    data: Value,
+    facts: &Facts,
+) -> Result<View, String> {
     let args = [data, Value::ContainsIgnoreCase].into();
     let data = Value::Tuple(args);
     let value = boundary::enter(program, modules, "render", data)?;

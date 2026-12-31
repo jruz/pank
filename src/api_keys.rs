@@ -254,17 +254,26 @@ pub fn render(
     view: &input::Dialog,
     colors: &theme::Palette,
 ) {
+    paint(
+        frame,
+        view,
+        colors,
+        if matches!(dialog.state, State::List) {
+            dialog.index
+        } else {
+            0
+        },
+    );
+}
+
+pub fn paint(frame: &mut Frame<'_>, view: &input::Dialog, colors: &theme::Palette, item: usize) {
     let panel = Panel {
         help: &view.help,
         spacing: &view.spacing,
         title: &view.title,
     };
     let top = Row { item: 0, offset: 0 };
-    let item = if matches!(dialog.state, State::List) {
-        dialog.index
-    } else {
-        0
-    };
+
     let start = Start::Reveal { item, top };
     let count = view.cards.len();
     render::overlay(frame, &panel, count, (start, (0, 0)), |index| {

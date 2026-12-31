@@ -28,3 +28,7 @@ pub fn columns(width: Columns) -> Int {
   let Columns(count) = width
   count
 }
+
+pub fn sample() {
+  Facts(ProviderId("provider"), ModelId("model"), Columns(80))
+}

@@ -1,7 +1,7 @@
 use crate::{config, shell, watch};
 use pank_gleam::{
     self as gleam,
-    contracts::{self, Contract, Feature},
+    contracts::{self, Contract, Feature, scenario},
 };
 use serde::de::DeserializeOwned;
 use std::{io, path};
@@ -13,6 +13,7 @@ type Query<I, O> = (I, oneshot::Sender<Result<O, gleam::Error>>);
 struct Frame<O> {
     error: Option<String>,
     rejection: Option<String>,
+    scenarios: std::sync::Arc<scenario::Catalog>,
     value: O,
 }
 
@@ -72,7 +73,7 @@ async fn probe<I, O>(
     source: &Source,
     contract: &'static Contract<I, O>,
     input: &mut channel::Receiver<Option<I>>,
-) -> Result<(Feature<I, O>, O), gleam::Error>
+) -> Result<(Feature<I, O>, Frame<O>), gleam::Error>
 where
     I: Clone + Send + Sync,
     O: DeserializeOwned + Send + Sync,
@@ -83,9 +84,17 @@ where
             .borrow_and_update()
             .clone()
             .ok_or(gleam::Error::Stopped)?;
+        let sample = data.clone();
         let value = contracts::request(&mut candidate, data).await?;
         if !input.has_changed().is_ok_and(|changed| changed) {
-            return Ok((candidate, value));
+            let scenarios = scenario::validate(&mut candidate, sample).await?;
+            let frame = Frame {
+                value,
+                scenarios: std::sync::Arc::new(scenarios),
+                error: None,
+                rejection: None,
+            };
+            return Ok((candidate, frame));
         }
     }
 }
@@ -116,9 +125,9 @@ async fn follow<I, O>(
                     continue;
                 }
                 match result {
-                    Ok((working, value)) => {
+                    Ok((working, frame)) => {
                         view = Some(working);
-                        output.send_replace(Frame { value, rejection: None, error: None });
+                        output.send_replace(frame);
                         continue;
                     }
                     Err(error) => {
@@ -249,4 +258,8 @@ where
     O: Send + Sync,
 {
     view.output.changed().await.map_err(io::Error::other)
+}
+
+pub fn scenarios<I, O>(view: &View<I, O>) -> std::sync::Arc<scenario::Catalog> {
+    std::sync::Arc::clone(&view.output.borrow().scenarios)
 }

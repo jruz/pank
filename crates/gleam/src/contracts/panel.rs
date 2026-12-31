@@ -27,10 +27,13 @@ pub struct Span {
 }
 pub type Rows = Vec<Vec<Span>>;
 const SOURCE: &str = include_str!("../../../../extensions/src/pank/panel.gleam");
-const ENTRY: &str = "import panel
+const ENTRY: &str = "import pank/scenario
+import pank/sample_panel
+import panel
 import pank/panel as p
 pub fn subscriptions(_: Nil) -> List(String) { panel.subscriptions() }
-pub fn render(data:p.Snapshot)->List(List(p.Span)){panel.render(data)}";
+pub fn render(data:p.Snapshot)->List(List(p.Span)){panel.render(data)}
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(p.Snapshot)) { sample_panel.panel() }";
 pub const VIEW: Contract<Snapshot, Option<Rows>> = Contract {
     modules: |source| {
         vec![
@@ -38,6 +41,18 @@ pub const VIEW: Contract<Snapshot, Option<Rows>> = Contract {
             host::module("pank/sources", sources::SOURCE),
             host::module("pank/status", status::SOURCE),
             host::module("pank/panel", SOURCE),
+            host::module(
+                "pank/scenario",
+                include_str!("../../../../extensions/src/pank/scenario.gleam"),
+            ),
+            host::module(
+                "pank/sample_status",
+                include_str!("../../../../extensions/src/pank/sample_status.gleam"),
+            ),
+            host::module(
+                "pank/sample_panel",
+                include_str!("../../../../extensions/src/pank/sample_panel.gleam"),
+            ),
             host::module("panel", source),
             host::module("pank_entry", ENTRY),
         ]
@@ -151,8 +166,16 @@ pub(super) fn render(
 ) -> Result<Rows, String> {
     let subscriptions = boundary::enter(program, modules, "subscriptions", Value::Nil)?;
     let panel = select(data, &subscriptions)?;
-    let snapshot = fields();
-    let input = schema::encode(&panel, snapshot);
+    let fields = fields();
+    let input = schema::encode(&panel, fields);
+    snapshot(program, modules, input)
+}
+
+pub(super) fn snapshot(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<Rows, String> {
     let Value::List(items) = boundary::enter(program, modules, "render", input)? else {
         return {
             let reason = "Expected panel rows".into();

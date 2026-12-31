@@ -23,9 +23,12 @@ pub enum Notice {
     Expired(chat::MessageRow),
 }
 
-const ENTRY: &str = "import cache
+const ENTRY: &str = "import pank/scenario
+import pank/sample_status
+import cache
 import pank/status as s
-pub fn render(data: s.Optional(s.Timing)) -> s.CacheNotice { cache.render(data) }";
+pub fn render(data: s.Optional(s.Timing)) -> s.CacheNotice { cache.render(data) }
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(s.Optional(s.Timing))) { sample_status.cache() }";
 
 pub const VIEW: Contract<Option<Timing>, Notice> = Contract {
     modules: |source| {
@@ -33,6 +36,14 @@ pub const VIEW: Contract<Option<Timing>, Notice> = Contract {
             host::module("pank/facts", host::FACTS),
             host::module("pank/sources", sources::SOURCE),
             host::module("pank/status", status::SOURCE),
+            host::module(
+                "pank/scenario",
+                include_str!("../../../../extensions/src/pank/scenario.gleam"),
+            ),
+            host::module(
+                "pank/sample_status",
+                include_str!("../../../../extensions/src/pank/sample_status.gleam"),
+            ),
             host::module("cache", source),
             host::module("pank_entry", ENTRY),
         ]
@@ -68,6 +79,14 @@ pub(super) fn render(
     timing: Option<Timing>,
 ) -> Result<Notice, String> {
     let input = optional(timing, |t| schema::encode(&t, TIMING));
+    snapshot(program, modules, input)
+}
+
+pub(super) fn snapshot(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<Notice, String> {
     let Value::Record(record) = boundary::enter(program, modules, "render", input)? else {
         let message = "Expected cache notice".to_owned();
         return Err(message);

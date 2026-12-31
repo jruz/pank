@@ -2,6 +2,8 @@ use crate::api_keys;
 use crate::capabilities::appearance;
 use crate::capabilities::{api, blocks, commands as command_host, layout, render};
 use crate::completion::{bindings as rules, menu as completion, prompt};
+use pank_gleam::contracts::scenario::{Catalog, Preview};
+use std::sync::Arc;
 
 use crate::events::{Bus, Notice};
 use crate::host::{self, Notices};
@@ -158,7 +160,34 @@ type ActivityView = live::View<chat_view::ActivitySnapshot, Option<chat_view::Ac
 struct Overlays {
     context: modal::View,
     help: command_host::Help,
+    log: live::View<(), Arc<Catalog>>,
     tools: modal::ToolsView,
+}
+
+struct Sample {
+    catalog: Arc<Catalog>,
+    name: String,
+    owner: String,
+}
+
+type PreviewRows = Result<Option<Vec<chat_view::MessageRow>>, pank_gleam::Error>;
+
+struct SampleNotice {
+    catalog: Arc<Catalog>,
+    input: chat_view::MessagesSnapshot,
+    output: Option<PreviewRows>,
+    request: Option<futures_util::future::BoxFuture<'static, PreviewRows>>,
+}
+
+struct Scene {
+    colors: theme::Palette,
+    composition: Vec<PositionedBlock>,
+    draft: Draft,
+    labels: layout::Labels,
+    menu: Vec<ratatui::text::Line<'static>>,
+    modifier: ratatui::style::Modifier,
+    selectable: ratatui::layout::Rect,
+    spacing: theme::Spacing,
 }
 
 struct LoadedInstructions {
@@ -199,6 +228,8 @@ struct Views {
     responses: ConversationView,
     root: std::path::PathBuf,
     roster_request: Option<futures_util::future::BoxFuture<'static, String>>,
+    sample: Option<Sample>,
+    sample_notice: Option<SampleNotice>,
     session: pank_gleam::Session,
     settings: Settings,
     status: statusline::View,
@@ -244,6 +275,76 @@ struct PositionedBlock {
 
 pub fn update(screen: &mut Screen, message: ui::Message<'_>) -> ui::Effect {
     ui::update(&mut screen.model, message)
+}
+
+fn choose(views: &Views) -> Option<Sample> {
+    let mut catalogs = vec![
+        ("layout".to_owned(), live::scenarios(&views.layout)),
+        ("theme".to_owned(), live::scenarios(&views.theme)),
+        ("tools".to_owned(), live::scenarios(&views.overlays.tools)),
+        ("help".to_owned(), live::scenarios(&views.overlays.help)),
+        ("log".to_owned(), live::value(&views.overlays.log)),
+        (
+            "context".to_owned(),
+            live::scenarios(&views.overlays.context),
+        ),
+    ];
+    for (extension, name, catalog) in [
+        (
+            Extension::Statusline,
+            "statusline",
+            live::scenarios(&views.status),
+        ),
+        (
+            Extension::Messages,
+            "messages",
+            live::scenarios(&views.messages),
+        ),
+        (Extension::Messages, "cache", live::scenarios(&views.cache)),
+        (
+            Extension::Messages,
+            "interface",
+            live::scenarios(&views.wording),
+        ),
+        (
+            Extension::Activityline,
+            "activityline",
+            live::scenarios(&views.activity),
+        ),
+        (
+            Extension::Conversation,
+            "conversation",
+            live::scenarios(&views.responses),
+        ),
+        (Extension::Input, "editor", live::scenarios(&views.prompt)),
+    ] {
+        if is_visible(views, extension) {
+            catalogs.push((name.to_owned(), catalog));
+        }
+    }
+    catalogs.extend(
+        views
+            .blocks
+            .iter()
+            .map(|(name, view)| (format!("block.{name}"), live::scenarios(view))),
+    );
+    let names = catalogs
+        .iter()
+        .flat_map(|(owner, catalog)| catalog.keys().map(move |name| format!("ui.{owner}.{name}")))
+        .collect();
+    let key = crate::listeners::registry::surfaces(&views.listeners, names)?;
+    let (owner, name) = key.strip_prefix("ui.")?.rsplit_once('.')?;
+    let (owner, catalog) = catalogs.into_iter().find(|(id, _)| id == owner)?;
+    Some(Sample {
+        owner,
+        name: name.into(),
+        catalog,
+    })
+}
+
+fn selected(views: &Views) -> Option<&Preview> {
+    let sample = views.sample.as_ref()?;
+    sample.catalog.get(&sample.name)
 }
 
 fn show_text(screen: &mut Screen, text: &str) {
@@ -401,13 +502,31 @@ async fn load_overlays(
 ) -> io::Result<Box<Overlays>> {
     let source = context_source(directory);
     let context = live::start(session, source, &policy::VIEW)?;
+    live::update(
+        &context,
+        policy::Overlay {
+            heading: policy::Heading::Sessions {
+                command: String::new(),
+                filter: String::new(),
+                shown: 0,
+                total: 0,
+                listing: policy::Listing::Loading,
+            },
+            width: 80,
+            cards: Vec::new(),
+        },
+    );
     let (help, tools) = tokio::try_join!(
         command_host::start_help(session, directory),
         start_tools(session, directory)
     )?;
+    let agent = appearance::source(directory, Extension::Agent);
+    let log = live::start(session, agent, &pank_gleam::contracts::tools::LOG)?;
+    live::update(&log, ());
     let overlays = Overlays {
         context,
         help,
+        log,
         tools,
     };
     let boxed = Box::new(overlays);
@@ -501,6 +620,8 @@ pub async fn new_screen(
         prime_prompt(&mut prompt, &model, &settings, &commands, &colors).await?;
     }
     let mut views = Views {
+        sample: None,
+        sample_notice: None,
         accepted,
         layout_error: None,
         listeners: crate::listeners::registry::View::default(),
@@ -638,7 +759,12 @@ fn activity(
     width: u16,
 ) -> Vec<ratatui::text::Line<'static>> {
     let columns = usize::from(width);
-    let Some(output) = live::value(&views.activity) else {
+    let active = live::value(&views.activity);
+    let output = match selected(views) {
+        Some(Preview::Activity(output)) => Some(output),
+        _ => active.as_ref(),
+    };
+    let Some(output) = output else {
         return Vec::new();
     };
     match render::nodes(&output.rows, colors, columns) {
@@ -943,6 +1069,7 @@ fn messages_snapshot(
     provider: &crate::provider::Provider,
 ) -> chat_view::MessagesSnapshot {
     let mut hints = Vec::new();
+    let feedback = split_nonempty(&model.feedback.text);
     if model.exit_until.is_some() {
         let hint = views.interface.exit.clone();
         hints.push(hint);
@@ -951,6 +1078,7 @@ fn messages_snapshot(
         live::error(&views.cache, "Cache"),
         live::error(&views.commands, "Commands"),
         live::error(&views.overlays.help, "Help"),
+        live::error(&views.overlays.log, "Log"),
         live::error(&views.layout, "Layout"),
         views.layout_error.clone(),
         live::error(&views.theme, "Theme"),
@@ -1031,7 +1159,7 @@ fn messages_snapshot(
     let hints = hints.join(" | ");
     let errors = errors.join(" | ");
     chat_view::MessagesSnapshot {
-        feedback: split_nonempty(&model.feedback.text),
+        feedback,
         hints: split_nonempty(&hints),
         copied,
         errors: split_nonempty(&errors),
@@ -1039,11 +1167,62 @@ fn messages_snapshot(
     }
 }
 
+fn request_notice(views: &mut Views) {
+    let (feedback, hints) = match selected(views) {
+        Some(Preview::Notice(text)) => (split_nonempty(text), Vec::new()),
+        Some(Preview::Interface(data)) => (Vec::new(), split_nonempty(&data.prompt)),
+        _ => {
+            views.sample_notice = None;
+            return;
+        }
+    };
+    let input = chat_view::MessagesSnapshot {
+        feedback,
+        hints,
+        errors: Vec::new(),
+        copied: Vec::new(),
+        cache: None,
+    };
+    let catalog = live::scenarios(&views.messages);
+    if views
+        .sample_notice
+        .as_ref()
+        .is_some_and(|notice| notice.input == input && Arc::ptr_eq(&notice.catalog, &catalog))
+    {
+        return;
+    }
+    let query = live::query(&views.messages, input.clone());
+    views.sample_notice = Some(SampleNotice {
+        input,
+        catalog,
+        output: None,
+        request: Some(query.boxed()),
+    });
+}
+
 fn system_line(views: &Views, colors: &theme::Palette) -> Vec<ratatui::text::Line<'static>> {
+    if let Some(output) = views
+        .sample_notice
+        .as_ref()
+        .and_then(|notice| notice.output.as_ref())
+    {
+        match output {
+            Ok(Some(rows)) => return message_rows(rows, colors),
+            Ok(None) => return Vec::new(),
+            Err(error) => return vec![ratatui::text::Line::from(error.to_string())],
+        }
+    }
+    if let Some(Preview::Messages(rows)) = selected(views) {
+        return message_rows(rows, colors);
+    }
     let Some(mut rows) = live::value(&views.messages) else {
         return Vec::new();
     };
-    match live::value(&views.cache) {
+    let notice = match selected(views) {
+        Some(Preview::Cache(notice)) => notice.clone(),
+        _ => live::value(&views.cache),
+    };
+    match notice {
         cache::Notice::Hidden => {}
         cache::Notice::Expired(row) => rows.push(row),
     }
@@ -1078,7 +1257,16 @@ fn draft(
     spacing: &theme::Spacing,
     colors: &theme::Palette,
 ) -> Result<Draft, Error> {
-    let prompt = live::value(&views.prompt);
+    let live_prompt = live::value(&views.prompt);
+    let mut isolated = editor::Editor::default();
+    let (prompt, draft) = match selected(views) {
+        Some(Preview::Input(lines, view)) => {
+            let text = lines.join("\n");
+            editor::insert(&mut isolated, &text);
+            (view.as_ref(), &isolated)
+        }
+        _ => (live_prompt.as_ref(), &model.editor),
+    };
     let prefix = if is_visible(views, Extension::Input) {
         prompt.prefix.clone()
     } else {
@@ -1091,7 +1279,7 @@ fn draft(
     let padding = if boxed { spacing.input.min(maximum) } else { 0 };
     let width = usize::from(available - padding * 2);
     let geometry = editor::geometry(prefix, width);
-    let (content, caret, column) = editor::layout(&model.editor, &geometry);
+    let (content, caret, column) = editor::layout(draft, &geometry);
     let rows = content.split('\n').count().max(caret + 1);
     let total = u16::try_from(rows)?;
     let cursor_x = u16::try_from(column)? + u16::from(boxed) + padding;
@@ -1100,7 +1288,10 @@ fn draft(
     let editor_offset = u16::try_from(caret + 1)?.saturating_sub(height - border);
     let cursor_y = u16::try_from(caret)? - editor_offset + u16::from(boxed);
     let frame_border = if boxed {
-        let style = views.interface.border.clone();
+        let style = match selected(views) {
+            Some(Preview::Interface(data)) => data.border.clone(),
+            _ => views.interface.border.clone(),
+        };
         let kind = style.parse().map_err(io::Error::other)?;
         Some((padding, kind))
     } else {
@@ -1133,7 +1324,7 @@ where
 }
 
 fn component_content(
-    views: &mut Views,
+    views: &Views,
     component: blocks::Component,
     name: &str,
     (colors, width): (&theme::Palette, u16),
@@ -1141,7 +1332,10 @@ fn component_content(
     let content = match component {
         blocks::Component::Input => Content::Input,
         blocks::Component::Statusline => {
-            let rows = live::value(&views.status);
+            let rows = match selected(views) {
+                Some(Preview::Status(rows)) => rows.clone(),
+                _ => live::value(&views.status),
+            };
             let columns = width.saturating_sub(2);
             let text = footer::styled(rows, colors, columns);
             text_content(text, 1)
@@ -1163,10 +1357,20 @@ fn component_content(
         blocks::Component::Custom => {
             let (_, renderer) = views
                 .blocks
-                .iter_mut()
+                .iter()
                 .find(|(loaded, _)| loaded == name)
                 .ok_or_else(|| io::Error::other("Missing custom block"))?;
-            let rows = appearance::rows(renderer, colors);
+            let output = match selected(views) {
+                Some(Preview::Panel(rows))
+                    if views.sample.as_ref().is_some_and(|sample| {
+                        sample.owner.strip_prefix("block.") == Some(name)
+                    }) =>
+                {
+                    Some(rows.clone())
+                }
+                _ => live::value(renderer),
+            };
+            let rows = appearance::rows(output, colors);
             text_content(rows, 0)
         }
     };
@@ -1174,7 +1378,7 @@ fn component_content(
 }
 
 fn prepare_block(
-    views: &mut Views,
+    views: &Views,
     area: ratatui::layout::Size,
     draft: &Draft,
     colors: &theme::Palette,
@@ -1207,7 +1411,7 @@ fn prepare_block(
 }
 
 fn prepare_blocks(
-    views: &mut Views,
+    views: &Views,
     area: ratatui::layout::Size,
     draft: &Draft,
     colors: &theme::Palette,
@@ -1396,6 +1600,9 @@ fn completion_menu(
         let empty = Vec::new();
         return Ok(empty);
     }
+    if let Some(Preview::Input(_, view)) = selected(views) {
+        return prompt::rows(&view.menu, colors);
+    }
     let view = live::value(&views.prompt);
     let active = live::value(&views.commands);
     let registry = active.as_deref().map(commands::active_registry);
@@ -1519,6 +1726,138 @@ fn update_views(
     live::update(&views.overlays.tools, tools_data);
     Ok(prepared)
 }
+fn prepare_scene(
+    views: &mut Views,
+    model: &ui::Model,
+    area: ratatui::layout::Size,
+    loading: bool,
+    prepared: extensions::Layout,
+) -> Result<Scene, Error> {
+    let (area, prepared) = match selected(views) {
+        Some(Preview::Layout(size, layout)) => {
+            let viewport = ratatui::layout::Size {
+                width: area.width.min(size.width),
+                height: area.height.min(size.height),
+            };
+            (viewport, appearance::prepare(layout.clone()))
+        }
+        _ => (area, prepared),
+    };
+    let spacing = prepared.spacing;
+    let colors = match selected(views) {
+        Some(Preview::Theme(data)) => theme::parse(data).map_err(io::Error::other)?,
+        _ => views.colors.clone(),
+    };
+    let draft = draft(views, model, area, &spacing, &colors)?;
+    let menu = completion_menu(views, model, loading, &colors)?;
+    let blocks = prepare_blocks(views, area, &draft, &colors, prepared.blocks)?;
+    let composition = position_blocks(area, blocks);
+    let selectable = selection_area(&composition);
+    let modifier = selection_style(views)?;
+    let labels = delivery_labels(views)?;
+
+    Ok(Scene {
+        colors,
+        composition,
+        draft,
+        labels,
+        menu,
+        modifier,
+        selectable,
+        spacing,
+    })
+}
+
+fn conversation_preview(
+    text: &[String],
+    output: &chat_view::ConversationOutput,
+) -> crate::transcript::Transcript {
+    use crate::transcript::{Delivery, Row, Transcript};
+    let rows = output
+        .items
+        .iter()
+        .zip(text)
+        .map(|(item, line)| match item {
+            chat_view::RenderedItem::User { .. } => Row::User(line.clone(), Delivery::Sent),
+            chat_view::RenderedItem::Assistant { .. } => Row::Assistant(line.clone()),
+        })
+        .collect();
+    Transcript {
+        rows,
+        ..Transcript::default()
+    }
+}
+
+fn paint_blocks(
+    frame: &mut ratatui::Frame<'_>,
+    views: &mut Views,
+    scene: &mut Scene,
+    (loading, sample): (bool, Option<&Preview>),
+    (transcript, preview): (&crate::transcript::Transcript, &[crate::transcript::Row]),
+    scroll: &mut crate::transcript::Scroll,
+    messages: &mut crate::feedback::Viewport,
+) -> Option<ratatui::layout::Rect> {
+    let mut border = None;
+    for block in std::mem::take(&mut scene.composition) {
+        let region = block.region;
+        if region.height == 0 {
+            continue;
+        }
+        match block.content {
+            Content::Conversation => {
+                if loading {
+                    paint_loading(frame, region, &views.interface, &scene.colors);
+                } else {
+                    let live_output = live::value(&views.responses);
+                    let rendered = match sample {
+                        Some(Preview::Conversation(_, output)) => Some(output),
+                        _ => live_output.as_ref(),
+                    };
+                    layout::render(
+                        frame,
+                        region,
+                        (transcript, preview),
+                        scroll,
+                        &scene.colors,
+                        (rendered, &mut views.conversation, &scene.labels),
+                        &scene.spacing,
+                    );
+                }
+            }
+            Content::Input => {
+                let focused = !modal::open(&transcript.tools)
+                    && !matches!(
+                        sample,
+                        Some(
+                            Preview::Context(_)
+                                | Preview::Tools(_)
+                                | Preview::Help(_)
+                                | Preview::Input(..)
+                        )
+                    );
+                paint_input(frame, region, &scene.draft, focused);
+                border = Some(region);
+            }
+            Content::Messages(widget) => {
+                let overflow = views.interface.overflow.clone();
+                *messages = layout::messages(
+                    frame,
+                    region,
+                    (*widget, block.height),
+                    messages.offset,
+                    &overflow,
+                    &scene.colors,
+                );
+            }
+            Content::Text { inset, widget } => {
+                paint_text(frame, region, inset, *widget);
+            }
+        }
+    }
+
+    border
+}
+
 fn view(
     terminal: &mut ratatui::Terminal<impl ratatui::backend::Backend<Error: Send + Sync + 'static>>,
     views: &mut Views,
@@ -1528,93 +1867,89 @@ fn view(
     let area = terminal.size().map_err(io::Error::other)?;
     let rows = crate::listeners::registry::rows(&views.listeners);
     let preview = layout::preview(rows);
+    views.sample = choose(views);
+    request_notice(views);
     let prepared = update_views(views, &preview, model, area)?;
-    let spacing = prepared.spacing;
-    let colors = views.colors.clone();
-    let draft = draft(views, model, area, &spacing, &colors)?;
-    let menu = completion_menu(views, model, loading, &colors)?;
-    let blocks = prepare_blocks(views, area, &draft, &colors, prepared.blocks)?;
-    let composition = position_blocks(area, blocks);
-    let selectable = selection_area(&composition);
-    let modifier = selection_style(views)?;
-    let labels = delivery_labels(views)?;
-    let mut scroll = model.transcript.scroll;
+    let mut scene = prepare_scene(views, model, area, loading, prepared)?;
+    let selection = views.sample.take();
+    let sample = selection
+        .as_ref()
+        .and_then(|sample| sample.catalog.get(&sample.name));
+    let isolated = match sample {
+        Some(Preview::Conversation(text, output)) => Some(conversation_preview(text, output)),
+        _ => None,
+    };
+    let transcript = isolated.as_ref().unwrap_or(&model.transcript);
+    let mut scroll = transcript.scroll;
     let mut tools = modal::placement(&model.transcript.tools);
     let mut surface = Ok(None);
     let mut scroll_label = Ok(None);
-    let mut border = None;
     let mut messages = crate::feedback::Viewport {
-        offset: model.feedback.viewport.offset,
+        offset: if sample.is_some() {
+            0
+        } else {
+            model.feedback.viewport.offset
+        },
         ..crate::feedback::Viewport::default()
     };
     terminal
         .draw(|frame| {
-            for block in composition {
-                let region = block.region;
-                if region.height == 0 {
-                    continue;
-                }
-                match block.content {
-                    Content::Conversation => {
-                        if loading {
-                            paint_loading(frame, region, &views.interface, &colors);
-                        } else {
-                            let rendered = live::value(&views.responses);
-                            layout::render(
-                                frame,
-                                region,
-                                (&model.transcript, &preview),
-                                &mut scroll,
-                                &colors,
-                                (rendered.as_ref(), &mut views.conversation, &labels),
-                                &spacing,
-                            );
-                        }
-                    }
-                    Content::Input => {
-                        let focused = !modal::open(&model.transcript.tools);
-                        paint_input(frame, region, &draft, focused);
-                        border = Some(region);
-                    }
-                    Content::Messages(widget) => {
-                        let overflow = views.interface.overflow.clone();
-                        messages = layout::messages(
-                            frame,
-                            region,
-                            (*widget, block.height),
-                            messages.offset,
-                            &overflow,
-                            &colors,
-                        );
-                    }
-                    Content::Text { inset, widget } => {
-                        paint_text(frame, region, inset, *widget);
-                    }
-                }
+            if let Some(Preview::Log { heading, text }) = sample {
+                log_view::paint(frame, heading, text, None, &scene.colors);
+                return;
             }
-            surface =
-                crate::selection::capture(frame, selectable, &model.selection, modifier, loading);
-            if let (Some(region), Some(line)) = (border, draft.working.clone()) {
-                let drawing = (&views.prompt, &colors);
-                let reading = (&model.transcript, &scroll);
+            let border = paint_blocks(
+                frame,
+                views,
+                &mut scene,
+                (loading, sample),
+                (transcript, &preview),
+                &mut scroll,
+                &mut messages,
+            );
+            surface = crate::selection::capture(
+                frame,
+                scene.selectable,
+                &model.selection,
+                scene.modifier,
+                loading,
+            );
+            if let (Some(region), Some(line)) = (border, scene.draft.working.clone()) {
+                let drawing = (&views.prompt, &scene.colors);
+                let reading = (transcript, &scroll);
                 scroll_label = paint_captions(frame, region, line, reading, drawing);
             }
-            layout::completion(frame, border, menu);
+            layout::completion(frame, border, std::mem::take(&mut scene.menu));
             layout::hyperlinks(frame, &mut views.conversation);
             if !loading {
                 let renderers = modal_renderers(views);
-                tools = modal::render(frame, &model.transcript.tools, &colors, &renderers);
+                if let Some(Preview::Input(_, view)) = sample
+                    && !view.dialog.cards.is_empty()
+                {
+                    api_keys::paint(frame, &view.dialog, &scene.colors, 0);
+                } else {
+                    tools = modal::render(
+                        frame,
+                        &model.transcript.tools,
+                        &scene.colors,
+                        &renderers,
+                        sample,
+                    );
+                }
             }
         })
         .map_err(io::Error::other)?;
     let arrangement = ui::Arrangement {
-        editor: draft.geometry,
+        editor: scene.draft.geometry,
         messages,
         scroll,
         scroll_label: scroll_label?,
         surface: surface?,
         tools,
     };
+    if sample.is_some() {
+        return Ok(ui::Message::Refresh);
+    }
     let layout = ui::Message::Layout(arrangement);
     Ok(layout)
 }
@@ -1702,6 +2037,7 @@ async fn overlays_changed(
 ) -> io::Result<()> {
     tokio::select! {
         result = live::changed(&mut overlays.help) => result?,
+        result = live::changed(&mut overlays.log) => result?,
         () = api_keys::settle(keys) => {},
         result = live::changed(&mut overlays.context) => if let Err(error)=result {tracing::error!(%error);},
         result = live::changed(&mut overlays.tools) => {
@@ -1761,15 +2097,25 @@ fn settings_event(
 }
 
 async fn chat_views_changed(
+    notice: &mut Option<SampleNotice>,
     (messages, activity, responses): (&mut MessagesView, &mut ActivityView, &mut ConversationView),
     (show_messages, show_activity, show_conversation): (bool, bool, bool),
 ) -> io::Result<()> {
     tokio::select! {
+        () = receive_notice(notice) => Ok(()),
         result = live::changed(messages), if show_messages => result,
         result = live::changed(activity), if show_activity => result,
         result = live::changed(responses), if show_conversation => result,
-        else => std::future::pending().await,
     }
+}
+
+async fn receive_notice(slot: &mut Option<SampleNotice>) {
+    let Some(notice) = slot else {
+        return std::future::pending().await;
+    };
+    let output = requested(notice.request.as_mut()).await;
+    notice.request = None;
+    notice.output = Some(output);
 }
 
 async fn background(
@@ -1818,6 +2164,7 @@ async fn background(
         },
         result = live::changed(&mut screen.views.cache), if show_chat.0 => {result?; Ok(refresh)},
         result = chat_views_changed(
+            &mut screen.views.sample_notice,
             (
                 &mut screen.views.messages,
                 &mut screen.views.activity,
@@ -2627,6 +2974,7 @@ async fn reset(
         selection_changed(screen);
     }
     screen.views.listeners = listener_view(&state.execution);
+    screen.views.sample = choose(&screen.views);
     ui::update(&mut screen.model, ui::Message::Reset);
     let session = ui::Message::Session(&state.id);
     ui::update(&mut screen.model, session);
@@ -3816,6 +4164,7 @@ pub async fn drive(
     };
     session::connect(&mut state, bus, role, reason);
     screen.views.listeners = listener_view(&state.execution);
+    screen.views.sample = choose(&screen.views);
     let result = async {
         while !matches!(screen.flow, Flow::Exit) {
             session::activate(&mut state).await?;

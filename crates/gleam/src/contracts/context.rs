@@ -16,17 +16,29 @@ use std::{
 pub const SOURCE: &str = include_str!("../../../../extensions/src/context.gleam");
 pub(super) const TYPES: &str = include_str!("../../../../extensions/src/pank/context.gleam");
 const STATUS: &str = include_str!("../../../../extensions/src/pank/status.gleam");
-const ENTRY: &str = "import context
+const ENTRY: &str = "import pank/scenario
+import pank/sample_context
+import context
 import pank/context as c
 pub fn decide(event: c.Event) -> c.Decision { context.decide(event) }
 pub fn heading(data: c.Heading) -> c.Panel { context.heading(data) }
-pub fn card(data: c.Card) -> List(c.Span) { context.card(data) }";
+pub fn card(data: c.Card) -> List(c.Span) { context.card(data) }
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(#(c.Heading, List(c.Card)))) { sample_context.context() }
+pub fn notices(_:Nil)->List(scenario.Scenario(c.Event)){sample_context.notices()}";
 fn modules(source: &str) -> Vec<Module> {
     vec![
         host::module("pank/facts", host::FACTS),
         host::module("pank/sources", super::sources::SOURCE),
         host::module("pank/status", STATUS),
         host::module("pank/context", TYPES),
+        host::module(
+            "pank/scenario",
+            include_str!("../../../../extensions/src/pank/scenario.gleam"),
+        ),
+        host::module(
+            "pank/sample_context",
+            include_str!("../../../../extensions/src/pank/sample_context.gleam"),
+        ),
         host::module("context", source),
         host::module("pank_entry", ENTRY),
     ]
@@ -724,6 +736,47 @@ fn span(value: &Value) -> Result<Span, String> {
 }
 fn render(program: &run::Program, modules: &[Module], data: &Overlay) -> Result<Panel, String> {
     let input = heading(&data.heading);
+    let cards = data.cards.iter().map(|item| card(item, data.width));
+    panel(program, modules, input, cards)
+}
+
+pub(super) fn notice(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<String, String> {
+    let reply = boundary::enter(program, modules, "decide", input)?;
+    match decision(reply)? {
+        Decision::Text(text) | Decision::Step(Step::Notice(text)) => Ok(text),
+        _ => Err("A context notice scenario must return text, not an action".into()),
+    }
+}
+
+pub(super) fn sample(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+) -> Result<Panel, String> {
+    let Value::Tuple(pair) = input else {
+        return Err("Expected context snapshot".into());
+    };
+    let [heading, Value::List(cards)] = pair.as_ref() else {
+        return Err("Expected heading and cards".into());
+    };
+    panel(
+        program,
+        modules,
+        heading.clone(),
+        run::items(cards).cloned(),
+    )
+}
+
+fn panel(
+    program: &run::Program,
+    modules: &[Module],
+    input: Value,
+    cards: impl Iterator<Item = Value>,
+) -> Result<Panel, String> {
     let Value::Record(r) = boundary::enter(program, modules, "heading", input)? else {
         return {
             let reason = "Expected panel".into();
@@ -742,11 +795,8 @@ fn render(program: &run::Program, modules: &[Module], data: &Overlay) -> Result<
             Err(reason)
         };
     };
-    let rows = data
-        .cards
-        .iter()
-        .map(|item| {
-            let input = card(item, data.width);
+    let rows = cards
+        .map(|input| {
             let Value::List(spans) = boundary::enter(program, modules, "card", input)? else {
                 return {
                     let reason = "Expected spans".into();

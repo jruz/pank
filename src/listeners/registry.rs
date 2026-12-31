@@ -160,6 +160,11 @@ pub fn command(view: &View, arguments: &str) -> Result<debug::Feedback, String> 
     debug::command(available, arguments)
 }
 
+pub fn surfaces(view: &View, names: BTreeSet<String>) -> Option<String> {
+    let (_, selection) = view.0.as_ref()?;
+    debug::surfaces(selection, names)
+}
+
 pub fn rows(view: &View) -> Vec<pank_gleam::contracts::listener::Presentation> {
     let available = scenarios(view);
     debug::rows(available)
@@ -781,6 +786,15 @@ mod tests {
         let other = View(other);
         let list = super::tool(&view, r#"{"action":"list"}"#);
         assert!(matches!(list, Ok(debug::Feedback::Listed(names)) if names == "listener.notice"));
+        let names = std::collections::BTreeSet::from([String::from("ui.messages.feedback")]);
+        assert!(super::surfaces(&view, names.clone()).is_none());
+        assert!(super::command(&view, "show ui.messages.feedback").is_ok());
+        assert!(super::command(&other, "show ui.messages.feedback").is_err());
+        assert!(super::rows(&view).is_empty());
+        assert_eq!(
+            super::surfaces(&view, names).as_deref(),
+            Some("ui.messages.feedback")
+        );
         let shown = super::tool(&view, r#"{"action":"show","scenario":"listener.notice"}"#);
         assert!(matches!(shown, Ok(debug::Feedback::Changed)));
         assert!(super::command(&view, "show missing").is_err());
