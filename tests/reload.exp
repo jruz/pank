@@ -893,8 +893,9 @@ pub fn render() -> h.View { render() }}
     starts 2
     if {![string match "*--resume stand-in --resume-session-at=reply-3" [string trim [recorded arguments]]]} {error "Session was not resumed: [recorded arguments]"}
     if {[string first "conversation-history" [recorded received]] >= 0} {error "Resumed session replayed its history"}
-    writeModule $directory/config.gleam [settings {models: [c.preset("claude/claude-sonnet-5-6:low")], load_agents_md: c.NoAgentsMd, context_limit: c.Present(3000)}]
     contextFile $directory {{Continue the previous conversation.} {fixture pointer}}
+    writeModule $directory/config.gleam [settings {models: [c.preset("claude/claude-sonnet-5-6:low")], load_agents_md: c.NoAgentsMd, context_limit: c.Present(3000)}]
+    screen "Context: ━━━━━━━━━━ 100%"
     exec tmux send-keys -t $pane tools Enter
     screen "Context compacted at budget limit"
     settled "Reply 1"
