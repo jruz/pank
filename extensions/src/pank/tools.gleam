@@ -8,7 +8,7 @@ pub type Strategy {
 }
 
 pub type Event {
-  Registry(strategy: Strategy)
+  Registry(strategy: Strategy, minimum: Int)
   Phase(String)
   Roles(document.Json)
   Delegation(document.Json)

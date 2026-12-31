@@ -23,7 +23,7 @@ pub fn handle(event: t.Event) -> d.Json {
     }
     t.Instructions(_, prompt) ->
       d.Str(
-        "Never display credentials.\nCompacting context or changing turn selection invalidates the cached prefix from the first change. Prefer appending normally; use compact_context when available and tool history consumes the budget.\n\n"
+        "Never display credentials.\nCompacting context or changing turn selection invalidates the cached prefix from the first change. Prefer appending normally; check context_status before using context_refresh when accumulated tool history is no longer useful.\n\n"
         <> prompt,
       )
     t.Schedule(0, _) -> d.Str("steer")
@@ -114,7 +114,7 @@ fn expand(names: List(d.Json)) -> List(d.Json) {
       d.Str("background_status"),
       d.Str("background_wait"),
       d.Str("background_stop"),
-      d.Str("bash_input"),
+      d.Str("background_input"),
       ..expand(rest)
     ]
     [name, ..rest] -> [name, ..expand(rest)]
@@ -408,7 +408,7 @@ fn target(op: String, id: d.Json) -> d.Json {
 
 fn command(route: String, args: d.Json) -> d.Json {
   case route, arity(args) {
-    "bash_input", 3 ->
+    "background_input", 3 ->
       d.Obj([
         d.Field("op", d.Str("input")),
         d.Field("id", d.get(args, "id")),

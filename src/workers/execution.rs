@@ -54,6 +54,7 @@ async fn execute(
     let history = &mut session.history;
     let request_turn = chat::Turn {
         context: role.context,
+        refresh_min_tokens: launch.refresh_min_tokens,
         agent: chat::Agent::Delegated(&role.tools),
         handlers: Some(&launch.handlers),
         origin: crate::events::TurnOrigin::User,

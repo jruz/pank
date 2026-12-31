@@ -82,13 +82,11 @@ pub type Event {
     entries: Rows(Entry),
     older: Bool,
     plan: status.Optional(String),
-    note: status.Optional(String),
   )
   ReferencePrompt(id: String, message: String)
   Support(provider: String, model: String, editing: Bool)
   Project(
     session: status.Optional(String),
-    note: status.Optional(String),
     workers: List(Worker),
     jobs: List(String),
   )
@@ -101,6 +99,7 @@ pub type Event {
     summary: String,
     input: status.Optional(Int),
     window: Int,
+    minimum: Int,
     requests: List(Request),
   )
   PageSize
@@ -112,6 +111,7 @@ pub type Event {
     pages: Int,
     entries: Rows(Entry),
   )
+  Refresh(input: status.Optional(Int), minimum: Int)
 }
 
 pub type Decision {

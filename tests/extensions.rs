@@ -19,7 +19,7 @@ pub fn settings() {
     subagents: [c.Subagent(..builder, load_agents_md: c.NoAgentsMd)])
 }"#;
 
-const GUIDANCE: &str = "Never display credentials.\nCompacting context or changing turn selection invalidates the cached prefix from the first change. Prefer appending normally; use compact_context when available and tool history consumes the budget.";
+const GUIDANCE: &str = "Never display credentials.\nCompacting context or changing turn selection invalidates the cached prefix from the first change. Prefer appending normally; check context_status before using context_refresh when accumulated tool history is no longer useful.";
 
 const NAMED: &str = r#"import pank/config as c
 fn role(name, prompt, level, tools) {
@@ -333,16 +333,34 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
 }
 
 #[tokio::test]
-async fn compaction_preserves_the_note_before_continuation() {
+async fn context_refresh_enforces_the_configured_minimum_and_takes_no_arguments() {
     let fixture = fixture("compaction", &[]).await;
+    let config = CONFIG.replace("subagents:", "refresh_min_tokens: 321, subagents:");
+    let path = fixture.root.join("config.gleam");
+    fs::write(path, config).await.expect("configure minimum");
     let provider = async {
-        let (first, _) = capture(&fixture.server).await;
-        let args = serde_json::json!({"note":"preserve this fact"});
-        let request = call("compact_context", "compact", &args);
-        respond(first, &[request], 100).await;
-        let (second, body) = capture(&fixture.server).await;
-        assert!(body.to_string().contains("preserve this fact"));
-        respond(second, &[reply("continued")], 100).await;
+        let (first, body) = capture(&fixture.server).await;
+        assert!(
+            body.to_string()
+                .contains("Only available above 321 input tokens")
+        );
+        let empty = serde_json::json!({});
+        let low = call("context_refresh", "low", &empty);
+        respond(first, &[low], 321).await;
+        let (second, denied) = capture(&fixture.server).await;
+        assert!(last(&denied).contains("above 321 input tokens"));
+        let args = serde_json::json!({"note":"discard this fact"});
+        let invalid = call("context_refresh", "invalid", &args);
+        respond(second, &[invalid], 322).await;
+        let (third, rejected) = capture(&fixture.server).await;
+        assert!(last(&rejected).contains("takes no arguments"));
+        let refresh = call("context_refresh", "refresh", &empty);
+        respond(third, &[refresh], 322).await;
+        let (fourth, continued) = capture(&fixture.server).await;
+        let restored = continued.to_string();
+        assert!(!restored.contains("discard this fact"));
+        assert!(restored.contains("Continue the"));
+        respond(fourth, &[reply("continued")], 100).await;
         std::future::pending::<()>().await;
     };
     let process = headless(&fixture, "hello");
@@ -959,7 +977,7 @@ pub fn settings() { c.Settings(..c.defaults(), system_prompt: "private fixture",
         "background_list",
         "background_status",
         "background_wait",
-        "bash_input",
+        "background_input",
     ]);
     assert_eq!(offered, expected);
     assert!(!text.contains("background_stop"));

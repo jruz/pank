@@ -459,13 +459,14 @@ pub async fn runtime(
     provider: &Provider,
     directory: Option<&std::path::Path>,
     strategy: crate::edit::Strategy,
+    refresh_min_tokens: u32,
 ) -> Result<Runtime, Error> {
     let selected = Some(provider);
     let adapter = adapter_policy(selected).await?;
     let path = directory.map(|root| root.join("tools.gleam"));
     let file = path.as_deref();
     let (agent, agent_error) = tool_policy::agent(file).await?;
-    let (tools, tool_error) = tools::catalog(file, strategy).await?;
+    let (tools, tool_error) = tools::catalog(file, strategy, refresh_min_tokens).await?;
     let diagnostics = agent_error.into_iter().chain(tool_error).collect();
     Ok(Runtime {
         delegation: None,

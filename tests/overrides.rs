@@ -87,6 +87,7 @@ async fn usage_reports_the_effective_context_limit() {
             summary: String::new(),
             input,
             window: std::num::NonZeroU32::new(1000).expect("window"),
+            minimum: 500,
             requests: Vec::new(),
         };
         let reply = pank_gleam::contracts::request(&mut feature, event)
@@ -94,7 +95,7 @@ async fn usage_reports_the_effective_context_limit() {
             .expect("usage");
         let remaining = format!("{expected} input tokens left");
         assert!(
-            matches!(reply,pank_gleam::contracts::context::Decision::Text(text) if text.contains(&remaining))
+            matches!(reply,pank_gleam::contracts::context::Decision::Text(text) if text.contains(&remaining) && text.contains("Automatic refresh at 1000") && text.contains("above 500 input tokens"))
         );
     }
 }

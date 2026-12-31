@@ -2844,7 +2844,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     exec tmux send-keys -t $pane draft
     puts [screen "Session unchanged: context.gleam:"]
     screen "│ draft "
-    contextFile $home/extensions {{c.ResumeSaved(} {c.ResumeSaved(_, _, _, [_, ..], _, _, _, _, _) -> decide(event)
+    contextFile $home/extensions {{c.ResumeSaved(} {c.ResumeSaved(_, _, _, [_, ..], _, _, _, _) -> decide(event)
     c.ResumeSaved(}}
     exec tmux send-keys -t $pane C-u /reference-this Enter probe
     screen "│ probe "

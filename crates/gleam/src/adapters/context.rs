@@ -221,7 +221,6 @@ pub enum Event {
         entries: Vec<Entry>,
         older: bool,
         plan: Option<String>,
-        note: Option<String>,
     },
     ReferencePrompt {
         id: String,
@@ -234,7 +233,6 @@ pub enum Event {
     },
     Project {
         session: Option<String>,
-        note: Option<String>,
         workers: Vec<Worker>,
         jobs: Vec<u64>,
     },
@@ -261,6 +259,7 @@ pub enum Event {
         summary: String,
         input: Option<u32>,
         window: std::num::NonZeroU32,
+        minimum: u32,
         requests: Vec<Report>,
     },
     PageSize,
@@ -271,6 +270,10 @@ pub enum Event {
         number: NonZeroI64,
         pages: usize,
         entries: Vec<Entry>,
+    },
+    Refresh {
+        input: Option<u32>,
+        minimum: u32,
     },
 }
 #[derive(Serialize, Deserialize)]
@@ -343,7 +346,6 @@ fn event(data: &Event) -> Value {
             entries,
             older,
             plan,
-            note,
         } => variant(
             2,
             [
@@ -358,10 +360,6 @@ fn event(data: &Event) -> Value {
                     let value = plan.as_deref();
                     optional(value, text)
                 },
-                {
-                    let value = note.as_deref();
-                    optional(value, text)
-                },
             ],
         ),
         Event::ReferencePrompt { id, message } => variant(3, [text(id), text(message)]),
@@ -372,7 +370,6 @@ fn event(data: &Event) -> Value {
         } => variant(4, [text(provider), text(model), Value::Boolean(*editing)]),
         Event::Project {
             session,
-            note,
             workers,
             jobs,
         } => variant(
@@ -380,10 +377,6 @@ fn event(data: &Event) -> Value {
             [
                 {
                     let value = session.as_deref();
-                    optional(value, text)
-                },
-                {
-                    let value = note.as_deref();
                     optional(value, text)
                 },
                 list(workers, |w| schema::encode(w, WORKER)),
@@ -417,6 +410,7 @@ fn event(data: &Event) -> Value {
             summary,
             input,
             window,
+            minimum,
             requests,
         } => variant(
             11,
@@ -424,9 +418,13 @@ fn event(data: &Event) -> Value {
                 text(summary),
                 optional(*input, count),
                 threshold(*window),
+                count(*minimum),
                 reports(requests),
             ],
         ),
+        Event::Refresh { input, minimum } => {
+            variant(15, [optional(*input, count), count(*minimum)])
+        }
         Event::PageSize => variant(12, []),
         Event::Index(items) => variant(13, [rows(items, |s| schema::encode(s, SESSION))]),
         Event::Page {
@@ -877,7 +875,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                     "entries: Rows(Entry)",
                     "older: Bool",
                     "plan: pank/status.Optional(String)",
-                    "note: pank/status.Optional(String)",
                 ],
             ),
             ("ReferencePrompt", &["id: String", "message: String"]),
@@ -889,7 +886,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "Project",
                 &[
                     "session: pank/status.Optional(String)",
-                    "note: pank/status.Optional(String)",
                     "workers: List(Worker)",
                     "jobs: List(String)",
                 ],
@@ -908,6 +904,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                     "summary: String",
                     "input: pank/status.Optional(Int)",
                     "window: Int",
+                    "minimum: Int",
                     "requests: List(Request)",
                 ],
             ),
@@ -922,6 +919,10 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                     "pages: Int",
                     "entries: Rows(Entry)",
                 ],
+            ),
+            (
+                "Refresh",
+                &["input: pank/status.Optional(Int)", "minimum: Int"],
             ),
         ],
     )?;

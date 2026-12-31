@@ -18,7 +18,7 @@ pub enum Strategy {
 
 #[derive(Serialize, Deserialize)]
 pub enum Event {
-    Registry(Strategy),
+    Registry(Strategy, u32),
     Phase(String),
     Roles(Json),
     Delegation(Json),
@@ -149,7 +149,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         module,
         "Event",
         &[
-            ("Registry", &["strategy: Strategy"]),
+            ("Registry", &["strategy: Strategy", "minimum: Int"]),
             ("Phase", &["String"]),
             ("Roles", &[JSON]),
             ("Delegation", &[JSON]),
@@ -220,14 +220,14 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
 fn encode(event: Event) -> Result<Value, String> {
     use document::encode as json;
     let data = match event {
-        Event::Registry(strategy) => {
+        Event::Registry(strategy, minimum) => {
             let choice = match strategy {
                 Strategy::Exact => variant(0, []),
                 Strategy::Hashline => variant(1, []),
                 Strategy::Patch => variant(2, []),
                 Strategy::All => variant(3, []),
             };
-            variant(0, [choice])
+            variant(0, [choice, count(minimum)])
         }
         Event::Phase(label) => variant(1, [text(&label)]),
         Event::Roles(names) => variant(2, [json(&names)?]),

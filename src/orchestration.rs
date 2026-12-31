@@ -43,6 +43,7 @@ pub fn configured(
     };
     let mut parent = parent(roles, context, client, port, handlers, instructions)?;
     parent.launch.edit_strategy = extensions::edit_strategy(settings);
+    parent.launch.refresh_min_tokens = extensions::refresh_min_tokens(settings);
     parent.launch.request_retries = extensions::request_retries(settings);
     parent.launch.response_timeout = extensions::response_timeout(settings);
     parent.launch.resume_after_limit = extensions::resume_after_limit(settings);
@@ -61,6 +62,7 @@ pub fn parent(
     let directory = config::directory()?;
     let launch = model::Launch {
         edit_strategy: crate::edit::Strategy::All,
+        refresh_min_tokens: crate::tools::REFRESH_MIN_TOKENS,
         experiment: None,
         client: client.clone(),
         port,

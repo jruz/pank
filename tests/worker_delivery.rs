@@ -41,6 +41,7 @@ async fn worker(
         registry,
         steering,
         context: std::num::NonZeroU32::new(272_000).expect("window"),
+        refresh_min_tokens: 50_000,
         agent: chat::Agent::Delegated(&tools),
     };
     let (sender, mut updates) = mpsc::channel(8);

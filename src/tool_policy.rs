@@ -44,15 +44,17 @@ pub fn location(extension: Extension, file: Option<&Path>) -> PathBuf {
     PathBuf::new()
 }
 
-pub async fn refresh<T, F>(
+pub async fn refresh<T, F, Input>(
     revision: &mut Revision<T>,
     extension: Extension,
     path: &Path,
     prepare: F,
+    input: Input,
 ) -> io::Result<(T, Option<String>)>
 where
     T: Clone,
-    F: AsyncFn(&str) -> io::Result<T>,
+    F: AsyncFn(&str, Input) -> io::Result<T>,
+    Input: Copy,
 {
     let bundled = modules::source(extension);
     let observed = if path.as_os_str().is_empty() {
@@ -63,7 +65,7 @@ where
     let code = match observed {
         Ok(Some(text)) => text,
         Ok(None) => bundled.to_owned(),
-        Err(error) => return previous(revision, path, &error, prepare, bundled).await,
+        Err(error) => return previous(revision, path, &error, prepare, input, bundled).await,
     };
     if let Some((source, active)) = &revision.active
         && *source == code
@@ -78,7 +80,7 @@ where
         let text = reason.clone();
         return Ok((active.clone(), Some(text)));
     }
-    match prepare(&code).await {
+    match prepare(&code, input).await {
         Ok(candidate) => {
             let accepted = (code, candidate.clone());
             revision.active = Some(accepted);
@@ -86,7 +88,8 @@ where
             Ok((candidate, None))
         }
         Err(error) => {
-            let (active, reason) = previous(revision, path, &error, prepare, bundled).await?;
+            let (active, reason) =
+                previous(revision, path, &error, prepare, input, bundled).await?;
             if let Some(message) = &reason {
                 let rejected = (code, message.clone());
                 revision.rejected = Some(rejected);
@@ -95,21 +98,23 @@ where
         }
     }
 }
-async fn previous<T, F>(
+async fn previous<T, F, Input>(
     revision: &mut Revision<T>,
     path: &Path,
     error: &io::Error,
     prepare: F,
+    input: Input,
     bundled: &str,
 ) -> io::Result<(T, Option<String>)>
 where
     T: Clone,
-    F: AsyncFn(&str) -> io::Result<T>,
+    F: AsyncFn(&str, Input) -> io::Result<T>,
+    Input: Copy,
 {
     let reason = format!("{} rejected: {error}", path.display());
     tracing::error!(%reason);
     if revision.active.is_none() {
-        let policy = prepare(bundled).await?;
+        let policy = prepare(bundled, input).await?;
         let active = (bundled.to_owned(), policy);
         revision.active = Some(active);
     }
@@ -127,7 +132,7 @@ pub async fn load(source: &str) -> io::Result<Policy> {
         .map_err(io::Error::other)
 }
 
-async fn prepare(source: &str) -> io::Result<Agent> {
+async fn prepare(source: &str, (): ()) -> io::Result<Agent> {
     let mut policy = load(source).await?;
     for event in [
         Event::Timeout,
@@ -163,7 +168,7 @@ pub async fn agent(file: Option<&Path>) -> io::Result<(Agent, Option<String>)> {
     let key = path.clone();
     let mut slots = AGENTS.lock().await;
     let slot = slots.entry(key).or_insert_with(empty);
-    let result = refresh(slot, Extension::Agent, &path, prepare).await;
+    let result = refresh(slot, Extension::Agent, &path, prepare, ()).await;
     drop(slots);
     result
 }

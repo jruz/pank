@@ -1283,7 +1283,7 @@ async fn automatic_tool_continuation_beyond_128_requests() {
                 .and_then(serde_json::Value::as_array)
                 .expect("input");
             assert_eq!(input.len(), 1 + 2 * index);
-            let call = serde_json::json!({"type":"function_call","name":"usage_status","call_id":index.to_string(),"arguments":"{}"});
+            let call = serde_json::json!({"type":"function_call","name":"context_status","call_id":index.to_string(),"arguments":"{}"});
             let event =
                 serde_json::json!({"type":"response.completed","response":{"output":[call]}});
             let response = format!(
@@ -1394,6 +1394,7 @@ async fn live_policy() {
     let first = "first".to_owned();
     steering::push(&steering, first);
     let turn = chat::Turn {
+        refresh_min_tokens: 50_000,
         context: WINDOW,
         agent: chat::Agent::Main(None),
         origin: pank::events::TurnOrigin::User,
@@ -1558,6 +1559,7 @@ async fn delegation_channel_errors_are_distinct() {
         let turn = chat::Turn {
             agent: chat::Agent::Main(channel),
             context: WINDOW,
+            refresh_min_tokens: 50_000,
             handlers: None,
             origin: pank::events::TurnOrigin::User,
             progress: None,
@@ -2051,7 +2053,7 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
     };
     let mock = async {
         let (mut socket, first, _) = capture(&server).await;
-        let call = serde_json::json!({"type":"function_call","name":"usage_status","call_id":"status","arguments":"{}"});
+        let call = serde_json::json!({"type":"function_call","name":"context_status","call_id":"status","arguments":"{}"});
         let result = serde_json::json!({"type":"response.completed","response":{"output":[call],"usage":{"input_tokens":230_000_u32,"input_tokens_details":{"cached_tokens":210_000_u32,"cache_write_tokens":1000_u32}}}});
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {result}\n\n"

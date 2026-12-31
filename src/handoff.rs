@@ -34,7 +34,6 @@ pub enum Error {
 
 pub struct Facts<'facts> {
     pub jobs: Vec<u64>,
-    pub note: Option<&'facts str>,
     pub session: Option<&'facts str>,
     pub subagents: Value,
 }
@@ -147,7 +146,6 @@ pub async fn projection(directory: Option<&Path>, facts: Facts<'_>) -> Result<Pr
     let workers = serde_json::from_value(facts.subagents)?;
     let event = Event::Project {
         session: facts.session.map(str::to_owned),
-        note: facts.note.map(str::to_owned),
         workers,
         jobs: facts.jobs,
     };

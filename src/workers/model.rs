@@ -49,6 +49,7 @@ pub struct Launch {
     pub handlers: path::PathBuf,
     pub instructions: path::PathBuf,
     pub port: Option<u16>,
+    pub refresh_min_tokens: u32,
     pub request_retries: u32,
     pub response_timeout: Option<std::time::Duration>,
     pub resume_after_limit: bool,

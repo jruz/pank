@@ -20,7 +20,7 @@ use tokio::{
 };
 
 const ATOMIC_BYTES: usize = 512;
-const INPUT_TOOL: &str = "bash_input";
+const INPUT_TOOL: &str = "background_input";
 const RETAIN: usize = 32;
 const TAIL: usize = 4096;
 

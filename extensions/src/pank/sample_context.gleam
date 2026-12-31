@@ -23,6 +23,9 @@ pub fn context() {
 pub fn notices() {
   [
     scenario.Scenario("empty", c.Workflow("/compact", False, True)),
-    scenario.Scenario("usage", c.Usage("Usage", s.Present(42_000), 128_000, [])),
+    scenario.Scenario(
+      "usage",
+      c.Usage("Usage", s.Present(42_000), 128_000, 50_000, []),
+    ),
   ]
 }

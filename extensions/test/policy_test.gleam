@@ -2,8 +2,18 @@ import context
 import lifecycle
 import pank/context as c
 import pank/lifecycle as hook
+import pank/status
 import pank/stop as s
 import stop
+
+pub fn refresh_requires_a_known_count_above_the_configured_minimum_test() {
+  assert context.decide(c.Refresh(status.Present(101), 100)) == c.Skip
+  let denied =
+    c.Text("context_refresh is available only above 100 input tokens.")
+  assert context.decide(c.Refresh(status.Present(100), 100)) == denied
+  assert context.decide(c.Refresh(status.Present(99), 100)) == denied
+  assert context.decide(c.Refresh(status.Absent, 100)) == denied
+}
 
 pub fn compaction_counts_added_bytes_at_budget_boundary_test() {
   let window = 75_000
@@ -11,6 +21,10 @@ pub fn compaction_counts_added_bytes_at_budget_boundary_test() {
   assert context.decide(c.Limit(74_999, 3, window)) == c.Compact
   assert context.decide(c.Projected(224_999, window)) == c.Skip
   assert context.decide(c.Projected(225_000, window)) == c.Compact
+}
+
+pub fn context_does_not_prompt_for_a_handoff_test() {
+  assert context.decide(c.Instructions) == c.Skip
 }
 
 pub fn continuation_cannot_trigger_another_handoff_test() {

@@ -82,6 +82,7 @@ fn report(
         "response-timeout": extensions::response_timeout(settings).map_or(0, |limit| limit.as_secs()),
         "resume-after-limit": extensions::resume_after_limit(settings),
         "reference-min-tokens": extensions::reference_min_tokens(settings),
+        "refresh-min-tokens": extensions::refresh_min_tokens(settings),
         "sources": {
             "skills": source(!options.skills.is_empty(), "skills"),
             "load-skills": source(options.no_skills, if bindings.contains("no-skills") { "no-skills" } else { "load-skills" }),
@@ -93,6 +94,7 @@ fn report(
             "response-timeout": origin("response-timeout"),
             "resume-after-limit": origin("resume-after-limit"),
             "reference-min-tokens": origin("reference-min-tokens"),
+            "refresh-min-tokens": origin("refresh-min-tokens"),
             "model": source(model_override, "models"),
             "effort": source(model_override || options.effort.is_some(), "models"),
             "fast": source(model_override || options.fast.is_some(), "models"),
@@ -121,7 +123,8 @@ pub async fn run(args: &Arguments) -> Result<String, Error> {
     let directory = Some(path);
     let strategy = extensions::edit_strategy(&settings);
     let provider = extensions::active(&settings);
-    let mut engine = runtime::runtime(&provider, directory, strategy).await?;
+    let minimum = extensions::refresh_min_tokens(&settings);
+    let mut engine = runtime::runtime(&provider, directory, strategy, minimum).await?;
     let roles = extensions::preview_roles(&mut settings)?;
     if !roles.is_empty() {
         let (sender, _receiver) = tokio::sync::mpsc::channel(1);

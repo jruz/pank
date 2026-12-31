@@ -111,7 +111,7 @@
       "id": "0b9c1c52-0000-4000-8000-000000000004",
       "status": "completed",
       "call_id": "call_two",
-      "name": "usage_status",
+      "name": "context_status",
       "arguments": "{}"
     },
     "sequence_number": 11
@@ -161,7 +161,7 @@
           "id": "0b9c1c52-0000-4000-8000-000000000004",
           "status": "completed",
           "call_id": "call_two",
-          "name": "usage_status",
+          "name": "context_status",
           "arguments": "{}"
         }
       ],

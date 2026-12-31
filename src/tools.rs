@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::{fs, io, sync::Arc};
 use tokio::sync::mpsc;
 
+pub const REFRESH_MIN_TOKENS: u32 = 50_000;
+
 pub type Step = (usize, Operation);
 pub type Progress = mpsc::UnboundedSender<Step>;
 
@@ -142,53 +144,38 @@ pub struct Registry {
 }
 
 pub async fn registry(path: Option<&Path>) -> Result<Registry, Error> {
-    let (registry, _diagnostic) = catalog(path, Strategy::All).await?;
+    let (registry, _diagnostic) = catalog(path, Strategy::All, REFRESH_MIN_TOKENS).await?;
     Ok(registry)
 }
 pub async fn catalog(
     file: Option<&Path>,
     strategy: Strategy,
+    minimum: u32,
 ) -> io::Result<(Registry, Option<String>)> {
     use std::collections::BTreeMap;
     use tokio::sync::Mutex;
-    type Slots = BTreeMap<(PathBuf, Strategy), tool_policy::Revision<Registry>>;
+    type Slots = BTreeMap<(PathBuf, Strategy, u32), tool_policy::Revision<Registry>>;
     const EMPTY: Slots = BTreeMap::new();
     static SLOTS: Mutex<Slots> = Mutex::const_new(EMPTY);
     let path = tool_policy::location(Extension::Tools, file);
-    let key = (path.clone(), strategy);
+    let key = (path.clone(), strategy, minimum);
     let mut slots = SLOTS.lock().await;
     let slot = slots.entry(key).or_insert_with(tool_policy::empty);
-    let result = match strategy {
-        Strategy::Patch => {
-            tool_policy::refresh(slot, Extension::Tools, &path, patch_registry).await
-        }
-        Strategy::All => tool_policy::refresh(slot, Extension::Tools, &path, all).await,
-        Strategy::Exact => tool_policy::refresh(slot, Extension::Tools, &path, exact).await,
-        Strategy::Hashline => tool_policy::refresh(slot, Extension::Tools, &path, hashline).await,
-    };
+    let settings = (strategy, minimum);
+    let result = tool_policy::refresh(slot, Extension::Tools, &path, prepare, settings).await;
     drop(slots);
     result
 }
 
-async fn patch_registry(source: &str) -> io::Result<Registry> {
-    prepare(source, contract::Strategy::Patch).await
-}
-
-async fn all(source: &str) -> io::Result<Registry> {
-    prepare(source, contract::Strategy::All).await
-}
-
-async fn exact(source: &str) -> io::Result<Registry> {
-    prepare(source, contract::Strategy::Exact).await
-}
-
-async fn hashline(source: &str) -> io::Result<Registry> {
-    prepare(source, contract::Strategy::Hashline).await
-}
-
-async fn prepare(source: &str, choice: contract::Strategy) -> io::Result<Registry> {
+async fn prepare(source: &str, (strategy, minimum): (Strategy, u32)) -> io::Result<Registry> {
+    let choice = match strategy {
+        Strategy::Patch => contract::Strategy::Patch,
+        Strategy::All => contract::Strategy::All,
+        Strategy::Exact => contract::Strategy::Exact,
+        Strategy::Hashline => contract::Strategy::Hashline,
+    };
     let mut policy = tool_policy::load(source).await?;
-    let event = contract::Event::Registry(choice);
+    let event = contract::Event::Registry(choice, minimum);
     let json = pank_gleam::contracts::request(&mut policy, event)
         .await
         .map_err(io::Error::other)?;
@@ -307,7 +294,7 @@ pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Resu
         arguments,
         cwd,
         name: match name {
-            "hashline" | "apply_patch" => "edit",
+            "edit_hashline" | "edit_patch" | "edit_ast" => "edit",
             _ => name,
         },
     };

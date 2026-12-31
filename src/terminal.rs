@@ -956,7 +956,8 @@ async fn context_command(
         ResolvedTarget::Usage => {
             let window = extensions::model_details(settings).context;
             let path = Some(handlers);
-            let report = chat::usage_report(conversation, metrics, window, path).await;
+            let minimum = extensions::refresh_min_tokens(settings);
+            let report = chat::usage_report(conversation, metrics, window, minimum, path).await;
             return Some(report);
         }
         ResolvedTarget::Cache => {

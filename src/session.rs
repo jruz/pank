@@ -498,6 +498,7 @@ pub fn start<'turn>(
         let turn = chat::Turn {
             agent,
             context: parent.context,
+            refresh_min_tokens: launch.refresh_min_tokens,
             handlers: Some(&launch.handlers),
             origin,
             progress: Some(report),

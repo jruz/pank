@@ -158,6 +158,7 @@ pub struct Turn<'session> {
     pub handlers: Option<&'session std::path::Path>,
     pub origin: events::TurnOrigin,
     pub progress: Option<tokio::sync::watch::Sender<Metrics>>,
+    pub refresh_min_tokens: u32,
     pub registry: &'session jobs::Registry,
     pub steering: Steering,
 }
@@ -205,12 +206,9 @@ struct Notes<'turn> {
 }
 
 enum Projection {
-    Latest {
-        reference: Option<String>,
-        note: Option<String>,
-    },
+    Latest(Option<String>),
     Role(handoff::Projection),
-    Transcript(Option<String>),
+    Transcript,
 }
 
 enum Source {
@@ -981,16 +979,18 @@ pub async fn usage_report(
     input: &Conversation,
     metrics: &Metrics,
     window: std::num::NonZeroU32,
+    minimum: u32,
     handlers: Option<&std::path::Path>,
 ) -> String {
     let summary = context::report(input);
-    usage_snapshot(summary, metrics, window, handlers).await
+    usage_snapshot(summary, metrics, window, minimum, handlers).await
 }
 
 async fn usage_snapshot(
     summary: String,
     metrics: &Metrics,
     window: std::num::NonZeroU32,
+    minimum: u32,
     handlers: Option<&std::path::Path>,
 ) -> String {
     let input = metrics.usage.as_ref().and_then(requests::input);
@@ -999,6 +999,7 @@ async fn usage_snapshot(
         handlers,
         ContextEvent::Usage {
             summary,
+            minimum,
             input,
             window,
             requests,
@@ -1117,7 +1118,14 @@ async fn nested(
             transcript_tool(query, location, turn.handlers, &call.arguments).await
         }
         Some(Capability::Usage) => {
-            let report = usage_report(input, dispatch.metrics, turn.context, turn.handlers).await;
+            let report = usage_report(
+                input,
+                dispatch.metrics,
+                turn.context,
+                turn.refresh_min_tokens,
+                turn.handlers,
+            )
+            .await;
             outcome(report, true)
         }
         Some(Capability::Search(kind)) => {
@@ -1238,31 +1246,46 @@ async fn transcript_tool(
     }
 }
 
-fn compact_tool(checked: &crate::lifecycle::Checked<'_>, input: &mut Conversation) -> Outcome {
+async fn refresh_tool(
+    checked: &crate::lifecycle::Checked<'_>,
+    input: &mut Conversation,
+    turn: &Turn<'_>,
+) -> Outcome {
     let arguments = crate::lifecycle::arguments(checked);
-    let request = match serde_json::from_str::<context::CompactArgs>(arguments) {
-        Ok(request) => request,
-        Err(error) => {
-            let failure = format!("Invalid compaction request: {error}");
-            let result = outcome(failure, false);
-            return result;
-        }
+    if !matches!(serde_json::from_str(arguments), Ok(serde_json::Value::Object(fields)) if fields.is_empty())
+    {
+        let reason = "context_refresh takes no arguments".to_owned();
+        return outcome(reason, false);
+    }
+    let file = turn.handlers.map(|path| path.with_file_name(handoff::FILE));
+    let event = ContextEvent::Refresh {
+        input: input.last_input_tokens,
+        minimum: turn.refresh_min_tokens,
     };
+    let path = file.as_deref();
+    match handoff::optional(path, event).await {
+        Ok(None) => (),
+        Ok(Some(reason)) => return outcome(reason, false),
+        Err(error) => {
+            let reason = error.to_string();
+            return outcome(reason, false);
+        }
+    }
     if input.compact.is_some() {
-        let message = "Compaction already requested".to_owned();
+        let message = "Context refresh already requested".to_owned();
         let result = outcome(message, false);
         return result;
     }
-    let compact = context::Compact::Agent(request);
+    let compact = context::Compact::Agent;
     input.compact = Some(compact);
-    let message = "Compaction scheduled".to_owned();
+    let message = "Context refresh scheduled".to_owned();
     outcome(message, true)
 }
 
 fn job_scope(runtime: &Runtime, registry: &jobs::Registry, call: &Invocation) -> jobs::Registry {
     let enabled = runtime::nested_tools(runtime)
         .filter(|(name, action, _)| {
-            if *name == "bash_input" {
+            if *name == "background_input" {
                 return matches!(action, Capability::Jobs);
             }
             !matches!(action, Capability::Jobs)
@@ -1488,9 +1511,10 @@ async fn prepare_job(
             let summary = context::report(session.input);
             let snapshot = metrics.clone();
             let window = turn.context;
+            let minimum = turn.refresh_min_tokens;
             Box::pin(async move {
                 let handlers = file.as_deref();
-                let text = usage_snapshot(summary, &snapshot, window, handlers).await;
+                let text = usage_snapshot(summary, &snapshot, window, minimum, handlers).await;
                 Ok(text)
             })
         }
@@ -1628,10 +1652,17 @@ async fn run(
         output.send(label).await?;
         match action {
             Some(Capability::Usage) => {
-                let report = usage_report(input, metrics, turn.context, handlers).await;
+                let report = usage_report(
+                    input,
+                    metrics,
+                    turn.context,
+                    turn.refresh_min_tokens,
+                    handlers,
+                )
+                .await;
                 outcome(report, true)
             }
-            Some(Capability::Compact) => compact_tool(&checked, input),
+            Some(Capability::Compact) => refresh_tool(&checked, input, turn).await,
             Some(Capability::Codemode) => {
                 let work = codemode(checked, turn, runtime, &call, input, metrics, output);
                 match Box::pin(work).await? {
@@ -1688,6 +1719,7 @@ pub async fn send(
     let steering = Steering::default();
     let turn = Turn {
         context,
+        refresh_min_tokens: tools::REFRESH_MIN_TOKENS,
         agent: Agent::Main(None),
         handlers: None,
         origin: events::TurnOrigin::User,
@@ -1720,7 +1752,8 @@ async fn assemble(
     strategy: crate::edit::Strategy,
 ) -> Result<Assembled, Error> {
     let restriction = handoff::restriction(directory, provider, false).await?;
-    let mut runtime = runtime::runtime(provider, directory, strategy).await?;
+    let mut runtime =
+        runtime::runtime(provider, directory, strategy, turn.refresh_min_tokens).await?;
     let (names, options) = match &turn.agent {
         Agent::Standalone(names) => (Some(*names), crate::config::options()),
         Agent::Delegated(names) => (Some(*names), &crate::config::Options::default()),
@@ -1817,18 +1850,15 @@ async fn hand_off(
         }
     }
     let (trigger, projection) = match request {
-        Some(context::Compact::Manual) => (events::Trigger::Manual, Projection::Transcript(None)),
-        Some(context::Compact::Agent(args)) => {
+        Some(context::Compact::Manual) => (events::Trigger::Manual, Projection::Transcript),
+        Some(context::Compact::Agent) => {
             let projection = if matches!(turn.agent, Agent::Main(_))
                 && input.journal.target.is_some()
                 && runtime::transcript_reader(&active.runtime).is_some()
             {
-                Projection::Latest {
-                    reference: None,
-                    note: args.note,
-                }
+                Projection::Latest(None)
             } else {
-                Projection::Transcript(args.note)
+                Projection::Transcript
             };
             (events::Trigger::Agent, projection)
         }
@@ -1838,13 +1868,8 @@ async fn hand_off(
                 let error = Error::Context(reason);
                 return Err(error);
             }
-            (
-                events::Trigger::Handoff,
-                Projection::Latest {
-                    reference: Some(id),
-                    note: None,
-                },
-            )
+            let reference = Some(id);
+            (events::Trigger::Handoff, Projection::Latest(reference))
         }
         requested @ (None | Some(context::Compact::Handoff | context::Compact::Expired)) => {
             let trigger = if requested.is_none() {
@@ -1853,13 +1878,7 @@ async fn hand_off(
                 events::Trigger::Handoff
             };
             if matches!(turn.agent, Agent::Main(_)) {
-                (
-                    trigger,
-                    Projection::Latest {
-                        reference: None,
-                        note: None,
-                    },
-                )
+                (trigger, Projection::Latest(None))
             } else if let Some(selected) = role_projection(directory, turn, &active.runtime).await?
             {
                 (trigger, Projection::Role(selected))
@@ -1962,11 +1981,10 @@ async fn project(
 ) -> Result<handoff::Projection, Error> {
     let target = input.journal.target.as_ref();
     let reader = runtime::transcript_reader(&active.runtime);
-    let (reference, note) = match projection {
-        Projection::Transcript(note) => {
+    let reference = match projection {
+        Projection::Transcript => {
             let jobs = running_jobs(&active.runtime, turn).await;
             let facts = handoff::Facts {
-                note: note.as_deref(),
                 jobs,
                 session: target
                     .filter(|_| reader.is_some())
@@ -1977,7 +1995,7 @@ async fn project(
             return Ok(selected);
         }
         Projection::Role(selected) => return Ok(selected),
-        Projection::Latest { reference, note } => (reference, note),
+        Projection::Latest(reference) => reference,
     };
     let Some(location) = target else {
         let reason = "Handoff requires a saved conversation".to_owned();
@@ -2022,7 +2040,6 @@ async fn project(
         entries,
         older,
         plan: current_plan(&active.runtime, turn).await?,
-        note,
         id,
         reader: reader.to_owned(),
         workers: serde_json::from_value(roster)?,

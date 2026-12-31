@@ -49,6 +49,7 @@ async fn steering_reaches_provider_before_job_completion() {
     let (progress, mut rounds) = tokio::sync::watch::channel(initial);
     let turn = chat::Turn {
         context: std::num::NonZeroU32::new(272_000).expect("window"),
+        refresh_min_tokens: 50_000,
         agent: chat::Agent::Delegated(&tools),
         origin: pank::events::TurnOrigin::User,
         registry: &registry,
