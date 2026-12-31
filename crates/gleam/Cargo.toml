@@ -16,7 +16,7 @@ serde_json = { version = "=1.0.157", features = [
   "float_roundtrip",
 ] }
 src-span = { git = "https://github.com/gleam-lang/gleam", tag = "v1.19.2", version = "1.0.0" }
-thiserror = "=2.0.21"
+thiserror = "=2.0.24"
 tokio = { version = "=1.55.0", features = [
   "io-util",
   "process",
