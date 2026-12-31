@@ -2398,7 +2398,7 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "alpha answered"
     screen "second answered"
     quit
-    screen "Session ID: $alpha"
+    until {[string first "Session ID: $alpha" [output]] >= 0} {Expected reference session $alpha}
     puts [screen "Sessions · 2"]
     exec tmux send-keys -t $pane "alpha prompt"
     screen "› just now  alpha prompt"
