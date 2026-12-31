@@ -70,7 +70,7 @@ Recent:
 pub fn help_groups_and_shortcuts_test() {
   assert commands.execute("help", "", environment(d.Null))
     == "Codex accounts: /account [name]
-Commands: /api-keys  /config  /fast  /help  /palette (Ctrl+Space)  /preview pending | running | failure | monitoring-error
+Commands: /api-keys  /config  /fast  /help  /palette (Ctrl+Space)  /ui-debug list | show <scenario> | clear
 Context: /cache  /compact  /context  /omit N  /restore N  /usage
 Sessions: /clear  /clw  /continue  /new  /reference id  /reference-this  /resume [id[@entry]]  /sessions
 DeepSeek: /deepseek status | balance | models | endpoint [URL | reset]

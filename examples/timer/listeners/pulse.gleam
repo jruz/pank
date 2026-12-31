@@ -22,3 +22,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     _ -> l.Updated(state, [])
   }
 }
+
+pub fn scenarios() {
+  [l.scenario("tick", l.Opened(l.Startup), [])]
+}

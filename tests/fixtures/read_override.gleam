@@ -1,3 +1,4 @@
+import pank/document as d
 import pank/listener as l
 
 pub fn register() {
@@ -15,4 +16,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
       l.Updated("failed " <> id <> " " <> name, [])
     _ -> l.Updated(state, [])
   }
+}
+
+pub fn scenarios() {
+  [l.scenario("read", l.Invoke("1", "read", d.Obj([]), "[]"), [])]
 }

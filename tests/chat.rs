@@ -1309,6 +1309,8 @@ pub fn handle(event:t.Event){case event { t.Registry(_) -> d.Arr([]) _ -> d.Null
     tokio::fs::create_dir(&listeners).await.expect("listeners");
     let listener = listeners.join("echo.gleam");
     tokio::fs::write(listener,r#"import pank/listener as l
+import pank/document as d
+pub fn scenarios() { [l.scenario("echo", l.Invoke("1", "echo", d.Obj([]), "[]"), [])] }
 pub fn register(){ l.Registered("",[l.Tool("echo","live","{\"type\":\"object\"}")]) }
 pub fn update(state:String,event:l.Event,_:l.Text){case event {
 l.Invoke(_,_,_,_) -> l.Updated(state,[l.Respond("live {}","ui-only","[{\"namespace\":\"echo.count\",\"data\":1}]")])

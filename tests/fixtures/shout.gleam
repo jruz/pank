@@ -24,3 +24,8 @@ pub fn update(active: Bool, event: l.Event, _: l.Text) {
     _ -> l.Updated(active, [])
   }
 }
+
+pub fn scenarios() {
+  let args = d.Obj([d.Field("text", d.Str("loud"))])
+  [l.scenario("loud", l.TurnStarted(l.User), [l.Invoke("1", "shout", args, "[]")])]
+}

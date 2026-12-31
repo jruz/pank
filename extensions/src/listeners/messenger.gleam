@@ -391,3 +391,21 @@ pub fn update(state: State, event: l.Event, t: l.Text) {
     _ -> l.Updated(state, [])
   }
 }
+
+pub fn scenarios() {
+  let incoming =
+    l.Inbox(
+      d.Obj([
+        d.Field("id", d.Str("m1")),
+        d.Field("sentAt", d.Num(1000)),
+        d.Field("senderProjectPath", d.Str("/test")),
+        d.Field("senderId", d.Str("alice")),
+        d.Field("priority", d.Str("normal")),
+        d.Field("message", d.Str("Ready for review")),
+      ]),
+    )
+  [
+    l.scenario("incoming", incoming, []),
+    l.scenario("unread", l.TurnStarted(l.User), [incoming]),
+  ]
+}

@@ -175,7 +175,6 @@ async fn tools_contract() {
                 "background_wait",
                 "bash",
                 "bash_input",
-                "chat_preview",
                 "codemode",
                 "compact_context",
                 "edit",
@@ -186,6 +185,7 @@ async fn tools_contract() {
                 "sessions_list",
                 "sessions_read",
                 "sessions_search",
+                "ui_debug",
                 "usage_status",
                 "write",
             ]

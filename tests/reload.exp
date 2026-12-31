@@ -1538,6 +1538,7 @@ pub fn render(data: s.Status) -> s.Rows {
     file delete $home/extensions/agent.gleam
     file mkdir $home/extensions/listeners
     gleam listeners/turns {import pank/listener as l
+pub fn scenarios() { [l.scenario("turn", l.TurnStarted(l.User), [])] }
 pub fn register() { l.Registered("", [l.Sessions, l.Turns]) }
 pub fn update(state: String, event: l.Event, _: l.Text) {
   case event {
@@ -1834,13 +1835,13 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     puts [screen "Woodpecker watches: none"]
     pipeline released
     exec tmux send-keys -t $pane "watch branch" Enter
-    settled "noted: Watching Woodpecker CI for owner/repo branch main."
+    settled "○ CI  owner/repo · Waiting for pipeline"
     exec tmux send-keys -t $pane "unwatch branch" Enter
     settled "noted: Stopped watching owner/repo branch main."
     absent "CI: 1 watched"
-    file delete $home/ci-watched
     exec tmux send-keys -t $pane "watch branch" Enter
-    marker ci-watched
+    screen "CI: 1 watched"
+    until {[string last "○ CI  owner/repo · Waiting for pipeline" [set view [capture]]] > [string last "Stopped watching owner/repo branch main." $view]} {Expected a new waiting badge: $view}
     pipeline malformed
     settled "Monitoring stopped for owner/repo branch main: invalid API response"
     pipeline outage
@@ -1993,14 +1994,24 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("Esc")], e.Edit(e.Ch
     absent "Interface error"
     absent "Keybindings error"
     statuses {idle}
-    gleam preview {import pank/preview as p
-pub fn render(state: String) -> p.Preview { p.Card("custom card: " <> state) }}
+    file mkdir $home/extensions/listeners
+    gleam listeners/sample {import pank/listener as l
+pub fn scenarios() { [l.scenario("pending", l.Elapsed("pending"), [])] }
+pub fn register() { l.Registered("", []) }
+pub fn update(state: String, event: l.Event, _: l.Text) {
+  case event {
+    l.Elapsed(label) -> l.Updated(state, [l.Notice("custom card: " <> label)])
+    _ -> l.Updated(state, [])
+  }
+}}
     proc commandReady {command expected} {
         global pane
         exec tmux send-keys -t $pane $command Enter
         return [expr {[string first $expected [still]] >= 0}]
     }
-    until {[commandReady "/preview pending" "custom card: pending"]} {Preview did not reload: [capture]}
+    until {[commandReady "/ui-debug show sample.pending" "custom card: pending"]} {Preview did not reload: [capture]}
+    exec tmux send-keys -t $pane "/ui-debug clear" Enter
+    absent "custom card: pending"
     gleam commands [bundledView commands {{c.Send(draft)} {case draft {
     "hello" -> c.NoticeText("custom response")
     _ -> c.Send(draft)
@@ -2620,6 +2631,8 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     screen "│ y "
     file mkdir $home/extensions/listeners
     gleam listeners/probe {import pank/listener as l
+import pank/document as d
+pub fn scenarios() { [l.scenario("read", l.Invoke("1", "fixture_read", d.Obj([]), "[]"), [])] }
 pub fn register() -> l.Registration(String) {
   l.Registered("", [l.Tool("fixture_read", "Read a fixture", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}")])
 }

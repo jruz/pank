@@ -172,7 +172,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "pank/theme" => theme::validate(module),
         "pank/commands" => commands::validate(module),
         "pank/help" => commands::validate_help(module),
-        "pank/preview" => commands::validate_preview(module),
         "pank/facts" => boundary::validate_facts(module),
         "pank/actions" => {
             schema::variants(

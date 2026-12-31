@@ -185,9 +185,7 @@ pub async fn fixture(server: &net::TcpListener) {
         {
             call(socket, id, &text).await;
         } else {
-            if text.starts_with("Watching Woodpecker CI") {
-                signal("ci-watched").await;
-            }
+            assert!(!text.starts_with("Watching Woodpecker CI"));
             let answer = received(&text);
             super::respond(socket, &answer).await;
         }

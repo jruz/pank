@@ -83,7 +83,7 @@ pub enum Target {
     PeerNotice,
     Omit,
     Palette,
-    Preview,
+    UiDebug,
     Reference,
     ReferenceCurrent,
     Reload,
@@ -116,7 +116,7 @@ pub enum ResolvedTarget {
     PeerNotice,
     Omit,
     Palette,
-    Preview,
+    UiDebug,
     Reference,
     ReferenceCurrent,
     Reload,
@@ -248,7 +248,7 @@ fn resolved_target(target: &Target) -> Option<ResolvedTarget> {
         Target::Notice => ResolvedTarget::Notice,
         Target::Omit => ResolvedTarget::Omit,
         Target::Palette => ResolvedTarget::Palette,
-        Target::Preview => ResolvedTarget::Preview,
+        Target::UiDebug => ResolvedTarget::UiDebug,
         Target::Reference => ResolvedTarget::Reference,
         Target::ReferenceCurrent => ResolvedTarget::ReferenceCurrent,
         Target::Reload => ResolvedTarget::Reload,
@@ -502,21 +502,6 @@ pub struct HelpView {
     pub sections: Vec<HelpSection>,
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct PreviewActive {
-    source: String,
-}
-
-pub fn preview_source(active: &PreviewActive) -> &str {
-    &active.source
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub enum PreviewResult {
-    Card(String),
-    Unknown,
-}
-
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
     Registry,
@@ -524,13 +509,10 @@ pub(crate) enum Request {
     Execute(Box<ExecuteRequest>),
     Subagents(Vec<Subagent>),
     Help,
-    PreviewLoad,
-    PreviewRender(String),
 }
 
 const COMMANDS_SOURCE: &str = include_str!("../../../../extensions/src/pank/commands.gleam");
 const HELP_SOURCE: &str = include_str!("../../../../extensions/src/pank/help.gleam");
-const PREVIEW_SOURCE: &str = include_str!("../../../../extensions/src/pank/preview.gleam");
 
 const COMMANDS_ENTRY: &str = "import pank/commands as c
 import commands
@@ -545,10 +527,6 @@ pub fn subagent_report(agents: List(c.Subagent)) -> String { commands.subagent_r
 const HELP_ENTRY: &str = "import pank/help as h
 import help
 pub fn render(_: Nil) -> h.View { help.render() }";
-
-const PREVIEW_ENTRY: &str = "import pank/preview as p
-import preview
-pub fn render(state: String) -> p.Preview { preview.render(state) }";
 
 fn command_modules(source: &str) -> Vec<Module> {
     vec![
@@ -568,14 +546,6 @@ fn help_modules(source: &str) -> Vec<Module> {
         host::module("pank/help", HELP_SOURCE),
         host::module("help", source),
         host::module("pank_entry", HELP_ENTRY),
-    ]
-}
-
-fn preview_modules(source: &str) -> Vec<Module> {
-    vec![
-        host::module("pank/preview", PREVIEW_SOURCE),
-        host::module("preview", source),
-        host::module("pank_entry", PREVIEW_ENTRY),
     ]
 }
 
@@ -624,21 +594,6 @@ pub const HELP: Contract<(), Option<Arc<HelpView>>> = Contract {
     reply: PhantomData,
 };
 
-pub const PREVIEW_LOAD: Contract<(), Option<Arc<PreviewActive>>> = Contract {
-    modules: preview_modules,
-    request: |()| wrap(Request::PreviewLoad),
-    reply: PhantomData,
-};
-
-pub const PREVIEW_RENDER: Contract<String, PreviewResult> = Contract {
-    modules: preview_modules,
-    request: |state| {
-        let call = Request::PreviewRender(state);
-        wrap(call)
-    },
-    reply: PhantomData,
-};
-
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
     schema::variants(module, "Optional", &[("Absent", &[]), ("Present", &["a"])])?;
     schema::variants(
@@ -670,7 +625,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Notice", &[]),
             ("Omit", &[]),
             ("Palette", &[]),
-            ("Preview", &[]),
+            ("UiDebug", &[]),
             ("Reference", &[]),
             ("ReferenceCurrent", &[]),
             ("Reload", &[]),
@@ -813,14 +768,6 @@ pub(super) fn validate_help(module: &gleam_core::ast::TypedModule) -> Result<(),
     )
 }
 
-pub(super) fn validate_preview(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
-    schema::variants(
-        module,
-        "Preview",
-        &[("Card", &["text: String"]), ("Unknown", &[])],
-    )
-}
-
 fn arguments(value: &Value) -> Result<Arguments, String> {
     match parts(value)? {
         (0, []) => Ok(Arguments::None),
@@ -859,7 +806,7 @@ fn target(value: &Value) -> Result<Target, String> {
         (13, []) => Target::Notice,
         (14, []) => Target::Omit,
         (15, []) => Target::Palette,
-        (16, []) => Target::Preview,
+        (16, []) => Target::UiDebug,
         (17, []) => Target::Reference,
         (18, []) => Target::ReferenceCurrent,
         (19, []) => Target::Reload,
@@ -1176,40 +1123,6 @@ fn render_help(program: &run::Program, modules: &[Module]) -> Result<Option<Help
     Ok(wrapped)
 }
 
-fn render_preview(
-    program: &run::Program,
-    modules: &[Module],
-    state: &str,
-) -> Result<PreviewResult, String> {
-    let input = text(state);
-    let value = boundary::enter(program, modules, "render", input)?;
-    match parts(&value)? {
-        (0, [Value::Text(card)]) => {
-            let body = card.to_string();
-            let result = PreviewResult::Card(body);
-            Ok(result)
-        }
-        (1, []) => Ok(PreviewResult::Unknown),
-        _ => {
-            let reason = "preview.gleam: invalid preview result".to_owned();
-            Err(reason)
-        }
-    }
-}
-
-fn load_preview(
-    program: &run::Program,
-    modules: &[Module],
-) -> Result<Option<PreviewActive>, String> {
-    match render_preview(program, modules, "pending")? {
-        PreviewResult::Card(_) | PreviewResult::Unknown => {}
-    }
-    let source = module_source(modules, "preview")?;
-    let active = PreviewActive { source };
-    let wrapped = Some(active);
-    Ok(wrapped)
-}
-
 pub(super) fn answer(
     program: &run::Program,
     modules: &[Module],
@@ -1234,14 +1147,6 @@ pub(super) fn answer(
         }
         Request::Help => {
             let result = render_help(program, modules);
-            rmp_serde::to_vec(&result)
-        }
-        Request::PreviewLoad => {
-            let result = load_preview(program, modules);
-            rmp_serde::to_vec(&result)
-        }
-        Request::PreviewRender(state) => {
-            let result = render_preview(program, modules, &state);
             rmp_serde::to_vec(&result)
         }
     }

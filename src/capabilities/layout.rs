@@ -377,9 +377,20 @@ fn refresh(
     }
 }
 
-fn visible_window(view: &Transcript, page: usize) -> (usize, usize) {
+pub fn preview(rows: Vec<pank_gleam::contracts::listener::Presentation>) -> Vec<Row> {
+    use pank_gleam::contracts::listener::Presentation;
+    rows.into_iter()
+        .map(|row| match row {
+            Presentation::Cards(cards) => Row::Cards(cards),
+            Presentation::Message(body) => Row::User(body, Delivery::Sent),
+            Presentation::Notice(body) => Row::Notice(body),
+        })
+        .collect()
+}
+
+fn visible_window(view: &Transcript, preview: &[Row], page: usize) -> (usize, usize) {
     let scroll = &view.scroll;
-    let end = view.rows.len() + view.queued.len();
+    let end = view.rows.len() + view.queued.len() + preview.len();
     let (anchor, limit) = match scroll.position {
         Some(offset) => (scroll.anchor, page + offset + scroll.down + 1),
         None => (end, 0),
@@ -391,7 +402,7 @@ fn visible_window(view: &Transcript, page: usize) -> (usize, usize) {
 
 #[must_use]
 pub fn conversation_snapshot(
-    view: &Transcript,
+    (view, preview): (&Transcript, &[Row]),
     area: ratatui::layout::Size,
     spacing: &Spacing,
     show_age: bool,
@@ -405,11 +416,12 @@ pub fn conversation_snapshot(
     }
     let height = usize::from(area.height);
     let page = view.scroll.page.max(height);
-    let (start, count) = visible_window(view, page);
+    let (start, count) = visible_window(view, preview, page);
     let items = view
         .rows
         .iter()
         .chain(&view.queued)
+        .chain(preview)
         .enumerate()
         .skip(start)
         .take(count)
@@ -445,7 +457,7 @@ pub fn conversation_snapshot(
 pub fn render(
     frame: &mut Frame<'_>,
     area: Rect,
-    view: &Transcript,
+    (view, preview): (&Transcript, &[Row]),
     scroll: &mut crate::transcript::Scroll,
     colors: &Palette,
     (output, cache, labels): (Option<&chat::ConversationOutput>, &mut Cache, &Labels),
@@ -463,8 +475,8 @@ pub fn render(
     refresh(cache, output, labels, colors, area);
     let page = usize::from(area.height);
     scroll.page = page;
-    let (window_start, count) = visible_window(view, page);
-    let end = view.rows.len() + view.queued.len();
+    let (window_start, count) = visible_window(view, preview, page);
+    let end = view.rows.len() + view.queued.len() + preview.len();
     let anchor = match scroll.position {
         Some(_) => scroll.anchor,
         None => end,
@@ -473,6 +485,7 @@ pub fn render(
         .rows
         .iter()
         .chain(&view.queued)
+        .chain(preview)
         .skip(window_start)
         .take(count)
         .collect::<Vec<_>>();

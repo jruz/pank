@@ -1,4 +1,6 @@
 import pank/document
+import pank/list
+import pank/scenario
 import pank/sources
 
 pub type Subscription {
@@ -138,4 +140,29 @@ pub type Update(a) {
 
 pub fn reply(content: String) {
   Respond(content, content, "[]")
+}
+
+pub type Envelope {
+  Envelope(first: Event, rest: List(Event))
+}
+
+pub fn scenario(name: String, first: Event, rest: List(Event)) {
+  scenario.Scenario(name, Envelope(first, rest))
+}
+
+pub fn replay(
+  initial: a,
+  events: Envelope,
+  tools: Text,
+  update: fn(a, Event, Text) -> Update(a),
+) -> List(Effect) {
+  let next = update(initial, events.first, tools)
+  case events.rest {
+    [] -> next.effects
+    [first, ..rest] -> {
+      let tail = Envelope(first, rest)
+      let effects = replay(next.state, tail, tools, update)
+      list.append(next.effects, effects)
+    }
+  }
 }

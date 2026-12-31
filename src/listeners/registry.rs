@@ -1,4 +1,5 @@
 use super::actor::{self, Lifecycle};
+use super::debug;
 
 use crate::{config, local_text, watch};
 use futures_util::{StreamExt as _, future::BoxFuture, stream::FuturesUnordered};
@@ -71,12 +72,13 @@ pub struct Link {
 }
 
 #[derive(Clone, Default)]
-pub struct View(Option<channel::Receiver<Snapshot>>);
+pub struct View(Option<(channel::Receiver<Snapshot>, debug::Selection)>);
 
 #[derive(Clone, Default, PartialEq)]
 struct Snapshot {
     errors: Vec<String>,
     mailboxes: BTreeMap<String, String>,
+    scenarios: debug::Catalog,
     values: CustomFacts,
 }
 
@@ -120,6 +122,7 @@ struct Active {
     actor: actor::Actor,
     errors: mpsc::Receiver<String>,
     facts: channel::Receiver<CustomFacts>,
+    scenarios: debug::Scenarios,
     tools: Definitions,
 }
 
@@ -135,6 +138,7 @@ struct Candidate {
     errors: mpsc::Receiver<String>,
     facts: channel::Receiver<CustomFacts>,
     prepared: actor::Prepared,
+    scenarios: debug::Scenarios,
     source: String,
     tools: Definitions,
 }
@@ -145,6 +149,27 @@ enum Change {
 }
 
 type Pending = FuturesUnordered<BoxFuture<'static, Change>>;
+
+pub fn tool(view: &View, raw: &str) -> Result<debug::Feedback, String> {
+    let available = scenarios(view);
+    debug::tool(available, raw)
+}
+
+pub fn command(view: &View, arguments: &str) -> Result<debug::Feedback, String> {
+    let available = scenarios(view);
+    debug::command(available, arguments)
+}
+
+pub fn rows(view: &View) -> Vec<pank_gleam::contracts::listener::Presentation> {
+    let available = scenarios(view);
+    debug::rows(available)
+}
+
+fn scenarios(view: &View) -> debug::View<'_> {
+    let (current, selection) = view.0.as_ref()?;
+    let catalog = current.borrow().scenarios.clone();
+    Some((catalog, selection))
+}
 
 pub fn reserve(link: &Link, names: BTreeSet<String>) {
     let reserved = Some(names);
@@ -197,7 +222,8 @@ pub fn connect(factory: &Factory, destination: Session) -> Link {
     let (reserved, names) = channel::channel(None);
     let task = follow(runtime, incoming, updates, offers, names);
     tokio::spawn(task);
-    let current = Some(receiver);
+    let selection = debug::selection();
+    let current = Some((receiver, selection));
     let view = View(current);
     Link {
         events,
@@ -219,7 +245,7 @@ pub fn report(
     view: &View,
     owner: &str,
 ) -> (Option<String>, Option<pank_gleam::contracts::sources::Fact>) {
-    let Some(current) = &view.0 else {
+    let Some((current, _)) = &view.0 else {
         return (None, None);
     };
     let snapshot = current.borrow();
@@ -232,21 +258,28 @@ pub fn report(
 
 pub fn values(view: &View) -> CustomFacts {
     match &view.0 {
-        Some(current) => current.borrow().values.clone(),
+        Some((current, selection)) => {
+            let snapshot = current.borrow();
+            debug::values(selection, &snapshot.scenarios, &snapshot.values)
+        }
         None => CustomFacts::new(),
     }
 }
 
 pub fn errors(view: &View) -> Vec<String> {
     match &view.0 {
-        Some(current) => current.borrow().errors.clone(),
+        Some((current, _)) => current.borrow().errors.clone(),
         None => Vec::new(),
     }
 }
 
 pub async fn changed(view: &mut View) {
-    if let Some(current) = &mut view.0 {
-        match current.changed().await {
+    if let Some((current, selection)) = &mut view.0 {
+        let result = tokio::select! {
+            result = current.changed() => result,
+            () = debug::changed(selection) => return,
+        };
+        match result {
             Ok(()) => return,
             Err(error) => tracing::trace!(%error),
         }
@@ -322,6 +355,7 @@ async fn prepare(
     let mut feature = contracts::load(session, &LISTENER, &source).await?;
     let Reply::Registered {
         initial,
+        scenarios,
         subscriptions,
     } = contracts::request(&mut feature, Request::Register).await?
     else {
@@ -379,6 +413,7 @@ async fn prepare(
     };
     let prepared = actor::prepare(setup, event).await?;
     let candidate = Candidate {
+        scenarios: std::sync::Arc::new(scenarios),
         tools,
         errors: reports,
         facts: values,
@@ -485,6 +520,7 @@ async fn activate(
         }
     };
     let active = Active {
+        scenarios: candidate.scenarios,
         tools: candidate.tools,
         actor,
         errors: candidate.errors,
@@ -515,9 +551,15 @@ fn publish(registry: &Registry, updates: &channel::Sender<Snapshot>) {
         .iter()
         .map(|(name, reason)| format!("Listener {name}: {reason}"))
         .collect();
+    let scenarios = registry
+        .entries
+        .iter()
+        .map(|(owner, active)| (owner.clone(), std::sync::Arc::clone(&active.scenarios)))
+        .collect();
     let next = Snapshot {
         errors,
         mailboxes,
+        scenarios,
         values,
     };
     updates.send_if_modified(|current| {
@@ -701,6 +743,58 @@ async fn follow(
 }
 
 fn clear_live_state(current: &mut Snapshot) {
+    current.scenarios.clear();
     current.mailboxes.clear();
     current.values.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Snapshot, View, channel, debug};
+    use pank_gleam::contracts::listener::{Presentation, Preview};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    fn snapshot(body: &str) -> Snapshot {
+        let mut snapshot = Snapshot::default();
+        let text = body.to_owned();
+        let notice = Presentation::Notice(text);
+        let mut preview = Preview::default();
+        preview.rows.push(notice);
+        let owner = String::from("listener");
+        let name = String::from("notice");
+        let entries = BTreeMap::from([(name, preview)]);
+        let scenarios = Arc::new(entries);
+        snapshot.scenarios.insert(owner, scenarios);
+        snapshot
+    }
+
+    #[test]
+    fn preview_tracks_reloads_without_changing_other_views() {
+        let initial = snapshot("before");
+        let (updates, receiver) = channel::channel(initial);
+        let controls = debug::selection();
+        let local = receiver.clone();
+        let connected = Some((local, controls));
+        let view = View(connected);
+        let independent = debug::selection();
+        let other = Some((receiver, independent));
+        let other = View(other);
+        let list = super::tool(&view, r#"{"action":"list"}"#);
+        assert!(matches!(list, Ok(debug::Feedback::Listed(names)) if names == "listener.notice"));
+        let shown = super::tool(&view, r#"{"action":"show","scenario":"listener.notice"}"#);
+        assert!(matches!(shown, Ok(debug::Feedback::Changed)));
+        assert!(super::command(&view, "show missing").is_err());
+        assert!(super::rows(&other).is_empty());
+        assert!(
+            matches!(super::rows(&view).last(), Some(Presentation::Notice(text)) if text == "before")
+        );
+        let next = snapshot("after");
+        updates.send_replace(next);
+        assert!(
+            matches!(super::rows(&view).last(), Some(Presentation::Notice(text)) if text == "after")
+        );
+        let cleared = super::command(&view, "clear");
+        assert!(matches!(cleared, Ok(debug::Feedback::Changed)));
+        assert!(super::rows(&view).is_empty());
+    }
 }

@@ -285,6 +285,7 @@ async fn sessions_run_registered_tools_during_turns() {
 #[tokio::test]
 async fn handlers_run_independently_and_steer_the_session() {
     let steer = r#"import pank/listener as l
+pub fn scenarios() { [l.scenario("turn", l.TurnStarted(l.User), [])] }
 pub fn register() { l.Registered(False, [l.Turns]) }
 pub fn update(sent: Bool, event: l.Event, _: l.Text) {
   case sent, event {
@@ -293,6 +294,7 @@ pub fn update(sent: Bool, event: l.Event, _: l.Text) {
   }
 }"#;
     let notice = r#"import pank/listener as l
+pub fn scenarios() { [l.scenario("turn", l.TurnStarted(l.User), [])] }
 pub fn register() { l.Registered("", [l.Turns]) }
 pub fn update(state: String, event: l.Event, _: l.Text) {
   case event {

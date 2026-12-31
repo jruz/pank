@@ -29,7 +29,7 @@ pub type Target {
   Notice
   Omit
   Palette
-  Preview
+  UiDebug
   Reference
   ReferenceCurrent
   Reload

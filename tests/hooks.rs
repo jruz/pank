@@ -17,6 +17,7 @@ async fn handlers_reload_and_fail_closed() {
         Reply::Registered {
             initial,
             subscriptions,
+            ..
         } => {
             assert_eq!(subscriptions.len(), 2);
             Some(initial)

@@ -1120,12 +1120,6 @@ async fn nested(
             let report = usage_report(input, dispatch.metrics, turn.context, turn.handlers).await;
             outcome(report, true)
         }
-        Some(Capability::Preview) => {
-            drop(session);
-            preview_tool(turn.handlers, &call.arguments)
-                .await
-                .map_err(|error| error.to_string())?
-        }
         Some(Capability::Search(kind)) => {
             drop(session);
             let file = turn.handlers.map(|path| path.with_file_name("agent.gleam"));
@@ -1293,17 +1287,18 @@ async fn job_request(
     Ok(request)
 }
 
-async fn preview_tool(handlers: Option<&std::path::Path>, raw: &str) -> Result<Outcome, Error> {
-    let arguments: serde_json::Value = serde_json::from_str(raw)?;
-    let state = arguments.get("state").and_then(serde_json::Value::as_str);
-    let directory = handlers.and_then(std::path::Path::parent);
-    let card = match state {
-        Some(value) => crate::capabilities::commands::preview_from_disk(directory, value).await,
-        None => "Expected preview state".to_owned(),
-    };
-    let valid = state.is_some();
-    let result = outcome(card, valid);
-    Ok(result)
+fn ui_debug(registry: &jobs::Registry, raw: &str) -> Outcome {
+    use crate::listeners::debug;
+    let emitter = jobs::emitter(registry);
+    let view = events::listener_view(emitter);
+    match crate::listeners::registry::tool(&view, raw) {
+        Ok(debug::Feedback::Listed(names)) => outcome(names, true),
+        Ok(debug::Feedback::Changed) => {
+            let message = "Preview updated".into();
+            outcome(message, true)
+        }
+        Err(reason) => outcome(reason, false),
+    }
 }
 
 async fn native_tool(
@@ -1360,6 +1355,7 @@ async fn native_tool(
                 }
             }
         }
+        Some(Capability::UiDebug) => return ui_debug(registry, &call.arguments),
         Some(Capability::Extension(registration)) => {
             let emitter = jobs::emitter(registry);
             let finished = extension_tool(emitter, registration, call).await;
@@ -1498,13 +1494,6 @@ async fn prepare_job(
                 Ok(text)
             })
         }
-        Some(Capability::Preview) => Box::pin(async move {
-            let handlers = file.as_deref();
-            let result = preview_tool(handlers, &call.arguments)
-                .await
-                .map_err(|error| error.to_string())?;
-            job_text(result)
-        }),
         _ => {
             let registry = std::sync::Arc::clone(turn.registry);
             let strategy = runtime::strategy(session.runtime);
@@ -1626,12 +1615,6 @@ async fn run(
         let event = labelled(format!("{}: tools.gleam", call.name));
         output.send(event).await?;
         text
-    } else if matches!(action, Some(Capability::Preview)) {
-        let card = preview_tool(handlers, &call.arguments).await?;
-        let copy = card.content.clone();
-        let label = labelled(copy);
-        output.send(label).await?;
-        card
     } else if matches!(action, Some(Capability::Jobs)) {
         let args = call.arguments.clone();
         let request = job_request(runtime, registry, args).await?;

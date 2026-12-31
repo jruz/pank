@@ -91,3 +91,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     _ -> l.Updated(state, [])
   }
 }
+
+pub fn scenarios() {
+  [l.scenario("unavailable", l.Fetched("", l.Unavailable("Offline"), 1), [])]
+}

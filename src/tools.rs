@@ -117,11 +117,12 @@ pub enum Capability {
     Jobs,
     #[serde(skip)]
     Listener,
-    Preview,
     Read,
     Search(crate::search::Kind),
     Sessions(Query),
     Shell,
+    #[serde(rename = "ui_debug")]
+    UiDebug,
     Usage,
     Write,
 }

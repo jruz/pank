@@ -89,7 +89,7 @@ async fn command_loop(resume: bool) {
     let commands = [
         ("/help", "Sessions: /clear  /clw  /continue  /new"),
         ("/instructions", "fixture/.codex/AGENTS.md"),
-        ("/preview running", "step 2/4"),
+        ("/ui-debug show woodpecker.running", "#42 \u{b7} Running"),
         ("/new", "expected a workflow decision"),
         ("/jobs", "live jobs"),
         ("/context", "0 of 0 turns active"),
@@ -179,9 +179,6 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
             }
             if *command == "/restore 1" {
                 assert!(text.contains("codex/gpt-6.3-astra:medium"));
-            }
-            if *command == "/preview running" {
-                assert!(text.contains("Sample pipeline"));
             }
             if !resume {
                 let reply = format!("reply-{verified}");

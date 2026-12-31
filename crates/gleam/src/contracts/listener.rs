@@ -19,6 +19,7 @@ pub enum Request {
 pub enum Reply {
     Registered {
         initial: State,
+        scenarios: std::collections::BTreeMap<String, Preview>,
         subscriptions: Vec<Subscription>,
     },
     Updated {
@@ -200,6 +201,15 @@ pub struct State(String);
 const SOURCE: &str = include_str!("../../../../extensions/src/pank/listener.gleam");
 const ENTRY: &str = "import handler
 import pank/listener
+import pank/list
+import pank/scenario
+
+pub fn scenarios(tools: listener.Text) -> List(scenario.Scenario(List(listener.Effect))) {
+ let initial = handler.register().initial
+ list.map(handler.scenarios(), fn(item: scenario.Scenario(listener.Envelope)) {
+  scenario.Scenario(item.name, listener.replay(initial, item.input, tools, handler.update))
+ })
+}
 
 fn checked(reg:listener.Registration(a), _: fn(a,listener.Event,listener.Text)->listener.Update(a)){ reg }
 pub fn register(_: Bool) { checked(handler.register(),handler.update) }
@@ -217,6 +227,10 @@ pub const LISTENER: Contract<Request, Reply> = Contract {
             ),
             host::module("pank/sources", sources::SOURCE),
             super::list_module(),
+            host::module(
+                "pank/scenario",
+                include_str!("../../../../extensions/src/pank/scenario.gleam"),
+            ),
             host::module("pank/listener", SOURCE),
             host::module("handler", source),
             host::module("pank_entry", ENTRY),
@@ -825,6 +839,90 @@ fn effect(item: &Value) -> Result<Effect, String> {
     }
 }
 
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Preview {
+    pub facts: sources::Facts,
+    pub rows: Vec<Presentation>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum Presentation {
+    Cards(Vec<Badge>),
+    Message(String),
+    Notice(String),
+}
+
+fn project(mut preview: Preview, item: &Value) -> Result<Preview, String> {
+    match effect(item)? {
+        Effect::Publish { name, value } => {
+            preview.facts.insert(name, value);
+        }
+        Effect::Withdraw(name) => {
+            preview.facts.remove(&name);
+        }
+        Effect::Display(rows) | Effect::SubmitWith(_, rows) => {
+            let row = Presentation::Cards(rows);
+            preview.rows.push(row);
+        }
+        Effect::Submit(body) | Effect::Steer(body) => {
+            let row = Presentation::Message(body);
+            preview.rows.push(row);
+        }
+        Effect::Notice(body) => {
+            let row = Presentation::Notice(body);
+            preview.rows.push(row);
+        }
+        Effect::Respond(result) => {
+            let body = match result {
+                Ok(reply) => reply["content"]
+                    .as_str()
+                    .ok_or("Missing tool content")?
+                    .to_owned(),
+                Err(reason) => reason,
+            };
+            let row = Presentation::Notice(body);
+            preview.rows.push(row);
+        }
+        Effect::Timer { .. }
+        | Effect::CancelTimer(_)
+        | Effect::Fetch { .. }
+        | Effect::CancelFetch(_)
+        | Effect::Exchange(_)
+        | Effect::ListPeers
+        | Effect::Send { .. } => (),
+    }
+    Ok(preview)
+}
+
+fn scenarios(
+    program: &run::Program,
+    modules: &[Module],
+) -> Result<std::collections::BTreeMap<String, Preview>, String> {
+    let helpers = variant(0, [Value::Split, Value::ContainsIgnoreCase, Value::Bytes]);
+    let Value::List(items) = boundary::enter(program, modules, "scenarios", helpers)? else {
+        let reason = "Expected listener scenarios".into();
+        return Err(reason);
+    };
+    let mut catalog = std::collections::BTreeMap::new();
+    for item in run::items(&items) {
+        let (0, [Value::Text(name), Value::List(effects)]) = record(item)? else {
+            let reason = "Expected a named listener scenario".into();
+            return Err(reason);
+        };
+        let id = fact_name(name).map_err(|reason| format!("Invalid scenario: {reason}"))?;
+        let initial = Preview::default();
+        let preview = run::items(effects).try_fold(initial, project)?;
+        if catalog.insert(id, preview).is_some() {
+            return Err(format!("Duplicate scenario: {name}"));
+        }
+    }
+    if catalog.is_empty() {
+        let reason = "Provide at least one listener scenario".into();
+        return Err(reason);
+    }
+    Ok(catalog)
+}
+
 pub(super) fn answer(
     program: &run::Program,
     modules: &[Module],
@@ -853,11 +951,70 @@ pub(super) fn answer(
     match request {
         Request::Register => Ok(Reply::Registered {
             initial: state,
+            scenarios: scenarios(program, modules)?,
             subscriptions: items.map(subscription).collect::<Result<_, _>>()?,
         }),
         Request::Update { .. } => Ok(Reply::Updated {
             state,
             effects: items.map(effect).collect::<Result<_, _>>()?,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LISTENER, Presentation, Reply, Request};
+    use crate::{Profile, compiler};
+
+    fn register(
+        source: &str,
+    ) -> Result<std::collections::BTreeMap<String, super::Preview>, String> {
+        let modules = (LISTENER.modules)(source);
+        let mut compiler = compiler::new();
+        let mut profile = Profile::default();
+        let program = compiler::compile(&mut compiler, &modules, &mut profile)?;
+        let reply = super::answer(&program, &modules, Request::Register)?;
+        match reply {
+            Reply::Registered { scenarios, .. } => Ok(scenarios),
+            Reply::Updated { .. } => {
+                let reason = "Expected registration".to_owned();
+                Err(reason)
+            }
+        }
+    }
+
+    #[test]
+    fn listener_scenarios_are_required_and_render_from_initial_state() -> Result<(), String> {
+        let source = include_str!("../../../../tests/fixtures/shout.gleam");
+        let missing = source.replace("pub fn scenarios", "pub fn examples");
+        assert!(register(&missing).is_err());
+        let scenarios = register(source)?;
+        assert!(
+            matches!(scenarios["loud"].rows.as_slice(), [Presentation::Notice(body)] if body == "LOUD!")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bundled_scenarios_project_cards_and_messages() -> Result<(), String> {
+        let source = include_str!("../../../../extensions/src/listeners/woodpecker.gleam");
+        let scenarios = register(source)?;
+        assert!(
+            matches!(scenarios["running"].rows.last(), Some(Presentation::Cards(cards)) if cards[0].label == "Running")
+        );
+        assert!(
+            matches!(scenarios["failure"].rows.last(), Some(Presentation::Cards(cards)) if cards[0].label == "Failed")
+        );
+        assert!(
+            matches!(scenarios["monitoring-error"].rows.last(), Some(Presentation::Cards(cards)) if cards[0].label == "Monitoring error")
+        );
+        let source = include_str!("../../../../extensions/src/listeners/messenger.gleam");
+        let scenarios = register(source)?;
+        assert!(
+            matches!(scenarios["incoming"].rows.as_slice(), [Presentation::Message(body)] if body.contains("Ready for review"))
+        );
+        assert!(scenarios["unread"].rows.is_empty());
+        assert!(scenarios["unread"].facts.contains_key("unread"));
+        Ok(())
     }
 }

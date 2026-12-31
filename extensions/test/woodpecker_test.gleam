@@ -3,23 +3,26 @@ import pank/document as d
 import pank/list
 import pank/listener as l
 
-fn update(state, event) {
-  let text =
-    l.Text(
-      fn(value, separator) {
-        case value, separator {
-          "org/repo", "/" -> ["org", "repo"]
-          commit, "" if commit == sha -> {
-            let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
-            let half = list.append(digits, digits)
-            list.append(half, half)
-          }
-          _, _ -> [value]
+fn helpers() {
+  l.Text(
+    fn(value, separator) {
+      case value, separator {
+        "org/repo", "/" -> ["org", "repo"]
+        commit, "" if commit == sha -> {
+          let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+          let half = list.append(digits, digits)
+          list.append(half, half)
         }
-      },
-      fn(value, part) { value == part },
-      fn(_) { panic },
-    )
+        _, _ -> [value]
+      }
+    },
+    fn(value, part) { value == part },
+    fn(_) { panic },
+  )
+}
+
+fn update(state, event) {
+  let text = helpers()
   woodpecker.update(state, event, text)
 }
 
@@ -219,4 +222,19 @@ pub fn only_positive_step_ids_download_test() {
     <> unavailable
     <> unavailable
     <> unavailable
+}
+
+pub fn running_scenario_replays_service_responses_test() {
+  let assert [_, _, running, ..] = woodpecker.scenarios()
+  let initial = woodpecker.register().initial
+  let text = helpers()
+  let effects = l.replay(initial, running.input, text, woodpecker.update)
+  let cards =
+    list.filter(effects, fn(effect) {
+      case effect {
+        l.Display(_) -> True
+        _ -> False
+      }
+    })
+  let assert [l.Display([l.Badge(_, "Running", l.Active, _)])] = cards
 }

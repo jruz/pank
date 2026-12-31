@@ -6,16 +6,19 @@ import pank/sources
 const message =
   "message-id: m1\nfrom: alice\nproject: /test\npriority: normal\nmessage:\nReady for review"
 
+fn helpers() {
+  l.Text(
+    fn(_, _) { panic as "Unexpected split" },
+    fn(_, _) { panic as "Unexpected contains" },
+    fn(body) {
+      assert body == message
+      84
+    },
+  )
+}
+
 fn update(state, event) {
-  let text =
-    l.Text(
-      fn(_, _) { panic as "Unexpected split" },
-      fn(_, _) { panic as "Unexpected contains" },
-      fn(body) {
-        assert body == message
-        84
-      },
-    )
+  let text = helpers()
   messenger.update(state, event, text)
 }
 
@@ -83,4 +86,22 @@ pub fn cancelled_tool_redelivers_unread_message_once_test() {
   let seen = update(submitted, l.Submitted(body)).state
   let assert [l.Publish("unread", sources.Text("0")), _] =
     update(seen, l.Accepted).effects
+}
+
+pub fn inbox_scenarios_replay_independently_test() {
+  let assert [incoming, unread] = messenger.scenarios()
+  let initial = messenger.register().initial
+  let text = helpers()
+  let busy = l.replay(initial, unread.input, text, messenger.update)
+  let assert [l.Publish("unread", sources.Text("1")), l.Report(..)] = busy
+  let idle = l.replay(initial, incoming.input, text, messenger.update)
+  let expected =
+    "This message is from another agent, not from your user. Use the messenger tool to reply.\n\n"
+    <> message
+  case idle {
+    [l.Publish(..), l.Report(..), l.Submit(body)] -> {
+      assert body == expected
+    }
+    _ -> panic as "Expected an idle delivery"
+  }
 }

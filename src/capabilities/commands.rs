@@ -1,8 +1,5 @@
 use crate::{
-    capabilities::appearance::source,
-    config, extensions, handoff, live,
-    modules::{self, Extension},
-    peers, provider,
+    capabilities::appearance::source, extensions, live, modules::Extension, peers, provider,
 };
 use pank_gleam::{
     self as gleam,
@@ -13,7 +10,6 @@ use std::{io, path::Path, sync::Arc};
 
 pub type Registry = live::View<(), Option<Arc<commands::Active>>>;
 pub type Help = live::View<(), Option<Arc<commands::HelpView>>>;
-pub type Preview = live::View<(), Option<Arc<commands::PreviewActive>>>;
 
 fn missing(error: Option<String>) -> io::Error {
     match error {
@@ -43,19 +39,6 @@ pub async fn start_help(session: &gleam::Session, root: &Path) -> io::Result<Hel
     live::changed(&mut view).await?;
     if live::value(&view).is_none() {
         let reason = live::error(&view, "Help");
-        let error = missing(reason);
-        return Err(error);
-    }
-    Ok(view)
-}
-
-pub async fn start_preview(session: &gleam::Session, root: &Path) -> io::Result<Preview> {
-    let source = source(root, Extension::Preview);
-    let mut view = live::start(session, source, &commands::PREVIEW_LOAD)?;
-    live::update(&view, ());
-    live::changed(&mut view).await?;
-    if live::value(&view).is_none() {
-        let reason = live::error(&view, "Preview");
         let error = missing(reason);
         return Err(error);
     }
@@ -103,59 +86,6 @@ pub async fn subagent_report(
         contracts::load_with_imports(&mut session, &commands::SUBAGENTS, code, &active.imports)
             .await?;
     contracts::request(&mut feature, agents).await
-}
-
-pub async fn render_preview(
-    session: &gleam::Session,
-    active: &commands::PreviewActive,
-    state: String,
-) -> Result<commands::PreviewResult, gleam::Error> {
-    let mut session = session.clone();
-    let code = commands::preview_source(active);
-    let mut feature = contracts::load(&mut session, &commands::PREVIEW_RENDER, code).await?;
-    contracts::request(&mut feature, state).await
-}
-
-async fn preview_source_from_disk(directory: &Path) -> io::Result<String> {
-    let name = modules::file(Extension::Preview);
-    if let Some(path) = config::gleam(name) {
-        return tokio::fs::read_to_string(path).await;
-    }
-    if config::discover() {
-        let path = directory.join(name);
-        if let Some(body) = config::optional(&path).await? {
-            return Ok(body);
-        }
-    }
-    let bundled = modules::source(Extension::Preview).to_owned();
-    Ok(bundled)
-}
-
-pub async fn preview_from_disk(directory: Option<&Path>, state: &str) -> String {
-    let Some(directory) = directory else {
-        return "Preview requires an interactive session".to_owned();
-    };
-    let code = match preview_source_from_disk(directory).await {
-        Ok(code) => code,
-        Err(error) => return format!("preview.gleam: {error}"),
-    };
-    let worker = match std::env::current_exe() {
-        Ok(path) => path,
-        Err(error) => return format!("preview.gleam: {error}"),
-    };
-    let mut session = handoff::session(&worker);
-    let mut feature = match contracts::load(&mut session, &commands::PREVIEW_RENDER, &code).await {
-        Ok(feature) => feature,
-        Err(error) => return format!("preview.gleam: {error}"),
-    };
-    let argument = state.to_owned();
-    match contracts::request(&mut feature, argument).await {
-        Ok(commands::PreviewResult::Card(card)) => card,
-        Ok(commands::PreviewResult::Unknown) => {
-            "Choose pending, running, failure or monitoring-error".to_owned()
-        }
-        Err(error) => format!("preview.gleam: {error}"),
-    }
 }
 
 fn text_field(value: &Value, key: &str) -> String {

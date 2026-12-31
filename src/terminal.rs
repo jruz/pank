@@ -27,7 +27,7 @@ use crate::{
     theme,
 };
 use crate::{handoff, live, statusline};
-use pank_gleam::contracts::commands::{self, InputDecision, PreviewResult, ResolvedTarget};
+use pank_gleam::contracts::commands::{self, InputDecision, ResolvedTarget};
 use pank_gleam::contracts::{
     cache, chat as chat_view,
     context::{self as policy, Decision, Event as Policy, Step as SessionStep},
@@ -193,7 +193,6 @@ struct Views {
     notices: Notices,
     overlays: Box<Overlays>,
     pending: Vec<(String, appearance::Panel)>,
-    preview: command_host::Preview,
     prompt: prompt::Prompt,
     refresh: tokio::time::Interval,
     reporter: Reporter,
@@ -448,26 +447,6 @@ fn publish_initial(model: &ui::Model, settings: &Settings) {
     api::publish(&facts);
 }
 
-async fn start_command_views(
-    session: &pank_gleam::Session,
-    directory: &std::path::Path,
-) -> io::Result<(command_host::Registry, command_host::Preview)> {
-    tokio::try_join!(
-        command_host::start_registry(session, directory),
-        command_host::start_preview(session, directory),
-    )
-}
-
-async fn command_views_changed(
-    commands: &mut command_host::Registry,
-    preview: &mut command_host::Preview,
-) -> io::Result<()> {
-    tokio::select! {
-        result = live::changed(commands) => result,
-        result = live::changed(preview) => result,
-    }
-}
-
 fn extension_path(directory: &std::path::Path, extension: Extension) -> std::path::PathBuf {
     let file = modules::file(extension);
     directory.join(file)
@@ -500,7 +479,7 @@ pub async fn new_screen(
         (activity, messages, responses),
         (bindings, mouse, mut prompt),
         (wording, interface),
-        (commands, preview),
+        commands,
         overlays,
         layout,
         (theme, colors),
@@ -508,7 +487,7 @@ pub async fn new_screen(
         start_chat_views(&session, extensions),
         Box::pin(prompt::start(extensions, &session)),
         appearance::interface(&session, extensions, prompt_state),
-        start_command_views(&session, extensions),
+        command_host::start_registry(&session, extensions),
         Box::pin(overlays),
         appearance::layout(&session, extensions),
         appearance::theme(&session, extensions),
@@ -526,7 +505,6 @@ pub async fn new_screen(
         layout_error: None,
         listeners: crate::listeners::registry::View::default(),
         pending: Vec::new(),
-        preview,
         root,
         session,
         wording,
@@ -822,7 +800,7 @@ async fn instruction_command(
         | ResolvedTarget::Omit
         | ResolvedTarget::Continue
         | ResolvedTarget::ReferenceCurrent
-        | ResolvedTarget::Preview
+        | ResolvedTarget::UiDebug
         | ResolvedTarget::Reference
         | ResolvedTarget::Restore
         | ResolvedTarget::Resume
@@ -875,7 +853,7 @@ async fn context_command(
         | ResolvedTarget::New
         | ResolvedTarget::Continue
         | ResolvedTarget::ReferenceCurrent
-        | ResolvedTarget::Preview
+        | ResolvedTarget::UiDebug
         | ResolvedTarget::Reference
         | ResolvedTarget::Reload
         | ResolvedTarget::Resume
@@ -972,7 +950,6 @@ fn messages_snapshot(
     let mut errors = [
         live::error(&views.cache, "Cache"),
         live::error(&views.commands, "Commands"),
-        live::error(&views.preview, "Preview"),
         live::error(&views.overlays.help, "Help"),
         live::error(&views.layout, "Layout"),
         views.layout_error.clone(),
@@ -1457,6 +1434,7 @@ fn completion_menu(
 
 fn update_views(
     views: &mut Views,
+    preview: &[crate::transcript::Row],
     model: &ui::Model,
     area: ratatui::layout::Size,
 ) -> io::Result<extensions::Layout> {
@@ -1513,8 +1491,12 @@ fn update_views(
     if is_visible(views, Extension::Conversation) {
         let show_age = !is_visible(views, Extension::Messages)
             || !matches!(live::value(&views.cache), cache::Notice::Expired(_));
-        let snapshot =
-            layout::conversation_snapshot(&model.transcript, area, &prepared.spacing, show_age);
+        let snapshot = layout::conversation_snapshot(
+            (&model.transcript, preview),
+            area,
+            &prepared.spacing,
+            show_age,
+        );
         live::update(&views.responses, snapshot);
     }
     if is_visible(views, Extension::Messages) {
@@ -1544,7 +1526,9 @@ fn view(
     loading: bool,
 ) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size().map_err(io::Error::other)?;
-    let prepared = update_views(views, model, area)?;
+    let rows = crate::listeners::registry::rows(&views.listeners);
+    let preview = layout::preview(rows);
+    let prepared = update_views(views, &preview, model, area)?;
     let spacing = prepared.spacing;
     let colors = views.colors.clone();
     let draft = draft(views, model, area, &spacing, &colors)?;
@@ -1579,7 +1563,7 @@ fn view(
                             layout::render(
                                 frame,
                                 region,
-                                &model.transcript,
+                                (&model.transcript, &preview),
                                 &mut scroll,
                                 &colors,
                                 (rendered.as_ref(), &mut views.conversation, &labels),
@@ -1852,7 +1836,7 @@ async fn background(
             result?;
             Ok(refresh)
         },
-        result = command_views_changed(&mut screen.views.commands, &mut screen.views.preview) => {result?; Ok(refresh)},
+        result = live::changed(&mut screen.views.commands) => {result?; Ok(refresh)},
         result=prompt::bindings_changed(&mut screen.views.bindings, &mut screen.views.mouse)=>{result?;Ok(refresh)},
         result=live::changed(&mut screen.views.wording)=>{result?;apply_labels(&mut screen.views);Ok(refresh)},
         result=live::changed(&mut screen.views.theme)=>{result?;apply_colors(&mut screen.views);Ok(refresh)},
@@ -2030,34 +2014,6 @@ async fn execute_notice(
     Ok(text)
 }
 
-async fn execute_preview(
-    screen: &mut Screen,
-    arguments: &str,
-    terminal: &mut Render<'_>,
-    events: &mut Input<'_>,
-    execution: &mut session::Execution,
-) -> Result<(), Error> {
-    if let Some(active) = live::value(&screen.views.preview) {
-        let state = arguments.to_owned();
-        let runtime = screen.views.session.clone();
-        let task = command_host::render_preview(&runtime, &active, state);
-        match responsive(terminal, events, screen, execution, task).await? {
-            Ok(PreviewResult::Card(card)) => show_text(screen, &card),
-            Ok(PreviewResult::Unknown) => show_text(
-                screen,
-                "Choose pending, running, failure or monitoring-error",
-            ),
-            Err(error) => {
-                let notice = format!("preview.gleam: {error}");
-                show_text(screen, &notice);
-            }
-        }
-    } else {
-        show_text(screen, "Preview unavailable");
-    }
-    Ok(())
-}
-
 async fn local_action(
     invocation: &commands::Invocation,
     state: &mut session::Session,
@@ -2090,8 +2046,14 @@ async fn local_action(
                 execute_notice(screen, invocation, terminal, events, &mut state.execution).await?;
             show_text(screen, &notice);
         }
-        ResolvedTarget::Preview => {
-            execute_preview(screen, arguments, terminal, events, &mut state.execution).await?;
+        ResolvedTarget::UiDebug => {
+            use crate::listeners::debug;
+            let result = crate::listeners::registry::command(&screen.views.listeners, arguments);
+            match result {
+                Ok(debug::Feedback::Listed(names)) => show_text(screen, &names),
+                Ok(debug::Feedback::Changed) => (),
+                Err(reason) => show_text(screen, &reason),
+            }
         }
         ResolvedTarget::Subagents => show_roster(screen, &mut state.execution).await,
         ResolvedTarget::Palette => {
@@ -2359,7 +2321,7 @@ fn session_route(invocation: &commands::Invocation) -> Option<(&str, String, Str
         | ResolvedTarget::PeerNotice
         | ResolvedTarget::Omit
         | ResolvedTarget::Palette
-        | ResolvedTarget::Preview
+        | ResolvedTarget::UiDebug
         | ResolvedTarget::Reload
         | ResolvedTarget::Restore
         | ResolvedTarget::StopJob
