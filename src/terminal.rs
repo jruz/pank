@@ -85,7 +85,7 @@ pub enum Error {
 
 #[derive(Debug)]
 enum Request {
-    Cards(String, Vec<pank_gleam::contracts::listener::Badge>),
+    Cards(String, Vec<pank_gleam::contracts::chat::Node>),
     Compact,
     Handoff,
     Message(String),
@@ -102,7 +102,7 @@ enum Submission {
 }
 
 enum PendingSubmission {
-    Cards(String, Vec<pank_gleam::contracts::listener::Badge>),
+    Cards(String, Vec<pank_gleam::contracts::chat::Node>),
     Command(commands::Invocation),
     Draft(String),
 }

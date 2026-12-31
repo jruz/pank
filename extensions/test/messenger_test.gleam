@@ -1,4 +1,5 @@
 import listeners/messenger
+import pank/chat as c
 import pank/document as d
 import pank/listener as l
 import pank/sources
@@ -8,7 +9,7 @@ const message =
 
 fn helpers() {
   l.Text(
-    fn(_, _) { panic as "Unexpected split" },
+    fn(value, _) { [value] },
     fn(_, _) { panic as "Unexpected contains" },
     fn(body) {
       assert body == message
@@ -20,6 +21,24 @@ fn helpers() {
 fn update(state, event) {
   let text = helpers()
   messenger.update(state, event, text)
+}
+
+fn peer(id) {
+  d.Obj([
+    d.Field("id", d.Str(id)),
+    d.Field("projectPath", d.Str("/shared")),
+    d.Field("status", d.Str("idle")),
+  ])
+}
+
+pub fn peers_in_the_same_project_exclude_only_the_current_session_test() {
+  let initial = messenger.register().initial
+  let me = peer("current")
+  let state = update(initial, l.Identity(me)).state
+  let peers = l.Peers(d.Arr([peer("one"), me, peer("two")]))
+  let expected =
+    "id: one\nproject: /shared\nstatus: idle\n\nid: two\nproject: /shared\nstatus: idle"
+  assert update(state, peers).effects == [l.reply(expected)]
 }
 
 fn reply(recipient) {
@@ -48,7 +67,7 @@ fn withheld_reply() {
   let inbox = update(busy, l.Inbox(incoming))
   let assert [l.Publish("unread", sources.Text("1")), l.Report("status", _)] =
     inbox.effects
-  let assert l.Updated(held, [_, _, l.Respond(body, _, _)]) =
+  let assert l.Updated(held, [_, _, l.Display(_), l.Respond(body, _, _)]) =
     update(inbox.state, reply("alice"))
   let assert "Message NOT sent." <> _ = body
   held
@@ -76,7 +95,7 @@ pub fn cancelled_tool_redelivers_unread_message_once_test() {
   assert update(pending, l.Accepted).state == held
   let finished = l.TurnFinished(l.Cancelled)
   let retry = update(pending, finished)
-  let assert [l.Publish("unread", sources.Text("1")), _, l.Submit(body)] =
+  let assert [l.Publish("unread", sources.Text("1")), _, l.SubmitWith(body, _)] =
     retry.effects
   assert body == message
   let submitted = retry.state
@@ -89,7 +108,7 @@ pub fn cancelled_tool_redelivers_unread_message_once_test() {
 }
 
 pub fn inbox_scenarios_replay_independently_test() {
-  let assert [incoming, unread] = messenger.scenarios()
+  let assert [incoming, unread, ..] = messenger.scenarios()
   let initial = messenger.register().initial
   let text = helpers()
   let busy = l.replay(initial, unread.input, text, messenger.update)
@@ -99,9 +118,79 @@ pub fn inbox_scenarios_replay_independently_test() {
     "This message is from another agent, not from your user. Use the messenger tool to reply.\n\n"
     <> message
   case idle {
-    [l.Publish(..), l.Report(..), l.Submit(body)] -> {
+    [l.Publish(..), l.Report(..), l.SubmitWith(body, _)] -> {
       assert body == expected
     }
     _ -> panic as "Expected an idle delivery"
   }
+}
+
+fn preview_text() {
+  l.Text(
+    fn(value, sep) {
+      case value, sep {
+        "98fc71a2-" <> rest, "-" -> ["98fc71a2", rest]
+        _, _ -> [value]
+      }
+    },
+    fn(_, _) { panic },
+    fn(_) { 100 },
+  )
+}
+
+fn header(message) {
+  let assert c.Column([
+    c.Text(""),
+    c.Row([
+      _,
+      c.Target("activity.agent", c.Text(arrow)),
+      c.Fit("…", c.Style("accent", c.Text(path))),
+      c.Style("muted", c.Text(detail)),
+      c.Text("  "),
+    ]),
+    _,
+  ]) = message
+  assert path == "~/dev/projects/swarm/main"
+  #(arrow, detail)
+}
+
+pub fn urgent_delivery_preserves_the_full_payload_test() {
+  let initial = messenger.register().initial
+  let busy = update(initial, l.TurnStarted(l.User)).state
+  let assert [_, _, _, _, _, urgent, ..] = messenger.scenarios()
+  let event = urgent.input.first
+  let text = preview_text()
+  let assert [_, _, l.SteerWith(body, [card])] =
+    messenger.update(busy, event, text).effects
+  assert header(card) == #("⇊ ", " · 98fc71a2")
+  let assert c.Column([
+    _,
+    _,
+    c.Row([
+      c.Text("   "),
+      c.Fit("…", c.Style("muted", c.Text(message))),
+      c.Text("  "),
+    ]),
+  ]) = card
+  assert body
+    == "This message is from another agent, not from your user. Use the messenger tool to reply.\n\nmessage-id: in-"
+    <> message
+    <> "\nfrom: 98fc71a2-21ae-4051-978f-35b895533cf9\nproject: ~/dev/projects/swarm/main\npriority: urgent\nmessage:\n"
+    <> message
+}
+
+pub fn only_explicit_replies_show_acknowledgement_test() {
+  let assert [_, _, _, _, incoming, _, reply, queued, ..] =
+    messenger.scenarios()
+  let initial = messenger.register().initial
+  let text = preview_text()
+  let sent = messenger.update(initial, queued.input.first, text)
+  let assert [_, _, l.Display([card]), _] = sent.effects
+  assert header(card) == #("↑ ", " · 98fc71a2 · Queued")
+  let other = messenger.update(sent.state, incoming.input.first, text)
+  let assert [_, _, l.SubmitWith(_, [_])] = other.effects
+  let answered = messenger.update(sent.state, reply.input.first, text)
+  let assert [_, _, l.SubmitWith(_, [ack, response])] = answered.effects
+  assert header(ack) == #("↑ ", " · 98fc71a2 · Acknowledged")
+  assert header(response) == #("↓ ", " · 98fc71a2")
 }

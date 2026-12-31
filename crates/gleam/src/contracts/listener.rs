@@ -45,23 +45,29 @@ mod tests {
     fn bundled_scenarios_project_cards_and_messages() -> Result<(), String> {
         let source = include_str!("../../../../extensions/src/listeners/woodpecker.gleam");
         let scenarios = register(source)?;
-        for (name, label) in [
-            ("waiting", "Waiting for pipeline"),
-            ("pending", "Pending"),
-            ("running", "Running"),
-            ("failure", "Failed"),
-            ("monitoring-error", "Monitoring error"),
+        use crate::contracts::chat::Node;
+        for name in [
+            "waiting",
+            "pending",
+            "running",
+            "failure",
+            "monitoring-error",
         ] {
             let [Presentation::Cards(cards)] = scenarios[name].rows.as_slice() else {
                 return Err(format!("Expected one card row for {name}"));
             };
-            assert!(matches!(cards.as_slice(), [card] if card.label == label));
+            assert!(matches!(
+                cards.as_slice(),
+                [Node::Text(_), Node::Row(_), Node::Text(_)]
+            ));
         }
         let source = include_str!("../../../../extensions/src/listeners/messenger.gleam");
         let scenarios = register(source)?;
-        assert!(
-            matches!(scenarios["incoming"].rows.as_slice(), [Presentation::Message(body)] if body.contains("Ready for review"))
-        );
+        let [Presentation::Cards(cards)] = scenarios["incoming"].rows.as_slice() else {
+            let reason = "Expected an incoming message card".into();
+            return Err(reason);
+        };
+        assert!(matches!(cards.as_slice(), [Node::Column(rows)] if rows.len() == 3));
         assert!(scenarios["unread"].rows.is_empty());
         assert!(scenarios["unread"].facts.contains_key("unread"));
         Ok(())

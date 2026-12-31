@@ -133,6 +133,26 @@ fn launch(
     Ok(parent)
 }
 
+fn plain(node: &pank_gleam::contracts::chat::Node) -> String {
+    use pank_gleam::contracts::chat::Node;
+    match node {
+        Node::Empty => String::new(),
+        Node::Text(text) | Node::Highlight { code: text, .. } => text.clone(),
+        Node::Row(items) => items.iter().map(plain).collect(),
+        Node::Column(items) => items.iter().map(plain).collect::<Vec<_>>().join("\n"),
+        Node::Target { child, .. }
+        | Node::Style { child, .. }
+        | Node::Fill(child)
+        | Node::Fit { child, .. }
+        | Node::Hyperlink { child, .. } => plain(child),
+        Node::Grid { rows, bar, .. } => rows
+            .iter()
+            .map(|row| row.iter().map(plain).collect::<Vec<_>>().join(bar))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
 fn report(notices: &mut host::Notices, execution: &session::Execution) -> io::Result<()> {
     let mut errors = io::stderr().lock();
     for failure in session::listener_errors(execution) {
@@ -142,7 +162,8 @@ fn report(notices: &mut host::Notices, execution: &session::Execution) -> io::Re
         match notices.try_recv() {
             Ok(Notice::Cards(_, rows)) => {
                 for row in rows {
-                    writeln!(errors, "{}{}{}", row.prefix, row.label, row.suffix)?;
+                    let text = plain(&row);
+                    writeln!(errors, "{text}")?;
                 }
             }
             Ok(Notice::Fact(name, _) | Notice::Quotas(name)) => tracing::trace!(%name),

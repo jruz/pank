@@ -127,6 +127,7 @@ fn validate_pending(effects: &[Effect]) -> Result<(), String> {
             | Effect::CancelFetch(_)
             | Effect::CancelTimer(_)
             | Effect::Submit(_)
+            | Effect::SteerWith(..)
             | Effect::Steer(_)
             | Effect::Notice(_)
             | Effect::Display(_)

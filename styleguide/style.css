@@ -314,6 +314,20 @@ article h2,
 .row {
   min-height: 1lh;
 }
+.fit-line {
+  display: flex;
+  white-space: pre;
+}
+.fit-line span:not(.fit) {
+  flex: none;
+}
+.fit-line .fit {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.row .bold {
+  font-weight: bold;
+}
 .group button {
   margin: 3px;
 }

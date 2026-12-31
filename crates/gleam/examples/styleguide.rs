@@ -1,7 +1,7 @@
 use pank_gleam::contracts::{
     cache,
     chat::{Node, RenderedItem},
-    listener::{self, Presentation, Tone},
+    listener::{self, Presentation},
     scenario::{self, Preview},
     sources::Fact,
 };
@@ -10,6 +10,8 @@ use std::{collections::BTreeMap, fs, io};
 
 #[derive(Serialize)]
 struct Span {
+    fit: bool,
+    bold: bool,
     style: String,
     text: String,
 }
@@ -18,6 +20,8 @@ type Rows = Vec<Line>;
 
 fn span(style: &str, text: &str) -> Span {
     Span {
+        fit: false,
+        bold: false,
         style: style.into(),
         text: text.into(),
     }
@@ -31,11 +35,23 @@ fn node(doc: &Node, style: &str) -> Rows {
         Node::Empty => vec![],
         Node::Text(text) => vec![line(style, text)],
         Node::Target { name, child } => node(child, name),
+        Node::Style { role, child } if role == "bold" => {
+            let mut rows = node(child, style);
+            for span in rows.iter_mut().flatten() {
+                span.bold = true;
+            }
+            rows
+        }
         Node::Style { role, child } => node(child, role),
         Node::Highlight { code, .. } => vec![line(style, code)],
-        Node::Fill(child) | Node::Fit { child, .. } | Node::Hyperlink { child, .. } => {
-            node(child, style)
+        Node::Fit { child, .. } => {
+            let mut rows = node(child, style);
+            for span in rows.iter_mut().flatten() {
+                span.fit = true;
+            }
+            rows
         }
+        Node::Fill(child) | Node::Hyperlink { child, .. } => node(child, style),
         Node::Row(items) => vec![
             items
                 .iter()
@@ -196,19 +212,12 @@ fn listener_rows(preview: listener::Preview) -> Rows {
         match row {
             Presentation::Notice(text) => lines.push(line("muted", &text)),
             Presentation::Message(text) => lines.push(line("chat.agent.text", &text)),
-            Presentation::Cards(cards) => lines.extend(cards.iter().map(|card| {
-                let style = match card.tone {
-                    Tone::Active => "accent",
-                    Tone::Quiet => "muted",
-                    Tone::Positive => "string",
-                    Tone::Negative => "red",
-                };
-                vec![
-                    span("", &card.prefix),
-                    span(style, &card.label),
-                    span("muted", &card.suffix),
-                ]
-            })),
+            Presentation::Cards(cards) => {
+                for card in cards {
+                    let rows = node(&card, "");
+                    lines.extend(rows);
+                }
+            }
         }
     }
     if lines.is_empty() {
@@ -238,7 +247,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .map(|(name, view)| (name.clone(), rows(view)))
         .collect();
-    for entry in fs::read_dir("extensions/src/listeners")? {
+    let listeners = fs::read_dir("extensions/src/listeners")?;
+    for entry in listeners {
         let path = entry?.path();
         if path.extension().is_none_or(|ext| ext != "gleam") {
             continue;
@@ -251,7 +261,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let previews =
             scenario::listener_previews(&source).map_err(|error| format!("{owner}: {error}"))?;
         for (name, preview) in previews {
-            scenarios.insert(format!("{owner}.{name}"), listener_rows(preview));
+            let key = format!("{owner}.{name}");
+            if scenarios.contains_key(&key) {
+                let error = format!("Duplicate scenario: {key}");
+                let duplicate = error.into();
+                return Err(duplicate);
+            }
+            let rows = listener_rows(preview);
+            scenarios.insert(key, rows);
         }
     }
     serde_json::to_writer(

@@ -1,3 +1,4 @@
+import pank/chat as c
 import pank/document as d
 import pank/list
 import pank/listener as l
@@ -104,6 +105,52 @@ fn matches(entries, matches_entry) {
   }
 }
 
+fn card(entry, status, t: l.Text) {
+  let #(peer, arrow) = case sent(entry), field(entry, "priority") {
+    True, "urgent" -> #("recipient", "⇈ ")
+    True, _ -> #("recipient", "↑ ")
+    False, "urgent" -> #("sender", "⇊ ")
+    False, _ -> #("sender", "↓ ")
+  }
+  let path = field(entry, peer <> "ProjectPath")
+  let short = case t.split(field(entry, peer <> "Id"), "-") {
+    [part, ..] -> part
+    [] -> panic as "Missing session ID"
+  }
+  let lines = t.split(field(entry, "message"), "\n")
+  let header =
+    c.Row([
+      c.Text(" "),
+      c.Target("activity.agent", c.Text(arrow)),
+      c.Fit("…", c.Style("accent", c.Text(path))),
+      c.Style("muted", c.Text(" · " <> short <> status)),
+      c.Text("  "),
+    ])
+  let body =
+    c.Row([
+      c.Text("   "),
+      c.Fit("…", c.Style("muted", c.Text(d.join(lines, " ")))),
+      c.Text("  "),
+    ])
+  [c.Column([c.Text(""), header, body])]
+}
+
+fn cards(batch, history, t) {
+  case batch {
+    [] -> []
+    [entry, ..rest] -> {
+      let replies =
+        list.filter(history, fn(row) { sent(row) && acknowledged(row, [entry]) })
+      let before = case replies {
+        [row, ..] -> card(row, " · Acknowledged", t)
+        [] -> []
+      }
+      let current = list.append(before, card(entry, "", t))
+      list.append(current, cards(rest, history, t))
+    }
+  }
+}
+
 fn deliver(state: State, rows, prefix, stage, effect, t) {
   let ordered = list.reverse(rows)
   let batch = fit(ordered, message, 60_000, t)
@@ -125,7 +172,7 @@ fn deliver(state: State, rows, prefix, stage, effect, t) {
     })
   finish(
     State(..state, history: history, introduced: state.introduced || introduce),
-    [effect(body)],
+    effect(body, cards(batch, state.history, t)),
   )
 }
 
@@ -137,8 +184,24 @@ fn waiting(state: State, t) {
     })
   case rows, state.busy {
     [], _ -> finish(state, [])
-    _, True -> deliver(state, rows, "", Steered, l.Steer, t)
-    _, False -> deliver(state, rows, "", Submitted, l.Submit, t)
+    _, True ->
+      deliver(
+        state,
+        rows,
+        "",
+        Steered,
+        fn(body, nodes) { [l.SteerWith(body, nodes)] },
+        t,
+      )
+    _, False ->
+      deliver(
+        state,
+        rows,
+        "",
+        Submitted,
+        fn(body, nodes) { [l.SubmitWith(body, nodes)] },
+        t,
+      )
   }
 }
 
@@ -301,7 +364,14 @@ fn send(state: State, call, args, t) {
     "", _, _ -> reject(state, "to is required")
     _, "", _ -> reject(state, "message is required")
     _, _, [_, ..] ->
-      deliver(state, pending, withheld, fn(_) { Withheld(call) }, l.reply, t)
+      deliver(
+        state,
+        pending,
+        withheld,
+        fn(_) { Withheld(call) },
+        fn(body, nodes) { [l.Display(nodes), l.reply(body)] },
+        t,
+      )
     _, _, [] ->
       case
         reply == ""
@@ -374,6 +444,7 @@ pub fn update(state: State, event: l.Event, t: l.Text) {
         <> d.field(data, "recipientId")
         <> "."
       finish(State(..state, history: [Entry(data, Sent), ..state.history]), [
+        l.Display(card(Entry(data, Sent), " · Queued", t)),
         l.reply(label),
       ])
     }
@@ -392,6 +463,20 @@ pub fn update(state: State, event: l.Event, t: l.Text) {
   }
 }
 
+fn inbox(sender, path, text, priority, reply) {
+  l.Inbox(
+    d.Obj([
+      d.Field("id", d.Str("in-" <> text)),
+      d.Field("sentAt", d.Num(1000)),
+      d.Field("senderId", d.Str(sender)),
+      d.Field("senderProjectPath", d.Str(path)),
+      d.Field("message", d.Str(text)),
+      d.Field("priority", d.Str(priority)),
+      d.Field("replyTo", d.Str(reply)),
+    ]),
+  )
+}
+
 pub fn scenarios() {
   let incoming =
     l.Inbox(
@@ -404,8 +489,71 @@ pub fn scenarios() {
         d.Field("message", d.Str("Ready for review")),
       ]),
     )
+  let path = "~/dev/projects/swarm/main"
+  let message =
+    inbox(
+      "98fc71a2-21ae-4051-978f-35b895533cf9",
+      path,
+      "Ready for review",
+      "normal",
+      "",
+    )
+  let urgent =
+    inbox(
+      "98fc71a2-21ae-4051-978f-35b895533cf9",
+      path,
+      "Hold the release until the integration tests finish. The latest build still drops replies when switching between projects.",
+      "urgent",
+      "",
+    )
+  let reply =
+    inbox(
+      "98fc71a2-21ae-4051-978f-35b895533cf9",
+      path,
+      "All checks passed",
+      "normal",
+      "m1",
+    )
+  let send = fn(id, priority, message) {
+    l.Queued(
+      d.Obj([
+        d.Field("id", d.Str(id)),
+        d.Field("sentAt", d.Num(2000)),
+        d.Field("recipientId", d.Str("98fc71a2-21ae-4051-978f-35b895533cf9")),
+        d.Field("recipientProjectPath", d.Str(path)),
+        d.Field("priority", d.Str(priority)),
+        d.Field("message", d.Str(message)),
+      ]),
+    )
+  }
+  let queued = send("m1", "normal", "Can you check CI?")
+  let stop = send("m2", "urgent", "Stop the deployment immediately")
+  let shared = "~/dev/projects/pank/main"
+  let first =
+    inbox(
+      "61b09abf-4076-4442-9000-020a90b9be77",
+      shared,
+      "Reviewing the patch",
+      "normal",
+      "",
+    )
+  let second =
+    inbox(
+      "e899a032-27cc-4ff2-b2b4-75be0b8d062b",
+      shared,
+      "Tests passed",
+      "normal",
+      "",
+    )
   [
     l.scenario("incoming", incoming, []),
     l.scenario("unread", l.TurnStarted(l.User), [incoming]),
+    l.scenario("same-project", first, [second]),
+    l.scenario("design", message, [urgent, queued, reply, stop]),
+    l.scenario("message", message, []),
+    l.scenario("urgent", urgent, []),
+    l.scenario("reply", reply, []),
+    l.scenario("queued", queued, []),
+    l.scenario_after("acknowledged", [queued], reply, []),
   ]
 }

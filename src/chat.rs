@@ -124,6 +124,7 @@ pub enum Update {
         name: String,
     },
     Steered(String),
+    SteeredCards(Vec<pank_gleam::contracts::chat::Node>),
     Switched(Box<Provider>),
     Tool {
         call: String,
@@ -2110,12 +2111,17 @@ async fn deliver_steering(
 ) -> Result<(), Error> {
     let permit = output.reserve().await?;
     let mut delivered = None;
-    steering::pop(queue, |message| {
-        let user = serde_json::json!({"role":"user","content":message});
-        input.history.push(user);
+    steering::pop(queue, |message, rows| {
         let text = message.clone();
         delivered = Some(text);
-        let event = Update::Steered(message);
+        let (user, event) = if rows.is_empty() {
+            let user = serde_json::json!({"role":"user","content":message});
+            (user, Update::Steered(message))
+        } else {
+            let user = serde_json::json!({"role":"user","content":message,"display_badges":rows});
+            (user, Update::SteeredCards(rows))
+        };
+        input.history.push(user);
         permit.send(event);
     });
     if let Some(text) = delivered {

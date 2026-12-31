@@ -1,4 +1,5 @@
 import listeners/woodpecker
+import pank/chat as c
 import pank/document as d
 import pank/list
 import pank/listener as l
@@ -59,11 +60,32 @@ fn baseline(rows) {
   subscribe(woodpecker.register().initial, "branch", "main", rows)
 }
 
+fn summary(row) {
+  case row {
+    c.Row([
+      _,
+      c.Style(role, c.Text(icon)),
+      _,
+      c.Style("muted", c.Text(detail)),
+      c.Style(_, c.Style("bold", c.Text(label))),
+      _,
+      _,
+    ]) -> #(icon, role, detail, label)
+    _ -> panic as "Expected a pipeline row"
+  }
+}
+
 fn displayed(effects) {
   case effects {
-    [l.Publish(..), l.Report("status", report), l.Display(cards), l.Timer(..)] -> {
+    [
+      l.Publish(..),
+      l.Report("status", report),
+      l.Display([c.Text(""), ..cards]),
+      l.Timer(..),
+    ] -> {
       assert d.get(report, "recent") == d.Arr([])
-      cards
+      let assert [c.Text(""), ..rows] = list.reverse(cards)
+      list.map(list.reverse(rows), summary)
     }
     _ -> panic as "Expected a display-only baseline"
   }
@@ -78,8 +100,8 @@ pub fn mixed_baseline_displays_only_active_pipelines_test() {
   let first = baseline(rows)
   assert displayed(first.effects)
     == [
-      l.Badge("○ CI  org/repo · #6 · main · abc · ", "Pending", l.Quiet, ""),
-      l.Badge("● CI  org/repo · #4 · main · abc · ", "Running", l.Active, ""),
+      #("○ ", "muted", "  org/repo · #6 · main · abc · ", "Pending"),
+      #("● ", "number", "  org/repo · #4 · main · abc · ", "Running"),
     ]
   let unchanged = fetched(first.state, branch, d.Arr(rows))
   let assert [l.Publish(..), l.Report(..), l.Timer(..)] = unchanged.effects
@@ -90,7 +112,7 @@ pub fn completed_baseline_is_kept_for_status_and_changes_test() {
   let rows = [pipeline(5, "failure", "abc"), passed]
   let first = baseline(rows)
   assert displayed(first.effects)
-    == [l.Badge("○ CI  org/repo · ", "Waiting for pipeline", l.Quiet, "")]
+    == [#("○ ", "muted", "  org/repo · ", "Waiting for pipeline")]
   let status =
     update(first.state, l.Invoke("2", "woodpecker_status", d.Obj([]), "[]"))
   assert status.effects
@@ -108,7 +130,14 @@ pub fn completed_baseline_is_kept_for_status_and_changes_test() {
       d.Arr([pipeline(5, "running", "abc"), passed]),
     )
   let assert [
-    l.SubmitWith(_, [l.Badge(_, "Running", ..)]),
+    l.SubmitWith(
+      _,
+      [
+        _,
+        c.Row([_, _, _, _, c.Style(_, c.Style("bold", c.Text("Running"))), _, _]),
+        _,
+      ],
+    ),
     l.Publish(..),
     l.Report(..),
     l.Timer(..),
@@ -119,20 +148,34 @@ pub fn overlapping_watches_each_notify_on_completion_test() {
   let rows = [pipeline(4, "running", sha)]
   let first = baseline(rows)
   let second = subscribe(first.state, "commit", sha, rows)
-  let assert [l.Badge(_, "Running", ..)] = displayed(first.effects)
+  let assert [#(_, _, _, "Running")] = displayed(first.effects)
   assert displayed(second.effects) == displayed(first.effects)
   let done = d.Arr([pipeline(4, "success", sha)])
   let commit = "org/repo commit " <> sha
   let result = fetched(second.state, branch, done)
   let other = fetched(result.state, commit, done)
   let assert [
-    l.SubmitWith(_, [l.Badge(_, "Passed", ..)]),
+    l.SubmitWith(
+      _,
+      [
+        _,
+        c.Row([_, _, _, _, c.Style(_, c.Style("bold", c.Text("Passed"))), _, _]),
+        _,
+      ],
+    ),
     l.Publish(..),
     l.Report(..),
     l.Timer(..),
   ] = result.effects
   let assert [
-    l.SubmitWith(_, [l.Badge(_, "Passed", ..)]),
+    l.SubmitWith(
+      _,
+      [
+        _,
+        c.Row([_, _, _, _, c.Style(_, c.Style("bold", c.Text("Passed"))), _, _]),
+        _,
+      ],
+    ),
     l.Publish(..),
     l.Report(..),
     l.Timer(..),
@@ -177,7 +220,7 @@ const unavailable =
 
 fn submission(effects) {
   case effects {
-    [l.SubmitWith(message, [_]), l.Publish(..), l.Report(..)] -> message
+    [l.SubmitWith(message, [_, _, _]), l.Publish(..), l.Report(..)] -> message
     _ -> panic as "Expected a single diagnosis without further downloads"
   }
 }
@@ -229,5 +272,5 @@ pub fn running_scenario_replays_service_responses_test() {
   let initial = woodpecker.register().initial
   let text = helpers()
   let effects = l.replay(initial, running.input, text, woodpecker.update)
-  let assert [l.Badge(_, "Running", l.Active, _)] = displayed(effects)
+  let assert [#(_, "number", _, "Running")] = displayed(effects)
 }

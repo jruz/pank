@@ -74,8 +74,15 @@
           <div class="terminal" :key="ui.scenario">
             <article v-for="[name,rows] in previews" :key="name">
               <h2>{{ name }}</h2>
-              <div class="row" v-for="row in rows">
-                <span v-for="part in row" v-bind="binding(part.style)"
+              <div
+                class="row"
+                v-for="row in rows"
+                :class="{ 'fit-line': row.some(part => part.fit) }"
+              >
+                <span
+                  v-for="part in row"
+                  :class="{ fit: part.fit, bold: part.bold }"
+                  v-bind="binding(part.style)"
                   >{{ part.text }}</span
                 >
               </div>

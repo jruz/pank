@@ -1,4 +1,4 @@
-use super::{document, sources};
+use super::{chat, document, sources, ui_schema};
 use crate::{
     boundary::{self, count, text, variant},
     primitives::{self, Module},
@@ -157,24 +157,9 @@ pub enum Effect {
     Submit(String),
     Steer(String),
     Notice(String),
-    Display(Vec<Badge>),
-    SubmitWith(String, Vec<Badge>),
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-pub enum Tone {
-    Quiet,
-    Active,
-    Positive,
-    Negative,
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-pub struct Badge {
-    pub prefix: String,
-    pub label: String,
-    pub tone: Tone,
-    pub suffix: String,
+    Display(Vec<chat::Node>),
+    SubmitWith(String, Vec<chat::Node>),
+    SteerWith(String, Vec<chat::Node>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +209,9 @@ pub(crate) fn modules(source: &str) -> Vec<Module> {
             include_str!("../../../../extensions/src/pank/document.gleam"),
         ),
         primitives::module("pank/sources", sources::SOURCE),
+        primitives::module("pank/facts", primitives::FACTS),
+        primitives::module("pank/status", ui_schema::STATUS_SOURCE),
+        primitives::module("pank/chat", chat::SOURCE),
         primitives::list_module(),
         primitives::module(
             "pank/scenario",
@@ -371,29 +359,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     schema::variants(module, "Scope", &[("Session", &[]), ("Turn", &[])])?;
     schema::variants(
         module,
-        "Tone",
-        &[
-            ("Quiet", &[]),
-            ("Active", &[]),
-            ("Positive", &[]),
-            ("Negative", &[]),
-        ],
-    )?;
-    schema::variants(
-        module,
-        "Badge",
-        &[(
-            "Badge",
-            &[
-                "prefix: String",
-                "label: String",
-                "tone: Tone",
-                "suffix: String",
-            ],
-        )],
-    )?;
-    schema::variants(
-        module,
         "Effect",
         &[
             (
@@ -425,8 +390,9 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Submit", &["String"]),
             ("Steer", &["String"]),
             ("Notice", &["String"]),
-            ("Display", &["List(Badge)"]),
-            ("SubmitWith", &["String", "List(Badge)"]),
+            ("Display", &["List(pank/chat.Node)"]),
+            ("SubmitWith", &["String", "List(pank/chat.Node)"]),
+            ("SteerWith", &["String", "List(pank/chat.Node)"]),
         ],
     )?;
     schema::variants(
@@ -673,61 +639,51 @@ fn operation(value: &Value) -> Result<Operation, String> {
         }
     }
 }
-fn badge(item: &Value) -> Result<Badge, String> {
-    let (
-        0,
-        [
-            Value::Text(prefix),
-            Value::Text(label),
-            style,
-            Value::Text(suffix),
-        ],
-    ) = record(item)?
-    else {
-        {
-            let reason = "Invalid badge".into();
-            return Err(reason);
-        };
-    };
-    let tone = match record(style)? {
-        (0, []) => Tone::Quiet,
-        (1, []) => Tone::Active,
-        (2, []) => Tone::Positive,
-        (3, []) => Tone::Negative,
-        _ => {
-            let reason = "Invalid badge tone".into();
-            return Err(reason);
+fn clean_node(node: &mut chat::Node) {
+    use chat::Node;
+    let clean = |text: &mut String| text.retain(|ch| !ch.is_control());
+    match node {
+        Node::Empty => {}
+        Node::Text(text) | Node::Highlight { code: text, .. } => clean(text),
+        Node::Row(nodes) | Node::Column(nodes) => nodes.iter_mut().for_each(clean_node),
+        Node::Fit { marker, child } => {
+            clean(marker);
+            clean_node(child);
         }
-    };
-    let clean = |text: &str| text.chars().filter(|c| !c.is_control()).collect::<String>();
-    let label = clean(label);
-    if label.trim().is_empty() {
-        {
-            let reason = "Missing badge label".into();
-            return Err(reason);
-        };
+        Node::Target { child, .. }
+        | Node::Style { child, .. }
+        | Node::Hyperlink { child, .. }
+        | Node::Fill(child) => clean_node(child),
+        Node::Grid {
+            bar,
+            rule,
+            cross,
+            end,
+            rows,
+            ..
+        } => {
+            for text in [bar, rule, cross, end] {
+                clean(text);
+            }
+            rows.iter_mut().flatten().for_each(clean_node);
+        }
     }
-    Ok(Badge {
-        prefix: clean(prefix),
-        label,
-        tone,
-        suffix: clean(suffix),
-    })
 }
 
-fn badges(item: &Value) -> Result<Vec<Badge>, String> {
+fn cards(item: &Value) -> Result<Vec<chat::Node>, String> {
     let Value::List(items) = item else {
         {
-            let reason = "Expected badges".into();
+            let reason = "Expected cards".into();
             return Err(reason);
         };
     };
-    let rows = run::items(items)
-        .map(badge)
+    let mut rows = run::items(items)
+        .map(chat::decode_node)
         .collect::<Result<Vec<_>, _>>()?;
+    rows.iter_mut().for_each(clean_node);
     if rows.is_empty() {
         {
-            let reason = "Missing badges".into();
+            let reason = "Missing cards".into();
             return Err(reason);
         };
     }
@@ -820,10 +776,16 @@ fn effect(item: &Value) -> Result<Effect, String> {
             let operation = Effect::Notice(name);
             Ok(operation)
         }
-        (15, [rows]) => badges(rows).map(Effect::Display),
+        (15, [rows]) => cards(rows).map(Effect::Display),
+        (17, [Value::Text(body), rows]) => {
+            let cards = cards(rows)?;
+            let message = body.to_string();
+            let effect = Effect::SteerWith(message, cards);
+            Ok(effect)
+        }
         (16, [Value::Text(body), rows]) => {
             let message = body.to_string();
-            let cards = badges(rows)?;
+            let cards = cards(rows)?;
             let effect = Effect::SubmitWith(message, cards);
             Ok(effect)
         }
@@ -842,7 +804,7 @@ pub struct Preview {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum Presentation {
-    Cards(Vec<Badge>),
+    Cards(Vec<chat::Node>),
     Message(String),
     Notice(String),
 }
@@ -855,7 +817,7 @@ fn project(mut preview: Preview, item: &Value) -> Result<Preview, String> {
         Effect::Withdraw(name) => {
             preview.facts.remove(&name);
         }
-        Effect::Display(rows) | Effect::SubmitWith(_, rows) => {
+        Effect::Display(rows) | Effect::SubmitWith(_, rows) | Effect::SteerWith(_, rows) => {
             let row = Presentation::Cards(rows);
             preview.rows.push(row);
         }

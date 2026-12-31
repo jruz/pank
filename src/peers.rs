@@ -89,6 +89,14 @@ pub struct Message {
     sent_at: u64,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Queued {
+    #[serde(flatten)]
+    message: Message,
+    recipient_project_path: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Agent {
@@ -371,7 +379,7 @@ pub fn list(directory: &path::Path) -> Result<Vec<Peer>, Error> {
     Ok(peers)
 }
 
-pub fn send(directory: &path::Path, draft: &str) -> Result<Message, Error> {
+pub fn send(directory: &path::Path, draft: &str) -> Result<Queued, Error> {
     let draft: Draft = serde_json::from_str(draft)?;
     if draft.recipient_id == draft.sender_id {
         return Err(Error::Recipient);
@@ -397,7 +405,10 @@ pub fn send(directory: &path::Path, draft: &str) -> Result<Message, Error> {
     };
     let response = exchange(stream, &request)?;
     match (request, response) {
-        (Request::Receive { message, .. }, Response::Accepted) => Ok(*message),
+        (Request::Receive { message, .. }, Response::Accepted) => Ok(Queued {
+            message: *message,
+            recipient_project_path: agent.project_path,
+        }),
         _ => Err(Error::Closed),
     }
 }

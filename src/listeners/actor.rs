@@ -110,9 +110,9 @@ pub struct Prepared {
 }
 
 enum Message {
-    Cards(Option<String>, Vec<pank_gleam::contracts::listener::Badge>),
+    Cards(Option<String>, Vec<pank_gleam::contracts::chat::Node>),
     Feedback(String),
-    Steer(String),
+    Steer(String, Vec<pank_gleam::contracts::chat::Node>),
     Submit(String),
 }
 struct Changes {
@@ -610,8 +610,13 @@ async fn stage(
                 let message = Message::Feedback(body);
                 messages.push(message);
             }
+            Ok((_, Effect::SteerWith(body, rows))) => {
+                let message = Message::Steer(body, rows);
+                messages.push(message);
+            }
             Ok((_, Effect::Steer(body))) => {
-                let message = Message::Steer(body);
+                let rows = Vec::new();
+                let message = Message::Steer(body, rows);
                 messages.push(message);
             }
             Ok((_, Effect::Fetch { key, request })) => {
@@ -683,12 +688,12 @@ fn commit(setup: &mut Setup, state: State, worklist: &mut PendingWork, changes: 
                 Notice::Cards(body, rows)
             }
             Message::Feedback(body) => Notice::Feedback(body),
-            Message::Steer(body) => {
+            Message::Steer(body, rows) => {
                 if let Some(active) = &setup.active {
                     let number = *setup.session.turn.borrow();
                     if matches!(active.has_changed(), Ok(false)) {
                         remember(setup, &body);
-                        steering::push_to_turn(&setup.session.steering, number, body);
+                        steering::push_cards_to_turn(&setup.session.steering, number, body, rows);
                     }
                 }
                 continue;
@@ -717,6 +722,7 @@ fn permit(main: bool, request: &Action) -> Result<(), Error> {
                 | Effect::Display(_)
                 | Effect::SubmitWith(..)
                 | Effect::Notice(_)
+                | Effect::SteerWith(..)
                 | Effect::Steer(_)
         )
     {
@@ -796,6 +802,7 @@ fn apply(
         | Effect::Display(_)
         | Effect::SubmitWith(..)
         | Effect::Submit(_)
+        | Effect::SteerWith(..)
         | Effect::Steer(_)
         | Effect::Notice(_) => {
             let reason = "Expected a tool invocation".into();

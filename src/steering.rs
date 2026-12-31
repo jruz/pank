@@ -8,6 +8,7 @@ enum Lifetime {
 
 struct Message {
     lifetime: Lifetime,
+    rows: Vec<pank_gleam::contracts::chat::Node>,
     text: String,
 }
 
@@ -23,6 +24,7 @@ pub struct Steering(watch::Sender<Queue>);
 pub fn push(queue: &Steering, text: String) {
     let message = Message {
         lifetime: Lifetime::Session,
+        rows: Vec::new(),
         text,
     };
     queue
@@ -31,12 +33,23 @@ pub fn push(queue: &Steering, text: String) {
 }
 
 pub fn push_to_turn(queue: &Steering, turn: u64, text: String) {
+    let rows = Vec::new();
+    push_cards_to_turn(queue, turn, text, rows);
+}
+
+pub fn push_cards_to_turn(
+    queue: &Steering,
+    turn: u64,
+    text: String,
+    rows: Vec<pank_gleam::contracts::chat::Node>,
+) {
     queue.0.send_if_modified(|pending| {
         if pending.running != Some(turn) {
             return false;
         }
         let message = Message {
             lifetime: Lifetime::Turn,
+            rows,
             text,
         };
         pending.messages.push_back(message);
@@ -59,11 +72,11 @@ pub fn end_turn(queue: &Steering) {
 
 pub fn pop<Deliver>(queue: &Steering, deliver: Deliver)
 where
-    Deliver: FnOnce(String),
+    Deliver: FnOnce(String, Vec<pank_gleam::contracts::chat::Node>),
 {
     queue.0.send_modify(|pending| {
         if let Some(message) = pending.messages.pop_front() {
-            deliver(message.text);
+            deliver(message.text, message.rows);
         }
     });
 }

@@ -9,7 +9,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
-const SOURCE: &str = include_str!("../../../../extensions/src/pank/chat.gleam");
+pub(super) const SOURCE: &str = include_str!("../../../../extensions/src/pank/chat.gleam");
 
 const VALID_ROLES: &[&str] = &[
     "accent",
@@ -132,7 +132,7 @@ pub(crate) enum Input {
     Tools(ToolsSnapshot),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum Node {
     Empty,
     Text(String),
@@ -957,7 +957,7 @@ fn decode_bool(value: &Value, name: &str) -> Result<bool, String> {
     Ok(*flag)
 }
 
-fn decode_node(value: &Value) -> Result<Node, String> {
+pub(super) fn decode_node(value: &Value) -> Result<Node, String> {
     let Value::Record(record) = value else {
         let error = "Expected a chat Node".to_owned();
         return Err(error);

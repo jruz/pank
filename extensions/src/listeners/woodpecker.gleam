@@ -1,3 +1,4 @@
+import pank/chat as c
 import pank/document as d
 import pank/list
 import pank/listener as l
@@ -47,7 +48,7 @@ type Diagnosis {
     key: String,
     label: String,
     identity: String,
-    card: l.Badge,
+    card: c.Node,
     base: String,
     command: String,
     task: Task,
@@ -59,7 +60,7 @@ pub opaque type State {
     watches: List(Watch),
     diagnoses: List(Diagnosis),
     recent: List(d.Json),
-    pending: List(#(String, List(l.Badge))),
+    pending: List(#(String, List(c.Node))),
     busy: Bool,
   )
 }
@@ -184,25 +185,50 @@ fn pipeline(repo, p) {
   <> ")"
 }
 
+type Tone {
+  Quiet
+  Active
+  Positive
+  Negative
+}
+
 fn badge(prefix, label, tone, suffix) {
-  let icon = case tone {
-    l.Active -> "● "
-    l.Positive -> "✓ "
-    l.Negative -> "✗ "
-    l.Quiet -> "○ "
+  let #(icon, style) = case tone {
+    Active -> #("● ", "number")
+    Positive -> #("✓ ", "string")
+    Negative -> #("✗ ", "messages.error")
+    Quiet -> #("○ ", "muted")
   }
-  l.Badge(icon <> "CI  " <> prefix, label, tone, suffix)
+  let paint = fn(node) {
+    case tone {
+      Negative -> c.Target(style, node)
+      _ -> c.Style(style, node)
+    }
+  }
+  c.Row([
+    c.Text(" "),
+    paint(c.Text(icon)),
+    c.Style("bold", c.Style("accent", c.Text("CI"))),
+    c.Style("muted", c.Text("  " <> prefix)),
+    paint(c.Style("bold", c.Text(label))),
+    c.Style("muted", c.Text(suffix)),
+    c.Text(" "),
+  ])
+}
+
+fn panel(rows) {
+  [c.Text(""), ..list.append(rows, [c.Text("")])]
 }
 
 fn card(repo, p, t: l.Text) {
   let #(label, tone) = case d.field(p, "status") {
-    "success" -> #("Passed", l.Positive)
-    "failure" | "error" -> #("Failed", l.Negative)
-    "running" | "started" -> #("Running", l.Active)
-    "created" | "pending" -> #("Pending", l.Quiet)
-    "blocked" -> #("Blocked", l.Quiet)
-    "killed" | "canceled" | "cancelled" -> #("Cancelled", l.Quiet)
-    status -> #(status, l.Quiet)
+    "success" -> #("Passed", Positive)
+    "failure" | "error" -> #("Failed", Negative)
+    "running" | "started" -> #("Running", Active)
+    "created" | "pending" -> #("Pending", Quiet)
+    "blocked" -> #("Blocked", Quiet)
+    "killed" | "canceled" | "cancelled" -> #("Cancelled", Quiet)
+    status -> #(status, Quiet)
   }
   let target = case d.field(p, "event") {
     "tag" -> location(p)
@@ -300,8 +326,9 @@ fn finish(state: State, effects) {
   case state.busy, state.pending {
     False, [_, ..] -> {
       let messages = list.map(state.pending, fn(entry) { entry.0 })
+      let rows = cards(state.pending)
       l.Updated(State(..state, pending: []), [
-        l.SubmitWith(d.join(messages, "\n\n"), cards(state.pending)),
+        l.SubmitWith(d.join(messages, "\n\n"), panel(rows)),
         ..changes
       ])
     }
@@ -434,7 +461,7 @@ fn stop(state, w: Watch, reason, now) {
       summary,
       "Woodpecker CI: " <> summary <> ". Watch it again to resume.",
       [
-        badge(w.repo <> " · ", "Monitoring error", l.Negative, " · " <> reason),
+        badge(w.repo <> " · ", "Monitoring error", Negative, " · " <> reason),
       ],
       now,
     )
@@ -874,11 +901,11 @@ fn receive(state, w: Watch, id, rows, now, t) {
     _ -> {
       let badges = case list.filter(selected, active) {
         [] -> [
-          badge(w.repo <> " · ", "Waiting for pipeline", l.Quiet, ""),
+          badge(w.repo <> " · ", "Waiting for pipeline", Quiet, ""),
         ]
         running -> list.map(running, fn(p) { card(w.repo, p, t) })
       }
-      finish(next, [l.Display(badges), timer])
+      finish(next, [l.Display(panel(badges)), timer])
     }
   }
 }

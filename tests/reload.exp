@@ -1725,7 +1725,9 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane "send $recipient normal run the tests" Enter
     settled "queued: run the tests"
     set pane $second
-    screen "from: $sender"
+    screen " · [string range $sender 0 7]"
+    screen "run the tests"
+    absent "message-id:"
     set pane $first:0
     exec tmux send-keys -t $pane "send $recipient normal also check errors" Enter
     set pane $second

@@ -257,40 +257,13 @@ fn widget(
             }
         }
         Row::Cards(rows) => {
-            use pank_gleam::contracts::listener::Tone;
-            let lines = rows
-                .iter()
-                .map(|badge| {
-                    let color = match badge.tone {
-                        Tone::Active => colors.number,
-                        Tone::Negative => labels.error,
-                        Tone::Positive => colors.string,
-                        Tone::Quiet => colors.muted,
-                    };
-                    let mut line = if let Some((heading, detail)) = badge.prefix.split_once("  ")
-                        && let Some((icon, title)) = heading.split_once(' ')
-                    {
-                        Line::from(vec![
-                            icon.to_owned().fg(color),
-                            " ".into(),
-                            title.to_owned().fg(colors.accent).bold(),
-                            "  ".into(),
-                            detail.to_owned().fg(colors.muted),
-                        ])
-                    } else {
-                        Line::from(vec![badge.prefix.clone().fg(colors.muted)])
-                    };
-                    let label = badge.label.clone().fg(color).bold();
-                    let suffix = badge.suffix.clone().fg(colors.muted);
-                    line.push_span(label);
-                    line.push_span(suffix);
-                    line
-                })
-                .collect();
+            let children = rows.clone();
+            let content = chat::Node::Column(children);
+            let document = render_content(&content, colors, area.width, 0);
             Message {
-                destinations: render::Destinations::new(),
-                inset: card_inset(area),
-                lines,
+                destinations: document.destinations,
+                inset: Padding::ZERO,
+                lines: document.lines,
                 style: Style::new(),
             }
         }

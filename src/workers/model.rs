@@ -261,7 +261,7 @@ pub fn apply(
         | chat::Update::Started { .. }
         | chat::Update::Tool { .. } => transcript::tool(tools, update),
         chat::Update::MessageUpdate(value) => output.push_str(&value),
-        chat::Update::Steered(_) => {
+        chat::Update::SteeredCards(_) | chat::Update::Steered(_) => {
             output.clear();
         }
     }

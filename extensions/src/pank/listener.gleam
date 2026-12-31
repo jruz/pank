@@ -1,3 +1,4 @@
+import pank/chat
 import pank/document
 import pank/list
 import pank/scenario
@@ -103,17 +104,6 @@ pub type Scope {
   Turn
 }
 
-pub type Tone {
-  Quiet
-  Active
-  Positive
-  Negative
-}
-
-pub type Badge {
-  Badge(prefix: String, label: String, tone: Tone, suffix: String)
-}
-
 pub type Effect {
   Timer(key: String, milliseconds: Int, scope: Scope)
   Publish(name: String, value: sources.Fact)
@@ -130,8 +120,9 @@ pub type Effect {
   Submit(String)
   Steer(String)
   Notice(String)
-  Display(List(Badge))
-  SubmitWith(String, List(Badge))
+  Display(List(chat.Node))
+  SubmitWith(String, List(chat.Node))
+  SteerWith(String, List(chat.Node))
 }
 
 pub type Update(a) {

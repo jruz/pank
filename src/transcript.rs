@@ -48,7 +48,7 @@ pub struct Transcript {
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub enum Row {
     Assistant(String),
-    Cards(Vec<pank_gleam::contracts::listener::Badge>),
+    Cards(Vec<pank_gleam::contracts::chat::Node>),
     Compaction(String),
     Notice(String),
     Preview(Box<Self>),
@@ -97,6 +97,7 @@ pub fn tool(log: &mut tool_log::History, update: Update) {
         | Update::MessageUpdate(_)
         | Update::Notice(_)
         | Update::Resumed
+        | Update::SteeredCards(_)
         | Update::Steered(_)
         | Update::Switched(_)
         | Update::Waiting(_) => {}
@@ -126,6 +127,7 @@ pub fn append(view: &mut Transcript, row: Update) {
             view.stream = StreamState::Idle;
         }
         Update::Resumed => view.delay = None,
+        Update::SteeredCards(rows) => view.rows.push(Row::Cards(rows)),
         Update::Steered(message) => {
             dequeue(view, &message);
             user(view, message, Delivery::Sending);
