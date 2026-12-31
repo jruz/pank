@@ -30,9 +30,10 @@ def fixture []: nothing -> record {
     ^git remote add origin $"file://($remote)"
     write-workspace
     '[]' | save $state
+    write-recipes
     write-build-script
     write-mocks ($root | path join bin)
-    ^git add Cargo.toml Cargo.lock crates/member/Cargo.toml scripts/build.nu
+    ^git add Cargo.toml Cargo.lock crates/member/Cargo.toml scripts/build.nu justfile
     ^git commit --quiet --message initial
     push-fixture
     {
@@ -47,6 +48,20 @@ def fixture []: nothing -> record {
 
 def push-fixture []: nothing -> nothing {
     ^git push --quiet origin main
+}
+
+
+def write-recipes []: nothing -> nothing {
+    'check:
+
+test:
+    #!/usr/bin/env nu
+    if $env.NU_RELEASE_TEST_MODE == "test" { exit 23 }
+
+test-e2e:
+    #!/usr/bin/env nu
+    if $env.NU_RELEASE_TEST_MODE == "test-e2e" { exit 23 }
+' | save justfile
 }
 
 
@@ -105,6 +120,7 @@ def write-mocks [bin: path]: nothing -> nothing {
         def --wrapped main [...args: string] {
             assert equal $args [develop --no-update-lock-file --command just check test test-e2e]
             $"($env.REVISION)\n" | save --append $"($env.NU_RELEASE_TEST_STATE).checks"
+            ^just --justfile justfile ...($args | skip 4)
         }
     ' | save $nix
     let woodpecker = ($bin | path join woodpecker-cli)
@@ -205,6 +221,19 @@ def test-manifest-generate []: nothing -> nothing {
     assert equal $manifest.platforms.x86_64-linux.hash 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
     assert equal (remote-head $f.remote) $f.base
     rm --permanent --recursive $f.root
+}
+
+
+def test-release-stops-if-either-suite-fails []: nothing -> nothing {
+    for suite in [test test-e2e] {
+        let f = fixture
+        let result = (invoke $f [publish $VERSION] --mode $suite)
+        assert equal $result.exit_code 23 $result.stderr
+        assert not ($"($f.state).builds" | path exists)
+        assert equal (writes $f) []
+        assert equal (remote-head $f.remote) $f.base
+        rm --permanent --recursive $f.root
+    }
 }
 
 
