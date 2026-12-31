@@ -198,24 +198,6 @@ textarea {
 .tooltip b {
   color: var(--mint);
 }
-.spinner {
-  display: inline-block;
-  vertical-align: top;
-  overflow: hidden;
-  width: 1em;
-  height: 1lh;
-  margin-right: 1ch;
-}
-.spinner > span {
-  display: flex;
-  flex-direction: column;
-  animation: spin 0.9s steps(10) infinite;
-}
-@keyframes spin {
-  to {
-    transform: translateY(-100%);
-  }
-}
 .group {
   padding: 16px 18px;
   display: grid;
@@ -317,140 +299,23 @@ samp {
   overflow-wrap: anywhere;
   overflow: auto;
 }
-.history {
-  overflow: auto;
-  flex: 1 0 4lh;
-  scrollbar-width: thin;
-}
-.you,
-.pank {
-  padding: 1lh 2ch;
-}
-.history > * + * {
-  margin-top: 1lh;
-}
-p,
-pre,
-.code {
-  margin: 1lh 0 0;
-}
-.snippet {
+article {
+  padding: 1lh 0;
   white-space: pre-wrap;
 }
-pre {
-  font: inherit;
+article + article {
+  border-top: 1px solid var(--panel);
 }
-em {
-  color: var(--accent);
-  font-style: normal;
-}
-.string {
-  color: var(--string);
-}
-.muted {
+article h2,
+.empty {
   color: var(--muted);
+  text-transform: none;
 }
-.warning {
-  color: var(--warning);
+.row {
+  min-height: 1lh;
 }
-[data-ansi="foreground"] {
-  color: var(--foreground);
-}
-[data-ansi="darkgray"] {
-  color: var(--darkgray);
-}
-[data-ansi="cyan"] {
-  color: var(--cyan);
-}
-[data-ansi="yellow"] {
-  color: var(--yellow);
-}
-[data-ansi="red"] {
-  color: var(--red);
-}
-.pipeline,
-.messages:not(:empty),
-.activity {
-  margin: 1lh 1ch 0;
-}
-.prompt {
-  position: relative;
-  border: 1px solid;
-  border-radius: 0.45lh;
-  margin: 0.5lh 0.5ch;
-  padding: calc(0.5lh - 1px) 1.5ch;
-}
-.right,
-.title,
-.foot {
-  position: absolute;
-  background: var(--background);
-  padding: 0 1ch;
-  top: -0.5lh;
-  left: 1.5ch;
-}
-.right {
-  left: auto;
-  right: 1.5ch;
-}
-.status {
-  font-size: 0.92em;
-  flex-wrap: wrap;
-  gap: 0 2ch;
-}
-.status.inline div:empty {
-  display: none;
-}
-.status.grid {
-  display: grid;
-  grid-template-columns: 35ch 22ch auto;
-  gap: 0;
-}
-.status.grid div:nth-child(3n + 1) > span:first-child {
-  display: inline-block;
-  width: 9ch;
-}
-@container (width < 760px) {
-  .status.grid {
-    display: flex;
-    flex-wrap: wrap;
-    column-gap: 2ch;
-  }
-  .status div:empty {
-    display: none;
-  }
-}
-.overlay {
-  position: relative;
-  flex: 1;
-  margin: 0.5lh 0;
-  padding: 0.5lh 1ch;
-  border: 1px solid;
-}
-.title,
-.foot {
-  left: 0;
-  max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-}
-.foot {
-  top: auto;
-  bottom: -0.5lh;
-}
-.session-id {
-  float: right;
-}
-@container (width < 680px) {
-  .session-id {
-    display: none;
-  }
-}
-@container (width < 420px) {
-  .right {
-    top: auto;
-    bottom: -0.5lh;
-  }
+.group button {
+  margin: 3px;
 }
 @media (max-height: 820px), (max-width: 1180px) {
   .terminal {
@@ -512,12 +377,5 @@ em {
   }
   .terminal {
     padding: 1ch;
-  }
-  .legend {
-    font-size: 12px;
-    gap: 3px;
-  }
-  .legend i {
-    margin-left: 3px;
   }
 }

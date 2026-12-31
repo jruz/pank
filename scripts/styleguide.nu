@@ -20,6 +20,8 @@ def register [port: int] {
 }
 
 def main [] {
+    let catalog = (^sandbox cargo run --locked --package pank-gleam --example styleguide)
+    $catalog | save --force tmp/scenarios.json
     let ip = (^tailscale ip -4 | str trim)
     assert ($ip | is-not-empty) 'Missing Tailnet IPv4 address'
     let port = (port)

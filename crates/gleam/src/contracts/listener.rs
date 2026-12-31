@@ -963,25 +963,8 @@ pub(super) fn answer(
 
 #[cfg(test)]
 mod tests {
-    use super::{LISTENER, Presentation, Reply, Request};
-    use crate::{Profile, compiler};
-
-    fn register(
-        source: &str,
-    ) -> Result<std::collections::BTreeMap<String, super::Preview>, String> {
-        let modules = (LISTENER.modules)(source);
-        let mut compiler = compiler::new();
-        let mut profile = Profile::default();
-        let program = compiler::compile(&mut compiler, &modules, &mut profile)?;
-        let reply = super::answer(&program, &modules, Request::Register)?;
-        match reply {
-            Reply::Registered { scenarios, .. } => Ok(scenarios),
-            Reply::Updated { .. } => {
-                let reason = "Expected registration".to_owned();
-                Err(reason)
-            }
-        }
-    }
+    use super::Presentation;
+    use crate::contracts::scenario::listener_previews as register;
 
     #[test]
     fn listener_scenarios_are_required_and_render_from_initial_state() -> Result<(), String> {

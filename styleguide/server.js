@@ -3,12 +3,14 @@ import { watch } from "node:fs";
 const asset = (name) => () =>
   new Response(Bun.file(import.meta.dir + "/" + name));
 
+const catalog = await Bun.file("tmp/scenarios.json").json();
 const server = Bun.serve({
   hostname: "0.0.0.0",
   port: 4321,
   development: false,
   routes: {
     "/": asset("index.html"),
+    "/scenarios.json": () => Response.json(catalog),
     "/page.js": asset("page.js"),
     "/style.css": asset("style.css"),
   },

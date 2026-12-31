@@ -207,14 +207,137 @@ pub(super) fn render(
     Ok(catalog)
 }
 
+fn compile(modules: &[Module]) -> Result<run::Program, String> {
+    let program = crate::compiler::compile(
+        &mut crate::compiler::new(),
+        modules,
+        &mut crate::Profile::default(),
+    )?;
+    Ok(program)
+}
+
+pub fn bundled() -> Result<Catalog, String> {
+    let mut all = Catalog::new();
+    let mut add = |owner: &str, modules: Vec<Module>, surface: Surface| -> Result<(), String> {
+        let program = compile(&modules)?;
+        let catalog = render(&program, &modules, &surface)?;
+        all.extend(
+            catalog
+                .into_iter()
+                .map(|(name, view)| (format!("{owner}.{name}"), view)),
+        );
+        Ok(())
+    };
+    let facts = input::Facts {
+        commands: vec![],
+        presets: vec![],
+        phase: String::new(),
+        frame: String::new(),
+        messages: String::new(),
+        menu: input::Menu::Hidden,
+        panel: input::Panel::Closed,
+        targets: vec!["input.scrolled".into()],
+        roles: vec!["bold".into(), "accent".into(), "muted".into()],
+    };
+    add(
+        "ui.conversation",
+        (chat::CONVERSATION.modules)(include_str!(
+            "../../../../extensions/src/conversation.gleam"
+        )),
+        Surface::Conversation,
+    )?;
+    add(
+        "ui.activityline",
+        (chat::ACTIVITY.modules)(include_str!(
+            "../../../../extensions/src/activityline.gleam"
+        )),
+        Surface::Activity,
+    )?;
+    add(
+        "ui.messages",
+        (chat::MESSAGES.modules)(include_str!("../../../../extensions/src/messages.gleam")),
+        Surface::Messages,
+    )?;
+    add(
+        "ui.tools",
+        (chat::TOOLS.modules)(include_str!("../../../../extensions/src/tool_view.gleam")),
+        Surface::Tools,
+    )?;
+    add(
+        "ui.statusline",
+        (status::VIEW.modules)(include_str!("../../../../extensions/src/statusline.gleam")),
+        Surface::Status,
+    )?;
+    add(
+        "ui.cache",
+        (cache::VIEW.modules)(include_str!("../../../../extensions/src/cache.gleam")),
+        Surface::Cache,
+    )?;
+    add(
+        "ui.context",
+        (context::VIEW.modules)(include_str!("../../../../extensions/src/context.gleam")),
+        Surface::Context,
+    )?;
+    add(
+        "ui.block.block",
+        (panel::VIEW.modules)(include_str!("../../../../extensions/src/block.gleam")),
+        Surface::Panel,
+    )?;
+    add(
+        "ui.editor",
+        (input::VIEW.modules)(include_str!("../../../../extensions/src/input.gleam")),
+        Surface::Input(Box::new(facts)),
+    )?;
+    add(
+        "ui.layout",
+        (layout::VIEW.modules)(include_str!("../../../../extensions/src/layout.gleam")),
+        Surface::Layout,
+    )?;
+    add(
+        "ui.interface",
+        (interface::VIEW.modules)(include_str!("../../../../extensions/src/interface.gleam")),
+        Surface::Interface,
+    )?;
+    add(
+        "ui.help",
+        (commands::HELP.modules)(include_str!("../../../../extensions/src/help.gleam")),
+        Surface::Help,
+    )?;
+    add(
+        "ui.log",
+        (tools::LOG.modules)(include_str!("../../../../extensions/src/agent.gleam")),
+        Surface::Log,
+    )?;
+    add(
+        "ui.theme",
+        (theme::VIEW.modules)(include_str!("../../../../extensions/src/theme.gleam")),
+        Surface::Theme,
+    )?;
+    Ok(all)
+}
+
+pub fn listener_previews(
+    source: &str,
+) -> Result<BTreeMap<String, super::listener::Preview>, String> {
+    use super::listener;
+    let modules = (listener::LISTENER.modules)(source);
+    let program = crate::compiler::compile(
+        &mut crate::compiler::new(),
+        &modules,
+        &mut crate::Profile::default(),
+    )?;
+    match listener::answer(&program, &modules, listener::Request::Register)? {
+        listener::Reply::Registered { scenarios, .. } => Ok(scenarios),
+        listener::Reply::Updated { .. } => Err("Expected registration".to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Surface, input};
-    use crate::{Module, Profile, compiler};
+    use super::Surface;
+    use crate::Module;
     fn check(modules: Vec<Module>, surface: Surface) -> Result<(), String> {
-        let mut compiler = compiler::new();
-        let mut profile = Profile::default();
-        let program = compiler::compile(&mut compiler, &modules, &mut profile)?;
+        let program = super::compile(&modules)?;
         let catalog = super::render(&program, &modules, &surface)?;
         assert!(!catalog.is_empty());
         Ok(())
@@ -248,87 +371,7 @@ mod tests {
 
     #[test]
     fn bundled_ui_scenarios_render() -> Result<(), String> {
-        let facts = input::Facts {
-            commands: vec![],
-            presets: vec![],
-            phase: String::new(),
-            frame: String::new(),
-            messages: String::new(),
-            menu: input::Menu::Hidden,
-            panel: input::Panel::Closed,
-            targets: vec!["input.scrolled".into()],
-            roles: vec!["bold".into(), "accent".into(), "muted".into()],
-        };
-        check(
-            (super::chat::CONVERSATION.modules)(include_str!(
-                "../../../../extensions/src/conversation.gleam"
-            )),
-            Surface::Conversation,
-        )?;
-        check(
-            (super::chat::ACTIVITY.modules)(include_str!(
-                "../../../../extensions/src/activityline.gleam"
-            )),
-            Surface::Activity,
-        )?;
-        check(
-            (super::chat::MESSAGES.modules)(include_str!(
-                "../../../../extensions/src/messages.gleam"
-            )),
-            Surface::Messages,
-        )?;
-        check(
-            (super::chat::TOOLS.modules)(include_str!(
-                "../../../../extensions/src/tool_view.gleam"
-            )),
-            Surface::Tools,
-        )?;
-        check(
-            (super::status::VIEW.modules)(include_str!(
-                "../../../../extensions/src/statusline.gleam"
-            )),
-            Surface::Status,
-        )?;
-        check(
-            (super::cache::VIEW.modules)(include_str!("../../../../extensions/src/cache.gleam")),
-            Surface::Cache,
-        )?;
-        check(
-            (super::context::VIEW.modules)(include_str!(
-                "../../../../extensions/src/context.gleam"
-            )),
-            Surface::Context,
-        )?;
-        check(
-            (super::panel::VIEW.modules)(include_str!("../../../../extensions/src/block.gleam")),
-            Surface::Panel,
-        )?;
-        check(
-            (super::input::VIEW.modules)(include_str!("../../../../extensions/src/input.gleam")),
-            Surface::Input(Box::new(facts)),
-        )?;
-        check(
-            (super::layout::VIEW.modules)(include_str!("../../../../extensions/src/layout.gleam")),
-            Surface::Layout,
-        )?;
-        check(
-            (super::interface::VIEW.modules)(include_str!(
-                "../../../../extensions/src/interface.gleam"
-            )),
-            Surface::Interface,
-        )?;
-        check(
-            (super::commands::HELP.modules)(include_str!("../../../../extensions/src/help.gleam")),
-            Surface::Help,
-        )?;
-        check(
-            (super::tools::LOG.modules)(include_str!("../../../../extensions/src/agent.gleam")),
-            Surface::Log,
-        )?;
-        check(
-            (super::theme::VIEW.modules)(include_str!("../../../../extensions/src/theme.gleam")),
-            Surface::Theme,
-        )?;
+        assert!(!super::bundled()?.is_empty());
         Ok(())
     }
 }
