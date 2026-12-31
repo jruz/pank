@@ -2945,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "pank"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ast-grep-core",
  "ast-grep-language",
@@ -2981,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "pank-gleam"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "codespan-reporting",
  "ecow",
