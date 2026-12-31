@@ -222,7 +222,7 @@ pub fn select(
   models.select(input.0, input.1, input.2, input.3, input.4)
 }";
 
-pub(crate) fn config_modules(source: &str) -> Vec<Module> {
+pub fn config_modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/config", SOURCE),
         primitives::module("config", source),
@@ -230,7 +230,7 @@ pub(crate) fn config_modules(source: &str) -> Vec<Module> {
     ]
 }
 
-pub(crate) fn models_modules(source: &str) -> Vec<Module> {
+pub fn models_modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/config", SOURCE),
         primitives::module(

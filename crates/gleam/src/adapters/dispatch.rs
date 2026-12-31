@@ -4,7 +4,7 @@ use super::{
     theme, tools,
 };
 use crate::{primitives::Module, request::Request, run};
-pub(crate) fn answer(
+pub fn answer(
     program: &run::Program,
     modules: &[Module],
     request: Request,

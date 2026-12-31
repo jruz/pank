@@ -1,5 +1,10 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::config::*;
+pub use crate::adapters::config::{
+    AgentsMd, ConfiguredPreset, ContextOverride, FastMapping, McpAuth, McpConnection, McpServer,
+    ModelReply, ModelRequest, ModelSpec, Preference, Preset, ProviderCatalog, SavedCatalog,
+    SelectionAction, SelectionOutcome, Settings, SkillDiscovery, Subagent,
+};
+use crate::adapters::config::{config_modules, models_modules};
 use std::marker::PhantomData;
 
 pub const CONFIG: Contract<(), Settings> = Contract {

@@ -8,7 +8,6 @@ use crate::{
     adapters::{catalog::Surface, scenario::render},
     primitives::{Error, Module},
     protocol::Call,
-    run,
 };
 
 pub async fn validate<I, O>(feature: &mut Feature<I, O>, data: I) -> Result<Catalog, Error> {
@@ -34,31 +33,30 @@ pub async fn validate<I, O>(feature: &mut Feature<I, O>, data: I) -> Result<Cata
         Request::Panel(_) => Surface::Panel,
         Request::Status(_) => Surface::Status,
         Request::Theme => Surface::Theme,
-        _ => return Ok(Catalog::new()),
+        _ => {
+            let empty = Catalog::new();
+            return Ok(empty);
+        }
     };
-    let call = Call::Request(Request::Scenarios(surface));
+    let request = Request::Scenarios(surface);
+    let call = Call::Request(request);
     crate::runtime::invoke(&mut feature.program, call, 0).await
-}
-
-fn compile(modules: &[Module]) -> Result<run::Program, String> {
-    let program = crate::compiler::compile(
-        &mut crate::compiler::new(),
-        modules,
-        &mut crate::primitives::Profile::default(),
-    )?;
-    Ok(program)
 }
 
 pub fn bundled() -> Result<Catalog, String> {
     let mut all = Catalog::new();
-    let mut add = |owner: &str, modules: Vec<Module>, surface: Surface| -> Result<(), String> {
-        let program = compile(&modules)?;
+    let mut add = |owner: &str,
+                   modules: fn(&str) -> Vec<Module>,
+                   source: &str,
+                   surface: Surface|
+     -> Result<(), String> {
+        let modules = modules(source);
+        let program = crate::compiler::standalone(&modules)?;
         let catalog = render(&program, &modules, &surface)?;
-        all.extend(
-            catalog
-                .into_iter()
-                .map(|(name, view)| (format!("{owner}.{name}"), view)),
-        );
+        let previews = catalog
+            .into_iter()
+            .map(|(name, view)| (format!("{owner}.{name}"), view));
+        all.extend(previews);
         Ok(())
     };
     let facts = input::Facts {
@@ -74,76 +72,88 @@ pub fn bundled() -> Result<Catalog, String> {
     };
     add(
         "ui.conversation",
-        (chat::CONVERSATION.modules)(include_str!(
-            "../../../../extensions/src/conversation.gleam"
-        )),
+        chat::CONVERSATION.modules,
+        include_str!("../../../../extensions/src/conversation.gleam"),
         Surface::Conversation,
     )?;
     add(
         "ui.activityline",
-        (chat::ACTIVITY.modules)(include_str!(
-            "../../../../extensions/src/activityline.gleam"
-        )),
+        chat::ACTIVITY.modules,
+        include_str!("../../../../extensions/src/activityline.gleam"),
         Surface::Activity,
     )?;
     add(
         "ui.messages",
-        (chat::MESSAGES.modules)(include_str!("../../../../extensions/src/messages.gleam")),
+        chat::MESSAGES.modules,
+        include_str!("../../../../extensions/src/messages.gleam"),
         Surface::Messages,
     )?;
     add(
         "ui.tools",
-        (chat::TOOLS.modules)(include_str!("../../../../extensions/src/tool_view.gleam")),
+        chat::TOOLS.modules,
+        include_str!("../../../../extensions/src/tool_view.gleam"),
         Surface::Tools,
     )?;
     add(
         "ui.statusline",
-        (status::VIEW.modules)(include_str!("../../../../extensions/src/statusline.gleam")),
+        status::VIEW.modules,
+        include_str!("../../../../extensions/src/statusline.gleam"),
         Surface::Status,
     )?;
     add(
         "ui.cache",
-        (cache::VIEW.modules)(include_str!("../../../../extensions/src/cache.gleam")),
+        cache::VIEW.modules,
+        include_str!("../../../../extensions/src/cache.gleam"),
         Surface::Cache,
     )?;
     add(
         "ui.context",
-        (context::VIEW.modules)(include_str!("../../../../extensions/src/context.gleam")),
+        context::VIEW.modules,
+        include_str!("../../../../extensions/src/context.gleam"),
         Surface::Context,
     )?;
     add(
         "ui.block.block",
-        (panel::VIEW.modules)(include_str!("../../../../extensions/src/block.gleam")),
+        panel::VIEW.modules,
+        include_str!("../../../../extensions/src/block.gleam"),
         Surface::Panel,
     )?;
+    let facts = Box::new(facts);
+    let editor = Surface::Input(facts);
     add(
         "ui.editor",
-        (input::VIEW.modules)(include_str!("../../../../extensions/src/input.gleam")),
-        Surface::Input(Box::new(facts)),
+        input::VIEW.modules,
+        include_str!("../../../../extensions/src/input.gleam"),
+        editor,
     )?;
     add(
         "ui.layout",
-        (layout::VIEW.modules)(include_str!("../../../../extensions/src/layout.gleam")),
+        layout::VIEW.modules,
+        include_str!("../../../../extensions/src/layout.gleam"),
         Surface::Layout,
     )?;
     add(
         "ui.interface",
-        (interface::VIEW.modules)(include_str!("../../../../extensions/src/interface.gleam")),
+        interface::VIEW.modules,
+        include_str!("../../../../extensions/src/interface.gleam"),
         Surface::Interface,
     )?;
     add(
         "ui.help",
-        (commands::HELP.modules)(include_str!("../../../../extensions/src/help.gleam")),
+        commands::HELP.modules,
+        include_str!("../../../../extensions/src/help.gleam"),
         Surface::Help,
     )?;
     add(
         "ui.log",
-        (tools::LOG.modules)(include_str!("../../../../extensions/src/agent.gleam")),
+        tools::LOG.modules,
+        include_str!("../../../../extensions/src/agent.gleam"),
         Surface::Log,
     )?;
     add(
         "ui.theme",
-        (theme::VIEW.modules)(include_str!("../../../../extensions/src/theme.gleam")),
+        theme::VIEW.modules,
+        include_str!("../../../../extensions/src/theme.gleam"),
         Surface::Theme,
     )?;
     Ok(all)
@@ -154,7 +164,7 @@ mod tests {
     use super::Surface;
     use crate::primitives::Module;
     fn check(modules: Vec<Module>, surface: Surface) -> Result<(), String> {
-        let program = super::compile(&modules)?;
+        let program = crate::compiler::standalone(&modules)?;
         let catalog = super::render(&program, &modules, &surface)?;
         assert!(!catalog.is_empty());
         Ok(())

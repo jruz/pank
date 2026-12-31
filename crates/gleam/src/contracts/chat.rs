@@ -1,5 +1,16 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::chat::*;
+pub(crate) use crate::adapters::chat::Input;
+pub use crate::adapters::chat::{
+    Activity, ActivityOutput, ActivitySnapshot, CacheWindow, CallDetail, CallStatus,
+    ConversationItem, ConversationOutput, ConversationSnapshot, DelegationKind, EditLine, Inline,
+    LaunchCommand, LiveCall, LiveCallState, LiveOperation, MarkdownBlock, MessageRow,
+    MessagesSnapshot, Moment, Node, Pause, RenderedItem, ResponseFrame, RestoredCallState,
+    RestoredOperation, Retry, SessionActivity, SettledOutcome, ShellOutput, Snippet, ToolCardItem,
+    ToolMode, ToolPanel, ToolsOutput, ToolsSnapshot, WorkerCard, WorkerSettlement, WorkerState,
+};
+use crate::adapters::chat::{
+    activity_modules, conversation_modules, messages_modules, tools_modules,
+};
 use std::marker::PhantomData;
 
 pub const CONVERSATION: Contract<ConversationSnapshot, Option<ConversationOutput>> = Contract {

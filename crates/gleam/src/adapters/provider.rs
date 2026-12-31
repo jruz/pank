@@ -179,7 +179,7 @@ const ENTRY: &str = "import adapter
 import pank/provider
 pub fn handle(event: provider.Event) -> provider.Reply { adapter.handle(event) }";
 
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module(
             "pank/document",

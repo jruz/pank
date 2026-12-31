@@ -178,7 +178,7 @@ async fn prepare(cached: Option<Evaluator>, program: &Program) -> Result<Evaluat
     Ok(evaluator)
 }
 
-pub(crate) async fn invoke<T: serde::de::DeserializeOwned>(
+pub(super) async fn invoke<T: serde::de::DeserializeOwned>(
     program: &mut Program,
     call: Call,
     size: usize,

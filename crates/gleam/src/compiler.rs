@@ -94,6 +94,12 @@ fn compile_module(
     Ok(checked)
 }
 
+pub fn standalone(modules: &[Module]) -> Result<run::Program, String> {
+    let mut compiler = new();
+    let mut profile = Profile::default();
+    compile(&mut compiler, modules, &mut profile)
+}
+
 pub fn compile(
     compiler: &mut Compiler,
     modules: &[Module],

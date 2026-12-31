@@ -26,7 +26,7 @@ import theme
 import pank/theme as t
 pub fn render(_input:Bool) -> List(t.Declaration) {theme.render()}
 pub fn scenarios(_: Nil) -> List(scenario.Scenario(Nil)) { scenario.single(\"palette\") }";
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/theme", SOURCE),
         primitives::module(

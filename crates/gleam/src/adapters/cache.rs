@@ -23,7 +23,7 @@ import pank/status as s
 pub fn render(data: s.Optional(s.Timing)) -> s.CacheNotice { cache.render(data) }
 pub fn scenarios(_: Nil) -> List(scenario.Scenario(s.Optional(s.Timing))) { sample_status.cache() }";
 
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/facts", primitives::FACTS),
         primitives::module("pank/sources", sources::SOURCE),

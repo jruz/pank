@@ -45,7 +45,7 @@ import layout
 import pank/layout as l
 pub fn render(size:l.Viewport) -> l.Layout {layout.render(size)}
 pub fn scenarios(_: Nil) -> List(scenario.Scenario(l.Viewport)) { sample_layout.layout() }";
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/layout", SOURCE),
         primitives::module(
@@ -174,19 +174,25 @@ pub(super) fn render(
 
 pub(super) fn dimensions(input: &Value) -> Result<Size, String> {
     let Value::Record(viewport) = input else {
-        return Err("Expected a viewport".into());
+        let reason = "Expected a viewport".into();
+        return Err(reason);
     };
     let [Value::Record(size)] = viewport.fields.as_ref() else {
-        return Err("A layout scenario needs viewport dimensions".into());
+        let reason = "A layout scenario needs viewport dimensions".into();
+        return Err(reason);
     };
     let [Value::Integer(width), Value::Integer(height)] = size.fields.as_ref() else {
-        return Err("Invalid layout dimensions".into());
+        let reason = "Invalid layout dimensions".into();
+        return Err(reason);
     };
-    let dimension = |value| {
-        u16::try_from(value)
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| format!("Invalid layout dimension: {value}"))
+    let dimension = |value: i64| -> Result<u16, String> {
+        match u16::try_from(value) {
+            Ok(n) if n > 0 => Ok(n),
+            _ => {
+                let reason = format!("Invalid layout dimension: {value}");
+                Err(reason)
+            }
+        }
     };
     Ok(Size {
         width: dimension(*width)?,

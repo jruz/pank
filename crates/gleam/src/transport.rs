@@ -27,7 +27,7 @@ pub(crate) enum Role {
     Evaluator,
 }
 
-pub(crate) async fn start(executable: &Executable, role: Role) -> Result<Worker, Error> {
+pub(super) async fn start(executable: &Executable, role: Role) -> Result<Worker, Error> {
     let executable = executable.clone();
     tokio::task::spawn_blocking(move || launch(executable, role)).await?
 }
@@ -50,14 +50,14 @@ fn launch(executable: Executable, role: Role) -> Result<Worker, Error> {
     Ok(Worker { child, output })
 }
 
-pub(crate) async fn send(worker: &mut Worker, message: Message) -> Result<(), Error> {
+pub(super) async fn send(worker: &mut Worker, message: Message) -> Result<(), Error> {
     let bytes = rmp_serde::to_vec(&message)?;
     let input = worker.child.stdin.as_mut().ok_or(Error::Stopped)?;
     input.write_all(&bytes).await?;
     Ok(())
 }
 
-pub(crate) async fn invoke<T: serde::de::DeserializeOwned>(
+pub(super) async fn invoke<T: serde::de::DeserializeOwned>(
     worker: &mut Worker,
     request: &[u8],
 ) -> Result<Result<T, String>, Error> {
@@ -75,7 +75,7 @@ pub(crate) async fn invoke<T: serde::de::DeserializeOwned>(
 
 const MAX_FRAME: u64 = 16 * 1024 * 1024;
 
-pub(crate) fn encode_call(id: ImageId, call: Call, size: usize) -> Result<Vec<u8>, Error> {
+pub(super) fn encode_call(id: ImageId, call: Call, size: usize) -> Result<Vec<u8>, Error> {
     if size as u64 > MAX_FRAME {
         return Err(Error::TooLarge);
     }
@@ -87,7 +87,7 @@ pub(crate) fn encode_call(id: ImageId, call: Call, size: usize) -> Result<Vec<u8
     Ok(request)
 }
 
-pub(crate) fn encode(request: &impl Serialize, size: usize) -> Result<Vec<u8>, Error> {
+pub(super) fn encode(request: &impl Serialize, size: usize) -> Result<Vec<u8>, Error> {
     if size as u64 > MAX_FRAME {
         return Err(Error::TooLarge);
     }
@@ -99,7 +99,7 @@ pub(crate) fn encode(request: &impl Serialize, size: usize) -> Result<Vec<u8>, E
     Ok(bytes)
 }
 
-pub(crate) async fn exchange<T: serde::de::DeserializeOwned>(
+pub(super) async fn exchange<T: serde::de::DeserializeOwned>(
     worker: &mut Worker,
     bytes: &[u8],
 ) -> Result<Result<T, String>, Error> {
@@ -109,7 +109,7 @@ pub(crate) async fn exchange<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&line).map_err(Error::Message)
 }
 
-pub(crate) async fn receive(worker: &mut Worker) -> Result<Vec<u8>, Error> {
+pub(super) async fn receive(worker: &mut Worker) -> Result<Vec<u8>, Error> {
     let mut line = Vec::new();
     let mut reader = (&mut worker.output).take(MAX_FRAME);
     reader.read_until(b'\n', &mut line).await?;

@@ -73,7 +73,7 @@ pub fn module(name: &str, source: &str) -> Module {
     }
 }
 
-pub(crate) fn list_module() -> Module {
+pub(super) fn list_module() -> Module {
     let source = include_str!("../../../extensions/src/pank/list.gleam");
     module("pank/list", source)
 }

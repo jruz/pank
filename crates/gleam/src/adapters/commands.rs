@@ -524,7 +524,7 @@ import help
 pub fn render(_: Nil) -> h.View { help.render() }
 pub fn scenarios(_: Nil) -> List(scenario.Scenario(Nil)) { scenario.single(\"shortcuts\") }";
 
-pub(crate) fn command_modules(source: &str) -> Vec<Module> {
+pub fn command_modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/editor", editor::SOURCE),
         primitives::module(
@@ -537,7 +537,7 @@ pub(crate) fn command_modules(source: &str) -> Vec<Module> {
     ]
 }
 
-pub(crate) fn help_modules(source: &str) -> Vec<Module> {
+pub fn help_modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/help", HELP_SOURCE),
         primitives::module(

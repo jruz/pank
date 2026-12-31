@@ -1,5 +1,6 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::panel::*;
+use crate::adapters::panel::modules;
+pub use crate::adapters::panel::{Rows, Snapshot, Span};
 use std::marker::PhantomData;
 
 pub const VIEW: Contract<Snapshot, Option<Rows>> = Contract {

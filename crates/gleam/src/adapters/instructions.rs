@@ -65,7 +65,7 @@ const SKILL: [schema::Field<Skill>; 5] = [
     }),
 ];
 
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/instructions", SOURCE),
         primitives::module("instructions", source),

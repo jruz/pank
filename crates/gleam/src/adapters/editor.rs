@@ -222,7 +222,7 @@ pub struct Mouse {
 }
 
 pub(super) const SOURCE: &str = include_str!("../../../../extensions/src/pank/editor.gleam");
-pub(crate) fn keys_modules(source: &str) -> Vec<Module> {
+pub fn keys_modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/editor", SOURCE),
         primitives::module("keybindings", source),
@@ -235,7 +235,7 @@ pub fn keys(_: Nil) -> editor.Bindings { keybindings.bindings() }",
     ]
 }
 
-pub(crate) fn mouse_modules(source: &str) -> Vec<Module> {
+pub fn mouse_modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/editor", SOURCE),
         primitives::module("mouse", source),

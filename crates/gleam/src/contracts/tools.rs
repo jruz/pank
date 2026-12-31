@@ -1,5 +1,6 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::tools::*;
+use crate::adapters::tools::modules;
+pub use crate::adapters::tools::{Event, Strategy};
 use serde_json::Value as Json;
 use std::marker::PhantomData;
 

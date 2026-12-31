@@ -31,7 +31,7 @@ import pank/panel as p
 pub fn subscriptions(_: Nil) -> List(String) { panel.subscriptions() }
 pub fn render(data:p.Snapshot)->List(List(p.Span)){panel.render(data)}
 pub fn scenarios(_: Nil) -> List(scenario.Scenario(p.Snapshot)) { sample_panel.panel() }";
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/facts", primitives::FACTS),
         primitives::module("pank/sources", sources::SOURCE),

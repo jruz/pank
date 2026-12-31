@@ -110,7 +110,7 @@ import pank/document
 pub fn handle(event: tools.Event) -> document.Json { policy.handle(event) }
 pub fn scenarios(_:Nil)->List(scenario.Scenario(#(List(String), tools.Event))){sample_log.log()}";
 
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module(
             "pank/document",

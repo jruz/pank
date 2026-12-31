@@ -1,5 +1,9 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::editor::*;
+pub use crate::adapters::editor::{
+    Binding, Bindings, Completion, Condition, Gesture, KeyBehavior, Mouse, MouseRule, Pointer,
+    Rule, Secret, SelectionAction, Shortcut,
+};
+use crate::adapters::editor::{keys_modules, mouse_modules};
 use std::marker::PhantomData;
 use std::sync::Arc;
 

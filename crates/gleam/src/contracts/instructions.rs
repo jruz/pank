@@ -1,5 +1,6 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::instructions::*;
+use crate::adapters::instructions::modules;
+pub use crate::adapters::instructions::{Order, Reply, Request, SelectedSkill, Skill};
 use std::marker::PhantomData;
 
 pub const INSTRUCTIONS: Contract<Request, Reply> = Contract {

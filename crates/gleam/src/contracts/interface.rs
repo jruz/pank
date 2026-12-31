@@ -1,5 +1,6 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::interface::*;
+use crate::adapters::interface::modules;
+pub use crate::adapters::interface::{Destination, Event, Interface, Prompt};
 use std::marker::PhantomData;
 
 pub const VIEW: Contract<Prompt, Option<Interface>> = Contract {

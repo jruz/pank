@@ -17,7 +17,7 @@ import pank/status
 pub fn render(data:status.Status) -> status.Rows {statusline.render(data)}
 pub fn scenarios(_: Nil) -> List(scenario.Scenario(status.Status)) { sample_status.statusline() }";
 
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/facts", primitives::FACTS),
         primitives::module("pank/sources", sources::SOURCE),

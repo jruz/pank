@@ -64,7 +64,7 @@ const STOP: [schema::Field<Stop>; 3] = [
     ("outcome: Outcome", |stop| encode_outcome(stop.outcome)),
 ];
 
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/stop", SOURCE),
         primitives::module("stop", source),

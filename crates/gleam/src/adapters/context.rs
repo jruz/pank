@@ -22,7 +22,7 @@ pub fn heading(data: c.Heading) -> c.Panel { context.heading(data) }
 pub fn card(data: c.Card) -> List(c.Span) { context.card(data) }
 pub fn scenarios(_: Nil) -> List(scenario.Scenario(#(c.Heading, List(c.Card)))) { sample_context.context() }
 pub fn notices(_:Nil)->List(scenario.Scenario(c.Event)){sample_context.notices()}";
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/facts", primitives::FACTS),
         primitives::module("pank/sources", super::sources::SOURCE),
@@ -725,7 +725,10 @@ pub(super) fn notice(
     let reply = boundary::enter(program, modules, "decide", input)?;
     match decision(reply)? {
         Decision::Text(text) | Decision::Step(Step::Notice(text)) => Ok(text),
-        _ => Err("A context notice scenario must return text, not an action".into()),
+        _ => {
+            let reason = "A context notice scenario must return text, not an action".into();
+            Err(reason)
+        }
     }
 }
 
@@ -735,17 +738,16 @@ pub(super) fn sample(
     input: Value,
 ) -> Result<Panel, String> {
     let Value::Tuple(pair) = input else {
-        return Err("Expected context snapshot".into());
+        let reason = "Expected context snapshot".into();
+        return Err(reason);
     };
     let [heading, Value::List(cards)] = pair.as_ref() else {
-        return Err("Expected heading and cards".into());
+        let reason = "Expected heading and cards".into();
+        return Err(reason);
     };
-    panel(
-        program,
-        modules,
-        heading.clone(),
-        run::items(cards).cloned(),
-    )
+    let heading = heading.clone();
+    let cards = run::items(cards).cloned();
+    panel(program, modules, heading, cards)
 }
 
 fn panel(

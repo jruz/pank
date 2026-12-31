@@ -67,7 +67,7 @@ pub fn handle(input: a.Input) -> a.Decision {
   accounts.handle(input)
 }";
 
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/accounts", SOURCE),
         primitives::module("accounts", source),

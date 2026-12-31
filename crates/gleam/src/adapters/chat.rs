@@ -98,11 +98,11 @@ fn feature_modules(name: &'static str, source: &str, entry: &'static str) -> Vec
     ]
 }
 
-pub(crate) fn conversation_modules(source: &str) -> Vec<Module> {
+pub fn conversation_modules(source: &str) -> Vec<Module> {
     feature_modules("conversation", source, CONVERSATION_ENTRY)
 }
 
-pub(crate) fn messages_modules(source: &str) -> Vec<Module> {
+pub fn messages_modules(source: &str) -> Vec<Module> {
     feature_modules("messages", source, MESSAGES_ENTRY)
 }
 
@@ -116,11 +116,11 @@ pub enum Activity {
     },
 }
 
-pub(crate) fn activity_modules(source: &str) -> Vec<Module> {
+pub fn activity_modules(source: &str) -> Vec<Module> {
     feature_modules("activityline", source, ACTIVITY_ENTRY)
 }
 
-pub(crate) fn tools_modules(source: &str) -> Vec<Module> {
+pub fn tools_modules(source: &str) -> Vec<Module> {
     feature_modules("tool_view", source, TOOLS_ENTRY)
 }
 
@@ -1163,10 +1163,14 @@ fn render_activity(
     snapshot: &Activity,
 ) -> Result<ActivityOutput, String> {
     let input = match snapshot {
-        Activity::Live(data) => schema::encode(data.as_ref(), ACTIVITY_SNAPSHOT),
+        Activity::Live(data) => {
+            let snapshot = data.as_ref();
+            schema::encode(snapshot, ACTIVITY_SNAPSHOT)
+        }
         Activity::Sample { name, frame, width } => {
             let args = [text(name), size_val(*frame), size_val(*width)].into();
-            boundary::enter(program, modules, "frame", Value::Tuple(args))?
+            let request = Value::Tuple(args);
+            boundary::enter(program, modules, "frame", request)?
         }
     };
     activity(program, modules, input)

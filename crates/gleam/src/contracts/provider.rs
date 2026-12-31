@@ -1,5 +1,9 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::provider::*;
+use crate::adapters::provider::modules;
+pub use crate::adapters::provider::{
+    Authentication, Build, Event, Interface, Limit, Model, Profile, Reply, State, Stream, Window,
+    WindowSlot,
+};
 use std::marker::PhantomData;
 
 pub const POLICY: Contract<Event, Reply> = Contract {

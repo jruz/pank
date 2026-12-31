@@ -116,7 +116,7 @@ pub fn render(request: #(i.Facts, fn(String, String) -> Bool)) -> i.View {
   input.render(data, contains_ignore_case)
 }
 pub fn scenarios(_: Nil) -> List(scenario.Scenario(#(List(String), i.Facts))) { sample_input.input() }";
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/editor", editor::SOURCE),
         primitives::module("pank/input", SOURCE),

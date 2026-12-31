@@ -1,5 +1,6 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::layout::*;
+use crate::adapters::layout::modules;
+pub use crate::adapters::layout::{Block, Height, Layout, Size, Viewport};
 use std::marker::PhantomData;
 
 pub const VIEW: Contract<Viewport, Option<Layout>> = Contract {

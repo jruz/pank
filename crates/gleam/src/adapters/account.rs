@@ -63,7 +63,7 @@ pub enum Effect {
 const ENTRY: &str = "import handler
 import pank/account
 pub fn update(event: account.Event) -> account.Effect {handler.update(event)}";
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module(
             "pank/document",

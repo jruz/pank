@@ -1,5 +1,14 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::commands::*;
+pub(crate) use crate::adapters::commands::Request;
+pub use crate::adapters::commands::{
+    Active, Arguments, CommandId, Context, Entry, ExecuteRequest, HelpSection, HelpShortcut,
+    HelpView, InputDecision, Invocation, Mailbox, ModelInfo, Peer, Registry, Rejection,
+    ResolvedTarget, Setting, SlashName, Subagent, Target, active_registry, active_source,
+    build_registry, command_id, entries, entry_arguments, entry_help, entry_id, entry_name,
+    entry_shortcut, entry_title, id_str, invocation_args, invocation_id, invocation_slash,
+    invocation_target, invoke_id, invoke_slash, slash_name, slash_str,
+};
+use crate::adapters::commands::{command_modules, help_modules};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -59,15 +68,19 @@ mod tests {
 
     #[test]
     fn typed_transform_keeps_worker_wire_format() -> Result<(), Box<dyn std::error::Error>> {
-        let request = (TRANSFORM.request)("draft".to_owned());
-        let bytes = transport::encode_call(ImageId(7), Call::Request(request), 0)?;
+        let draft = "draft".to_owned();
+        let request = (TRANSFORM.request)(draft);
+        let image = ImageId(7);
+        let call = Call::Request(request);
+        let bytes = transport::encode_call(image, call, 0)?;
         let wire =
             b"\x81\xa6Invoke\x92\x07\x81\xa7Request\x81\xa8Commands\x81\xa9Transform\xa5draft";
         assert_eq!(bytes, wire);
         let Message::Invoke(ImageId(7), Call::Request(ContractRequest::Commands(command))) =
             rmp_serde::from_slice(wire)?
         else {
-            return Err("Expected a command for image 7".into());
+            let error = "Expected a command for image 7".into();
+            return Err(error);
         };
         assert!(matches!(*command, Request::Transform(text) if text == "draft"));
         Ok(())

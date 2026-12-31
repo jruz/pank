@@ -1,5 +1,8 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::status::*;
+use crate::adapters::status::modules;
+pub use crate::adapters::status::{
+    Cache, Hook, Measurement, Status, Usage, Window, counts, measure, zero,
+};
 use crate::domain::Rows;
 use std::marker::PhantomData;
 

@@ -68,7 +68,7 @@ pub fn result(input: #(l.HookEvent, l.HookOutput)) -> l.Judgment {
   lifecycle.result(input.0, input.1)
 }";
 
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/lifecycle", SOURCE),
         primitives::module("lifecycle", source),

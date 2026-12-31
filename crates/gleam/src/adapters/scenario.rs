@@ -14,15 +14,23 @@ fn populated<T>(value: Option<T>) -> Result<T, String> {
 
 fn with_text(data: Value) -> Result<(Vec<String>, Value), String> {
     let Value::Tuple(pair) = data else {
-        return Err("Expected a snapshot with text".into());
+        let reason = "Expected a snapshot with text".into();
+        return Err(reason);
     };
     let [Value::List(lines), snapshot] = pair.as_ref() else {
-        return Err("Expected text and snapshot".into());
+        let reason = "Expected text and snapshot".into();
+        return Err(reason);
     };
     let text = run::items(lines)
         .map(|line| match line {
-            Value::Text(body) => Ok(body.to_string()),
-            _ => Err("Expected text".to_owned()),
+            Value::Text(body) => {
+                let text = body.to_string();
+                Ok(text)
+            }
+            _ => {
+                let reason = "Expected text".to_owned();
+                Err(reason)
+            }
         })
         .collect::<Result<_, _>>()?;
     Ok((text, snapshot.clone()))
@@ -42,9 +50,11 @@ fn project(
             let (text, input) = with_text(data)?;
             let output = chat::conversation(program, modules, input)?;
             if text.len() != output.items.len() {
-                return Err("Missing conversation text".into());
+                let reason = "Missing conversation text".into();
+                return Err(reason);
             }
-            Ok(Preview::Conversation(text, output))
+            let preview = Preview::Conversation(text, output);
+            Ok(preview)
         }
         Surface::Help => commands::render_help(program, modules)
             .and_then(populated)
@@ -52,7 +62,9 @@ fn project(
         Surface::Input(facts) => {
             let (draft, input) = with_text(data)?;
             let view = input::snapshot(program, modules, input, facts)?;
-            Ok(Preview::Input(draft, Box::new(view)))
+            let view = Box::new(view);
+            let preview = Preview::Input(draft, view);
+            Ok(preview)
         }
         Surface::Interface => interface::snapshot(program, modules, data)
             .and_then(populated)
@@ -61,7 +73,8 @@ fn project(
         Surface::Layout => {
             let size = layout::dimensions(&data)?;
             let layout = layout::snapshot(program, modules, data).and_then(populated)?;
-            Ok(Preview::Layout(size, layout))
+            let preview = Preview::Layout(size, layout);
+            Ok(preview)
         }
         Surface::Log => {
             let (lines, event) = with_text(data)?;
@@ -88,35 +101,43 @@ fn collect(
     render: impl Fn(Value) -> Result<Preview, String>,
 ) -> Result<(), String> {
     let Value::List(items) = values else {
-        return Err("Expected scenarios".into());
+        let reason = "Expected scenarios".into();
+        return Err(reason);
     };
     let before = catalog.len();
     for item in run::items(&items) {
         let Value::Record(record) = item else {
-            return Err("Expected a scenario".into());
+            let reason = "Expected a scenario".into();
+            return Err(reason);
         };
         let [Value::Text(name), data] = record.fields.as_ref() else {
-            return Err("Expected a named scenario".into());
+            let reason = "Expected a named scenario".into();
+            return Err(reason);
         };
         if name.is_empty()
             || !name
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
         {
-            return Err(format!("Invalid scenario name: {name:?}"));
+            let reason = format!("Invalid scenario name: {name:?}");
+            return Err(reason);
         }
-        let output = render(data.clone()).map_err(|reason| format!("Scenario {name}: {reason}"))?;
-        if catalog.insert(name.to_string(), output).is_some() {
-            return Err(format!("Duplicate scenario: {name}"));
+        let data = data.clone();
+        let output = render(data).map_err(|reason| format!("Scenario {name}: {reason}"))?;
+        let key = name.to_string();
+        if catalog.insert(key, output).is_some() {
+            let reason = format!("Duplicate scenario: {name}");
+            return Err(reason);
         }
     }
     if catalog.len() == before {
-        return Err("Provide at least one UI scenario".into());
+        let reason = "Provide at least one UI scenario".into();
+        return Err(reason);
     }
     Ok(())
 }
 
-pub(crate) fn render(
+pub fn render(
     program: &run::Program,
     modules: &[Module],
     surface: &Surface,

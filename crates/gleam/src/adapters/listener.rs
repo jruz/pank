@@ -202,7 +202,7 @@ pub fn update(input) {
  handler.update(state,event,tools)
 }";
 
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module(
             "pank/document",
@@ -870,7 +870,7 @@ fn scenarios(
     Ok(catalog)
 }
 
-pub(crate) fn answer(
+pub fn answer(
     program: &run::Program,
     modules: &[Module],
     request: Request,

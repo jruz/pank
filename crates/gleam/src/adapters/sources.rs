@@ -39,7 +39,7 @@ import pank/sources as s
 fn values(files:List(s.File))->List(s.Fact){case files {[] -> []
  [file,..rest] -> [facts.publish(file),..values(rest)]}}
 pub fn render(files: List(s.File))->s.Publication{s.Publication(facts.sources(),values(files))}";
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/sources", SOURCE),
         primitives::module("facts", source),

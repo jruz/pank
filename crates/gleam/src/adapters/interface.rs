@@ -73,7 +73,7 @@ pub fn render(data:i.Prompt)->i.Interface{interface.render(data)}
 pub fn feedback(event:i.Event)->String{interface.feedback(event)}
 pub fn scenarios(_: Nil) -> List(scenario.Scenario(i.Prompt)) { sample_interface.interface() }
 pub fn notices(_: Nil) -> List(scenario.Scenario(i.Event)) { sample_interface.notices() }";
-pub(crate) fn modules(source: &str) -> Vec<Module> {
+pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/facts", primitives::FACTS),
         primitives::module("pank/sources", super::sources::SOURCE),

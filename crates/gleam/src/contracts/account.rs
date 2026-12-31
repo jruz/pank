@@ -1,5 +1,6 @@
 use super::{Contract, Request as ContractRequest};
-pub use crate::adapters::account::*;
+use crate::adapters::account::modules;
+pub use crate::adapters::account::{Effect, Event, Stage};
 use std::marker::PhantomData;
 
 pub const HANDLER: Contract<Event, Effect> = Contract {

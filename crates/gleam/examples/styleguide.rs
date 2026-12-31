@@ -67,7 +67,8 @@ fn node(doc: &Node, style: &str) -> Rows {
                     .iter()
                     .flat_map(|cell| {
                         let mut parts = line(style, bar);
-                        parts.extend(node(cell, style).into_iter().flatten());
+                        let content = node(cell, style).into_iter().flatten();
+                        parts.extend(content);
                         parts
                     })
                     .collect()
@@ -100,59 +101,57 @@ fn rows(view: &Preview) -> Rows {
                     content, footer, ..
                 } => {
                     let mut lines = node(content, "chat.agent.text");
-                    lines.extend(node(footer, "chat.quote"));
+                    let footer = node(footer, "chat.quote");
+                    lines.extend(footer);
                     lines
                 }
             })
             .collect(),
         Preview::Context(panel) => {
             let mut lines = vec![line("accent", &panel.title)];
-            lines.extend(
-                panel
-                    .rows
-                    .iter()
-                    .map(|row| row.iter().map(|s| span(&s.style, &s.text)).collect()),
-            );
-            lines.push(line("muted", &panel.help));
+            let rows = panel
+                .rows
+                .iter()
+                .map(|row| row.iter().map(|s| span(&s.style, &s.text)).collect());
+            lines.extend(rows);
+            let row = line("muted", &panel.help);
+            lines.push(row);
             lines
         }
         Preview::Help(help) => {
             let mut lines = vec![line("accent", &help.title)];
+            let width = help.key_column.get();
+            let width = usize::from(width);
             for section in &help.sections {
-                lines.push(line("bold", &section.title));
-                lines.extend(section.shortcuts.iter().map(|s| {
-                    vec![
-                        span(
-                            "accent",
-                            &format!(
-                                "{:<width$}",
-                                s.key,
-                                width = usize::from(help.key_column.get())
-                            ),
-                        ),
-                        span("", &s.description),
-                    ]
-                }));
+                let title = line("bold", &section.title);
+                lines.push(title);
+                let shortcuts = section.shortcuts.iter().map(|s| {
+                    let key = format!("{:<width$}", s.key);
+                    vec![span("accent", &key), span("", &s.description)]
+                });
+                lines.extend(shortcuts);
             }
-            lines.push(line("muted", &help.help));
+            let row = line("muted", &help.help);
+            lines.push(row);
             lines
         }
         Preview::Input(draft, input) => {
             let mut lines = Vec::new();
             if !input.dialog.cards.is_empty() {
-                lines.push(line("accent", &input.dialog.title));
+                let row = line("accent", &input.dialog.title);
+                lines.push(row);
             }
-            lines.extend(
-                input
-                    .dialog
-                    .cards
-                    .iter()
-                    .flatten()
-                    .chain(&input.menu)
-                    .map(|row| row.iter().map(|s| span(&s.style, &s.text)).collect()),
-            );
+            let rows = input
+                .dialog
+                .cards
+                .iter()
+                .flatten()
+                .chain(&input.menu)
+                .map(|row| row.iter().map(|s| span(&s.style, &s.text)).collect());
+            lines.extend(rows);
             if !input.dialog.cards.is_empty() {
-                lines.push(line("muted", &input.dialog.help));
+                let row = line("muted", &input.dialog.help);
+                lines.push(row);
             }
             if !draft.is_empty() {
                 lines.push(vec![
@@ -165,13 +164,12 @@ fn rows(view: &Preview) -> Rows {
         Preview::Interface(interface) => vec![line("", &interface.prompt)],
         Preview::Layout(size, layout) => {
             let mut lines = vec![line("accent", &format!("{} × {}", size.width, size.height))];
-            lines.extend(
-                layout
-                    .blocks
-                    .iter()
-                    .filter(|b| b.visible)
-                    .map(|b| line("", &b.name)),
-            );
+            let rows = layout
+                .blocks
+                .iter()
+                .filter(|b| b.visible)
+                .map(|b| line("", &b.name));
+            lines.extend(rows);
             lines
         }
         Preview::Log { heading, text } => vec![line("accent", heading), line("", text)],
@@ -199,8 +197,10 @@ fn rows(view: &Preview) -> Rows {
             .collect(),
         Preview::Tools(tools) => {
             let mut lines = vec![line("accent", &tools.panel.title)];
-            lines.extend(tools.cards.iter().flat_map(|card| node(card, "")));
-            lines.push(line("muted", &tools.panel.help));
+            let cards = tools.cards.iter().flat_map(|card| node(card, ""));
+            lines.extend(cards);
+            let row = line("muted", &tools.panel.help);
+            lines.push(row);
             lines
         }
     }
@@ -210,8 +210,14 @@ fn listener_rows(preview: listener::Preview) -> Rows {
     let mut lines = Vec::new();
     for row in preview.rows {
         match row {
-            Presentation::Notice(text) => lines.push(line("muted", &text)),
-            Presentation::Message(text) => lines.push(line("chat.agent.text", &text)),
+            Presentation::Notice(text) => {
+                let row = line("muted", &text);
+                lines.push(row);
+            }
+            Presentation::Message(text) => {
+                let row = line("chat.agent.text", &text);
+                lines.push(row);
+            }
             Presentation::Cards(cards) => {
                 for card in cards {
                     let rows = node(&card, "");
@@ -271,8 +277,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             scenarios.insert(key, rows);
         }
     }
+    let stdout = io::stdout();
     serde_json::to_writer(
-        io::stdout(),
+        stdout,
         &serde_json::json!({"theme":theme,"scenarios":scenarios}),
     )?;
     Ok(())
