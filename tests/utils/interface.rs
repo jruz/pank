@@ -74,10 +74,8 @@ async fn command_loop(resume: bool) {
         run_commands(&commands, true).await;
         return;
     }
-    let source = pank_gleam::contracts::context::SOURCE.replace(
-        "workflow(command, empty)\n    c.Answer",
-        "c.Skip\n    c.Answer",
-    );
+    let source = pank_gleam::contracts::context::SOURCE
+        .replace(r#""new", _ -> c.Reset"#, r#""new", _ -> c.Skip"#);
     fs::write("extensions/context.gleam", source)
         .await
         .expect("invalid handoff");
@@ -89,7 +87,10 @@ async fn command_loop(resume: bool) {
     let commands = [
         ("/help", "Sessions: /clear  /clw  /continue  /new"),
         ("/instructions", "fixture/.codex/AGENTS.md"),
-        ("/ui-debug show woodpecker.running", "#42 \u{b7} Running"),
+        (
+            "/ui-debug show woodpecker.running",
+            "#42 \u{b7} main \u{b7} abcdef0 \u{b7} Running",
+        ),
         ("/new", "expected a workflow decision"),
         ("/jobs", "live jobs"),
         ("/context", "0 of 0 turns active"),
@@ -125,7 +126,10 @@ fn record_frame(history: &mut String, text: &str) {
         .filter(|row| !row.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    if !history.ends_with(&rows) && history.len() < 16 * 1024 {
+    if history.len() >= 16 * 1024 {
+        history.clear();
+    }
+    if !history.ends_with(&rows) {
         history.push('\n');
         history.push_str(&rows);
     }
@@ -146,21 +150,60 @@ fn command_events(command: &str) -> Vec<event::Event> {
     keys
 }
 
+fn verify_replies(text: &str, replies: &[String]) {
+    let mut lines = text.lines().map(str::trim);
+    for reply in replies {
+        assert!(lines.any(|line| line == reply), "{text}");
+    }
+}
+
+fn verify_session_command(command: &str, text: &str) {
+    if command == "/sessions" {
+        assert!(
+            text.split("/resume ")
+                .skip(1)
+                .any(|line| line.starts_with(|digit: char| digit.is_ascii_digit()))
+        );
+    }
+    if command == "/restore 1" {
+        assert!(text.contains("codex/gpt-6.3-astra:medium"));
+    }
+}
+
 async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     let (keys, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut stream = futures_util::stream::poll_fn(|cx| receiver.poll_recv(cx));
     let mut submitted = false;
     let mut display = super::display(160, 60);
     let mut verified: usize = 0;
+    let mut discovery = tokio::time::Instant::now();
     let mut initialized = false;
     let mut replies = vec!["feedback-continuity".to_owned()];
     let mut last = String::new();
     let mut advance = |text: &str, screen: &mut terminal::Screen| {
-        if !resume && !text.contains("turns active") {
-            let mut lines = text.lines().map(str::trim);
-            for reply in &replies {
-                assert!(lines.any(|line| line == reply), "{text}");
+        if !resume && !initialized {
+            if !text.contains("woodpecker.running") {
+                record_frame(&mut last, text);
+                let now = tokio::time::Instant::now();
+                if now >= discovery {
+                    for key in command_events("/ui-debug list") {
+                        let input = Ok(key);
+                        keys.send(input).expect("scenario discovery");
+                    }
+                    discovery = now + time::Duration::from_millis(100);
+                }
+                return;
             }
+            append_response(screen, "feedback-continuity");
+            initialized = true;
+        }
+        if matches!(commands.get(verified), Some(("/context", _)))
+            && text.contains("Loading sessions\u{2026}")
+        {
+            return;
+        }
+        if !resume && submitted && !text.contains("turns active") {
+            verify_replies(text, &replies);
         }
         if verified == commands.len() {
             return;
@@ -170,16 +213,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
             if !text.contains(expected) || text.contains(command) && *command == "/clw" {
                 return;
             }
-            if *command == "/sessions" {
-                assert!(
-                    text.split("/resume ")
-                        .skip(1)
-                        .any(|line| line.starts_with(|digit: char| digit.is_ascii_digit()))
-                );
-            }
-            if *command == "/restore 1" {
-                assert!(text.contains("codex/gpt-6.3-astra:medium"));
-            }
+            verify_session_command(command, text);
             if !resume {
                 let reply = format!("reply-{verified}");
                 append_response(screen, &reply);
@@ -208,10 +242,6 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
         }
     };
     let mut render = |screen: &mut terminal::Screen, loading: bool| {
-        if !resume && !loading && !initialized {
-            append_response(screen, "feedback-continuity");
-            initialized = true;
-        }
         terminal::draw(&mut display, screen, loading)?;
         if !loading {
             let text = super::frame(&display);
