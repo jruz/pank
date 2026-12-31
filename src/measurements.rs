@@ -1,12 +1,17 @@
 use crate::{chat, provider::Provider, requests, status};
 use pank_gleam::contracts::status as display;
 use pank_gleam::contracts::status::Cache;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
+
+type Billing = BTreeMap<(String, u64), display::Billable>;
 
 #[derive(Default)]
 pub struct Measurements {
     active: Option<Arc<Selection>>,
+    balance: Option<String>,
+    billing: BTreeMap<String, Billing>,
     metrics: chat::Metrics,
+    next_poll: Option<tokio::time::Instant>,
     processed: usize,
     quotas: Vec<Quota>,
     requests: Vec<Usage>,
@@ -51,7 +56,7 @@ enum Status {
 }
 
 pub struct Response {
-    result: Result<chat::Metrics, status::Error>,
+    result: Result<status::Update, status::Error>,
     revision: Arc<Provider>,
 }
 
@@ -98,6 +103,7 @@ pub fn selected(data: &Measurements, provider: &Provider) -> bool {
 fn select(data: &mut Measurements, provider: &Provider) {
     if !selected(data, provider) {
         data.metrics = chat::Metrics::default();
+        data.balance = None;
         let owner = Selection {
             model: model_id(&provider.model),
             provider: provider_id(&provider.name),
@@ -114,6 +120,7 @@ pub fn refresh(
     provider: Provider,
 ) -> futures_util::future::BoxFuture<'static, Response> {
     select(data, &provider);
+    data.next_poll = None;
     let revision = Arc::new(provider);
     let pending = Arc::clone(&revision);
     data.status = Status::Pending(pending);
@@ -130,15 +137,44 @@ pub fn receive(data: &mut Measurements, response: Response) {
     if !Arc::ptr_eq(current, &response.revision) {
         return;
     }
-    data.status = match response.result {
+    let report = response.result.and_then(|update| {
+        data.next_poll = update.poll.map(|period| {
+            let seconds = period.get().into();
+            let delay = std::time::Duration::from_secs(seconds);
+            tokio::time::Instant::now() + delay
+        });
+        update.report
+    });
+    data.status = match report {
         Err(error) => Status::Failed(error),
-        Ok(metrics) if metrics.five_hour.is_some() || metrics.weekly.is_some() => {
+        Ok(status::Report::Balance(amount)) => {
+            data.balance = Some(amount);
+            Status::Ready
+        }
+        Ok(status::Report::Limits(metrics))
+            if metrics.five_hour.is_some() || metrics.weekly.is_some() =>
+        {
             let provider = provider_id(&response.revision.name);
             limits(data, &provider, &metrics);
             Status::Ready
         }
-        Ok(_) => Status::Unavailable,
+        Ok(_) => {
+            data.balance = None;
+            Status::Unavailable
+        }
     };
+}
+
+#[must_use]
+pub const fn next_poll(data: &Measurements) -> Option<tokio::time::Instant> {
+    data.next_poll
+}
+
+#[must_use]
+pub fn balance(data: &Measurements, provider: &Provider) -> Option<String> {
+    selected(data, provider)
+        .then(|| data.balance.clone())
+        .flatten()
 }
 
 #[must_use]
@@ -158,6 +194,7 @@ pub const fn metrics(data: &Measurements) -> &chat::Metrics {
 pub fn reset(data: &mut Measurements) {
     data.metrics = chat::Metrics::default();
     data.requests.clear();
+    data.billing.clear();
     data.turn = None;
 }
 
@@ -168,8 +205,63 @@ pub fn restore(data: &mut Measurements, records: &[requests::Record]) {
     }
 }
 
+#[must_use]
+pub const fn utc_hour_of_week(seconds: u64) -> u64 {
+    const THURSDAY: u64 = 3 * 24;
+    let hours = seconds.div_euclid(3600);
+    (hours + THURSDAY).rem_euclid(7 * 24)
+}
+
+#[must_use]
+pub fn billable(data: &Measurements, provider: &Provider) -> Vec<display::Billable> {
+    match data.billing.get(&provider.name) {
+        Some(hours) => hours.values().cloned().collect(),
+        None => Vec::new(),
+    }
+}
+
+fn accumulate(
+    data: &mut Measurements,
+    record: &requests::Record,
+    usage: &requests::Usage,
+    sent: u64,
+) {
+    let cached = requests::cached(usage);
+    let written = requests::written(usage);
+    let output = requests::output(usage);
+    let Some(input) = requests::input(usage) else {
+        return;
+    };
+    let mut deductions = cached.into_iter().chain(written);
+    let Some(uncached) = deductions.try_fold(input, u32::checked_sub) else {
+        tracing::warn!("Cache counts exceed recorded input");
+        return;
+    };
+    let hour = utc_hour_of_week(sent);
+    let provider = record.provider.clone();
+    let hours = data.billing.entry(provider).or_default();
+    let key = (record.model.clone(), hour);
+    let totals = hours.entry(key).or_insert_with(|| display::Billable {
+        model: record.model.clone(),
+        utc_hour_of_week: hour,
+        uncached: 0,
+        cached: 0,
+        output: 0,
+    });
+    totals.uncached += u64::from(uncached);
+    if let Some(tokens) = cached {
+        totals.cached += u64::from(tokens);
+    }
+    if let Some(tokens) = output {
+        totals.output = totals.output.saturating_add(tokens);
+    }
+}
+
 fn remember(data: &mut Measurements, record: &requests::Record, repeated: bool) {
     let usage = requests::usage(record);
+    if let (Some(usage), Some(sent)) = (&usage, record.sent) {
+        accumulate(data, record, usage, sent);
+    }
     let input = usage.as_ref().and_then(requests::input);
     let cached = usage.as_ref().and_then(requests::cached);
     let owner = Selection {
@@ -397,6 +489,51 @@ mod tests {
         assert_eq!(snapshot(data), progress);
     }
 
+    fn assert_hours(
+        data: &Measurements,
+        provider: &provider::Provider,
+        expected: &[(u64, u64, u64, u64)],
+    ) {
+        let hours = super::billable(data, provider);
+        let totals = hours
+            .iter()
+            .map(|hour| {
+                (
+                    hour.utc_hour_of_week,
+                    hour.uncached,
+                    hour.cached,
+                    hour.output,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(totals, expected);
+    }
+
+    #[test]
+    fn restore_groups_by_original_utc_hour_and_provider() -> Result<(), provider::Error> {
+        let provider = provider::preset("test/model:low")?;
+        let mut data = Measurements::default();
+        let mut peak = request(97 * 3600, 40);
+        peak.usage = Some(json!({
+            "input_tokens": 100_u32,
+            "input_tokens_details": {"cached_tokens": 40_u32, "cache_write_tokens": 10_u32},
+            "output_tokens": 21_u64
+        }));
+        let mut unrelated = peak.clone();
+        unrelated.provider = "other".into();
+        let records = [
+            peak,
+            request(265 * 3600, 20),
+            request(145 * 3600, 5),
+            unrelated,
+        ];
+        super::restore(&mut data, &records);
+        assert_hours(&data, &provider, &[(1, 130, 60, 21), (49, 95, 5, 0)]);
+        super::reset(&mut data);
+        assert_hours(&data, &provider, &[]);
+        Ok(())
+    }
+
     #[test]
     fn progress_and_completion_count_each_request_once_per_turn() -> Result<(), provider::Error> {
         let provider = provider::preset("test/model:low")?;
@@ -423,6 +560,7 @@ mod tests {
         };
         let third = expected(3, 80, false);
         assert_replay(&mut data, completion, &third);
+        assert_hours(&data, &provider, &[(72, 220, 80, 0)]);
         Ok(())
     }
 }

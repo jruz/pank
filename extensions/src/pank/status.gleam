@@ -39,6 +39,16 @@ pub fn lookup(items: List(Fact), key: String) -> Optional(sources.Fact) {
   }
 }
 
+pub type Billable {
+  Billable(
+    model: String,
+    utc_hour_of_week: Int,
+    uncached: Int,
+    cached: Int,
+    output: Int,
+  )
+}
+
 pub type Status {
   Status(
     facts: facts.Facts,
@@ -63,6 +73,9 @@ pub type Status {
     files: List(Fact),
     published: List(Fact),
     model_parts: List(String),
+    billable: List(Billable),
+    balance: Optional(String),
+    utc_hour_of_week: Optional(Int),
   )
 }
 

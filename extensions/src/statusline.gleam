@@ -1,9 +1,10 @@
+import pank/budget
 import pank/facts
 import pank/sources
 import pank/status
 
 fn meter(label: String, amount: Int, color: String) -> String {
-  "  [[status.label]]"
+  "[[status.label]]"
   <> label
   <> ": "
   <> status.bar(amount, color, "[[status.label]]")
@@ -22,7 +23,7 @@ fn context(data: status.Status) -> String {
         n if n >= 50_000_000 -> "[[status.warning]]"
         _ -> "[[status.meter]]"
       }
-      meter("Context", amount, color)
+      "  " <> meter("Context", amount, color)
     }
     _, _ -> ""
   }
@@ -92,6 +93,13 @@ fn activity(data: status.Status) -> String {
   cache <> agents <> account <> messages <> pipelines
 }
 
+fn spaced(row: String) {
+  case row {
+    "" -> ""
+    _ -> "  " <> row
+  }
+}
+
 pub fn render(data: status.Status) -> status.Rows {
   let model =
     "[[status.value]]"
@@ -101,12 +109,15 @@ pub fn render(data: status.Status) -> status.Rows {
     <> ":"
     <> status.thinking(data)
     <> "[[status.value]]"
+  let short = quota("5h", data.short)
+  let long = quota("7d", data.long)
+  let #(first, second) = budget.rows(data, short, long)
   let body =
     model
     <> hooks(data.hook)
     <> context(data)
-    <> quota("5h", data.short)
-    <> quota("7d", data.long)
+    <> spaced(first)
+    <> spaced(second)
     <> activity(data)
   [[status.Remaining(body, "")]]
 }

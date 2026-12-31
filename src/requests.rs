@@ -246,6 +246,11 @@ pub const fn input(usage: &Usage) -> Option<u32> {
 }
 
 #[must_use]
+pub const fn output(usage: &Usage) -> Option<u64> {
+    usage.turn.output_tokens
+}
+
+#[must_use]
 pub fn cached(usage: &Usage) -> Option<u32> {
     usage.turn.input_tokens_details.as_ref()?.cached_tokens
 }

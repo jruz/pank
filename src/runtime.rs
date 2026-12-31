@@ -178,6 +178,11 @@ pub struct Runtime {
     tools: tools::Registry,
 }
 
+pub struct StatusEndpoint {
+    pub poll: Option<std::num::NonZeroU32>,
+    pub url: String,
+}
+
 struct DelegationTool(String);
 
 pub struct Route<'runtime> {
@@ -713,11 +718,17 @@ pub fn transport(adapter: &mut Adapter, provider: &Provider) -> Result<Transport
         session_headers: session.clone(),
     })
 }
-pub fn status_endpoint(adapter: &Adapter, provider: &Provider) -> Result<Option<String>, Error> {
+pub fn status_endpoint(
+    adapter: &Adapter,
+    provider: &Provider,
+) -> Result<Option<StatusEndpoint>, Error> {
     match interface(adapter, provider)? {
-        Interface::Http { status, .. } if !status.is_empty() => {
-            let url = status.clone();
-            let result = Some(url);
+        Interface::Http { status, poll, .. } if !status.is_empty() => {
+            let endpoint = StatusEndpoint {
+                url: status.clone(),
+                poll: *poll,
+            };
+            let result = Some(endpoint);
             Ok(result)
         }
         Interface::Process | Interface::Acp | Interface::Http { .. } => Ok(None),

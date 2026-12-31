@@ -117,7 +117,19 @@ pub const fn counts(value: Measurement) -> (u32, std::num::NonZeroU32) {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Billable {
+    pub model: String,
+    pub utc_hour_of_week: u64,
+    pub uncached: u64,
+    pub cached: u64,
+    pub output: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Status {
+    pub billable: Vec<Billable>,
+    pub balance: Option<String>,
+    pub utc_hour_of_week: Option<u64>,
     pub facts: Facts,
     pub label: String,
     pub effort: String,
@@ -181,7 +193,14 @@ pub(super) fn fact((name, value): (&String, &Fact)) -> Value {
 fn window(w: &Window) -> Value {
     schema::encode(w, WINDOW)
 }
-pub(super) const STATUS: [Field<Status>; 22] = [
+const BILLABLE: [Field<Billable>; 5] = [
+    ("model: String", |b| text(&b.model)),
+    ("utc_hour_of_week: Int", |b| natural(b.utc_hour_of_week)),
+    ("uncached: Int", |b| natural(b.uncached)),
+    ("cached: Int", |b| natural(b.cached)),
+    ("output: Int", |b| natural(b.output)),
+];
+pub(super) const STATUS: [Field<Status>; 25] = [
     ("facts: pank/facts.Facts", |s| boundary::facts(&s.facts)),
     ("label: String", |s| text(&s.label)),
     ("effort: String", |s| text(&s.effort)),
@@ -234,6 +253,17 @@ pub(super) const STATUS: [Field<Status>; 22] = [
         let items = domain::model_name(&s.facts.model).split('-').map(text);
         run::list(items, None)
     }),
+    ("billable: List(Billable)", |s| {
+        let values = s.billable.iter().map(|b| schema::encode(b, BILLABLE));
+        run::list(values, None)
+    }),
+    ("balance: Optional(String)", |s| {
+        let amount = s.balance.as_deref();
+        optional(amount, text)
+    }),
+    ("utc_hour_of_week: Optional(Int)", |s| {
+        optional(s.utc_hour_of_week, natural)
+    }),
 ];
 
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
@@ -246,6 +276,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Expired", &["target: String", "text: String"]),
         ],
     )?;
+    schema::record(module, "Billable", BILLABLE)?;
     schema::record(module, "Status", STATUS)?;
     schema::record(module, "Window", WINDOW)?;
     schema::variants(

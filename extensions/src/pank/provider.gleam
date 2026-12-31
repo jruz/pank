@@ -36,6 +36,7 @@ pub type Interface {
   )
   Process
   Acp
+  PollStatus(seconds: Int, transport: Interface)
 }
 
 pub type Authentication {
@@ -133,4 +134,6 @@ pub type Reply {
   Call(document.Json, document.Json)
   NoCall
   Refused(message: String)
+  Balance(String)
+  Unavailable
 }

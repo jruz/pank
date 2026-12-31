@@ -2049,6 +2049,28 @@ fn animating(screen: &Screen, working: bool) -> bool {
         || matches!(selected(&screen.views), Some(Preview::Activity(_)))
 }
 
+async fn account_status(
+    request: Option<&mut futures_util::future::BoxFuture<'static, measurements::Response>>,
+    deadline: Option<tokio::time::Instant>,
+) -> Option<measurements::Response> {
+    tokio::select! {
+        () = after(deadline) => None,
+        result = requested(request) => Some(result),
+    }
+}
+
+fn status_event(
+    screen: &mut Screen,
+    result: Option<measurements::Response>,
+) -> ui::Message<'static> {
+    if let Some(response) = result {
+        screen.views.status_request = None;
+        return ui::Message::Status(response);
+    }
+    refresh_status(screen);
+    ui::Message::Refresh
+}
+
 async fn background(
     screen: &mut Screen,
     execution: &mut session::Execution,
@@ -2085,10 +2107,7 @@ async fn background(
             show_text(screen, &text);
             Ok(refresh)
         },
-        result = requested(screen.views.status_request.as_mut()) => {
-            screen.views.status_request = None;
-            Ok(ui::Message::Status(result))
-        },
+        result = account_status(screen.views.status_request.as_mut(), measurements::next_poll(&screen.model.measurements)) => Ok(status_event(screen, result)),
         _tick = screen.views.refresh.tick() => {
             Ok(refresh)
         },

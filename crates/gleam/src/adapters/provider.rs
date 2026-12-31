@@ -108,6 +108,8 @@ pub enum Reply {
         limit: Option<Limit>,
     },
     Windows(Vec<Json>),
+    Balance(String),
+    Unavailable,
     Profile(Box<Profile>),
     Configuration(Json),
     Usage(Json),
@@ -158,6 +160,7 @@ pub enum Interface {
         session: Vec<String>,
         windows: Vec<Window>,
         status: String,
+        poll: Option<std::num::NonZeroU32>,
     },
     Process,
     Acp,
@@ -186,6 +189,10 @@ pub fn modules(source: &str) -> Vec<Module> {
             include_str!("../../../../extensions/src/pank/document.gleam"),
         ),
         primitives::list_module(),
+        primitives::module(
+            "pank/balance",
+            include_str!("../../../../extensions/src/pank/balance.gleam"),
+        ),
         primitives::module(
             "pank/provider",
             include_str!("../../../../extensions/src/pank/provider.gleam"),
@@ -272,6 +279,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ),
             ("Process", &[]),
             ("Acp", &[]),
+            ("PollStatus", &["seconds: Int", "transport: Interface"]),
         ],
     )?;
     schema::variants(
@@ -404,6 +412,8 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Call", &[JSON, JSON]),
             ("NoCall", &[]),
             ("Refused", &["message: String"]),
+            ("Balance", &["String"]),
+            ("Unavailable", &[]),
         ],
     )
 }
@@ -640,6 +650,8 @@ pub(super) fn handle(
             };
             Ok(reply)
         }
+        (30, [value]) => string(value).map(Reply::Balance),
+        (31, []) => Ok(Reply::Unavailable),
         _ => {
             let reason = "Invalid provider reply".into();
             Err(reason)
@@ -773,7 +785,15 @@ fn window(value: &Value) -> Result<Window, String> {
     })
 }
 fn interface(value: &Value) -> Result<Interface, String> {
-    match record(value)? {
+    let (transport, poll) = match record(value)? {
+        (3, [Value::Integer(seconds), inner]) => {
+            let raw = u32::try_from(*seconds).map_err(|e| e.to_string())?;
+            let period = std::num::NonZeroU32::try_from(raw).map_err(|e| e.to_string())?;
+            (record(inner)?, Some(period))
+        }
+        other => (other, None),
+    };
+    match transport {
         (0, [url, credentials, headers, session, windows, status]) => Ok(Interface::Http {
             endpoint: string(url)?,
             auth: auth(credentials)?,
@@ -781,9 +801,10 @@ fn interface(value: &Value) -> Result<Interface, String> {
             session: list(session, string)?,
             windows: list(windows, window)?,
             status: string(status)?,
+            poll,
         }),
-        (1, []) => Ok(Interface::Process),
-        (2, []) => Ok(Interface::Acp),
+        (1, []) if poll.is_none() => Ok(Interface::Process),
+        (2, []) if poll.is_none() => Ok(Interface::Acp),
         _ => {
             let reason = "Invalid provider interface".into();
             Err(reason)

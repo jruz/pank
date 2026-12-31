@@ -1,5 +1,5 @@
 pub use super::ui_schema::{
-    Cache, Hook, Measurement, Status, Usage, Window, counts, measure, zero,
+    Billable, Cache, Hook, Measurement, Status, Usage, Window, counts, measure, zero,
 };
 use super::{sources, ui_schema};
 use crate::{
@@ -29,6 +29,10 @@ pub fn modules(source: &str) -> Vec<Module> {
         primitives::module(
             "pank/sample_status",
             include_str!("../../../../extensions/src/pank/sample_status.gleam"),
+        ),
+        primitives::module(
+            "pank/budget",
+            include_str!("../../../../extensions/src/pank/budget.gleam"),
         ),
         primitives::module("statusline", source),
         primitives::module("pank_entry", ENTRY),

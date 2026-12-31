@@ -73,6 +73,22 @@ pub async fn body(reader: &mut BufReader<net::TcpStream>, headers: &str) -> serd
 
 async fn reply(reader: &mut BufReader<net::TcpStream>, headers: &str) -> String {
     let account = active(headers);
+    if headers.starts_with("GET /user/balance ") {
+        let balance = json!({"is_available":true,"balance_infos":[
+            {"currency":"CNY","total_balance":"20.00"},
+            {"currency":"USD","total_balance":"11.83"}
+        ]});
+        return format!("Content-Type: application/json\r\n\r\n{balance}");
+    }
+    if headers.starts_with("POST /responses ") {
+        let request = body(reader, headers).await;
+        assert_eq!(request.get("model").expect("model"), "deepseek-flash");
+        let completed = json!({"type":"response.completed","response":{
+            "output":[{"role":"assistant","content":"metered response"}],
+            "usage":{"input_tokens":200_000_u32,"input_tokens_details":{"cached_tokens":50_000_u32},"output_tokens":12_345_u32}
+        }});
+        return format!("Content-Type: text/event-stream\r\n\r\ndata: {completed}\n\n");
+    }
     if headers.starts_with("GET /backend-api/wham/usage ") {
         return format!("Content-Type: application/json\r\n\r\n{}", quota(account));
     }

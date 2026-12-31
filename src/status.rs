@@ -3,7 +3,19 @@ use crate::{
     diagnostics::{self, Diagnosis, Failure, Stage},
     provider, runtime, transport,
 };
+use pank_gleam::contracts::provider::Reply;
 use tracing::Instrument as _;
+
+pub enum Report {
+    Balance(String),
+    Limits(Box<chat::Metrics>),
+    Unavailable,
+}
+
+pub struct Update {
+    pub poll: Option<std::num::NonZeroU32>,
+    pub report: Result<Report, Error>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -34,17 +46,19 @@ pub async fn fetch(
     client: &reqwest::Client,
     port: Option<u16>,
     provider: &provider::Provider,
-) -> Result<chat::Metrics, Error> {
+) -> Result<Update, Error> {
     let selected = Some(provider);
     let mut adapter = runtime::adapter_policy(selected).await?;
     let endpoint = runtime::status_endpoint(&adapter, provider)?;
     let Some(endpoint) = endpoint else {
-        let metrics = chat::Metrics::default();
-        return Ok(metrics);
+        return Ok(Update {
+            report: Ok(Report::Unavailable),
+            poll: None,
+        });
     };
     let mut trace = diagnostics::begin("status", provider);
     let span = diagnostics::enter(&mut trace, Stage::Send);
-    let result = load(client, port, provider, &mut adapter, &endpoint)
+    let result = load(client, port, provider, &mut adapter, &endpoint.url)
         .instrument(span)
         .await;
     match &result {
@@ -54,7 +68,10 @@ pub async fn fetch(
             diagnostics::fail(&mut trace, diagnosis, None);
         }
     }
-    result
+    Ok(Update {
+        report: result,
+        poll: endpoint.poll,
+    })
 }
 
 async fn load(
@@ -63,21 +80,28 @@ async fn load(
     provider: &provider::Provider,
     adapter: &mut crate::providers::Adapter,
     endpoint: &str,
-) -> Result<chat::Metrics, Error> {
+) -> Result<Report, Error> {
     let settings = runtime::transport(adapter, provider)?;
     let url = transport::address(endpoint, port)?;
     let request = |headers| {
         let target = url.clone();
-        client.get(target).headers(headers)
+        let timeout = std::time::Duration::from_secs(20);
+        client.get(target).headers(headers).timeout(timeout)
     };
     let response = transport::send(client, port, &settings, None, request).await?;
     let raw = response.error_for_status()?.text().await?;
     let data = serde_json::from_str(&raw).map_err(runtime::Error::Json)?;
     let event = pank_gleam::contracts::provider::Event::Status(data);
-    let pank_gleam::contracts::provider::Reply::Windows(rows) =
-        runtime::request(adapter, provider, event)?
-    else {
-        let action = runtime::Error::Action("status windows");
+    let reply = runtime::request(adapter, provider, event)?;
+    if let Reply::Balance(amount) = reply {
+        let report = Report::Balance(amount);
+        return Ok(report);
+    }
+    if matches!(reply, Reply::Unavailable) {
+        return Ok(Report::Unavailable);
+    }
+    let Reply::Windows(rows) = reply else {
+        let action = runtime::Error::Action("account status");
         let error = Error::Runtime(action);
         return Err(error);
     };
@@ -94,5 +118,7 @@ async fn load(
             runtime::Slot::Ignore => {}
         }
     }
-    Ok(metrics)
+    let limits = Box::new(metrics);
+    let report = Report::Limits(limits);
+    Ok(report)
 }

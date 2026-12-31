@@ -26,6 +26,9 @@ pub fn snapshot(
     };
     Ok(status::Status {
         facts,
+        billable: measurements::billable(&model.measurements, provider),
+        balance: measurements::balance(&model.measurements, provider),
+        utc_hour_of_week: now.map(measurements::utc_hour_of_week),
         label: details.label.clone(),
         effort: provider::thinking_text(&provider.effort).to_owned(),
         modes: provider

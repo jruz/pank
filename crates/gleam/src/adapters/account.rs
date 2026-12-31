@@ -70,6 +70,10 @@ pub fn modules(source: &str) -> Vec<Module> {
             include_str!("../../../../extensions/src/pank/document.gleam"),
         ),
         primitives::module(
+            "pank/balance",
+            include_str!("../../../../extensions/src/pank/balance.gleam"),
+        ),
+        primitives::module(
             "pank/provider",
             include_str!("../../../../extensions/src/pank/provider.gleam"),
         ),

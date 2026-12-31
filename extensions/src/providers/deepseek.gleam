@@ -1,3 +1,4 @@
+import pank/balance
 import pank/document
 import pank/list
 import pank/provider as p
@@ -85,6 +86,39 @@ fn normalize(x: document.Json) {
   }
 }
 
+fn amount(currency: String, value: String) {
+  case currency {
+    "USD" -> "$" <> value
+    "CNY" -> "¥" <> value
+    "EUR" -> "€" <> value
+    _ -> currency <> " " <> value
+  }
+}
+
+fn preferred(entries: List(document.Json), first: p.Reply) {
+  case entries {
+    [] -> first
+    [entry, ..rest] ->
+      case balance.read(entry), first {
+        Ok(#("USD", value)), _ -> p.Balance(amount("USD", value))
+        Ok(#(currency, value)), p.Unavailable ->
+          preferred(rest, p.Balance(amount(currency, value)))
+        Ok(_), _ -> preferred(rest, first)
+        Error(Nil), _ -> p.Invalid("Invalid balance")
+      }
+  }
+}
+
+fn report(body: document.Json) {
+  case document.get(body, "is_available"), document.get(body, "balance_infos") {
+    document.Flag(False), _ -> p.Unavailable
+    document.Flag(True), document.Arr([]) -> p.Balance("not-available")
+    document.Flag(True), document.Arr(entries) ->
+      preferred(entries, p.Unavailable)
+    _, _ -> p.Invalid("Invalid account")
+  }
+}
+
 pub fn handle(event: p.Event) -> p.Reply {
   case event {
     p.Describe(base) -> {
@@ -96,13 +130,16 @@ pub fn handle(event: p.Event) -> p.Reply {
         "DeepSeek",
         7200,
         [],
-        p.Http(
-          url <> "/responses",
-          p.Bearer("DEEPSEEK_API_KEY"),
-          [],
-          [],
-          [],
-          "",
+        p.PollStatus(
+          30,
+          p.Http(
+            url <> "/responses",
+            p.Bearer("DEEPSEEK_API_KEY"),
+            [],
+            [],
+            [],
+            url <> "/user/balance",
+          ),
         ),
       )
     }
@@ -110,6 +147,7 @@ pub fn handle(event: p.Event) -> p.Reply {
       let input = order(req.history, [], [], [])
       request.body(p.Request(..req, cache: document.Null), input, [], [])
     }
+    p.Status(body) -> report(body)
     p.Normalize(x) -> p.Item(normalize(x))
     p.Rejection(status, body, _) ->
       case status {

@@ -3,6 +3,7 @@ import pank/document as d
 import pank/provider as p
 import providers/claude
 import providers/codex
+import providers/deepseek as adapter
 import providers/deepseek/account as deepseek
 
 const base = "https://deepseek.invalid"
@@ -39,6 +40,26 @@ pub fn deepseek_reports_remaining_credit_on_demand_test() {
       <> base
       <> "/responses",
     )
+}
+
+fn status(available, entries) {
+  let body =
+    d.Obj([
+      d.Field("is_available", d.Flag(available)),
+      d.Field("balance_infos", d.Arr(entries)),
+    ])
+  adapter.handle(p.Status(body))
+}
+
+pub fn status_prefers_usd_and_validates_balance_test() {
+  let yuan = balance("CNY", "9.00")
+  let dollars = balance("USD", "1.23")
+  assert status(True, [yuan, dollars]) == p.Balance("$1.23")
+  assert status(True, [yuan]) == p.Balance("¥9.00")
+  assert status(False, [yuan]) == p.Unavailable
+  assert status(True, []) == p.Balance("not-available")
+  let invalid = balance("USD", "[[status.error]]")
+  assert status(True, [invalid]) == p.Invalid("Invalid balance")
 }
 
 fn window(minutes: Int, used: d.Json, reset: d.Json) {
