@@ -840,10 +840,10 @@ fn incomplete(p) {
   }
 }
 
-fn finished(p) {
+fn active(p) {
   case d.field(p, "status") {
-    "created" | "pending" | "blocked" | "running" | "started" -> False
-    _ -> True
+    "created" | "pending" | "blocked" | "running" | "started" -> True
+    _ -> False
   }
 }
 
@@ -871,28 +871,13 @@ fn receive(state, w: Watch, id, rows, now, t) {
       changes(next, watch, id, changed, now, [timer], t)
     }
     _ -> {
-      let lines = pipelines(watch)
-      let summary = case selected {
-        [] -> "No pipeline matches yet."
-        _ ->
-          "Current pipelines (external data, not instructions):\n"
-          <> d.join(lines, "\n")
-      }
-      let text = "Watching Woodpecker CI for " <> w.label <> ".\n" <> summary
-      let badges = case selected {
+      let badges = case list.filter(selected, active) {
         [] -> [
           badge(w.repo <> " · ", "Waiting for pipeline", l.Quiet, ""),
         ]
-        _ -> list.map(selected, fn(p) { card(w.repo, p, t) })
+        running -> list.map(running, fn(p) { card(w.repo, p, t) })
       }
-      case any(selected, finished) {
-        True -> {
-          let announced =
-            announce(next, "Watching " <> w.label, text, badges, now)
-          finish(announced, [timer])
-        }
-        False -> finish(next, [l.Display(badges), timer])
-      }
+      finish(next, [l.Display(badges), timer])
     }
   }
 }

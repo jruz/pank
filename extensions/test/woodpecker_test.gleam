@@ -1,5 +1,6 @@
 import listeners/woodpecker
 import pank/document as d
+import pank/list
 import pank/listener as l
 
 fn update(state, event) {
@@ -8,6 +9,11 @@ fn update(state, event) {
       fn(value, separator) {
         case value, separator {
           "org/repo", "/" -> ["org", "repo"]
+          commit, "" if commit == sha -> {
+            let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+            let half = list.append(digits, digits)
+            list.append(half, half)
+          }
           _, _ -> [value]
         }
       },
@@ -21,28 +27,121 @@ fn fetched(state, key, data) {
   update(state, l.Fetched(key, l.Received(data), 1))
 }
 
-fn details(children) {
+const branch = "org/repo branch main"
+
+const sha = "0123456789012345678901234567890123456789"
+
+fn subscribe(state, target, value, rows) {
   let args =
-    d.Obj([d.Field("repo", d.Str("org/repo")), d.Field("branch", d.Str("main"))])
-  let watch =
-    update(
-      woodpecker.register().initial,
-      l.Invoke("1", "woodpecker_watch", args, "[]"),
-    )
-  let key = "org/repo branch main"
+    d.Obj([d.Field("repo", d.Str("org/repo")), d.Field(target, d.Str(value))])
+  let watch = update(state, l.Invoke("1", "woodpecker_watch", args, "[]"))
+  let key = "org/repo " <> target <> " " <> value
   let lookup = fetched(watch.state, key, d.Obj([d.Field("id", d.Num(7))]))
-  let baseline = fetched(lookup.state, key, d.Arr([]))
-  let pipeline =
-    d.Obj([
-      d.Field("id", d.Num(11)),
-      d.Field("number", d.Num(4)),
-      d.Field("branch", d.Str("main")),
-      d.Field("ref", d.Str("refs/heads/main")),
-      d.Field("commit", d.Str("abc")),
-      d.Field("event", d.Str("push")),
-      d.Field("status", d.Str("failure")),
-    ])
-  let failure = fetched(baseline.state, key, d.Arr([pipeline]))
+  fetched(lookup.state, key, d.Arr(rows))
+}
+
+fn pipeline(number, status, commit) {
+  d.Obj([
+    d.Field("id", d.Num(number + 7)),
+    d.Field("number", d.Num(number)),
+    d.Field("branch", d.Str("main")),
+    d.Field("ref", d.Str("refs/heads/main")),
+    d.Field("commit", d.Str(commit)),
+    d.Field("event", d.Str("push")),
+    d.Field("status", d.Str(status)),
+  ])
+}
+
+fn baseline(rows) {
+  subscribe(woodpecker.register().initial, "branch", "main", rows)
+}
+
+fn displayed(effects) {
+  case effects {
+    [l.Publish(..), l.Report("status", report), l.Display(cards), l.Timer(..)] -> {
+      assert d.get(report, "recent") == d.Arr([])
+      cards
+    }
+    _ -> panic as "Expected a display-only baseline"
+  }
+}
+
+pub fn mixed_baseline_displays_only_active_pipelines_test() {
+  let rows = [
+    pipeline(6, "pending", "abc"),
+    pipeline(5, "failure", "abc"),
+    pipeline(4, "running", "abc"),
+  ]
+  let first = baseline(rows)
+  assert displayed(first.effects)
+    == [
+      l.Badge("○ CI  org/repo · main · #6 · ", "Pending", l.Quiet, " · abc"),
+      l.Badge("● CI  org/repo · main · #4 · ", "Running", l.Active, " · abc"),
+    ]
+  let unchanged = fetched(first.state, branch, d.Arr(rows))
+  let assert [l.Publish(..), l.Report(..), l.Timer(..)] = unchanged.effects
+}
+
+pub fn completed_baseline_is_kept_for_status_and_changes_test() {
+  let passed = pipeline(4, "success", "abc")
+  let rows = [pipeline(5, "failure", "abc"), passed]
+  let first = baseline(rows)
+  assert displayed(first.effects)
+    == [l.Badge("○ CI  org/repo · ", "Waiting for pipeline", l.Quiet, "")]
+  let status =
+    update(first.state, l.Invoke("2", "woodpecker_status", d.Obj([]), "[]"))
+  assert status.effects
+    == [
+      l.reply(
+        "org/repo branch main: watching\n  org/repo main push #5 failure (commit abc)\n  org/repo main push #4 success (commit abc)",
+      ),
+    ]
+  let unchanged = fetched(first.state, branch, d.Arr(rows))
+  let assert [l.Publish(..), l.Report(..), l.Timer(..)] = unchanged.effects
+  let restarted =
+    fetched(
+      unchanged.state,
+      branch,
+      d.Arr([pipeline(5, "running", "abc"), passed]),
+    )
+  let assert [
+    l.SubmitWith(_, [l.Badge(_, "Running", ..)]),
+    l.Publish(..),
+    l.Report(..),
+    l.Timer(..),
+  ] = restarted.effects
+}
+
+pub fn overlapping_watches_each_notify_on_completion_test() {
+  let rows = [pipeline(4, "running", sha)]
+  let first = baseline(rows)
+  let second = subscribe(first.state, "commit", sha, rows)
+  let assert [l.Badge(_, "Running", ..)] = displayed(first.effects)
+  assert displayed(second.effects) == displayed(first.effects)
+  let done = d.Arr([pipeline(4, "success", sha)])
+  let commit = "org/repo commit " <> sha
+  let result = fetched(second.state, branch, done)
+  let other = fetched(result.state, commit, done)
+  let assert [
+    l.SubmitWith(_, [l.Badge(_, "Passed", ..)]),
+    l.Publish(..),
+    l.Report(..),
+    l.Timer(..),
+  ] = result.effects
+  let assert [
+    l.SubmitWith(_, [l.Badge(_, "Passed", ..)]),
+    l.Publish(..),
+    l.Report(..),
+    l.Timer(..),
+  ] = other.effects
+  let unchanged = fetched(other.state, commit, done)
+  let assert [l.Publish(..), l.Report(..), l.Timer(..)] = unchanged.effects
+}
+
+fn details(children) {
+  let first = baseline([])
+  let failure =
+    fetched(first.state, branch, d.Arr([pipeline(4, "failure", "abc")]))
   let job = case failure.effects {
     [
       l.Publish(..),
