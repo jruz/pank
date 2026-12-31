@@ -788,7 +788,8 @@ mod tests {
         assert!(matches!(list, Ok(debug::Feedback::Listed(names)) if names == "listener.notice"));
         let names = std::collections::BTreeSet::from([String::from("ui.messages.feedback")]);
         assert!(super::surfaces(&view, names.clone()).is_none());
-        assert!(super::command(&view, "show ui.messages.feedback").is_ok());
+        let selected = super::command(&view, "show ui.messages.feedback");
+        assert!(matches!(selected, Ok(debug::Feedback::Changed)));
         assert!(super::command(&other, "show ui.messages.feedback").is_err());
         assert!(super::rows(&view).is_empty());
         assert_eq!(

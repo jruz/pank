@@ -355,35 +355,41 @@ try {
     if {$argv eq "ui"} {
         statusRow {"Status: " <> data.phase}
         set program [file normalize $binary]
-        exec tmux send-keys -t $pane "cd '$home/fixture' && env -i TERM=xterm-256color HOME='$home' PATH='$env(PATH)' PANK_CONFIG_DIR='$home' PANK_EXTENSIONS_DIR='$home/extensions' '$program'" Enter
+        set launch "cd '$home/fixture' && env -i TERM=xterm-256color HOME='$home' PATH='$env(PATH)' PANK_CONFIG_DIR='$home' PANK_EXTENSIONS_DIR='$home/extensions' '$program'"
+        exec tmux send-keys -t $pane "(stty -g > '$home/before'; $launch; result=\$?; stty -g > '$home/after'; echo ui-exited:\$result)" Enter
         screen "Status: idle"
-        still
+        set idle [still]
         exec tmux send-keys -t $pane "/ui-debug show ui.layout.compact" Enter
         screen "╭[string repeat ─ 58]╮"
         exec tmux send-keys -t $pane "/ui-debug clear" Enter
         absent "╭[string repeat ─ 58]╮"
         foreach {name text} {
-            statusline.active {Status: streaming}
-            messages.feedback {Session restored}
-            activityline.running {gleam test}
-            conversation.turn {The checks passed.}
-            context.empty {Nothing to compact yet.}
-            context.turns {1 of 2 turns active}
-            context.sessions {Sessions · 1}
-            tools.calls {Tools · Main}
-            tools.workers {Tools · Subagents}
-            editor.completion {src/main.rs}
-            editor.keys {API keys}
-            help.shortcuts {Help · Keyboard shortcuts}
-            log.follow {job://1/1  FOLLOW}
-            cache.expired {fresh context with a reference}
-            interface.budget {compacted at budget limit}
+            woodpecker.running {#42 · Running}
+            messenger.incoming {Ready for review}
+            ui.statusline.active {Status: streaming}
+            ui.messages.feedback {Session restored}
+            ui.activityline.running {gleam test}
+            ui.conversation.turn {The checks passed.}
+            ui.context.empty {Nothing to compact yet.}
+            ui.context.turns {1 of 2 turns active}
+            ui.context.sessions {Sessions · 1}
+            ui.tools.calls {Tools · Main}
+            ui.tools.workers {Tools · Subagents}
+            ui.editor.completion {src/main.rs}
+            ui.editor.keys {API keys}
+            ui.help.shortcuts {Help · Keyboard shortcuts}
+            ui.log.follow {job://1/1  FOLLOW}
+            ui.cache.expired {fresh context with a reference}
+            ui.interface.budget {compacted at budget limit}
         } {
-            exec tmux send-keys -t $pane "/ui-debug show ui.$name" Enter
+            exec tmux send-keys -t $pane "/ui-debug show $name" Enter
             puts [screen $text]
+            if {$name in {woodpecker.running messenger.incoming}} {
+                screen "╭[string repeat ─ 238]╮"
+                screen "Status: idle"
+            }
             exec tmux send-keys -t $pane "/ui-debug clear" Enter
-            absent $text
-            screen "Status: idle"
+            until {[capture] eq $idle} {Preview $name did not restore the idle screen: [capture]}
         }
         exec tmux send-keys -t $pane "/ui-debug show ui.statusline.active" Enter
         screen "Status: streaming"
@@ -394,6 +400,10 @@ try {
         screen "Reloaded: streaming"
         exec tmux send-keys -t $pane "/ui-debug clear" Enter
         screen "Reloaded: idle"
+        exec tmux send-keys -t $pane /context Enter
+        puts [screen "0 of 0 turns active"]
+        quit
+        restored ui
         return
     }
     if {$argv eq "command-output"} {
@@ -2776,6 +2786,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     c.ResumeSaved(}}
     exec tmux send-keys -t $pane C-u /reference-this Enter probe
     screen "│ probe "
+    herdr error
     screen "Evaluation limit exceeded"
     file delete $home/extensions/context.gleam
     set savedDir [glob $home/.config/pank/sessions/project-*]
