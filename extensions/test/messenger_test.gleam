@@ -160,7 +160,7 @@ pub fn urgent_delivery_preserves_the_full_payload_test() {
   let assert [_, _, _, _, _, urgent, ..] = messenger.scenarios()
   let event = urgent.input.first
   let text = preview_text()
-  let assert [_, _, l.SteerWith(body, [card])] =
+  let assert [_, _, l.SteerWith(body, [card, c.Text("")])] =
     messenger.update(busy, event, text).effects
   assert header(card) == #("⇊ ", " · 98fc71a2")
   let assert c.Column([
@@ -188,9 +188,10 @@ pub fn only_explicit_replies_show_acknowledgement_test() {
   let assert [_, _, l.Display([card]), _] = sent.effects
   assert header(card) == #("↑ ", " · 98fc71a2 · Queued")
   let other = messenger.update(sent.state, incoming.input.first, text)
-  let assert [_, _, l.SubmitWith(_, [_])] = other.effects
+  let assert [_, _, l.SubmitWith(_, [_, c.Text("")])] = other.effects
   let answered = messenger.update(sent.state, reply.input.first, text)
-  let assert [_, _, l.SubmitWith(_, [ack, response])] = answered.effects
+  let assert [_, _, l.SubmitWith(_, [ack, response, c.Text("")])] =
+    answered.effects
   assert header(ack) == #("↑ ", " · 98fc71a2 · Acknowledged")
   assert header(response) == #("↓ ", " · 98fc71a2")
 }

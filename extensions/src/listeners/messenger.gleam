@@ -137,7 +137,7 @@ fn card(entry, status, t: l.Text) {
 
 fn cards(batch, history, t) {
   case batch {
-    [] -> []
+    [] -> [c.Text("")]
     [entry, ..rest] -> {
       let replies =
         list.filter(history, fn(row) { sent(row) && acknowledged(row, [entry]) })
