@@ -119,7 +119,7 @@ def resolve [modules: list<string>]: string -> list<string> {
     $modules | where {|module| $import == $module or ($import | str starts-with $"($module)/") } | sort-by { str length } | last 1
 }
 
-def dependencies [source: path]: nothing -> table {
+def rust-dependencies [source: path]: nothing -> table {
     let files = (glob ($source | path join '**/*.rs') | sort)
     let modules = ($files | each { module-name $source })
     ($files
@@ -132,6 +132,18 @@ def dependencies [source: path]: nothing -> table {
                 | flatten
                 | uniq
                 | where $it != $name)
+            {name: $name, calls: $calls}
+        })
+}
+
+def gleam-dependencies [source: path]: nothing -> table {
+    (glob ($source | path join '**/*.gleam')
+        | sort
+        | each {|file|
+            let name = ($file | path relative-to $source | str replace --regex '\.gleam$' '')
+            let calls = (open --raw $file
+                | parse --regex '(?m)^\s*import\s+(?<module>[\w/]+)'
+                | get module)
             {name: $name, calls: $calls}
         })
 }
@@ -152,18 +164,20 @@ def follow-cycle [graph: table, trail: list<string>]: nothing -> list<string> {
     follow-cycle $graph ($trail | append $next)
 }
 
-def cycle-violations [source: path]: nothing -> list<string> {
-    let cyclic = (dependencies $source | without-leaves)
+def cycle-violations [source: path]: table -> list<string> {
+    let cyclic = ($in | without-leaves)
     if ($cyclic | is-empty) {
         return []
     }
     let start = ($cyclic | get name | first)
-    [$"dependency cycle: (follow-cycle $cyclic [$start] | str join ' -> ')"]
+    [$"($source): dependency cycle: (follow-cycle $cyclic [$start] | str join ' -> ')"]
 }
 
 # Check that each layer only calls the layers it depends on and that no modules form a cycle
 def main [
-    source: path # source directory containing the layer folders
+    source: path # application Rust sources containing the layer folders
+    runtime: path # Gleam runtime Rust sources
+    extensions: path # Gleam extension sources
 ]: nothing -> nothing {
     let violations = ($LAYERS
         | items {|name, rule| {root: ($source | path join $name | path expand), name: $name, rule: $rule} }
@@ -171,7 +185,9 @@ def main [
         | each { layer-violations }
         | flatten
         | prepend (entrypoint-violations ($source | path join main.rs))
-        | append (cycle-violations ($source | path expand)))
+        | append (rust-dependencies ($source | path expand --strict) | cycle-violations $source)
+        | append (rust-dependencies ($runtime | path expand --strict) | cycle-violations $runtime)
+        | append (gleam-dependencies ($extensions | path expand --strict) | cycle-violations $extensions))
     if ($violations | is-not-empty) {
         for violation in $violations {
             log error $violation

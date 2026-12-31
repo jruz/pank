@@ -5,7 +5,7 @@ host-os := if os() == 'macos' { 'apple-darwin' } else { 'unknown-linux-musl' }
 host-binary := 'target/dist/' + package-name + '-' + host-os + '-' + arch()
 
 architecture-check:
-    nu scripts/architecture-check.nu src
+    nu scripts/architecture-check.nu src crates/gleam/src extensions/src
 
 boundary-check:
     nu scripts/boundary-check.nu src

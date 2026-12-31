@@ -3,20 +3,26 @@ use std/assert
 def run-checker [root: path]: nothing -> record<exit_code: int, stdout: string, stderr: string> {
     const CHECKER = path self architecture-check.nu
     cd $root
-    ^$nu.current-exe $CHECKER src | complete
+    ^$nu.current-exe $CHECKER src crates/gleam/src extensions/src | complete
 }
 
-def check-fixture [files: list<record<path: string, content: string>>]: nothing -> record<exit_code: int, stdout: string, stderr: string> {
+def check-tree [source: path, files: list<record<path: string, content: string>>]: nothing -> record<exit_code: int, stdout: string, stderr: string> {
     let root = (mktemp --directory | path expand)
-    mkdir ($root | path join src)
+    for directory in [src crates/gleam/src extensions/src] {
+        mkdir ($root | path join $directory)
+    }
     for file in $files {
-        let destination = ($root | path join src $file.path)
+        let destination = ($root | path join $source $file.path)
         mkdir ($destination | path dirname)
         $file.content | save $destination
     }
     let result = (run-checker $root)
     rm --recursive $root
     $result | update stdout { ansi strip } | update stderr { ansi strip }
+}
+
+def check-fixture [files: list<record<path: string, content: string>>]: nothing -> record<exit_code: int, stdout: string, stderr: string> {
+    check-tree src $files
 }
 
 def assert-clean []: record<exit_code: int, stdout: string, stderr: string> -> nothing {
@@ -116,7 +122,7 @@ def test-forbidden-known-cross-layer-references []: nothing -> nothing {
         'src/utils/log.rs:1: utils cannot call commands::run'
         'src/utils/log.rs:1: utils cannot call core::sync'
         'src/utils/log.rs:1: utils cannot call libs::git'
-        'dependency cycle: commands/run -> libs/git -> commands/run'
+        'src: dependency cycle: commands/run -> libs/git -> commands/run'
     ]
 }
 
@@ -149,8 +155,24 @@ def test-dependency-cycle []: nothing -> nothing {
         {path: workers/pool.rs, content: 'use super::model;'}
     ])
     assert-violations $result [
-        'dependency cycle: chat -> jobs -> workers/pool -> workers/model -> chat'
+        'src: dependency cycle: chat -> jobs -> workers/pool -> workers/model -> chat'
     ]
+}
+
+def test-runtime-cycle []: nothing -> nothing {
+    let result = (check-tree crates/gleam/src [
+        {path: worker.rs, content: 'use crate::request;'}
+        {path: request.rs, content: 'use crate::worker;'}
+    ])
+    assert-violations $result ['crates/gleam/src: dependency cycle: request -> worker -> request']
+}
+
+def test-extension-cycle []: nothing -> nothing {
+    let result = (check-tree extensions/src [
+        {path: chat.gleam, content: 'import ui/editor as e'}
+        {path: ui/editor.gleam, content: 'import chat.{type Message}'}
+    ])
+    assert-violations $result ['extensions/src: dependency cycle: chat -> ui/editor -> chat']
 }
 
 def test-shared-dependency []: nothing -> nothing {
