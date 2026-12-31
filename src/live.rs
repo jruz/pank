@@ -1,4 +1,4 @@
-use crate::{config, shell, watch};
+use crate::{config, watch};
 use pank_gleam::{
     self as gleam,
     contracts::{self, Contract, Feature, scenario},
@@ -28,15 +28,6 @@ pub enum Source {
     Commands(path::PathBuf),
     Discovered(path::PathBuf, &'static str),
     Selected(path::PathBuf),
-}
-
-fn launch(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
-    command.arg0("pank-gleam");
-    shell::spawn(command)
-}
-
-pub fn session(worker: &path::Path) -> gleam::Session {
-    gleam::session(worker, launch)
 }
 
 async fn compile<I, O>(
