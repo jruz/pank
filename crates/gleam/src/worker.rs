@@ -1,5 +1,10 @@
 use crate::diagnostic::diagnostic;
-use crate::{Call, Entry, Message, Module, Output, Profile, boundary, compiler, run};
+use crate::{
+    boundary, compiler,
+    primitives::{Entry, Module, Output, Profile},
+    protocol::{Call, Message},
+    run,
+};
 use gleam_core::version::COMPILER_VERSION;
 use nix::sys::resource::{Resource, setrlimit};
 use run::{Program, Value};
@@ -138,7 +143,7 @@ fn execute(program: &Program, modules: &[Module], entry: Call) -> ResultWorker {
             let view = boundary::render(program, modules, data);
             rmp_serde::to_vec(&view)
         }
-        Call::Request(data) => crate::contracts::answer(program, modules, data),
+        Call::Request(data) => crate::adapters::dispatch::answer(program, modules, data),
         Call::Update(event) => {
             let effect = boundary::update(program, modules, event);
             rmp_serde::to_vec(&effect)

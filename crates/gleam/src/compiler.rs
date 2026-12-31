@@ -1,4 +1,4 @@
-use crate::{Module, Profile};
+use crate::primitives::{Module, Profile};
 use crate::{check, lower, run};
 use ecow::EcoString;
 use gleam_core::{
@@ -63,7 +63,7 @@ fn compile_module(
     profile.imports += start.elapsed();
     let start = Instant::now();
     let typed = check::infer(checker, parsed, &module.source)?;
-    crate::contracts::validate(&typed)?;
+    crate::adapters::validate(&typed)?;
     profile.check += start.elapsed();
     let start = Instant::now();
     let imports = dependencies

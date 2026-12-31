@@ -1,7 +1,9 @@
+pub use crate::primitives::module;
 use crate::{
-    Error, Module, Profile, Program, Session, compile,
     domain::{Effect, Event, ExtensionId, Facts},
-    invoke,
+    primitives::{Error, FACTS, Profile},
+    protocol::Call,
+    runtime::{Program, Session, compile, invoke},
 };
 use tokio::sync::watch;
 
@@ -12,7 +14,6 @@ pub struct Handler {
     program: Program,
 }
 
-pub(crate) const FACTS: &str = include_str!("../../../extensions/src/pank/facts.gleam");
 const ACTIONS: &str = include_str!("../../../extensions/src/pank/actions.gleam");
 const RENDER: &str = "import extension
 import pank/facts
@@ -20,13 +21,6 @@ pub fn render(data: facts.Facts) -> String { extension.render(data) }";
 const UPDATE: &str = "import extension
 import pank/actions
 pub fn update(event: actions.Event) -> actions.Effect { extension.update(event) }";
-
-pub fn module(name: &str, source: &str) -> Module {
-    Module {
-        name: name.into(),
-        source: source.into(),
-    }
-}
 
 pub async fn view(session: &mut Session, source: &str) -> Result<(View, Profile), Error> {
     let modules = vec![
@@ -54,7 +48,7 @@ pub async fn handler(
 }
 
 pub async fn render(view: &mut View, facts: Facts) -> Result<String, Error> {
-    let call = crate::Call::Render(facts);
+    let call = Call::Render(facts);
     invoke(&mut view.0, call, 0).await
 }
 
@@ -108,7 +102,7 @@ where
     P: AsyncFn(&ExtensionId, &Effect) -> Result<(), Error>,
 {
     let scope = scope(&handler.caller, permission, cancellation);
-    let call = crate::Call::Update(event);
+    let call = Call::Update(event);
     let effect = invoke(&mut handler.program, call, 0).await?;
     dispatch(&scope, effect, execute).await
 }

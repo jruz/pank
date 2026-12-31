@@ -1,4 +1,4 @@
-use crate::{Module, run};
+use crate::{primitives::Module, run};
 use codespan_reporting::files::{Files, SimpleFile};
 
 pub fn diagnostic(error: run::Error, modules: &[Module]) -> String {

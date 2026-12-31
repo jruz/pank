@@ -1,8 +1,8 @@
 pub use crate::run::variant;
 use crate::{
-    Module,
     diagnostic::diagnostic,
     domain::{self, Effect, Event, Facts},
+    primitives::Module,
     run::{self, Program, Record, Value},
 };
 
