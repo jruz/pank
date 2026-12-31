@@ -314,8 +314,8 @@ pub(super) fn handle(
     document::decode(&reply)
 }
 
-pub const LOG: Contract<(), std::sync::Arc<super::scenario::Catalog>> = Contract {
+pub const LOG: Contract<(), std::sync::Arc<super::catalog::Catalog>> = Contract {
     modules: POLICY.modules,
-    request: |()| super::Request::Scenarios(super::scenario::Surface::Log),
+    request: |()| super::Request::Scenarios(super::catalog::Surface::Log),
     reply: std::marker::PhantomData,
 };

@@ -1,4 +1,8 @@
-use super::{Contract, Request, status};
+pub use super::ui_schema::{CacheWindow, MessageRow};
+use super::{
+    Contract, Request,
+    ui_schema::{CACHE_WINDOW, STATUS_SOURCE, natural},
+};
 use crate::{
     Module,
     boundary::{self, count, optional, text, variant},
@@ -82,7 +86,7 @@ fn feature_modules(name: &'static str, source: &str, entry: &'static str) -> Vec
     vec![
         host::module("pank/facts", host::FACTS),
         host::module("pank/sources", super::sources::SOURCE),
-        host::module("pank/status", status::SOURCE),
+        host::module("pank/status", STATUS_SOURCE),
         super::list_module(),
         host::module("pank/chat", SOURCE),
         host::module(
@@ -273,27 +277,12 @@ pub struct ConversationOutput {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct CacheWindow {
-    pub provider: String,
-    pub cached: bool,
-    pub lifetime: u64,
-    pub sent: u64,
-    pub now: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MessagesSnapshot {
     pub feedback: Vec<String>,
     pub hints: Vec<String>,
     pub copied: Vec<String>,
     pub errors: Vec<String>,
     pub cache: Option<CacheWindow>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct MessageRow {
-    pub target: String,
-    pub text: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -553,11 +542,6 @@ pub struct ToolsOutput {
     pub cards: Vec<Node>,
 }
 
-fn natural(value: u64) -> Value {
-    let maximum = i64::MAX.cast_unsigned();
-    let bounded = value.min(maximum).cast_signed();
-    Value::Integer(bounded)
-}
 fn size_val(value: usize) -> Value {
     let size = value as u64;
     natural(size)
@@ -639,14 +623,6 @@ const CONVERSATION_SNAPSHOT: [Field<ConversationSnapshot>; 1] = [(
     "items: List(ConversationItem)",
     |s: &ConversationSnapshot| list_val(&s.items, encode_conversation_item),
 )];
-
-const CACHE_WINDOW: [Field<CacheWindow>; 5] = [
-    ("provider: String", |w| text(&w.provider)),
-    ("cached: Bool", |w| Value::Boolean(w.cached)),
-    ("lifetime: Int", |w| natural(w.lifetime)),
-    ("sent: Int", |w| natural(w.sent)),
-    ("now: Int", |w| natural(w.now)),
-];
 
 const MESSAGES_SNAPSHOT: [Field<MessagesSnapshot>; 5] = [
     ("feedback: List(String)", |m| strings(&m.feedback)),

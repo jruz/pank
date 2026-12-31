@@ -1,6 +1,7 @@
 pub mod account;
 pub mod accounts;
 pub mod cache;
+mod catalog;
 pub mod chat;
 pub mod commands;
 pub mod config;
@@ -21,13 +22,14 @@ pub mod status;
 pub mod stop;
 pub mod theme;
 pub mod tools;
+mod ui_schema;
 use crate::{Call, Error, Module, Program, Session, boundary, run, schema};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::marker::PhantomData;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
-    Scenarios(scenario::Surface),
+    Scenarios(catalog::Surface),
     Cache(Option<cache::Timing>),
     Chat(Box<chat::Input>),
     Context(Box<context::Input>),
@@ -172,7 +174,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "pank/account" => account::validate(module),
         "pank/document" => document::validate(module),
         "pank/provider" => provider::validate(module),
-        "pank/status" => status::validate(module),
+        "pank/status" => ui_schema::validate(module),
         "pank/stop" => stop::validate(module),
         "pank/tools" => tools::validate(module),
         "pank/theme" => theme::validate(module),

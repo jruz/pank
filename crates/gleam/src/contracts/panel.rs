@@ -1,8 +1,7 @@
 use super::{
     Contract, Request,
     sources::{self, Fact},
-    status,
-    status::fact,
+    ui_schema::{self, fact},
 };
 use crate::{
     Module,
@@ -15,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
-    pub status: status::Status,
+    pub status: ui_schema::Status,
     pub height: u16,
     pub facts: BTreeMap<String, Fact>,
     pub published: BTreeMap<String, Fact>,
@@ -39,7 +38,7 @@ pub const VIEW: Contract<Snapshot, Option<Rows>> = Contract {
         vec![
             host::module("pank/facts", host::FACTS),
             host::module("pank/sources", sources::SOURCE),
-            host::module("pank/status", status::SOURCE),
+            host::module("pank/status", ui_schema::STATUS_SOURCE),
             host::module("pank/panel", SOURCE),
             host::module(
                 "pank/scenario",
@@ -71,7 +70,7 @@ struct Panel<'a> {
 fn fields<'a>() -> [schema::Field<Panel<'a>>; 4] {
     [
         ("status: pank/status.Status", |s| {
-            schema::encode(&s.snapshot.status, status::STATUS)
+            schema::encode(&s.snapshot.status, ui_schema::STATUS)
         }),
         ("height: Int", |s| count(s.snapshot.height)),
         ("facts: List(Fact)", |s| {

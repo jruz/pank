@@ -1,52 +1,13 @@
+pub use super::catalog::{Catalog, Preview};
+pub use super::listener::listener_previews;
 use super::{
-    Feature, Request, cache, chat, commands, context, input, interface, layout, panel, status,
-    theme, tools,
+    Feature, Request, cache, catalog::Surface, chat, commands, context, input, interface, layout,
+    panel, status, theme, tools,
 };
 use crate::{
-    Call, Error, Module, boundary, domain,
+    Call, Error, Module, boundary,
     run::{self, Value},
 };
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-
-#[derive(Serialize, Deserialize)]
-pub(crate) enum Surface {
-    Activity,
-    Cache,
-    Conversation,
-    Context,
-    Help,
-    Input(Box<input::Facts>),
-    Interface,
-    Layout,
-    Log,
-    Messages,
-    Panel,
-    Status,
-    Theme,
-    Tools,
-}
-
-#[derive(Serialize, Deserialize)]
-pub enum Preview {
-    Activity(chat::ActivityOutput),
-    Cache(cache::Notice),
-    Conversation(Vec<String>, chat::ConversationOutput),
-    Context(context::Panel),
-    Help(commands::HelpView),
-    Input(Vec<String>, Box<input::View>),
-    Interface(Box<interface::Interface>),
-    Layout(layout::Size, layout::Layout),
-    Log { heading: String, text: String },
-    Messages(Vec<chat::MessageRow>),
-    Notice(String),
-    Panel(panel::Rows),
-    Status(domain::Rows),
-    Theme(theme::Theme),
-    Tools(chat::ToolsOutput),
-}
-
-pub type Catalog = BTreeMap<String, Preview>;
 
 pub async fn validate<I, O>(feature: &mut Feature<I, O>, data: I) -> Result<Catalog, Error> {
     let surface = match (feature.contract.request)(data) {
@@ -314,22 +275,6 @@ pub fn bundled() -> Result<Catalog, String> {
         Surface::Theme,
     )?;
     Ok(all)
-}
-
-pub fn listener_previews(
-    source: &str,
-) -> Result<BTreeMap<String, super::listener::Preview>, String> {
-    use super::listener;
-    let modules = (listener::LISTENER.modules)(source);
-    let program = crate::compiler::compile(
-        &mut crate::compiler::new(),
-        &modules,
-        &mut crate::Profile::default(),
-    )?;
-    match listener::answer(&program, &modules, listener::Request::Register)? {
-        listener::Reply::Registered { scenarios, .. } => Ok(scenarios),
-        listener::Reply::Updated { .. } => Err("Expected registration".to_owned()),
-    }
 }
 
 #[cfg(test)]

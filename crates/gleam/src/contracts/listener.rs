@@ -951,10 +951,25 @@ pub(super) fn answer(
     }
 }
 
+pub fn listener_previews(
+    source: &str,
+) -> Result<std::collections::BTreeMap<String, Preview>, String> {
+    let modules = (LISTENER.modules)(source);
+    let program = crate::compiler::compile(
+        &mut crate::compiler::new(),
+        &modules,
+        &mut crate::Profile::default(),
+    )?;
+    match answer(&program, &modules, Request::Register)? {
+        Reply::Registered { scenarios, .. } => Ok(scenarios),
+        Reply::Updated { .. } => Err("Expected registration".to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Presentation;
-    use crate::contracts::scenario::listener_previews as register;
+    use super::listener_previews as register;
 
     #[test]
     fn listener_scenarios_are_required_and_tool_replies_stay_private() -> Result<(), String> {

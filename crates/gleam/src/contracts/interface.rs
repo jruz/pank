@@ -1,4 +1,4 @@
-use super::{Contract, Request, status};
+use super::{Contract, Request, ui_schema};
 use crate::{
     Module,
     boundary::{self, count, optional, text, variant},
@@ -77,7 +77,7 @@ fn modules(source: &str) -> Vec<Module> {
     vec![
         host::module("pank/facts", host::FACTS),
         host::module("pank/sources", super::sources::SOURCE),
-        host::module("pank/status", status::SOURCE),
+        host::module("pank/status", ui_schema::STATUS_SOURCE),
         host::module("pank/interface", SOURCE),
         host::module(
             "pank/scenario",
