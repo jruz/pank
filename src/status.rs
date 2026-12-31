@@ -51,7 +51,7 @@ pub async fn fetch(
         Ok(_) => diagnostics::complete(trace),
         Err(error) => {
             let diagnosis = diagnose(error);
-            diagnostics::fail(&mut trace, diagnosis);
+            diagnostics::fail(&mut trace, diagnosis, None);
         }
     }
     result

@@ -975,6 +975,53 @@ async fn stalled_tool(socket: &mut net::TcpStream) {
     socket.write_all(bytes).await.expect("stalled tool");
 }
 
+async fn reject(mut socket: net::TcpStream, code: &str, message: &str) {
+    let body = serde_json::json!({"error":{"code":code,"message":message}});
+    let response = format!(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}"
+    );
+    socket.write_all(response.as_bytes()).await.expect("reject");
+}
+
+async fn stream_error(mut socket: net::TcpStream, event: &serde_json::Value) {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+    );
+    socket
+        .write_all(response.as_bytes())
+        .await
+        .expect("failure");
+}
+
+async fn rejections(server: &net::TcpListener) {
+    let first = serde_json::json!([{"role":"user","content":"direct prompt"}]);
+    let socket = request(server, &first).await;
+    reject(socket, "invalid_prompt", "Original refusal").await;
+    let next = serde_json::json!([{"role":"user","content":"read file"}]);
+    let socket = request(server, &next).await;
+    let arguments = serde_json::json!({"path":"example.txt"});
+    exa::call(socket, 1, "read", &arguments).await;
+    let (socket, body, _) = capture(server).await;
+    assert!(
+        body.get("input")
+            .expect("history")
+            .to_string()
+            .contains("fixture-stage")
+    );
+    let event = serde_json::json!({"type":"response.failed","response":{"error":{"code":"invalid_prompt","message":"Tool round refused"}}});
+    stream_error(socket, &event).await;
+    for event in [
+        serde_json::json!({"type":"error","message":"Missing code"}),
+        serde_json::json!({"type":"error","code":"unchecked-secret","message":"Unknown code"}),
+    ] {
+        let (socket, _, _) = capture(server).await;
+        stream_error(socket, &event).await;
+    }
+    let last = serde_json::json!([{"role":"user","content":"other error"}]);
+    let socket = request(server, &last).await;
+    reject(socket, "invalid_request_error", "Unknown field").await;
+}
+
 async fn previews(server: &net::TcpListener) {
     for (id, scenario) in [
         ("incoming", "messenger.incoming"),
@@ -1008,6 +1055,7 @@ async fn fixture(server: &net::TcpListener, scenario: &str) {
         return previews(server).await;
     }
     match scenario {
+        "rejections" => rejections(server).await,
         "presets" => presets::fixture(server).await,
         "cache" => cache::fixture(server).await,
         "context" => turns::fixture(server).await,

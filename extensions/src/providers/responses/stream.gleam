@@ -1,5 +1,6 @@
 import pank/document
 import pank/provider as p
+import providers/responses/rejection
 
 fn delta(value: document.Json) -> p.Reply {
   case value {
@@ -10,9 +11,15 @@ fn delta(value: document.Json) -> p.Reply {
 
 fn error(raw: document.Json) -> p.Reply {
   case document.get(raw, "message"), document.child(raw, "error", "message") {
-    document.Str(s), _ | document.Null, document.Str(s) -> p.Failure(s)
+    document.Str(s), _ -> rejection.classify(raw, p.Failure(s))
+    document.Null, document.Str(s) ->
+      rejection.classify(document.get(raw, "error"), p.Failure(s))
     _, _ -> p.Invalid("Invalid error event: expected string at /message")
   }
+}
+
+fn failed(response: document.Json) -> p.Reply {
+  rejection.classify(document.get(response, "error"), p.Failed(response))
 }
 
 fn completed(fields: List(document.Field)) -> Bool {
@@ -46,14 +53,14 @@ pub fn decode(raw: document.Json) -> p.Reply {
         document.Obj(fields), document.Arr(items) ->
           case completed(fields) {
             True -> p.Completed(items, document.get(response, "usage"))
-            False -> p.Failed(response)
+            False -> failed(response)
           }
         _, _ -> p.Invalid("Invalid completion: expected response.output array")
       }
     }
     document.Str("response.failed") | document.Str("response.incomplete") ->
       case document.get(raw, "response") {
-        document.Obj(_) as response -> p.Failed(response)
+        document.Obj(_) as response -> failed(response)
         _ -> p.Invalid("Invalid failure: expected object at /response")
       }
     document.Str("error") | document.Str("error.nested") | document.Null ->

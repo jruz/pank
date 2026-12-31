@@ -16,7 +16,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
         exit
     }
     exec nu --commands {
-        let failed = [startup completion ui previews replacement command-output logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger]
+        let failed = [startup completion ui previews rejections replacement command-output logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger]
             | par-each --threads 4 {|scenario|
                 try { ^expect tests/reload.exp $scenario out>> /dev/stdout; null } catch { $scenario }
             }
@@ -39,7 +39,7 @@ if {$argv eq "performance" || $benchmark} {
 } else {
     set binary $target/debug/pank
 }
-if {$argv ni {ui previews replacement command-output completion performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
+if {$argv ni {ui previews rejections replacement command-output completion performance startup logs claude reload provider presets cache context handoff resume reference input delegation subagents notice interrupt messenger account models woodpecker exa mcp tools recovery}} {error "Unknown scenario $argv"}
 set pane pank-check-[pid]
 set home [file normalize [exec mktemp -d tmp/XXXXXX]]
 file mkdir $home/extensions $home/fixture
@@ -1324,6 +1324,54 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     absent "Context:"
     screen "5h: ━━━━────── 40%"
     set states {idle working done working done working done working done idle clear}
+    } elseif {$argv eq "rejections"} {
+    set requests {}
+    foreach {prompt reason category} {
+        {direct prompt} {Original refusal} prompt
+        {read file} {Tool round refused} prompt
+        missing {codex stopped: Missing code} stream
+        unknown {codex stopped: Unknown code} stream
+    } {
+        exec tmux send-keys -t $pane $prompt Enter
+        set view [settled $reason]
+        if {![regexp {\(request ID: ([a-f0-9]+-[0-9]+)\)} $view _ id]} {error "Missing request ID: $view"}
+        puts [screen "$reason (request ID: $id)"]
+        absent "Use /new"
+        lappend requests $id $category
+        screen $prompt
+        exec tmux send-keys -t $pane /new Enter
+        absent $prompt
+        absent $reason
+    }
+    set history ""
+    foreach file [glob $home/.config/pank/sessions/project-*/*.jsonl] {
+        set handle [open $file]
+        append history [read $handle]
+        close $handle
+    }
+    foreach expected {{direct prompt} {read file} fixture-stage} {
+        if {[string first $expected $history] < 0} {error "Missing saved history: $expected"}
+    }
+    exec tmux send-keys -t $pane "other error" Enter
+    puts [settled "Not delivered: HTTP 400 Bad Request: Unknown field"]
+    absent "Use /new"
+    absent "request ID:"
+    set handle [open $home/.config/pank/logs/pank.jsonl]
+    set log [read $handle]
+    close $handle
+    if {[regexp {direct prompt|Original refusal|fixture-stage|Tool round refused|Missing code|Unknown code|unchecked-secret|Unknown field} $log]} {
+        error "Private payload in request log"
+    }
+    set failures [lsearch -all -inline -glob [split $log "\n"] {*"event":"request_failed"*}]
+    foreach {id category} $requests {
+        set row [lindex $failures 0]
+        if {[string first "\"request\":\"$id\"" $row] < 0 || [string first "\"rejection\":\"$category\"" $row] < 0} {
+            error "Expected $category rejection for $id"
+        }
+        set failures [lrange $failures 1 end]
+    }
+    if {[string first {"rejection":} $failures] >= 0} {error "Unexpected rejection"}
+    set states {idle working error idle working error idle working error idle working error idle working error clear}
     } elseif {$argv eq "previews"} {
     exec tmux resize-window -t $pane -x 160 -y 50
     until {[exec tmux send-keys -t $pane "/ui-debug list" Enter; after 100; string first "woodpecker.running" [capture]] >= 0} {Listeners unavailable: [capture]}

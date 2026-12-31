@@ -97,6 +97,9 @@ pub enum WindowSlot {
 pub enum Reply {
     Body(Json),
     Stream(Stream),
+    Refused {
+        message: String,
+    },
     Slot(WindowSlot),
     Item(Json),
     Content(Json),
@@ -196,12 +199,12 @@ pub(crate) fn modules(source: &str) -> Vec<Module> {
             include_str!("../../../../extensions/src/providers/responses/request.gleam"),
         ),
         primitives::module(
-            "providers/responses/stream",
-            include_str!("../../../../extensions/src/providers/responses/stream.gleam"),
-        ),
-        primitives::module(
             "providers/responses/rejection",
             include_str!("../../../../extensions/src/providers/responses/rejection.gleam"),
+        ),
+        primitives::module(
+            "providers/responses/stream",
+            include_str!("../../../../extensions/src/providers/responses/stream.gleam"),
         ),
         primitives::module(
             "providers/responses",
@@ -400,6 +403,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Record", &[JSON]),
             ("Call", &[JSON, JSON]),
             ("NoCall", &[]),
+            ("Refused", &["message: String"]),
         ],
     )
 }
@@ -628,6 +632,12 @@ pub(super) fn handle(
         }
         (28, []) => {
             let reply = Reply::Invocation(None);
+            Ok(reply)
+        }
+        (29, [message]) => {
+            let reply = Reply::Refused {
+                message: string(message)?,
+            };
             Ok(reply)
         }
         _ => {

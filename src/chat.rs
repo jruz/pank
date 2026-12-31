@@ -19,7 +19,7 @@ use crate::{
 };
 use eventsource_stream::Eventsource as _;
 use futures_util::{StreamExt as _, TryStreamExt as _};
-use pank_gleam::contracts::context::Event as ContextEvent;
+use pank_gleam::contracts::{context::Event as ContextEvent, provider::Reply as ProviderReply};
 use serde::Deserialize as _;
 use std::time;
 use tokio::sync::mpsc;
@@ -59,6 +59,10 @@ pub enum Error {
     Pause(#[from] jiff::Error),
     #[error("PLAN.md: {0}")]
     Plan(#[from] std::io::Error),
+    #[error("{message}")]
+    Refused { message: String },
+    #[error("{provider} stopped: {message}")]
+    StreamRejected { provider: String, message: String },
     #[error("Invalid quota header {0}")]
     Quota(String),
     #[error("Cannot schedule a retry: {0}")]
@@ -452,7 +456,7 @@ async fn explain(
     provider: &Provider,
     reply: reqwest::Response,
     timeout: Option<time::Duration>,
-) -> Result<Rejection, Error> {
+) -> Result<ProviderReply, Error> {
     let status = reply.status().to_string();
     let bytes = silence::chunks::<Error>(reply, timeout)
         .try_concat()
@@ -473,17 +477,8 @@ async fn explain(
     })?;
     let event = pank_gleam::contracts::provider::Event::Rejection { status, body, now };
     let adapter = runtime::policy(runtime);
-    let pank_gleam::contracts::provider::Reply::Rejected { message, limit } =
-        runtime::request(adapter, provider, event)?
-    else {
-        let action = runtime::Error::Action("rejection");
-        let error = Error::Runtime(action);
-        return Err(error);
-    };
-    let limit = limit.map(|value| UsageLimit {
-        resets_at: value.resets_at,
-    });
-    Ok(Rejection { limit, message })
+    let reply = runtime::request(adapter, provider, event)?;
+    Ok(reply)
 }
 
 async fn rejected(
@@ -496,7 +491,19 @@ async fn rejected(
     let headers = reply.headers();
     let retry_after = transport::retry_after(headers);
     match explain(runtime, provider, reply, limit).await {
-        Ok(rejection) => Error::Rejected(rejection, status, retry_after),
+        Ok(ProviderReply::Refused { message }) => Error::Refused { message },
+        Ok(ProviderReply::Rejected { message, limit }) => {
+            let limit = limit.map(|value| UsageLimit {
+                resets_at: value.resets_at,
+            });
+            let rejection = Rejection { limit, message };
+            Error::Rejected(rejection, status, retry_after)
+        }
+        Ok(_) => {
+            let action = runtime::Error::Action("rejection");
+            let source = Box::new(Error::Runtime(action));
+            Error::Unexplained { source, status }
+        }
         Err(error) => {
             let source = Box::new(error);
             Error::Unexplained { source, status }
@@ -578,7 +585,10 @@ fn diagnose(error: &Error, stage: Stage) -> Diagnosis {
         Error::Stream(_) | Error::Interrupted | Error::Agent(agent::Error::Process(_)) => {
             Failure::Streaming
         }
-        Error::Agent(agent::Error::Rejected(_)) | Error::Failed(..) => Failure::Provider,
+        Error::Agent(agent::Error::Rejected(_))
+        | Error::Failed(..)
+        | Error::StreamRejected { .. }
+        | Error::Refused { .. } => Failure::Provider,
         Error::Runtime(_) | Error::Json(_) if stage == Stage::Send => {
             return Diagnosis {
                 failure: Failure::Extension,
@@ -670,12 +680,20 @@ async fn observe<T>(
     task: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
     let span = diagnostics::enter(trace, stage);
-    let result = task.instrument(span).await;
-    if let Err(error) = &result {
-        let diagnosis = diagnose(error, stage);
-        diagnostics::fail(trace, diagnosis);
-    }
-    result
+    task.instrument(span).await.map_err(|mut error| {
+        let diagnosis = diagnose(&error, stage);
+        let rejection = match &mut error {
+            Error::Refused { message } => Some((message, "prompt")),
+            Error::StreamRejected { message, .. } => Some((message, "stream")),
+            _ => None,
+        };
+        let category = rejection.map(|(message, category)| {
+            *message = format!("{message} (request ID: {})", trace.id);
+            category
+        });
+        diagnostics::fail(trace, diagnosis, category);
+        error
+    })
 }
 
 async fn speak(
@@ -963,15 +981,16 @@ async fn stream(
                     }
                 }
             }
+            Event::Refused { message } => break Err(Error::Refused { message }),
             Event::Failure { message } => {
-                let failure = failed(provider, message, None);
-                break Err(failure);
+                let provider = provider.name.clone();
+                break Err(Error::StreamRejected { provider, message });
             }
             Event::Failed { response } => {
                 discard(history, round_start, output).await?;
+                let provider = provider.name.clone();
                 let message = response.to_string();
-                let failure = failed(provider, message, None);
-                break Err(failure);
+                break Err(Error::StreamRejected { provider, message });
             }
             Event::Reasoning(_) | Event::Metadata => {}
         }

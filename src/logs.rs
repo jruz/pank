@@ -25,7 +25,7 @@ use tracing_subscriber::{
 pub const ARCHIVES: u8 = 3;
 pub const FILE: &str = "pank.jsonl";
 pub const FILE_LIMIT: u64 = 0x0010_0000;
-const FIELDS: [&str; 20] = [
+const FIELDS: [&str; 21] = [
     "actual",
     "attempt",
     "delay_seconds",
@@ -41,6 +41,7 @@ const FIELDS: [&str; 20] = [
     "model",
     "operation",
     "provider",
+    "rejection",
     "request",
     "stage",
     "status",

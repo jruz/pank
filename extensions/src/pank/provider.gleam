@@ -132,4 +132,5 @@ pub type Reply {
   Record(document.Json)
   Call(document.Json, document.Json)
   NoCall
+  Refused(message: String)
 }

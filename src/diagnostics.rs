@@ -38,10 +38,11 @@ pub struct Diagnosis {
 enum Outcome {
     Cancelled(Stage),
     Completed,
-    Failed(Diagnosis),
+    Failed(Diagnosis, Option<&'static str>),
 }
 
 pub struct Trace {
+    pub id: String,
     outcome: Outcome,
     span: tracing::Span,
     started: time::Instant,
@@ -123,6 +124,7 @@ pub fn network(error: &reqwest::Error) -> Failure {
 
 fn conclude(trace: Trace) {
     let Trace {
+        id: _,
         outcome,
         span,
         started,
@@ -134,7 +136,7 @@ fn conclude(trace: Trace) {
             tracing::info!(event = "request_cancelled", stage, elapsed_seconds);
         }
         Outcome::Completed => tracing::info!(event = "request_completed", elapsed_seconds),
-        Outcome::Failed(diagnosis) => {
+        Outcome::Failed(diagnosis, rejection) => {
             let stage = stage_name(diagnosis.stage);
             let failure = failure_name(diagnosis.failure);
             let status = diagnosis.status;
@@ -143,6 +145,7 @@ fn conclude(trace: Trace) {
                 stage,
                 failure,
                 status,
+                rejection,
                 elapsed_seconds
             );
         }
@@ -162,6 +165,7 @@ pub fn begin(operation: &'static str, provider: &Provider) -> Request {
     );
     span.in_scope(|| tracing::info!(event = "request_started"));
     let trace = Trace {
+        id: request,
         outcome: Outcome::Cancelled(Stage::Prepare),
         span,
         started: time::Instant::now(),
@@ -175,8 +179,8 @@ pub fn enter(request: &mut Request, stage: Stage) -> tracing::Span {
     request.span.clone()
 }
 
-pub fn fail(request: &mut Request, diagnosis: Diagnosis) {
-    request.outcome = Outcome::Failed(diagnosis);
+pub fn fail(request: &mut Request, diagnosis: Diagnosis, rejection: Option<&'static str>) {
+    request.outcome = Outcome::Failed(diagnosis, rejection);
 }
 
 pub fn complete(mut request: Request) {
