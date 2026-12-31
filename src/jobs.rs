@@ -356,6 +356,23 @@ pub fn invocation(
 }
 
 #[must_use]
+pub fn identity<'call>(
+    registry: &'call Registry,
+    call: Option<&'call str>,
+) -> lifecycle::Identity<'call> {
+    let session = events::session(&registry.events);
+    lifecycle::Identity {
+        session: (!session.is_empty()).then_some(session),
+        call: call.or_else(|| {
+            registry
+                .invocation
+                .as_ref()
+                .map(|source| source.call.as_str())
+        }),
+    }
+}
+
+#[must_use]
 pub fn workspace(registry: &Registry) -> Option<&Path> {
     registry.cwd.as_deref()
 }
@@ -609,6 +626,7 @@ async fn send_input(
         json!({"command":request.line,"cwd":cwd,"id":request.id,"number":request.number})
             .to_string();
     let call = lifecycle::Tool {
+        identity: identity(registry, None),
         arguments: &arguments,
         cwd: cwd.as_deref(),
         name: "bash",
@@ -696,6 +714,7 @@ where
     let calls = inputs
         .iter()
         .map(|(tool, arguments, cwd)| lifecycle::Tool {
+            identity: identity(registry, None),
             arguments,
             cwd: cwd.as_deref(),
             name: match registry.enabled.get(*tool) {
@@ -1682,6 +1701,7 @@ pub async fn run(
     raw: &str,
 ) -> Result<(String, bool), Error> {
     let call = lifecycle::Tool {
+        identity: identity(registry, None),
         arguments: raw,
         cwd: workspace(registry),
         name: "bash",
@@ -1764,10 +1784,12 @@ pub async fn search(
     checked: lifecycle::Checked<'_>,
     kind: crate::search::Kind,
 ) -> Result<Value, Error> {
+    let identity = lifecycle::identity(&checked);
     let command = crate::search::prepare(kind, checked).await?;
     let label = crate::search::label(&command);
     let raw = json!({"command": label}).to_string();
     let call = lifecycle::Tool {
+        identity,
         arguments: &raw,
         cwd: workspace(registry),
         name: "bash",

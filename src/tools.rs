@@ -291,6 +291,7 @@ pub fn execute<'call>(
 #[tracing::instrument(skip_all)]
 pub async fn execute_in(name: &str, arguments: &str, cwd: Option<&Path>) -> Result<String, Error> {
     let call = Tool {
+        identity: lifecycle::UNATTACHED,
         arguments,
         cwd,
         name: match name {
@@ -354,6 +355,7 @@ async fn structural_edit(
     let canonical = tokio::fs::canonicalize(target).await?;
     let input = serde_json::json!({"path": canonical}).to_string();
     let tool = lifecycle::Tool {
+        identity: lifecycle::identity(&checked),
         name: "edit",
         cwd,
         arguments: &input,
@@ -392,6 +394,7 @@ pub async fn edit_checked(
             let calls = inputs
                 .iter()
                 .map(|(tool, input)| Tool {
+                    identity: lifecycle::identity(&checked),
                     name: tool,
                     cwd,
                     arguments: input,
@@ -477,6 +480,19 @@ pub async fn read_observed(
         .map(images::display)
 }
 
+fn identity<'call>(
+    registry: Option<&'call jobs::Registry>,
+    call: &'call str,
+) -> lifecycle::Identity<'call> {
+    match registry {
+        Some(registry) => {
+            let id = (!call.is_empty()).then_some(call);
+            jobs::identity(registry, id)
+        }
+        None => lifecycle::UNATTACHED,
+    }
+}
+
 async fn read_input(
     arguments: &str,
     cwd: Option<&Path>,
@@ -485,6 +501,7 @@ async fn read_input(
     registry: Option<&jobs::Registry>,
 ) -> Result<Input, Error> {
     let tool = Tool {
+        identity: identity(registry, call),
         arguments,
         cwd,
         name: "read",
@@ -548,6 +565,7 @@ pub async fn code_observed(
     registry: Option<&jobs::Registry>,
 ) -> Result<String, Error> {
     let tool = Tool {
+        identity: identity(registry, call),
         arguments,
         cwd,
         name: "codemode",

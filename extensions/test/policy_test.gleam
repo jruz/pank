@@ -33,6 +33,14 @@ pub fn continuation_cannot_trigger_another_handoff_test() {
   assert context.decide(c.Answer(False, "/handoff later")) == c.Skip
 }
 
+pub fn identify_pank_only_for_tool_and_stop_hooks_test() {
+  let assert hook.Run(_, "on_input", [], _, _) = lifecycle.command(hook.Input)
+  let assert hook.Run(_, "on_tool", ["pank"], _, "bash") =
+    lifecycle.command(hook.Tool("bash"))
+  let assert hook.Run(_, "on_stop", ["pank"], _, _) =
+    lifecycle.command(hook.Stop)
+}
+
 pub fn invalid_tool_decision_denies_instead_of_warning_test() {
   let tool = hook.Tool("write")
   let malformed = hook.Malformed("bad response")

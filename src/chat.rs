@@ -1594,7 +1594,10 @@ async fn authorize<'call>(
     action: Option<Capability>,
 ) -> Result<crate::lifecycle::Checked<'call>, String> {
     let name = hook_name(&call.name, action);
+    let call_id = call.call_id.as_str();
+    let id = Some(call_id);
     let tool = crate::lifecycle::Tool {
+        identity: jobs::identity(turn.registry, id),
         arguments: &call.arguments,
         cwd: jobs::workspace(turn.registry),
         name,
@@ -1934,6 +1937,7 @@ async fn role_projection(
 
 async fn permitted(turn: &Turn<'_>, name: &str, arguments: &str) -> Result<(), String> {
     let tool = crate::lifecycle::Tool {
+        identity: jobs::identity(turn.registry, None),
         name,
         arguments,
         cwd: jobs::workspace(turn.registry),

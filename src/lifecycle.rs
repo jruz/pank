@@ -20,6 +20,11 @@ use tokio::{io::AsyncWriteExt as _, sync::Mutex};
 
 const CONCURRENT: usize = 8;
 
+pub const UNATTACHED: Identity<'static> = Identity {
+    session: None,
+    call: None,
+};
+
 static CACHE: OnceLock<Mutex<Option<Cached>>> = OnceLock::new();
 
 pub type Decision = Result<bool, String>;
@@ -31,9 +36,16 @@ struct Cached {
 }
 
 #[derive(Clone, Copy)]
+pub struct Identity<'call> {
+    pub call: Option<&'call str>,
+    pub session: Option<&'call str>,
+}
+
+#[derive(Clone, Copy)]
 pub struct Tool<'call> {
     pub arguments: &'call str,
     pub cwd: Option<&'call Path>,
+    pub identity: Identity<'call>,
     pub name: &'call str,
 }
 
@@ -41,14 +53,17 @@ pub struct Checked<'call>(Tool<'call>, Vec<Decision>);
 
 pub struct Approved {
     arguments: String,
+    call: Option<String>,
     cwd: Option<PathBuf>,
     name: String,
+    session: Option<String>,
 }
 
 #[derive(Clone, Copy)]
 pub struct Call<'call> {
     pub arguments: Option<&'call str>,
     pub cwd: Option<&'call Path>,
+    pub identity: Identity<'call>,
     pub tool: &'call str,
 }
 
@@ -80,6 +95,10 @@ pub enum Error {
 
 pub fn checked(approved: &Approved) -> Checked<'_> {
     let tool = Tool {
+        identity: Identity {
+            session: approved.session.as_deref(),
+            call: approved.call.as_deref(),
+        },
         arguments: &approved.arguments,
         cwd: approved.cwd.as_deref(),
         name: &approved.name,
@@ -96,6 +115,7 @@ pub async fn batch(
     let calls = tools
         .iter()
         .map(|tool| Call {
+            identity: tool.identity,
             arguments: Some(tool.arguments),
             cwd: tool.cwd,
             tool: tool.name,
@@ -108,6 +128,8 @@ pub async fn batch(
         .map(|(tool, decision)| {
             decision?;
             let approval = Approved {
+                session: tool.identity.session.map(str::to_owned),
+                call: tool.identity.call.map(str::to_owned),
                 arguments: tool.arguments.to_owned(),
                 cwd: tool.cwd.map(Path::to_owned),
                 name: tool.name.to_owned(),
@@ -116,6 +138,10 @@ pub async fn batch(
         })
         .collect();
     Ok(approved)
+}
+
+pub const fn identity<'call>(checked: &Checked<'call>) -> Identity<'call> {
+    checked.0.identity
 }
 
 pub const fn arguments<'call>(checked: &Checked<'call>) -> &'call str {
@@ -252,7 +278,13 @@ async fn respond(plan: Plan, call: Call<'_>) -> Result<Option<String>, Error> {
     let input = match call.arguments {
         Some(text) => {
             let value: serde_json::Value = serde_json::from_str(text)?;
-            let payload = serde_json::json!({"toolName": tool, "input": value, "cwd": workspace});
+            let payload = serde_json::json!({
+                "toolName": tool,
+                "input": value,
+                "cwd": workspace,
+                "sessionId": call.identity.session,
+                "toolCallId": call.identity.call,
+            });
             serde_json::to_vec(&payload)?
         }
         None => Vec::new(),
@@ -439,11 +471,13 @@ pub async fn check<'call>(
         .map(|path| serde_json::json!({"path": path}).to_string())
         .collect::<Vec<_>>();
     let mut calls = vec![Call {
+        identity: call.identity,
         arguments: Some(call.arguments),
         cwd: call.cwd,
         tool: call.name,
     }];
     let read_calls = inputs.iter().map(|input| Call {
+        identity: call.identity,
         arguments: Some(input),
         cwd: call.cwd,
         tool: "read",
@@ -458,6 +492,7 @@ pub async fn check<'call>(
 
 pub async fn notify(reserve: &Reserve, file: &Path, event: &'static str) -> Verdict {
     let call = Call {
+        identity: UNATTACHED,
         arguments: None,
         cwd: None,
         tool: "",

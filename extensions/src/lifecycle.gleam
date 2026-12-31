@@ -15,7 +15,7 @@ pub fn command(event: lifecycle.HookEvent) -> lifecycle.Plan {
       lifecycle.Run(
         directories: directories,
         program: "on_tool",
-        arguments: ["pi"],
+        arguments: ["pank"],
         timeout_seconds: 300,
         tool: name,
       )
@@ -23,7 +23,7 @@ pub fn command(event: lifecycle.HookEvent) -> lifecycle.Plan {
       lifecycle.Run(
         directories: directories,
         program: "on_stop",
-        arguments: ["pi"],
+        arguments: ["pank"],
         timeout_seconds: 300,
         tool: "",
       )
