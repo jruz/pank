@@ -3,6 +3,7 @@ use crate::provider::Provider;
 use crate::settings_policy::{self, Choice, ModelChange, Prepared};
 use crate::watch::{self, Changes};
 use crate::{handoff, roles};
+use pank_gleam::contracts::config::McpServer;
 use std::{io, path};
 
 pub struct Layout {
@@ -44,10 +45,16 @@ pub struct Settings {
     changes: Changes,
     conversation: Choice,
     directory: path::PathBuf,
+    mcp: tokio::sync::watch::Sender<Vec<McpServer>>,
     pending: Option<Refresh>,
     publication: Publication,
     selection: Prepared,
     session: pank_gleam::Session,
+}
+
+#[must_use]
+pub fn mcp_servers(settings: &Settings) -> tokio::sync::watch::Receiver<Vec<McpServer>> {
+    settings.mcp.subscribe()
 }
 
 pub async fn load_config(
@@ -272,11 +279,13 @@ pub async fn connected_settings(directory: &path::Path, changes: Changes) -> io:
     let session = handoff::session(&worker);
     let selection = settings_policy::bootstrap(&session).await?;
     let conversation = selection.default.clone();
+    let servers = selection.mcp_servers.clone();
     Ok(Settings {
         action: None,
         changes,
         conversation,
         directory: directory.to_owned(),
+        mcp: tokio::sync::watch::Sender::new(servers),
         pending: None,
         publication: Publication::Initial,
         selection,
@@ -389,6 +398,10 @@ fn publish(settings: &mut Settings, outcome: io::Result<Option<Prepared>>) {
                 Some(id) => Generation(id.0 + 1),
             };
             if let Some(selection) = candidate {
+                if selection.mcp_servers != settings.selection.mcp_servers {
+                    let servers = selection.mcp_servers.clone();
+                    settings.mcp.send_replace(servers);
+                }
                 settings.selection = selection;
             }
             if previous.is_none() {

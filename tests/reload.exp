@@ -730,7 +730,19 @@ pub fn providers(}]]
     absent "Evaluation limit exceeded"
     binding C-p "codex/gpt-6.3-astra:low"
     absent "Provider error"
-    exec tmux send-keys -t $pane hello Enter
+    binding draft "│ draft "
+    writeModule $directory/config.gleam [settings {models: [c.preset("codex/gpt-6.3-astra:medium")], unsupported_field: True}]
+    screen "Provider error:"
+    screen "Unknown record field"
+    exec tmux send-keys -t $pane xyz BSpace
+    screen "│ draftxy "
+    screen "codex/gpt-6.3-astra:low"
+    writeModule $directory/config.gleam [settings {models: [c.preset("codex/gpt-6.3-astra:medium")], load_agents_md: c.NoAgentsMd}]
+    absent "Provider error:"
+    absent "Unknown record field"
+    binding C-p "codex/gpt-6.3-astra:medium"
+    binding z "│ draftxyz "
+    exec tmux send-keys -t $pane C-u hello Enter
     settled "hello"
     exec tmux send-keys -t $pane /instructions Enter
     absent "fixture/AGENTS.md"

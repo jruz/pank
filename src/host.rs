@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 use std::path;
 use tokio::sync::{mpsc, oneshot};
 
+pub type ServerUpdates =
+    tokio::sync::watch::Receiver<Vec<pank_gleam::contracts::config::McpServer>>;
+
 pub type Notices = mpsc::UnboundedReceiver<Notice>;
 
 struct AccountsUnit {
@@ -39,6 +42,7 @@ struct Host {
     port: Option<u16>,
     servers: Servers,
     session: GleamSession,
+    settings: Option<ServerUpdates>,
     waiting: Vec<(
         oneshot::Sender<Vec<Offer>>,
         std::collections::BTreeSet<String>,
@@ -95,16 +99,19 @@ async fn refresh_mcp_config(host: &mut Host) {
     if config::options().no_mcp {
         return;
     }
-    let settings = match extensions::load_config(&host.session).await {
-        Ok(settings) => settings,
-        Err(error) => {
-            let reason = error.to_string();
-            report(&host.bus, "config.gleam", &reason);
-            return;
-        }
+    let servers = match &mut host.settings {
+        Some(updates) => updates.borrow_and_update().clone(),
+        None => match extensions::load_config(&host.session).await {
+            Ok(settings) => settings.mcp_servers,
+            Err(error) => {
+                let reason = error.to_string();
+                report(&host.bus, "config.gleam", &reason);
+                return;
+            }
+        },
     };
     match modules::read_gleam(&host.directory, Extension::Mcp).await {
-        Ok(source) => servers::configure(&mut host.servers, settings.mcp_servers, source),
+        Ok(source) => servers::configure(&mut host.servers, servers, source),
         Err(error) => {
             let reason = error.to_string();
             report(&host.bus, "mcp.gleam", &reason);
@@ -342,6 +349,15 @@ async fn execute(host: &mut Host, command: Command) {
     }
 }
 
+async fn settings_changed(
+    settings: &mut Option<ServerUpdates>,
+) -> Result<(), tokio::sync::watch::error::RecvError> {
+    match settings {
+        Some(updates) => updates.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn serve(
     mut host: Host,
     mut changes: Changes,
@@ -353,6 +369,10 @@ async fn serve(
         tokio::select! {
             biased;
             () = files::changed(&mut changes) => refresh(&mut host).await,
+            result = settings_changed(&mut host.settings) => match result {
+                Ok(()) => refresh_mcp_config(&mut host).await,
+                Err(_) => return,
+            },
             () = stopped.closed() => return,
             settled=servers::settle(&mut host.servers)=>if let Err(error)=settled{let reason=error.to_string();report(&host.bus,"mcp.gleam",&reason);},
             received = commands.recv() => match received {
@@ -377,6 +397,17 @@ pub fn start(
     local_port: Option<u16>,
     session: &pank_gleam::Session,
 ) -> (Bus, Notices) {
+    start_with_settings(directory, changes, local_port, session, None)
+}
+
+#[must_use]
+pub fn start_with_settings(
+    directory: &path::Path,
+    changes: &Changes,
+    local_port: Option<u16>,
+    session: &pank_gleam::Session,
+    settings: Option<ServerUpdates>,
+) -> (Bus, Notices) {
     let (commands, received) = mpsc::unbounded_channel();
     let (notices, reports) = mpsc::unbounded_channel();
     let stopped = notices.clone();
@@ -395,6 +426,7 @@ pub fn start(
         bus: bus.clone(),
         directory: directory.to_owned(),
         servers,
+        settings,
         session: session.clone(),
         waiting: Vec::new(),
     };

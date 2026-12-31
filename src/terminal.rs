@@ -487,7 +487,9 @@ pub async fn new_screen(
     let settings = extensions::connected_settings(extensions, updates).await?;
     let model = ui::init(&cwd);
     publish_initial(&model, &settings);
-    let (bus, notices) = host::start(extensions, &changes, port, &session);
+    let published = extensions::mcp_servers(&settings);
+    let servers = Some(published);
+    let (bus, notices) = host::start_with_settings(extensions, &changes, port, &session, servers);
     let status = statusline::start(extensions, &session)?;
     let cache_source = appearance::source(extensions, Extension::Cache);
     let cache = live::start(&session, cache_source, &cache::VIEW)?;
