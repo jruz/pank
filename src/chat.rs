@@ -1336,7 +1336,23 @@ async fn job_request(
     Ok(request)
 }
 
-fn ui_debug(registry: &jobs::Registry, raw: &str) -> Outcome {
+fn debug_errors(registry: &jobs::Registry, raw: &str) -> Outcome {
+    if !matches!(serde_json::from_str(raw), Ok(serde_json::Value::Object(fields)) if fields.is_empty())
+    {
+        let reason = "debug_errors takes no arguments".to_owned();
+        return outcome(reason, false);
+    }
+    let emitter = jobs::emitter(registry);
+    let view = events::listener_view(emitter);
+    if let Some(report) = crate::listeners::registry::diagnostics(&view) {
+        outcome(report, true)
+    } else {
+        let reason = "No terminal diagnostics available for this session".to_owned();
+        outcome(reason, false)
+    }
+}
+
+fn debug_ui(registry: &jobs::Registry, raw: &str) -> Outcome {
     use crate::listeners::debug;
     let emitter = jobs::emitter(registry);
     let view = events::listener_view(emitter);
@@ -1404,7 +1420,8 @@ async fn native_tool(
                 }
             }
         }
-        Some(Capability::UiDebug) => return ui_debug(registry, &call.arguments),
+        Some(Capability::DebugErrors) => return debug_errors(registry, &call.arguments),
+        Some(Capability::DebugUi) => return debug_ui(registry, &call.arguments),
         Some(Capability::Extension(registration)) => {
             let emitter = jobs::emitter(registry);
             let finished = extension_tool(emitter, registration, call).await;

@@ -2,6 +2,7 @@ use crate::api_keys;
 use crate::capabilities::appearance;
 use crate::capabilities::{api, blocks, commands as command_host, layout, render};
 use crate::completion::{bindings as rules, menu as completion, prompt};
+use crate::terminal_errors as errors;
 use pank_gleam::contracts::scenario::{Catalog, Preview};
 use std::sync::Arc;
 
@@ -926,7 +927,6 @@ async fn instruction_command(
         | ResolvedTarget::Omit
         | ResolvedTarget::Continue
         | ResolvedTarget::ReferenceCurrent
-        | ResolvedTarget::UiDebug
         | ResolvedTarget::Reference
         | ResolvedTarget::Restore
         | ResolvedTarget::Resume
@@ -980,7 +980,6 @@ async fn context_command(
         | ResolvedTarget::New
         | ResolvedTarget::Continue
         | ResolvedTarget::ReferenceCurrent
-        | ResolvedTarget::UiDebug
         | ResolvedTarget::Reference
         | ResolvedTarget::Reload
         | ResolvedTarget::Resume
@@ -1071,67 +1070,81 @@ fn copied_lines(views: &Views, model: &ui::Model) -> Vec<String> {
     }
 }
 
+fn visible_errors(errors: &mut errors::Errors, views: &Views) {
+    if is_visible(views, Extension::Input) {
+        errors::collect(errors, "Input", &views.prompt);
+    }
+    errors::collect(errors, "context.gleam", &views.overlays.context);
+    if is_visible(views, Extension::Statusline) {
+        errors::collect(errors, "Statusline", &views.status);
+    }
+    if is_visible(views, Extension::Activityline) {
+        errors::collect(errors, "Activityline", &views.activity);
+    }
+    if is_visible(views, Extension::Conversation) {
+        errors::collect(errors, "Conversation", &views.responses);
+    }
+    if is_visible(views, Extension::Messages) {
+        errors::collect(errors, "Messages", &views.messages);
+    }
+    for (name, renderer) in views.blocks.iter().chain(&views.pending) {
+        if let Some(reason) = live::error(renderer, "Panel") {
+            let message = format!("Block error: {name}: {reason}");
+            let detail = Some(message);
+            errors::add(errors, "Block", detail);
+        }
+    }
+}
+
+fn publish_errors(views: &Views, model: &ui::Model) -> Vec<String> {
+    let mut errors = errors::Errors::default();
+    errors::collect(&mut errors, "Cache", &views.cache);
+    errors::collect(&mut errors, "Commands", &views.commands);
+    errors::collect(&mut errors, "Help", &views.overlays.help);
+    errors::collect(&mut errors, "Log", &views.overlays.log);
+    errors::collect(&mut errors, "Layout", &views.layout);
+    let layout_error = views.layout_error.clone();
+    errors::add(&mut errors, "Layout", layout_error);
+    errors::collect(&mut errors, "Theme", &views.theme);
+    errors::collect(&mut errors, "Interface", &views.wording);
+    errors::collect(&mut errors, "Tool view", &views.overlays.tools);
+    let facts = crate::facts::error(&views.facts);
+    errors::add(&mut errors, "Facts", facts);
+    let theme_error = views.theme_error.clone();
+    errors::add(&mut errors, "Theme", theme_error);
+    let wording_error = views.wording_error.clone();
+    errors::add(&mut errors, "Interface", wording_error);
+    if let Some(reason) = measurements::failure(&model.measurements) {
+        let message = format!("Status error: {reason}");
+        let detail = Some(message);
+        errors::add(&mut errors, "Status", detail);
+    }
+    if let Some(reason) = extensions::error(&views.settings) {
+        let message = format!("Provider error: {reason}");
+        let detail = Some(message);
+        errors::add(&mut errors, "Provider", detail);
+    }
+    for message in crate::listeners::registry::errors(&views.listeners) {
+        let detail = Some(message);
+        errors::add(&mut errors, "Listener", detail);
+    }
+    errors::collect(&mut errors, "Keybindings", &views.bindings);
+    errors::collect(&mut errors, "Mouse", &views.mouse);
+    visible_errors(&mut errors, views);
+    errors::publish(errors, &views.listeners)
+}
+
 fn messages_snapshot(
     views: &Views,
     model: &ui::Model,
     provider: &crate::provider::Provider,
+    errors: &[String],
 ) -> chat_view::MessagesSnapshot {
     let mut hints = Vec::new();
     let feedback = crate::feedback::lines(&model.feedback, &views.interface.refusal_hint);
     if model.exit_until.is_some() {
         let hint = views.interface.exit.clone();
         hints.push(hint);
-    }
-    let mut errors = [
-        live::error(&views.cache, "Cache"),
-        live::error(&views.commands, "Commands"),
-        live::error(&views.overlays.help, "Help"),
-        live::error(&views.overlays.log, "Log"),
-        live::error(&views.layout, "Layout"),
-        views.layout_error.clone(),
-        live::error(&views.theme, "Theme"),
-        live::error(&views.wording, "Interface"),
-        live::error(&views.overlays.tools, "Tool view"),
-        crate::facts::error(&views.facts),
-        views.theme_error.clone(),
-        views.wording_error.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    if let Some(reason) = measurements::failure(&model.measurements) {
-        errors.push(format!("Status error: {reason}"));
-    }
-    if let Some(reason) = extensions::error(&views.settings) {
-        errors.push(format!("Provider error: {reason}"));
-    }
-    let listeners = crate::listeners::registry::errors(&views.listeners);
-    errors.extend(listeners);
-    let keys = live::error(&views.bindings, "Keybindings");
-    errors.extend(keys);
-    let mouse = live::error(&views.mouse, "Mouse");
-    errors.extend(mouse);
-    if is_visible(views, Extension::Input) {
-        let input = live::error(&views.prompt, "Input");
-        errors.extend(input);
-    }
-    let context_error = live::error(&views.overlays.context, "context.gleam");
-    errors.extend(context_error);
-    if is_visible(views, Extension::Statusline) {
-        let status = live::error(&views.status, "Statusline");
-        errors.extend(status);
-    }
-    if is_visible(views, Extension::Activityline) {
-        let activity = live::error(&views.activity, "Activityline");
-        errors.extend(activity);
-    }
-    if is_visible(views, Extension::Conversation) {
-        let conversation = live::error(&views.responses, "Conversation");
-        errors.extend(conversation);
-    }
-    if is_visible(views, Extension::Messages) {
-        let messages = live::error(&views.messages, "Messages");
-        errors.extend(messages);
     }
     if model.stop_until.is_some() && model.stop_workers {
         let active = model.agents;
@@ -1155,11 +1168,6 @@ fn messages_snapshot(
         hints.push(hint);
     }
     let copied = copied_lines(views, model);
-    for (name, renderer) in views.blocks.iter().chain(&views.pending) {
-        if let Some(reason) = live::error(renderer, "Panel") {
-            errors.push(format!("Block error: {name}: {reason}"));
-        }
-    }
     let cache = cache_window(views, model, provider);
     if let Some(Preview::Interface(data)) = selected(views) {
         let prompt = data.prompt.clone();
@@ -1668,8 +1676,9 @@ fn update_views(
             layout::conversation_snapshot(&model.transcript, area, &prepared.spacing, show_age);
         live::update(&views.responses, snapshot);
     }
+    let errors = publish_errors(views, model);
     if is_visible(views, Extension::Messages) {
-        let snapshot = messages_snapshot(views, model, &provider);
+        let snapshot = messages_snapshot(views, model, &provider, &errors);
         let cache_window = snapshot.cache.clone();
         let timing = cache_timing(cache_window, model, &views.settings, &provider);
         live::update(&views.cache, timing);
@@ -2345,15 +2354,6 @@ async fn local_action(
                 execute_notice(screen, invocation, terminal, events, &mut state.execution).await?;
             show_text(screen, &notice);
         }
-        ResolvedTarget::UiDebug => {
-            use crate::listeners::debug;
-            let result = crate::listeners::registry::command(&screen.views.listeners, arguments);
-            match result {
-                Ok(debug::Feedback::Listed(names)) => show_text(screen, &names),
-                Ok(debug::Feedback::Changed) => deliver_previews(screen),
-                Err(reason) => show_text(screen, &reason),
-            }
-        }
         ResolvedTarget::Subagents => show_roster(screen, &mut state.execution).await,
         ResolvedTarget::Palette => {
             let palette = editor::Palette::default();
@@ -2620,7 +2620,6 @@ fn session_route(invocation: &commands::Invocation) -> Option<(&str, String, Str
         | ResolvedTarget::PeerNotice
         | ResolvedTarget::Omit
         | ResolvedTarget::Palette
-        | ResolvedTarget::UiDebug
         | ResolvedTarget::Reload
         | ResolvedTarget::Restore
         | ResolvedTarget::StopJob

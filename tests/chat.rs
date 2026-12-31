@@ -1024,7 +1024,43 @@ async fn rejections(server: &net::TcpListener) {
     reject(invalid, "invalid_request_error", "Unknown field").await;
 }
 
+async fn preview_turn(server: &net::TcpListener, id: usize) {
+    let (request, body, _) = capture(server).await;
+    let name = body
+        .get("input")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|items| items.last())
+        .and_then(|item| item.get("content"))
+        .and_then(serde_json::Value::as_str)
+        .expect("preview request");
+    let args = match name {
+        "clear" | "list" => serde_json::json!({"action":name}),
+        scenario => serde_json::json!({"action":"show","scenario":scenario}),
+    };
+    exa::call(request, id, "debug_ui", &args).await;
+    let (response, result, _) = capture(server).await;
+    let output = result
+        .get("input")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|items| items.last())
+        .and_then(|item| item.get("output"))
+        .and_then(serde_json::Value::as_str)
+        .expect("preview result");
+    if name == "list" {
+        if output.contains("woodpecker.running") && output.contains("sample.pending") {
+            respond(response, "catalog ready").await;
+        } else {
+            respond(response, "loading scenarios").await;
+        }
+        return;
+    }
+    assert_eq!(output, "Preview updated");
+    respond(response, "updated").await;
+}
+
 async fn previews(server: &net::TcpListener) {
+    preview_turn(server, 10).await;
+    preview_turn(server, 11).await;
     for (id, scenario) in [
         ("incoming", "messenger.incoming"),
         ("running", "woodpecker.running"),
@@ -1034,7 +1070,7 @@ async fn previews(server: &net::TcpListener) {
         assert!(!input.contains("Ready for review"));
         assert!(!input.contains("display_badges"));
         let args = serde_json::json!({"action":"show","scenario":scenario});
-        let call = child_call("ui_debug", id, &args);
+        let call = child_call("debug_ui", id, &args);
         let event = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
@@ -1044,10 +1080,34 @@ async fn previews(server: &net::TcpListener) {
     }
     let (socket, body, _) = capture(server).await;
     let input = body.get("input").expect("input").to_string();
-    assert_eq!(input.matches("Preview updated").count(), 2);
+    assert_eq!(input.matches("Preview updated").count(), 4);
     assert!(!input.contains("Ready for review"));
     assert!(!input.contains("display_badges"));
     respond(socket, "later live output").await;
+    preview_turn(server, 12).await;
+    for (id, expected, reply) in [
+        (
+            1,
+            "Statusline error: Unknown module at line 1, column 1",
+            "fault detected",
+        ),
+        (2, "Active errors: none", "recovery detected"),
+    ] {
+        let (request, _, _) = capture(server).await;
+        let args = serde_json::json!({});
+        exa::call(request, id, "debug_errors", &args).await;
+        let (response, diagnostics, _) = capture(server).await;
+        let output = diagnostics
+            .pointer("/input")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|items| items.last())
+            .expect("tool result");
+        assert_eq!(
+            output.get("output").and_then(serde_json::Value::as_str),
+            Some(expected)
+        );
+        respond(response, reply).await;
+    }
 }
 
 async fn fixture(server: &net::TcpListener, scenario: &str) {
@@ -1802,7 +1862,24 @@ async fn monitor(server: &net::TcpListener, child: &mut process::Command, port: 
     }
 }
 
+async fn ui_previews(server: &net::TcpListener, child: &mut process::Command, port: u16) {
+    let session = interactive(child, "ui", port);
+    tokio::pin!(session);
+    let mut id = 1_usize;
+    loop {
+        tokio::select! {
+            () = &mut session => return,
+            () = preview_turn(server, id) => {
+                id = id.checked_add(1).expect("preview call id");
+            }
+        }
+    }
+}
+
 async fn play(server: &net::TcpListener, child: &mut process::Command, mode: &str, port: u16) {
+    if mode == "ui" {
+        return ui_previews(server, child, port).await;
+    }
     if mode == "provider" {
         interactive(child, mode, port).await;
         return;

@@ -226,17 +226,6 @@ pub fn registry() -> List(c.Command) {
       target: c.Palette,
     ),
     c.Command(
-      id: "ui-debug",
-      name: "/ui-debug",
-      title: "UI scenarios",
-      shortcut: "",
-      help: "Use /ui-debug list to discover available previews.",
-      group: "Commands",
-      usage: "list | show <scenario> | clear",
-      arguments: c.OptionalArgs,
-      target: c.UiDebug,
-    ),
-    c.Command(
       id: "reference",
       name: "/reference",
       title: "Reference session",

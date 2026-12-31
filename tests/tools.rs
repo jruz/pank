@@ -175,6 +175,8 @@ async fn tools_contract() {
                 "codemode",
                 "context_refresh",
                 "context_status",
+                "debug_errors",
+                "debug_ui",
                 "edit",
                 "edit_ast",
                 "edit_hashline",
@@ -185,7 +187,6 @@ async fn tools_contract() {
                 "sessions_list",
                 "sessions_read",
                 "sessions_search",
-                "ui_debug",
                 "write",
             ]
         );

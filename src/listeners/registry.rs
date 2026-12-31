@@ -155,9 +155,15 @@ pub fn tool(view: &View, raw: &str) -> Result<debug::Feedback, String> {
     debug::tool(available, raw)
 }
 
-pub fn command(view: &View, arguments: &str) -> Result<debug::Feedback, String> {
-    let available = scenarios(view);
-    debug::command(available, arguments)
+pub fn publish_diagnostics(view: &View, report: String) {
+    if let Some((_, selection)) = &view.0 {
+        debug::publish_diagnostics(selection, report);
+    }
+}
+
+pub fn diagnostics(view: &View) -> Option<String> {
+    let (_, selection) = view.0.as_ref()?;
+    debug::diagnostics(selection)
 }
 
 pub fn surfaces(view: &View, names: debug::Surfaces) -> Option<String> {
@@ -793,9 +799,18 @@ mod tests {
         let catalog = BTreeMap::from([("feedback".into(), sample)]);
         let names = BTreeMap::from([("messages".into(), Arc::new(catalog))]);
         assert!(super::surfaces(&view, names.clone()).is_none());
-        let selected = super::command(&view, "show ui.messages.feedback");
+        let selected = super::tool(
+            &view,
+            r#"{"action":"show","scenario":"ui.messages.feedback"}"#,
+        );
         assert!(matches!(selected, Ok(debug::Feedback::Changed)));
-        assert!(super::command(&other, "show ui.messages.feedback").is_err());
+        assert!(
+            super::tool(
+                &other,
+                r#"{"action":"show","scenario":"ui.messages.feedback"}"#
+            )
+            .is_err()
+        );
         assert!(super::drain(&view).is_empty());
         assert_eq!(
             super::surfaces(&view, names).as_deref(),
@@ -803,17 +818,19 @@ mod tests {
         );
         let shown = super::tool(&view, r#"{"action":"show","scenario":"listener.notice"}"#);
         assert!(matches!(shown, Ok(debug::Feedback::Changed)));
-        assert!(super::command(&view, "show missing").is_err());
+        assert!(super::tool(&view, r#"{"action":"show","scenario":"missing"}"#).is_err());
         assert!(super::drain(&other).is_empty());
-        super::command(&view, "show listener.notice").expect("show notice");
+        super::tool(&view, r#"{"action":"show","scenario":"listener.notice"}"#)
+            .expect("show notice");
         let next = snapshot("after");
         updates.send_replace(next);
         let events = super::drain(&view);
         assert_eq!(events.len(), 2);
         assert!(events.iter().all(|event| matches!(event, debug::Event::Present(Presentation::Notice(text)) if text == "before")));
         assert!(super::drain(&view).is_empty());
-        super::command(&view, "clear").expect("clear preview");
-        super::command(&view, "show listener.notice").expect("show notice");
+        super::tool(&view, r#"{"action":"clear"}"#).expect("clear preview");
+        super::tool(&view, r#"{"action":"show","scenario":"listener.notice"}"#)
+            .expect("show notice");
         assert!(
             matches!(super::drain(&view).as_slice(), [debug::Event::Clear, debug::Event::Present(Presentation::Notice(text))] if text == "after")
         );

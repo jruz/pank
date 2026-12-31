@@ -99,6 +99,7 @@ mod statusline;
 pub mod steering;
 mod stop;
 pub mod terminal;
+mod terminal_errors;
 mod theme;
 pub mod tool_log;
 mod tool_policy;

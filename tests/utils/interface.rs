@@ -87,10 +87,6 @@ async fn command_loop(resume: bool) {
     let commands = [
         ("/help", "Sessions: /clear  /clw  /continue  /new"),
         ("/instructions", "fixture/.codex/AGENTS.md"),
-        (
-            "/ui-debug show woodpecker.running",
-            "#42 \u{b7} main \u{b7} abcdef0 \u{b7} Running",
-        ),
         ("/new", "expected a workflow decision"),
         ("/jobs", "live jobs"),
         ("/context", "0 of 0 turns active"),
@@ -176,24 +172,11 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
     let mut submitted = false;
     let mut display = super::display(160, 60);
     let mut verified: usize = 0;
-    let mut discovery = tokio::time::Instant::now();
     let mut initialized = false;
     let mut replies = vec!["feedback-continuity".to_owned()];
     let mut last = String::new();
     let mut advance = |text: &str, screen: &mut terminal::Screen| {
         if !resume && !initialized {
-            if !text.contains("woodpecker.running") {
-                record_frame(&mut last, text);
-                let now = tokio::time::Instant::now();
-                if now >= discovery {
-                    for key in command_events("/ui-debug list") {
-                        let input = Ok(key);
-                        keys.send(input).expect("scenario discovery");
-                    }
-                    discovery = now + time::Duration::from_millis(100);
-                }
-                return;
-            }
             append_response(screen, "feedback-continuity");
             initialized = true;
         }

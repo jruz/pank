@@ -32,7 +32,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
     exec expect tests/reload.exp recovery >@stdout 2>@stderr
     exit
 }
-if {$argv in {ui replacement command-output}} {set fixture ""} else {set fixture $env(PANK_CHAT_FIXTURE)}
+if {$argv in {replacement command-output}} {set fixture ""} else {set fixture $env(PANK_CHAT_FIXTURE)}
 set benchmark [info exists env(PANK_BENCHMARK)]
 if {$argv eq "performance" || $benchmark} {
     set binary $target/release/pank
@@ -214,6 +214,12 @@ proc screen {pattern} {
 proc absent {pattern} {
     until {[string first $pattern [set view [capture]]] < 0} {Still visible: $pattern: $view}
 }
+proc preview {name} {
+    global pane
+    set count [llength [states]]
+    exec tmux send-keys -t $pane $name Enter
+    until {[llength [states]] > $count && [lindex [states] end] eq "done"} {Preview $name did not finish: [capture]}
+}
 proc settled {reply} {
     screen $reply
     until {[lindex [states] end] ne "working"} {Turn still running: [capture]}
@@ -360,6 +366,9 @@ try {
             file copy $binary $program
         }
         set launch "cd '$home/fixture' && env -i TERM=xterm-256color HOME='$home' PATH='$env(PATH)' PANK_CONFIG_DIR='$home' PANK_EXTENSIONS_DIR='$home/extensions' '$program'"
+        if {$argv eq "ui"} {
+            set launch "PANK_SCENARIO=ui $fixture terminal_chat --nocapture --test-threads=1"
+        }
         exec tmux send-keys -t $pane "(stty -g > '$home/before'; $launch; result=\$?; stty -g > '$home/after'; echo ui-exited:\$result)" Enter
         screen "Status: idle"
         if {$argv eq "replacement"} {
@@ -375,10 +384,34 @@ try {
             restored ui
             return
         }
-        set idle [still]
-        exec tmux send-keys -t $pane "/ui-debug show ui.layout.compact" Enter
+        exec tmux send-keys -t $pane /help Enter
+        screen "Sessions: /clear"
+        absent "/ui-debug"
+        file mkdir $home/extensions/listeners
+        gleam listeners/sample {import pank/listener as l
+pub fn scenarios() { [l.scenario("pending", l.Elapsed("pending"), [])] }
+pub fn register() { l.Registered("", []) }
+pub fn update(state: String, event: l.Event, _: l.Text) {
+  case event {
+    l.Elapsed(label) -> l.Updated(state, [l.Notice("custom card: " <> label)])
+    _ -> l.Updated(state, [])
+  }
+}}
+        until {[preview list; string first "catalog ready" [capture]] >= 0} {Listeners unavailable: [capture]}
+        preview sample.pending
+        screen "custom card: pending"
+        preview clear
+        absent "custom card: pending"
+        preview woodpecker.failure
+        screen "✗ CI  org/repo · #42 · main · abcdef0 · Failed"
+        set view [still]
+        set markers [regexp -all -inline {#42 · main · abcdef0 · [[:alpha:]]+|Starting to watch|Waiting for pipeline} $view]
+        if {$markers ne {{#42 · main · abcdef0 · Failed}}} {error "Unexpected failure preview: $markers"}
+        preview clear
+        absent "#42 · main · abcdef0 · Failed"
+        preview ui.layout.compact
         screen "╭[string repeat ─ 58]╮"
-        exec tmux send-keys -t $pane "/ui-debug clear" Enter
+        preview clear
         absent "╭[string repeat ─ 58]╮"
         foreach {name text} {
             woodpecker.running {#42 · main · abcdef0 · Running}
@@ -399,7 +432,7 @@ try {
             ui.cache.expired {fresh context with a reference}
             ui.interface.budget {compacted at budget limit}
         } {
-            exec tmux send-keys -t $pane "/ui-debug show $name" Enter
+            preview $name
             puts [screen $text]
             if {$name eq "ui.activityline.running"} {
                 set spinner {[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ● bash}
@@ -410,15 +443,16 @@ try {
                 screen "╭[string repeat ─ 238]╮"
                 screen "Status: idle"
             }
-            exec tmux send-keys -t $pane "/ui-debug clear" Enter
-            until {[capture] eq $idle} {Preview $name did not restore the idle screen: [capture]}
+            preview clear
+            absent $text
+            screen "Status: idle"
         }
-        exec tmux send-keys -t $pane "/ui-debug show ui.statusline.active" Enter
+        preview ui.statusline.active
         screen "Status: streaming"
-        exec tmux send-keys -t $pane "/ui-debug show ui.context.empty" Enter
+        preview ui.context.empty
         screen "Nothing to compact yet."
         exec tmux send-keys -t $pane /context Enter
-        screen "0 of 0 turns active"
+        screen "turns active"
         exec tmux send-keys -t $pane Escape
         absent "Nothing to compact yet."
         screen "Status: streaming"
@@ -427,10 +461,10 @@ try {
         screen "Status: streaming"
         statusRow {"Reloaded: " <> data.phase}
         screen "Reloaded: streaming"
-        exec tmux send-keys -t $pane "/ui-debug clear" Enter
+        preview clear
         screen "Reloaded: idle"
         exec tmux send-keys -t $pane /context Enter
-        puts [screen "0 of 0 turns active"]
+        puts [screen "turns active"]
         quit
         restored ui
         return
@@ -1383,17 +1417,8 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     set states {idle working error idle working error idle working error idle working error idle working error clear}
     } elseif {$argv eq "previews"} {
     exec tmux resize-window -t $pane -x 160 -y 50
-    until {[exec tmux send-keys -t $pane "/ui-debug list" Enter; after 100; string first "woodpecker.running" [capture]] >= 0} {Listeners unavailable: [capture]}
-    exec tmux send-keys -t $pane "/ui-debug show woodpecker.failure" Enter
-    screen "✗ CI  org/repo · #42 · main · abcdef0 · Failed"
-    set view [still]
-    puts $view
-    set markers [regexp -all -inline {#42 · main · abcdef0 · [[:alpha:]]+|Starting to watch|Waiting for pipeline} $view]
-    if {$markers ne {{#42 · main · abcdef0 · Failed}}} {error "Unexpected failure preview: $markers"}
-    exec tmux send-keys -t $pane "/ui-debug clear" Enter
-    absent "#42 · main · abcdef0 · Failed"
     foreach {scenario marker} {messenger.incoming {Ready for review} woodpecker.running {#42 · main · abcdef0 · Running}} {
-        exec tmux send-keys -t $pane "/ui-debug show $scenario" Enter
+        preview $scenario
         screen $marker
     }
     exec tmux send-keys -t $pane "live request" Enter
@@ -1408,12 +1433,20 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
         close $handle
         if {[regexp {Ready for review|display_badges} $stored]} {error "Preview leaked into storage"}
     }
-    exec tmux send-keys -t $pane "/ui-debug clear" Enter
+    preview clear
     absent "Ready for review"
     absent "#42 · main · abcdef0 · Running"
     screen "live request"
     puts [screen "later live output"]
-    set states {idle working done clear}
+    statusFile $home/extensions {import private_fixture_module}
+    screen "Unknown module"
+    exec tmux send-keys -t $pane "inspect status" Enter
+    settled "fault detected"
+    statusRow {"Repaired: " <> data.phase}
+    screen "Repaired: idle"
+    exec tmux send-keys -t $pane "inspect again" Enter
+    settled "recovery detected"
+    set states {idle working done working done working done working done working done working done clear}
     } elseif {$argv eq "notice"} {
     screen "notice ready"
     exec tmux send-keys -t $pane "notice steering" Enter saved
@@ -2187,24 +2220,11 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("Esc")], e.Edit(e.Ch
     absent "Interface error"
     absent "Keybindings error"
     statuses {idle}
-    file mkdir $home/extensions/listeners
-    gleam listeners/sample {import pank/listener as l
-pub fn scenarios() { [l.scenario("pending", l.Elapsed("pending"), [])] }
-pub fn register() { l.Registered("", []) }
-pub fn update(state: String, event: l.Event, _: l.Text) {
-  case event {
-    l.Elapsed(label) -> l.Updated(state, [l.Notice("custom card: " <> label)])
-    _ -> l.Updated(state, [])
-  }
-}}
     proc commandReady {command expected} {
         global pane
         exec tmux send-keys -t $pane $command Enter
         return [expr {[string first $expected [still]] >= 0}]
     }
-    until {[commandReady "/ui-debug show sample.pending" "custom card: pending"]} {Preview did not reload: [capture]}
-    exec tmux send-keys -t $pane "/ui-debug clear" Enter
-    absent "custom card: pending"
     gleam commands [bundledView commands {{c.Send(draft)} {case draft {
     "hello" -> c.NoticeText("custom response")
     _ -> c.Send(draft)

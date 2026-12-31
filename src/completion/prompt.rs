@@ -171,7 +171,6 @@ pub fn choose(
                 | ResolvedTarget::PeerNotice
                 | ResolvedTarget::Notice
                 | ResolvedTarget::Omit
-                | ResolvedTarget::UiDebug
                 | ResolvedTarget::Reference
                 | ResolvedTarget::ReferenceCurrent
                 | ResolvedTarget::Reload

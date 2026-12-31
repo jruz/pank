@@ -113,6 +113,10 @@ struct Write {
 pub enum Capability {
     Codemode,
     Compact,
+    #[serde(rename = "debug_errors")]
+    DebugErrors,
+    #[serde(rename = "debug_ui")]
+    DebugUi,
     Edit(edit::Operation),
     #[serde(skip)]
     Extension(crate::events::Registration),
@@ -123,8 +127,6 @@ pub enum Capability {
     Search(crate::search::Kind),
     Sessions(Query),
     Shell,
-    #[serde(rename = "ui_debug")]
-    UiDebug,
     Usage,
     Write,
 }

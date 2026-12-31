@@ -23,6 +23,7 @@ struct State {
 
 #[derive(Clone)]
 pub(in crate::listeners) struct Selection {
+    diagnostics: watch::Sender<Option<String>>,
     receiver: watch::Receiver<State>,
     sender: watch::Sender<State>,
     surfaces: watch::Sender<Surfaces>,
@@ -48,10 +49,20 @@ pub(in crate::listeners) fn selection() -> Selection {
     let (sender, receiver) = watch::channel(state);
     let surfaces = Surfaces::new();
     Selection {
+        diagnostics: watch::Sender::new(None),
         receiver,
         sender,
         surfaces: watch::Sender::new(surfaces),
     }
+}
+
+pub(in crate::listeners) fn publish_diagnostics(selection: &Selection, report: String) {
+    let current = Some(report);
+    selection.diagnostics.send_replace(current);
+}
+
+pub(in crate::listeners) fn diagnostics(selection: &Selection) -> Option<String> {
+    selection.diagnostics.borrow().clone()
 }
 
 pub(in crate::listeners) async fn changed(selection: &mut Selection) {
@@ -61,24 +72,20 @@ pub(in crate::listeners) async fn changed(selection: &mut Selection) {
 }
 
 pub(in crate::listeners) fn tool(view: View<'_>, raw: &str) -> Result<Feedback, String> {
-    let action = serde_json::from_str(raw).map_err(|error| error.to_string())?;
-    execute(view, action)
-}
-
-pub(in crate::listeners) fn command(view: View<'_>, arguments: &str) -> Result<Feedback, String> {
-    let words = arguments.split_whitespace().collect::<Vec<_>>();
-    let action = match words.as_slice() {
-        [] | ["list"] => Action::List,
-        ["show", name] => Action::Show {
-            scenario: (*name).to_owned(),
-        },
-        ["clear"] => Action::Clear,
-        _ => {
-            let reason = "Expected list, show <scenario> or clear".into();
-            return Err(reason);
+    let action = serde_json::from_str(raw).map_err(|error| {
+        format!(
+            "Invalid UI action at line {}, column {}. Expected list, show with scenario, or clear",
+            error.line(),
+            error.column()
+        )
+    })?;
+    execute(view, action).map_err(|reason| {
+        if reason.starts_with("Unknown UI scenario:") {
+            "Unknown UI scenario. Use list to discover scenarios.".into()
+        } else {
+            reason
         }
-    };
-    execute(view, action)
+    })
 }
 
 fn find<'snapshot>(
