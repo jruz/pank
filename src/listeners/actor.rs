@@ -49,7 +49,11 @@ struct Invocation {
     reply: oneshot::Sender<Response>,
 }
 #[derive(Clone)]
-pub struct Endpoint(mpsc::Sender<Invocation>, Option<service::Service>);
+pub struct Endpoint(
+    mpsc::Sender<Invocation>,
+    Option<service::Service>,
+    Option<String>,
+);
 
 pub struct Actor {
     endpoint: Endpoint,
@@ -124,6 +128,10 @@ struct Changes {
 
 pub fn mailbox(actor: &Actor) -> Option<&str> {
     actor.mailbox.as_ref().map(|(dir, _)| dir.as_str())
+}
+
+pub fn review_key(endpoint: &Endpoint) -> Option<&str> {
+    endpoint.2.as_deref()
 }
 
 pub fn endpoint(actor: &Actor) -> Endpoint {
@@ -244,7 +252,26 @@ pub async fn start(
     } else {
         None
     };
-    let endpoint = Endpoint(sender, required);
+    let review = prepared
+        .setup
+        .subscriptions
+        .iter()
+        .find_map(|sub| match sub {
+            Subscription::PlanReview(key) => {
+                let name = key.clone();
+                Some(name)
+            }
+            Subscription::Sessions
+            | Subscription::Turns
+            | Subscription::Settlement
+            | Subscription::Workers
+            | Subscription::Prompts
+            | Subscription::ToolOutcomes
+            | Subscription::Mailbox(_)
+            | Subscription::NeedsService
+            | Subscription::Tool { .. } => None,
+        });
+    let endpoint = Endpoint(sender, required, review);
     let mut actor = Actor {
         mailbox: None,
         endpoint,
@@ -379,7 +406,12 @@ fn subscribed(subscriptions: &[Subscription], event: &Event) -> bool {
         | Event::Fetched { .. }
         | Event::Inbox(_)
         | Event::Identity(_) => true,
-        Event::Invoke { .. } | Event::PeerError(_) | Event::Queued(_) | Event::Peers(_) => false,
+        Event::PlanRequest { .. }
+        | Event::PlanFinished { .. }
+        | Event::Invoke { .. }
+        | Event::PeerError(_)
+        | Event::Queued(_)
+        | Event::Peers(_) => false,
     }
 }
 

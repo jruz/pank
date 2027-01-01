@@ -1118,7 +1118,7 @@ async fn nested(
     let checked = authorize(turn, &call, action).await?;
     let mut session = dispatch.session.lock().await;
     let Session { input, runtime } = &mut *session;
-    let replacement = override_tool(runtime, &call, input)
+    let replacement = override_tool(turn, runtime, &call, input)
         .await
         .map_err(|error| error.to_string())?;
     if let Some(result) = replacement {
@@ -1468,11 +1468,53 @@ fn tool_failure(error: &tools::Error) -> Outcome {
     failure
 }
 
+async fn plan_facts(runtime: &Runtime, turn: &Turn<'_>) -> serde_json::Value {
+    match current_plan(runtime, turn).await {
+        Ok(Some(plan)) => match crate::phase::progress(&plan) {
+            Ok(facts) => facts,
+            Err(error) => {
+                tracing::warn!(%error, "Invalid plan");
+                serde_json::Value::Null
+            }
+        },
+        Ok(None) => serde_json::Value::Null,
+        Err(error) => {
+            tracing::warn!(%error, "Plan unavailable");
+            serde_json::Value::Null
+        }
+    }
+}
+
+async fn review_plans(
+    runtime: &Runtime,
+    turn: &Turn<'_>,
+    input: &mut Conversation,
+) -> Result<(), Error> {
+    use pank_gleam::contracts::listener::Event;
+    for (key, endpoint) in runtime::reviews(runtime) {
+        if !matches!(turn.agent, Agent::Main(_)) || turn.origin == events::TurnOrigin::Compact {
+            break;
+        }
+        let Some(saved) = crate::sessions::latest(input, key) else {
+            continue;
+        };
+        let plan = plan_facts(runtime, turn).await;
+        let event = Event::PlanFinished { saved, plan };
+        let result = invoke_listener(endpoint, event, input).await?;
+        if !matches!(result.status, Status::Success) {
+            tracing::warn!(reason=%result.content, "Plan review failed");
+        }
+    }
+    Ok(())
+}
+
 async fn override_tool(
+    turn: &Turn<'_>,
     runtime: &mut Runtime,
     call: &Invocation,
     input: &mut Conversation,
 ) -> Result<Option<Outcome>, Error> {
+    use pank_gleam::contracts::listener::Event;
     if let Some(mut route) = runtime::route(runtime, &call.name, &call.arguments) {
         let request = match runtime::delegation_request(&mut route).await {
             Ok(request) => request,
@@ -1504,13 +1546,37 @@ async fn override_tool(
     let Some(endpoint) = runtime::listener(runtime, &call.name) else {
         return Ok(None);
     };
-    let entries = crate::sessions::namespaces(input)?;
-    let event = pank_gleam::contracts::listener::Event::Invoke {
-        call: call.call_id.clone(),
-        name: call.name.clone(),
-        arguments: call.arguments.clone(),
-        entries,
+    let name = call.name.clone();
+    let arguments = call.arguments.clone();
+    let event = if let Some(key) = crate::listeners::registry::review_key(endpoint) {
+        let saved = crate::sessions::latest(input, key).into();
+        let facts = plan_facts(runtime, turn);
+        let plan = Box::pin(facts).await;
+        Event::PlanRequest {
+            name,
+            arguments,
+            saved,
+            plan,
+        }
+    } else {
+        let entries = crate::sessions::namespaces(input)?;
+        Event::Invoke {
+            call: call.call_id.clone(),
+            name,
+            arguments,
+            entries,
+        }
     };
+    let result = invoke_listener(endpoint, event, input).await?;
+    let reply = Some(result);
+    Ok(reply)
+}
+
+async fn invoke_listener(
+    endpoint: &crate::listeners::registry::Endpoint,
+    event: pank_gleam::contracts::listener::Event,
+    input: &mut Conversation,
+) -> Result<Outcome, Error> {
     let mut result: Outcome = match crate::listeners::registry::invoke(endpoint, event).await {
         Ok(value) => serde_json::from_value(value)?,
         Err(reason) => outcome(reason, false),
@@ -1518,8 +1584,7 @@ async fn override_tool(
     for entry in result.entries.drain(..) {
         crate::sessions::extension(input, &entry.namespace, &entry.data)?;
     }
-    let response = Some(result);
-    Ok(response)
+    Ok(result)
 }
 fn job_text(result: Outcome) -> Result<String, String> {
     match result.status {
@@ -1541,7 +1606,7 @@ async fn prepare_job(
     approval: crate::lifecycle::Approved,
 ) -> Result<Option<jobs::Task>, String> {
     let action = runtime::capability(session.runtime, &call.name).copied();
-    let replacement = override_tool(session.runtime, &call, session.input)
+    let replacement = override_tool(turn, session.runtime, &call, session.input)
         .await
         .map_err(|error| error.to_string())?;
     if let Some(result) = replacement {
@@ -1691,7 +1756,7 @@ async fn run(
             return finish_tool(runtime, call.call_id, denied, output).await;
         }
     };
-    let replacement = override_tool(runtime, &call, input).await?;
+    let replacement = override_tool(turn, runtime, &call, input).await?;
     let result = if let Some(text) = replacement {
         let event = labelled(format!("{}: tools.gleam", call.name));
         output.send(event).await?;
@@ -2727,6 +2792,13 @@ fn permitted_retries(
     Ok(policy.retries)
 }
 
+async fn flush_calls(input: &mut Conversation, count: usize) -> Result<(), Error> {
+    if count > 0 {
+        crate::sessions::flush(input, false).await?;
+    }
+    Ok(())
+}
+
 async fn converse(
     client: &reqwest::Client,
     local_port: Option<u16>,
@@ -2813,10 +2885,8 @@ async fn converse(
         if let Some(channel) = &turn.progress {
             channel.send_modify(|current| current.clone_from(&metrics));
         }
-        if !calls.is_empty() {
-            crate::sessions::flush(input, false).await?;
-        }
         let count = calls.len();
+        flush_calls(input, count).await?;
         let mut messages = run_calls(runtime, calls, &turn, &metrics, input, output).await?;
         if count == 0 && messages == 0 {
             messages = job_messages(worker, registry, &turn.steering, input, output).await?;
@@ -2827,6 +2897,8 @@ async fn converse(
         }
     };
     check_delivery(worker, registry).await?;
+    let review = review_plans(&active.runtime, &turn, input);
+    Box::pin(review).await?;
     let reply = Reply {
         metrics,
         revision,

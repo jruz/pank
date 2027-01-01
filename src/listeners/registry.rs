@@ -22,7 +22,11 @@ use std::{
 };
 use tokio::sync::{mpsc, watch as channel};
 
-const BUNDLED: [(&str, &str); 4] = [
+const BUNDLED: [(&str, &str); 5] = [
+    (
+        "goal",
+        include_str!("../../extensions/src/listeners/goal.gleam"),
+    ),
     (
         "messenger",
         include_str!("../../extensions/src/listeners/messenger.gleam"),
@@ -114,6 +118,7 @@ pub enum Signal {
 }
 
 pub type Endpoint = actor::Endpoint;
+
 pub type Session = actor::Session;
 
 type Definitions = BTreeMap<String, serde_json::Value>;
@@ -194,6 +199,10 @@ pub fn reserve(link: &Link, names: BTreeSet<String>) {
         true
     });
 }
+pub fn review_key(endpoint: &Endpoint) -> Option<&str> {
+    actor::review_key(endpoint)
+}
+
 pub async fn tools(link: &Link) -> Result<Catalog, String> {
     let mut current = link.catalog.clone();
     let catalog = current
@@ -348,6 +357,13 @@ pub fn emit(link: &Link, signal: Signal) {
     }
 }
 
+#[must_use]
+pub fn eligible(subscriptions: &[Subscription], main: bool) -> bool {
+    main || !subscriptions
+        .iter()
+        .any(|sub| matches!(sub, Subscription::Mailbox(_) | Subscription::PlanReview(_)))
+}
+
 async fn prepare(
     session: &mut gleam::Session,
     name: &str,
@@ -382,11 +398,7 @@ async fn prepare(
     {
         return Err(Error::Registration);
     }
-    if subscriptions
-        .iter()
-        .any(|sub| matches!(sub, Subscription::Mailbox(_)))
-        && !destination.main
-    {
+    if !eligible(&subscriptions, destination.main) {
         return Ok(None);
     }
     let service = super::service::resolve(&caller).map_err(Error::Service)?;
@@ -766,6 +778,14 @@ mod tests {
     use super::{Snapshot, View, channel, debug};
     use pank_gleam::contracts::listener::{Presentation, Preview};
     use std::{collections::BTreeMap, sync::Arc};
+
+    #[test]
+    fn plan_review_is_orchestrator_only() {
+        let key = String::from("goal.phase");
+        let subscriptions = [super::Subscription::PlanReview(key)];
+        assert!(!super::eligible(&subscriptions, false));
+        assert!(super::eligible(&subscriptions, true));
+    }
 
     fn snapshot(body: &str) -> Snapshot {
         let mut snapshot = Snapshot::default();

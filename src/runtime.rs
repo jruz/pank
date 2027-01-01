@@ -323,6 +323,21 @@ pub fn listener<'runtime>(
 }
 
 #[must_use]
+pub fn reviews(
+    runtime: &Runtime,
+) -> std::collections::BTreeMap<&str, &crate::listeners::registry::Endpoint> {
+    runtime
+        .listeners
+        .keys()
+        .filter_map(|name| {
+            let endpoint = listener(runtime, name)?;
+            let key = crate::listeners::registry::review_key(endpoint)?;
+            Some((key, endpoint))
+        })
+        .collect()
+}
+
+#[must_use]
 pub fn reserved(runtime: &Runtime) -> BTreeSet<String> {
     let mut names: BTreeSet<_> = runtime.tools.actions.keys().cloned().collect();
     if let Some(requests) = &runtime.delegation {

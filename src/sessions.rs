@@ -779,6 +779,20 @@ async fn find_child(root: &Path, owner: &str, id: &str) -> Result<Conversation, 
     inspect(root, owner, move |path, parent| child(path, parent, &key)).await
 }
 
+#[must_use]
+pub fn latest(saved: &Conversation, namespace: &str) -> Option<Value> {
+    saved
+        .journal
+        .extensions
+        .iter()
+        .chain(&saved.journal.events)
+        .rev()
+        .find(|entry| entry["type"] == "extension" && entry["namespace"] == namespace)
+        .and_then(|entry| entry.get("data"))
+        .filter(|value| !value.is_null())
+        .cloned()
+}
+
 pub fn namespaces(saved: &Conversation) -> Result<String, Error> {
     let mut groups = collections::BTreeMap::<&str, Vec<&Value>>::new();
     for entry in saved.journal.extensions.iter().chain(&saved.journal.events) {
@@ -1076,4 +1090,21 @@ async fn commit(
         context::hand_off(saved, cut, pointer);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn session_targets_are_isolated() {
+        let mut first = super::Conversation::default();
+        let second = super::Conversation::default();
+        let phase = serde_json::json!(2_u32);
+        let set = super::extension(&mut first, "goal.phase", &phase);
+        assert!(matches!(set, Ok(())));
+        assert_eq!(super::latest(&first, "goal.phase"), Some(phase));
+        assert_eq!(super::latest(&second, "goal.phase"), None);
+        let clear = super::extension(&mut first, "goal.phase", &serde_json::Value::Null);
+        assert!(matches!(clear, Ok(())));
+        assert_eq!(super::latest(&first, "goal.phase"), None);
+    }
 }

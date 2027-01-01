@@ -37,6 +37,7 @@ pub enum Subscription {
     ToolOutcomes,
     Mailbox(String),
     NeedsService,
+    PlanReview(String),
     Tool {
         name: String,
         definition: serde_json::Value,
@@ -120,6 +121,16 @@ pub enum Event {
     PeerError(String),
     Submitted(String),
     Accepted,
+    PlanRequest {
+        name: String,
+        arguments: String,
+        saved: Json,
+        plan: Json,
+    },
+    PlanFinished {
+        saved: Json,
+        plan: Json,
+    },
     ToolSettled {
         call: String,
         name: String,
@@ -241,6 +252,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "Tool",
                 &["name: String", "description: String", "parameters: String"],
             ),
+            ("PlanReview", &["namespace: String"]),
         ],
     )?;
     schema::variants(
@@ -337,6 +349,19 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             (
                 "ToolSettled",
                 &["call: String", "name: String", "outcome: Outcome"],
+            ),
+            (
+                "PlanRequest",
+                &[
+                    "name: String",
+                    "arguments: pank/document.Json",
+                    "saved: pank/document.Json",
+                    "plan: pank/document.Json",
+                ],
+            ),
+            (
+                "PlanFinished",
+                &["saved: pank/document.Json", "plan: pank/document.Json"],
             ),
         ],
     )?;
@@ -520,6 +545,26 @@ fn encode(event: &Event) -> Result<Value, String> {
         Event::PeerError(reason) => variant(18, [text(reason)]),
         Event::Submitted(body) => variant(19, [text(body)]),
         Event::Accepted => variant(20, []),
+        Event::PlanRequest {
+            name,
+            arguments,
+            saved,
+            plan,
+        } => {
+            let args = serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            variant(
+                22,
+                [
+                    text(name),
+                    document::encode(&args)?,
+                    document::encode(saved)?,
+                    document::encode(plan)?,
+                ],
+            )
+        }
+        Event::PlanFinished { saved, plan } => {
+            variant(23, [document::encode(saved)?, document::encode(plan)?])
+        }
     };
     Ok(encoded)
 }
@@ -542,6 +587,11 @@ fn subscription(item: &Value) -> Result<Subscription, String> {
         (5, []) => Ok(Subscription::ToolOutcomes),
         (6, [Value::Text(directory)]) => fact_name(directory).map(Subscription::Mailbox),
         (7, []) => Ok(Subscription::NeedsService),
+        (9, [Value::Text(namespace)]) => {
+            let key = namespace.to_string();
+            let review = Subscription::PlanReview(key);
+            Ok(review)
+        }
         (
             8,
             [

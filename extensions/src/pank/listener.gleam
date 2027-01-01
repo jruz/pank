@@ -14,6 +14,7 @@ pub type Subscription {
   Mailbox(directory: String)
   NeedsService
   Tool(name: String, description: String, parameters: String)
+  PlanReview(namespace: String)
 }
 
 pub type Registration(a) {
@@ -78,6 +79,13 @@ pub type Event {
   Submitted(String)
   Accepted
   ToolSettled(call: String, name: String, outcome: Outcome)
+  PlanRequest(
+    name: String,
+    arguments: document.Json,
+    saved: document.Json,
+    plan: document.Json,
+  )
+  PlanFinished(saved: document.Json, plan: document.Json)
 }
 
 pub type Response {
