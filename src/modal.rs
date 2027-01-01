@@ -181,8 +181,8 @@ pub fn manage(history: &mut History, rows: Vec<Turn>) {
     choose(history, turns);
 }
 
-pub fn browse(history: &mut History, command: String) {
-    let picker = picker::picker(command);
+pub fn browse(history: &mut History, intent: picker::Intent, command: String) {
+    let picker = picker::picker(intent, command);
     let sessions = Choices::Sessions(picker);
     choose(history, sessions);
 }

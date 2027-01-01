@@ -171,11 +171,8 @@ pub fn choose(
                 | ResolvedTarget::PeerNotice
                 | ResolvedTarget::Notice
                 | ResolvedTarget::Omit
-                | ResolvedTarget::Reference
-                | ResolvedTarget::ReferenceCurrent
                 | ResolvedTarget::Reload
                 | ResolvedTarget::Restore
-                | ResolvedTarget::Resume
                 | ResolvedTarget::Sessions
                 | ResolvedTarget::StopJob
                 | ResolvedTarget::Subagents

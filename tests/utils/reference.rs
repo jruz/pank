@@ -134,10 +134,7 @@ async fn catalog(server: &net::TcpListener, socket: net::TcpStream, id: &str) ->
         local.contains(id) && local.contains("alpha prompt"),
         "{local}"
     );
-    assert!(
-        local.contains("(current)") && local.contains("2 turns"),
-        "{local}"
-    );
+    assert!(local.contains("2 turns"), "{local}");
     assert!(
         !local.contains("another-project") && !local.contains("pagination probe"),
         "{local}"
@@ -263,10 +260,6 @@ pub async fn fixture(server: &net::TcpListener) {
     let (id, history) = original(port).await;
     picked(server, &id).await;
     paged(server, &id).await;
-    for reply in ["reopened referenced", "started referenced"] {
-        let (socket, _) = opened(server, &id).await;
-        super::respond(socket, reply).await;
-    }
     let (headless, prompt) = opened(server, &id).await;
     assert!(prompt.ends_with("\n\nheadless prompt"), "{prompt}");
     super::respond(headless, "headless referenced").await;

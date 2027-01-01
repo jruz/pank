@@ -13,7 +13,7 @@ pub fn context() {
     ),
     scenario.Scenario(
       "sessions",
-      #(c.Sessions("/resume", "", 1, 1, c.Ready), [
+      #(c.Sessions("open", "", 1, 1, c.Ready), [
         c.Saved("demo", 1200, 60, False, True, 70, "Review changes"),
       ]),
     ),

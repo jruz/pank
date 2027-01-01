@@ -77,11 +77,8 @@ pub enum Target {
     PeerNotice,
     Omit,
     Palette,
-    Reference,
-    ReferenceCurrent,
     Reload,
     Restore,
-    Resume,
     Sessions,
     StopJob,
     Subagents,
@@ -109,11 +106,8 @@ pub enum ResolvedTarget {
     PeerNotice,
     Omit,
     Palette,
-    Reference,
-    ReferenceCurrent,
     Reload,
     Restore,
-    Resume,
     Sessions,
     StopJob,
     Subagents,
@@ -240,11 +234,8 @@ fn resolved_target(target: &Target) -> Option<ResolvedTarget> {
         Target::Notice => ResolvedTarget::Notice,
         Target::Omit => ResolvedTarget::Omit,
         Target::Palette => ResolvedTarget::Palette,
-        Target::Reference => ResolvedTarget::Reference,
-        Target::ReferenceCurrent => ResolvedTarget::ReferenceCurrent,
         Target::Reload => ResolvedTarget::Reload,
         Target::Restore => ResolvedTarget::Restore,
-        Target::Resume => ResolvedTarget::Resume,
         Target::Sessions => ResolvedTarget::Sessions,
         Target::StopJob => ResolvedTarget::StopJob,
         Target::Subagents => ResolvedTarget::Subagents,
@@ -346,7 +337,7 @@ fn build_invocation(
             let rejection = Rejection::UnexpectedArguments(display_name);
             return Err(rejection);
         }
-        Arguments::Required if trimmed.is_empty() && target != ResolvedTarget::Reference => {
+        Arguments::Required if trimmed.is_empty() => {
             let rejection = Rejection::MissingArguments(display_name);
             return Err(rejection);
         }
@@ -577,11 +568,8 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Notice", &[]),
             ("Omit", &[]),
             ("Palette", &[]),
-            ("Reference", &[]),
-            ("ReferenceCurrent", &[]),
             ("Reload", &[]),
             ("Restore", &[]),
-            ("Resume", &[]),
             ("Sessions", &[]),
             ("StopJob", &[]),
             ("Subagents", &[]),
@@ -757,18 +745,15 @@ fn target(value: &Value) -> Result<Target, String> {
         (13, []) => Target::Notice,
         (14, []) => Target::Omit,
         (15, []) => Target::Palette,
-        (16, []) => Target::Reference,
-        (17, []) => Target::ReferenceCurrent,
-        (18, []) => Target::Reload,
-        (19, []) => Target::Restore,
-        (20, []) => Target::Resume,
-        (21, []) => Target::Sessions,
-        (22, []) => Target::StopJob,
-        (23, []) => Target::Subagents,
-        (24, []) => Target::Usage,
-        (25, []) => Target::Workflow,
-        (27, []) => Target::PeerNotice,
-        (26, [Value::Text(id)]) => {
+        (16, []) => Target::Reload,
+        (17, []) => Target::Restore,
+        (18, []) => Target::Sessions,
+        (19, []) => Target::StopJob,
+        (20, []) => Target::Subagents,
+        (21, []) => Target::Usage,
+        (22, []) => Target::Workflow,
+        (24, []) => Target::PeerNotice,
+        (23, [Value::Text(id)]) => {
             let alias = command_id(id)?;
             Target::Alias(alias)
         }

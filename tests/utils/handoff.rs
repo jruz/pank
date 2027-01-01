@@ -137,17 +137,11 @@ pub async fn fixture(server: &net::TcpListener) {
     );
     super::respond(report, "both continued").await;
     let (resumed, continued, _) = super::capture(server).await;
-    let kept = json!({"role":"user","content":"keep this steering"});
     let working = input(&continued);
-    assert_eq!(working.get(1), Some(&kept));
-    assert!(
-        working
-            .iter()
-            .any(|item| item.get("role") == Some(&json!("user"))
-                && item.to_string().contains("## Conversation"))
-    );
-    assert_eq!(working.iter().filter(|item| **item == kept).count(), 1);
-    let reported = json!({"role":"assistant","content":"both continued"});
-    assert!(working.contains(&reported), "{continued}");
+    let reference = working.first().expect("reference").to_string();
+    assert!(reference.contains("## Conversation"));
+    assert!(reference.contains("both continued"));
+    assert!(reference.contains("keep this steering"));
+    assert_eq!(working.len(), 2);
     super::respond(resumed, "resumed after handoff").await;
 }

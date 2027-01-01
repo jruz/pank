@@ -26,7 +26,14 @@ pub async fn fixture(server: &net::TcpListener) {
             .cloned()
             .expect("input")
     };
-    assert!(input(&resumed).starts_with(&input(&original)));
+    assert!(!input(&resumed).starts_with(&input(&original)));
+    assert!(
+        input(&resumed)
+            .first()
+            .expect("reference")
+            .to_string()
+            .contains("first cached")
+    );
     assert_ne!(resumed.get("instructions"), original.get("instructions"));
     let second = serde_json::json!({"role":"assistant","content":"second cached"});
     respond(restarted, &second, 0).await;

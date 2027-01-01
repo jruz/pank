@@ -14,6 +14,7 @@ use crate::modal;
 use crate::modules::{self, Extension};
 use crate::orchestration;
 use crate::outcome;
+use crate::picker;
 use crate::session;
 use crate::ui;
 use crate::watch;
@@ -100,12 +101,14 @@ enum Submission {
     Draft(String),
     Handoff,
     Prepared(Request),
+    Session(picker::Selection),
 }
 
 enum PendingSubmission {
     Cards(String, Vec<pank_gleam::contracts::chat::Node>),
     Command(commands::Invocation),
     Draft(String),
+    Session(picker::Selection),
 }
 
 enum Selection {
@@ -149,6 +152,7 @@ pub struct Screen {
     model: ui::Model,
     pending_stop: Option<PendingStop>,
     prompt: Option<crate::events::PromptKind>,
+    reopened: bool,
     submissions: std::collections::VecDeque<PendingSubmission>,
     views: Views,
 }
@@ -675,6 +679,7 @@ fn make_screen(model: ui::Model, views: Views) -> Screen {
         api_keys: None,
         log: None,
         pending_stop: None,
+        reopened: false,
         prompt: None,
         submissions: std::collections::VecDeque::new(),
         model,
@@ -926,10 +931,7 @@ async fn instruction_command(
         | ResolvedTarget::New
         | ResolvedTarget::Omit
         | ResolvedTarget::Continue
-        | ResolvedTarget::ReferenceCurrent
-        | ResolvedTarget::Reference
         | ResolvedTarget::Restore
-        | ResolvedTarget::Resume
         | ResolvedTarget::Help
         | ResolvedTarget::Notice
         | ResolvedTarget::PeerNotice
@@ -979,10 +981,7 @@ async fn context_command(
         | ResolvedTarget::Jobs
         | ResolvedTarget::New
         | ResolvedTarget::Continue
-        | ResolvedTarget::ReferenceCurrent
-        | ResolvedTarget::Reference
         | ResolvedTarget::Reload
-        | ResolvedTarget::Resume
         | ResolvedTarget::Help
         | ResolvedTarget::Notice
         | ResolvedTarget::PeerNotice
@@ -2406,11 +2405,8 @@ async fn local_action(
         | ResolvedTarget::New
         | ResolvedTarget::Omit
         | ResolvedTarget::Continue
-        | ResolvedTarget::ReferenceCurrent
-        | ResolvedTarget::Reference
         | ResolvedTarget::Reload
         | ResolvedTarget::Restore
-        | ResolvedTarget::Resume
         | ResolvedTarget::Sessions
         | ResolvedTarget::Usage => return Ok(false),
     }
@@ -2591,20 +2587,13 @@ async fn workflow(
     }
 }
 
-fn session_route(invocation: &commands::Invocation) -> Option<(&str, String, String)> {
+fn session_route(invocation: &commands::Invocation) -> Option<&str> {
     let slash = commands::invocation_slash(invocation);
-    let args = commands::invocation_args(invocation);
     let route = match commands::invocation_target(invocation) {
-        ResolvedTarget::New => ("new", String::new(), slash.to_owned()),
-        ResolvedTarget::Continue => ("resume", String::new(), slash.to_owned()),
-        ResolvedTarget::Sessions => ("sessions", String::new(), slash.to_owned()),
-        ResolvedTarget::Reference | ResolvedTarget::Resume if args.is_empty() => {
-            ("pick", String::new(), slash.to_owned())
-        }
-        ResolvedTarget::ReferenceCurrent => ("reference-this", String::new(), slash.to_owned()),
-        ResolvedTarget::Reference => ("reference", args.to_owned(), format!("{slash} {args}")),
-        ResolvedTarget::Resume => ("resume", args.to_owned(), format!("{slash} {args}")),
-        ResolvedTarget::Workflow => (slash, String::new(), slash.to_owned()),
+        ResolvedTarget::New => "new",
+        ResolvedTarget::Continue => "resume",
+        ResolvedTarget::Sessions => "sessions",
+        ResolvedTarget::Workflow => slash,
         ResolvedTarget::ApiKeys
         | ResolvedTarget::Cache
         | ResolvedTarget::Context
@@ -2632,13 +2621,11 @@ fn session_route(invocation: &commands::Invocation) -> Option<(&str, String, Str
 async fn session_action(
     events: &mut Input<'_>,
     terminal: &mut Render<'_>,
-    invocation: &commands::Invocation,
+    route: (&str, picker::Intent, String),
     screen: &mut Screen,
     state: &mut session::Session,
 ) -> Result<Option<Request>, Error> {
-    let Some((action_name, arguments, draft)) = session_route(invocation) else {
-        return Ok(None);
-    };
+    let (action_name, intent, arguments) = route;
     let Some(step) = workflow(terminal, events, screen, state, action_name).await? else {
         return Ok(None);
     };
@@ -2656,27 +2643,11 @@ async fn session_action(
             .await?;
         }
         SessionStep::Notice(notice) => show_text(screen, &notice),
-        SessionStep::ListSessions => {
-            let listing = sessions::list(&state.root, &state.project);
-            let result =
-                responsive(terminal, events, screen, &mut state.execution, listing).await?;
-            if matches!(screen.flow, Flow::Exit) {
-                return Ok(None);
-            }
-            let notice = match result {
-                Ok(list) => list,
-                Err(error) => {
-                    failure_notice(&screen.views.handlers, Feedback::Sessions, &error).await
-                }
-            };
-            show_text(screen, &notice);
-        }
         SessionStep::Pick => {
-            let target = commands::invocation_target(invocation);
-            pick_session(terminal, events, screen, state, draft, target).await?;
+            pick_session(terminal, events, screen, state, intent).await?;
         }
         SessionStep::Reference => {
-            let request = reference_request(terminal, events, screen, state, draft, &arguments);
+            let request = reference_request(terminal, events, screen, state, &arguments);
             return Box::pin(request).await;
         }
         SessionStep::Resume => {
@@ -2728,16 +2699,18 @@ async fn pick_session(
     events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
-    draft: String,
-    target: &ResolvedTarget,
+    intent: picker::Intent,
 ) -> Result<(), Error> {
-    let command = draft.trim().to_owned();
-    let opened = ui::Message::SessionsOpened(command);
+    let command = match intent {
+        picker::Intent::Resume => screen.views.interface.resume.clone(),
+        picker::Intent::Reference => screen.views.interface.reference.clone(),
+    };
+    let opened = ui::Message::SessionsOpened(intent, command);
     ui::update(&mut screen.model, opened);
     let loading = sessions::entries(&state.root, &state.project);
     let listing = match responsive(terminal, events, screen, &mut state.execution, loading).await? {
         Ok(mut entries) => {
-            if matches!(target, ResolvedTarget::Reference)
+            if matches!(intent, picker::Intent::Reference)
                 && let Some(current) = &screen.model.session
             {
                 entries.retain(|entry| entry.id != *current);
@@ -2759,11 +2732,9 @@ async fn reference_request(
     events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
-    draft: String,
     id: &str,
 ) -> Result<Option<Request>, Error> {
     if !sendable(terminal, events, screen, state).await? {
-        restore(screen, draft);
         return Ok(None);
     }
     let preparation = sessions::find(&state.root, &state.project, id);
@@ -2915,6 +2886,7 @@ async fn reset(
         report_feedback(terminal, events, screen, &mut state.execution, event).await?;
         return Ok(false);
     }
+    screen.reopened = false;
     screen.views.instructions_for = None;
     if extensions::settled_generation(&screen.views.settings) == Some(loaded.generation) {
         state.conversation.instructions = loaded.snapshot;
@@ -2937,6 +2909,7 @@ fn replay_session(
     screen: &mut Screen,
     conversation: &Conversation,
 ) -> Result<(), Error> {
+    screen.reopened = !conversation.history.is_empty();
     let records = &conversation.journal.requests;
     let usage = ui::Message::RestoredUsage(records);
     ui::update(&mut screen.model, usage);
@@ -3002,14 +2975,18 @@ async fn startup(
             }
         }
     }
-    let selection = match opening {
-        sessions::Opening::Reference(id) => Some((&screen.views.interface.reference, id)),
-        sessions::Opening::Resume(id) => Some((&screen.views.interface.resume, id)),
+    let selected = match opening {
+        sessions::Opening::Reference(id) => Some((picker::Intent::Reference, id)),
+        sessions::Opening::Resume(id) => Some((picker::Intent::Resume, id)),
         sessions::Opening::Exact(_) | sessions::Opening::Fresh | sessions::Opening::Latest => None,
     };
-    if let Some((command, id)) = selection {
-        let message = format!("{command} {id}");
-        enqueue(screen, message);
+    if let Some((intent, id)) = selected {
+        let selection = picker::Selection {
+            intent,
+            id: id.clone(),
+        };
+        let pending = PendingSubmission::Session(selection);
+        screen.submissions.push_back(pending);
     }
     if let Some(result) = current_instructions(terminal, events, screen, &mut foreground).await? {
         match result {
@@ -3273,7 +3250,11 @@ async fn handle_command(
     {
         return Ok(None);
     }
-    let task = session_action(events, terminal, invocation, screen, state);
+    let Some(action) = session_route(invocation) else {
+        return Ok(None);
+    };
+    let route = (action, picker::Intent::Resume, args.to_owned());
+    let task = session_action(events, terminal, route, screen, state);
     Box::pin(task).await
 }
 
@@ -3632,6 +3613,11 @@ async fn effect(
             }
             Outcome::Refresh
         }
+        ui::Effect::Picked(selection) => {
+            let pending = PendingSubmission::Session(selection);
+            screen.submissions.push_back(pending);
+            Outcome::Refresh
+        }
         ui::Effect::Queue(message) => {
             enqueue(screen, message);
             Outcome::Refresh
@@ -3753,6 +3739,7 @@ fn take_submission(screen: &mut Screen) -> Option<Submission> {
             Submission::Prepared(request)
         }
         PendingSubmission::Command(invocation) => Submission::Command(invocation),
+        PendingSubmission::Session(selection) => Submission::Session(selection),
         PendingSubmission::Draft(message) => {
             let taken = ui::Message::Dequeue(&message);
             ui::update(&mut screen.model, taken);
@@ -4060,6 +4047,16 @@ async fn select_request(
             Some(request)
         }
         Some(Submission::Handoff) => handoff_request(terminal, events, screen, state).await?,
+        Some(Submission::Session(selection)) => {
+            let action = match selection.intent {
+                _ if selection.id.is_empty() => "sessions",
+                picker::Intent::Resume => "resume",
+                picker::Intent::Reference => "reference",
+            };
+            let route = (action, selection.intent, selection.id);
+            let task = session_action(events, terminal, route, screen, state);
+            Box::pin(task).await?
+        }
         Some(Submission::Command(invocation)) => {
             let task = handle_command(events, screen, state, &invocation, terminal);
             Box::pin(task).await?
@@ -4095,21 +4092,27 @@ const fn turn_outcome(completed: &ui::TurnOutcome) -> crate::events::Outcome {
     }
 }
 
-async fn needs_reference(
+async fn message_reference(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
     screen: &mut Screen,
     state: &mut session::Session,
     request: &Request,
-) -> Result<bool, Error> {
+) -> Result<Option<context::Compact>, Error> {
     if !matches!(request, Request::Message(_) | Request::Cards(..))
         || state.conversation.saved_id.is_none()
         || config::options().no_session
     {
-        return Ok(false);
+        return Ok(None);
+    }
+    if screen.reopened {
+        let reference = Some(context::Compact::Reopened);
+        return Ok(reference);
     }
     let timing = expired_reference(screen);
-    responsive(terminal, events, screen, &mut state.execution, timing).await?
+    let expired = responsive(terminal, events, screen, &mut state.execution, timing).await??;
+    let reference = expired.then_some(context::Compact::Expired);
+    Ok(reference)
 }
 
 pub async fn drive(
@@ -4159,15 +4162,15 @@ pub async fn drive(
             ) {
                 start_input_hook(&mut screen, &state.execution);
             }
-            let expired =
-                needs_reference(terminal, events, &mut screen, &mut state, &request).await?;
+            let reference =
+                message_reference(terminal, events, &mut screen, &mut state, &request).await?;
             if matches!(screen.flow, Flow::Exit) {
                 break;
             }
             let draft = display_request(&mut screen, &request);
             let checkpoint = submit_request(&mut state, &request, draft);
-            if expired {
-                state.conversation.compact = Some(context::Compact::Expired);
+            if reference.is_some() {
+                state.conversation.compact = reference;
             }
             let work = (&mut state.conversation, &mut state.execution);
             let (origin, turn_kind) = request_origin(&request);
@@ -4179,6 +4182,9 @@ pub async fn drive(
             let pending = sessions::complete(&mut state.conversation);
             responsive(terminal, events, &mut screen, &mut state.execution, pending).await??;
             session::settle(&mut state, checkpoint, finished);
+            if finished && matches!(request, Request::Message(_) | Request::Cards(..)) {
+                screen.reopened = false;
+            }
             let persistence = session::checkpoint(
                 &state.root,
                 &state.project,

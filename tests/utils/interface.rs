@@ -65,8 +65,8 @@ async fn command_loop(resume: bool) {
             .expect("checkpoint");
         let commands = [
             ("/omit 1", "Omitted turn 1"),
-            ("/sessions", "(1 turn)"),
-            ("/clw", "codex/gpt-6.3-astra:medium"),
+            ("/sessions", "Sessions \u{b7} 1"),
+            ("/new", "codex/gpt-6.3-astra:medium"),
             ("/continue", " alpha"),
             ("/context", "Context: 0 of 1 turns active"),
             ("/restore 1", "Restored turn 1"),
@@ -85,7 +85,7 @@ async fn command_loop(resume: bool) {
         .await
         .expect("job command");
     let commands = [
-        ("/help", "Sessions: /clear  /clw  /continue  /new"),
+        ("/help", "Sessions: /continue  /new  /sessions"),
         ("/instructions", "fixture/.codex/AGENTS.md"),
         ("/new", "expected a workflow decision"),
         ("/jobs", "live jobs"),
@@ -155,11 +155,7 @@ fn verify_replies(text: &str, replies: &[String]) {
 
 fn verify_session_command(command: &str, text: &str) {
     if command == "/sessions" {
-        assert!(
-            text.split("/resume ")
-                .skip(1)
-                .any(|line| line.starts_with(|digit: char| digit.is_ascii_digit()))
-        );
+        assert!(text.contains("first"), "{text}");
     }
     if command == "/restore 1" {
         assert!(text.contains("codex/gpt-6.3-astra:medium"));
@@ -193,7 +189,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
         }
         record_frame(&mut last, text);
         if submitted && let Some((command, expected)) = commands.get(verified) {
-            if !text.contains(expected) || text.contains(command) && *command == "/clw" {
+            if !text.contains(expected) || text.contains(command) && *command == "/new" {
                 return;
             }
             verify_session_command(command, text);
@@ -209,7 +205,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
             keys.send(input).expect("command input");
         };
         if let Some((command, _)) = commands.get(verified) {
-            if text.contains("turns active") {
+            if text.contains("turns active") || text.contains("Sessions \u{b7}") {
                 let escape = super::press(event::KeyCode::Esc);
                 send(escape);
             }

@@ -11,30 +11,31 @@ async fn answer(server: &net::TcpListener, text: &str) -> Vec<Value> {
         .clone()
 }
 
-fn continued(earlier: &[Value], reply: &str, prompt: &str) -> Vec<Value> {
-    let latest = [
-        json!({"role":"assistant","content":reply}),
-        json!({"role":"user","content":prompt}),
-    ];
-    [earlier, &latest].concat()
+fn referenced(input: &[Value], earlier: &str, prompt: &str) {
+    let [reference, current] = <&[Value; 2]>::try_from(input).expect("reference and message");
+    let text = reference
+        .get("content")
+        .and_then(Value::as_str)
+        .expect("reference");
+    assert!(text.contains("## Conversation"));
+    assert!(text.contains(earlier));
+    assert!(!text.contains("beta prompt"));
+    assert_eq!(current, &json!({"role":"user","content":prompt}));
 }
 
 pub async fn fixture(server: &net::TcpListener) {
-    let first = answer(server, "alpha answered").await;
+    answer(server, "alpha answered").await;
     let second = answer(server, "beta answered").await;
     assert_eq!(second, [json!({"role":"user","content":"beta prompt"})]);
     let picked = answer(server, "picked answered").await;
-    assert_eq!(picked, continued(&first, "alpha answered", "picked prompt"));
+    referenced(&picked, "alpha answered", "picked prompt");
+    let next = answer(server, "followup answered").await;
+    assert!(next.starts_with(&picked));
+    assert_eq!(next.len(), 4);
     let reopened = answer(server, "reopened answered").await;
-    assert_eq!(
-        reopened,
-        continued(&picked, "picked answered", "reopened prompt")
-    );
+    referenced(&reopened, "followup answered", "reopened prompt");
     let direct = answer(server, "direct answered").await;
-    assert_eq!(
-        direct,
-        continued(&reopened, "reopened answered", "direct prompt")
-    );
+    referenced(&direct, "reopened answered", "direct prompt");
 }
 
 pub async fn restarts(child: &mut process::Command, port: u16) {

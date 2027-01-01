@@ -1866,7 +1866,15 @@ async fn hand_off(
     output: &mpsc::Sender<Update>,
 ) -> Result<bool, Error> {
     let request = input.compact.take();
-    let answered = if matches!(request, Some(context::Compact::Expired)) {
+    if matches!(request, Some(context::Compact::Reopened))
+        && !handoff::due(directory, ContextEvent::Reopened).await?
+    {
+        return Ok(false);
+    }
+    let answered = if matches!(
+        request,
+        Some(context::Compact::Expired | context::Compact::Reopened)
+    ) {
         input
             .history
             .iter()
@@ -1917,7 +1925,10 @@ async fn hand_off(
             let reference = Some(id);
             (events::Trigger::Handoff, Projection::Latest(reference))
         }
-        requested @ (None | Some(context::Compact::Handoff | context::Compact::Expired)) => {
+        requested @ (None
+        | Some(
+            context::Compact::Handoff | context::Compact::Expired | context::Compact::Reopened,
+        )) => {
             let trigger = if requested.is_none() {
                 events::Trigger::Budget
             } else {

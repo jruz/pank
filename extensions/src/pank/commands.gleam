@@ -29,11 +29,8 @@ pub type Target {
   Notice
   Omit
   Palette
-  Reference
-  ReferenceCurrent
   Reload
   Restore
-  Resume
   Sessions
   StopJob
   Subagents

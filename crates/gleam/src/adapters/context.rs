@@ -262,6 +262,7 @@ pub enum Event {
         minimum: u32,
         requests: Vec<Report>,
     },
+    Reopened,
     PageSize,
     Index(Vec<Session>),
     Page {
@@ -289,7 +290,6 @@ pub enum Step {
     Compact,
     Handoff,
     Reset,
-    ListSessions,
     Pick,
     Reference,
     Resume,
@@ -425,6 +425,7 @@ fn event(data: &Event) -> Value {
         Event::Refresh { input, minimum } => {
             variant(15, [optional(*input, count), count(*minimum)])
         }
+        Event::Reopened => variant(16, []),
         Event::PageSize => variant(12, []),
         Event::Index(items) => variant(13, [rows(items, |s| schema::encode(s, SESSION))]),
         Event::Page {
@@ -497,16 +498,15 @@ fn decision(value: Value) -> Result<Decision, String> {
         (3, []) => Decision::Step(Step::Compact),
         (4, []) => Decision::Step(Step::Handoff),
         (5, []) => Decision::Step(Step::Reset),
-        (6, []) => Decision::Step(Step::ListSessions),
-        (7, []) => Decision::Step(Step::Pick),
-        (8, []) => Decision::Step(Step::Reference),
-        (9, []) => Decision::Step(Step::Resume),
-        (10, [Value::Text(body)]) => {
+        (6, []) => Decision::Step(Step::Pick),
+        (7, []) => Decision::Step(Step::Reference),
+        (8, []) => Decision::Step(Step::Resume),
+        (9, [Value::Text(body)]) => {
             let text = body.to_string();
             let step = Step::Notice(text);
             Decision::Step(step)
         }
-        (11, [Value::Integer(rows), Value::Integer(bytes)]) => {
+        (10, [Value::Integer(rows), Value::Integer(bytes)]) => {
             let limit = positive(*rows)?;
             let bytes = positive(*bytes)?;
             Decision::Sizes(limit, bytes)
@@ -926,6 +926,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "Refresh",
                 &["input: pank/status.Optional(Int)", "minimum: Int"],
             ),
+            ("Reopened", &[]),
         ],
     )?;
     schema::variants(
@@ -938,7 +939,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Compact", &[]),
             ("Handoff", &[]),
             ("Reset", &[]),
-            ("ListSessions", &[]),
             ("Pick", &[]),
             ("Reference", &[]),
             ("Resume", &[]),

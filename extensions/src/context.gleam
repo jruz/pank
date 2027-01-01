@@ -25,10 +25,8 @@ fn workflow(command, empty) {
   case command, empty {
     "/compact", True -> c.Notice("Nothing to compact yet.")
     "/compact", False -> c.Compact
-    "reference-this", _ -> c.Handoff
     "new", _ -> c.Reset
-    "sessions", _ -> c.ListSessions
-    "pick", _ -> c.Pick
+    "sessions", _ -> c.Pick
     "reference", _ -> c.Reference
     "resume", _ -> c.Resume
     _, _ -> c.Notice("Unknown session workflow. Session unchanged.")
@@ -416,6 +414,7 @@ fn page(id, turn, number, pages, entries) {
 pub fn decide(event: c.Event) -> c.Decision {
   case event {
     c.Instructions -> c.Skip
+    c.Reopened -> c.Compact
     c.RoleResume("worker", id, jobs) ->
       c.Projection(
         "Resume your assignment in saved conversation "

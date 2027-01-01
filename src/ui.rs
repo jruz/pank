@@ -88,7 +88,7 @@ pub enum Message<'data> {
     Sending(&'data str),
     Session(&'data str),
     SessionsListed(Result<Vec<sessions::Entry>, String>),
-    SessionsOpened(String),
+    SessionsOpened(picker::Intent, String),
     Spinner(bool),
     Status(measurements::Response),
     StopExpired,
@@ -113,6 +113,7 @@ pub enum Effect {
     JobNotice { shown: bool, text: String },
     Mouse(bool),
     None,
+    Picked(picker::Selection),
     Queue(String),
     SelectModel(editor::SelectionAction),
     StopJobs,
@@ -341,9 +342,9 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
         return effect;
     }
     match modal::pick(&mut model.transcript.tools, action, &pressed.name) {
-        picker::Reaction::Chosen(message) => {
+        picker::Reaction::Chosen(selected) => {
             feedback::clear(&mut model.feedback);
-            return Effect::Queue(message);
+            return Effect::Picked(selected);
         }
         picker::Reaction::Handled => return Effect::None,
         picker::Reaction::Ignored => {}
@@ -534,7 +535,9 @@ pub fn update(model: &mut Model, message: Message<'_>) -> Effect {
             model.session = Some(session);
         }
         Message::SessionsListed(listing) => modal::fill(&mut model.transcript.tools, listing),
-        Message::SessionsOpened(command) => modal::browse(&mut model.transcript.tools, command),
+        Message::SessionsOpened(intent, command) => {
+            modal::browse(&mut model.transcript.tools, intent, command);
+        }
         Message::CancellationExpired => model.cancelled_until = None,
         Message::CopyExpired => model.copied_until = None,
         Message::ExitExpired => model.exit_until = None,

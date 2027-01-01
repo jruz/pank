@@ -268,7 +268,7 @@ proc managed {turns} {
 proc configured {code} {
     global pane
     exec tmux send-keys -t $pane /help Enter
-    screen "Sessions: /clear"
+    screen "Sessions: /continue"
     config $code
     after 400
     absent "Type mismatch"
@@ -378,14 +378,14 @@ try {
             statusRow {"After replacement: " <> data.phase}
             screen "After replacement: idle"
             exec tmux send-keys -t $pane /help Enter
-            puts [screen "Sessions: /clear"]
+            puts [screen "Sessions: /continue"]
             managed "0 of 0"
             quit
             restored ui
             return
         }
         exec tmux send-keys -t $pane /help Enter
-        screen "Sessions: /clear"
+        screen "Sessions: /continue"
         absent "/ui-debug"
         file mkdir $home/extensions/listeners
         gleam listeners/sample {import pank/listener as l
@@ -518,17 +518,15 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     puts $ignore "nested/ignored.txt"
     close $ignore
     exec tmux send-keys -t $pane /re
-    puts [screen "› /reference"]
-    exec tmux send-keys -t $pane s Down
-    puts [screen "› /resume"]
-    exec tmux send-keys -t $pane Up Tab
+    puts [screen "› /reload"]
+    exec tmux send-keys -t $pane Down Tab
     screen "│ /restore "
     absent "› /restore"
     exec tmux send-keys -t $pane C-u /hel Tab
     screen "│ /help "
-    absent "Sessions: /clear"
+    absent "Sessions: /continue"
     exec tmux send-keys -t $pane C-u /hel Enter
-    screen "Sessions: /clear"
+    screen "Sessions: /continue"
     exec tmux send-keys -t $pane /res Enter
     screen "│ /restore "
     absent "› /restore"
@@ -568,7 +566,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane C-Space /help
     screen "› Command help"
     exec tmux send-keys -t $pane Enter
-    puts [screen "Sessions: /clear"]
+    puts [screen "Sessions: /continue"]
     quit
     restored standalone
     return
@@ -902,7 +900,7 @@ pub fn render() -> h.View { render() }}
     puts [screen "Evaluation limit exceeded"]
     idle help.gleam
     writeModule $directory/help.gleam [bundledView help {}]
-    exec tmux send-keys -t $pane /clear Enter
+    exec tmux send-keys -t $pane /new Enter
     absent "Evaluation limit exceeded"
     set cores [exec nproc]
     for {set index 0} {$index < 4 * $cores} {incr index} {
@@ -1360,7 +1358,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     set states {idle working done working done working done working done idle clear}
     } elseif {$argv eq "rejections"} {
     set requests {}
-    set hint "Use /reference-this to continue with fresh context."
+    set hint "Reopen this session with /sessions to continue with fresh context."
     foreach {prompt reason category} {
         {direct prompt} {Original refusal} prompt
         {read file} {Tool round refused} prompt
@@ -1457,7 +1455,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     exec tmux send-keys -t $pane Escape
     statuses {idle working idle}
     contextFile $home/extensions {{-> workflow(command, empty)} {-> decide(event)}}
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /reference-this Enter
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /compact Enter
     screen "Evaluation limit exceeded"
     file delete $home/extensions/context.gleam
     models {[c.preset("invalid")]}
@@ -2233,7 +2231,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("Esc")], e.Edit(e.Ch
     exec tmux send-keys -t $pane hello Enter
     screen "custom response"
     file delete $home/extensions/commands.gleam
-    exec tmux send-keys -t $pane /clear Enter
+    exec tmux send-keys -t $pane /new Enter
     managed "0 of 0"
     rule $home/fixture/.pank/AGENTS.md fixture-reloaded
     rule $home/fixture/.pank/skills/sample/SKILL.md "---\nname: sample\ndescription: Reload fixture\n---\nSample body"
@@ -2502,7 +2500,7 @@ pub fn render(data: s.Status) -> s.Rows {
     until {[lindex [states] end] eq "done"} {Expected a finished turn: [states]}
     set states [concat [states] clear]
     } elseif {$argv eq "resume"} {
-    exec tmux send-keys -t $pane /resume Enter
+    exec tmux send-keys -t $pane /sessions Enter
     puts [screen "No saved sessions in this project yet"]
     exec tmux send-keys -t $pane Escape
     absent "No saved sessions"
@@ -2512,8 +2510,8 @@ pub fn render(data: s.Status) -> s.Rows {
     absent "alpha answered"
     exec tmux send-keys -t $pane "beta prompt" Enter
     settled "beta answered"
-    exec tmux send-keys -t $pane kept C-Space "Resume session"
-    screen "› Resume session"
+    exec tmux send-keys -t $pane kept C-Space "Saved sessions"
+    screen "› Saved sessions"
     exec tmux send-keys -t $pane Enter
     screen "Sessions · 2"
     screen "› just now  beta prompt"
@@ -2538,19 +2536,15 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "beta answered"
     screen "│ kept "
     herdr done
-    exec tmux send-keys -t $pane C-u "/resume missing" Enter
-    puts [screen "Cannot resume: No session missing in this project"]
-    screen "beta answered"
-    exec tmux send-keys -t $pane "/resume ../escape" Enter
-    screen "Cannot resume: Invalid session id"
-    screen "beta answered"
-    exec tmux send-keys -t $pane "/resume $alpha" Enter
+    exec tmux send-keys -t $pane C-u /sessions Enter
+    screen "Sessions · 2"
+    exec tmux send-keys -t $pane $alpha Enter
     screen "alpha answered"
     absent "beta answered"
     set direct [still]
     exec tmux send-keys -t $pane /continue Enter
     screen "beta answered"
-    exec tmux send-keys -t $pane /resume Enter
+    exec tmux send-keys -t $pane /sessions Enter
     screen "Sessions · 2"
     exec tmux send-keys -t $pane Down
     screen "› just now  alpha prompt"
@@ -2561,6 +2555,8 @@ pub fn render(data: s.Status) -> s.Rows {
     if {$picked ne $direct} {error "Expected the same session: $direct\n$picked"}
     exec tmux send-keys -t $pane "picked prompt" Enter
     settled "picked answered"
+    exec tmux send-keys -t $pane "followup prompt" Enter
+    settled "followup answered"
     exec tmux resize-window -t $pane -x 240 -y 60
     quit
     until {[string first "Session ID: $alpha" [output]] >= 0} {Expected picker session $alpha}
@@ -2577,7 +2573,7 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "alpha answered"
     exec tmux send-keys -t $pane "direct prompt" Enter
     settled "direct answered"
-    set states {idle working done idle working done idle working done clear idle working done clear idle working done clear}
+    set states {idle working done idle working done idle working done working done clear idle working done clear idle working done clear}
     } elseif {$argv eq "reference"} {
     exec tmux send-keys -t $pane "alpha prompt" Enter
     settled "alpha answered"
@@ -2587,50 +2583,27 @@ pub fn render(data: s.Status) -> s.Rows {
     absent "second answered"
     exec tmux send-keys -t $pane "beta prompt" Enter
     settled "beta answered"
-    exec tmux send-keys -t $pane /ref Enter
-    screen "│ /reference "
-    absent "Enter reference"
-    exec tmux send-keys -t $pane Enter
-    screen "Enter reference"
-    screen "Sessions · 1 "
-    touch alpha-saved
+    exec tmux send-keys -t $pane /sessions Enter
+    screen "Sessions · 2"
+    exec tmux send-keys -t $pane alpha
     set listed [screen "› just now  alpha prompt"]
     if {![regexp {alpha prompt +([0-9a-f-]{36})} $listed _ alpha]} {error "Missing session ID: $listed"}
     exec tmux send-keys -t $pane Escape
     absent "Sessions ·"
-    screen "beta answered"
-    foreach {id reason} {missing "No session missing in this project" foreign "No session foreign in this project" ../escape "Invalid session id"} {
-        exec tmux send-keys -t $pane "/reference $id" Enter
-        puts [screen "Cannot reference: $reason"]
-        screen "beta answered"
-    }
-    exec tmux send-keys -t $pane /reference Enter
-    screen "Sessions · 1 "
-    exec tmux send-keys -t $pane "alpha"
-    screen "Sessions · 1 of 1 · Filter: alpha"
-    screen "› just now  alpha prompt"
+    touch alpha-saved
+    quit
+    screen "Enter reference"
+    screen "Sessions · 2"
+    exec tmux send-keys -t $pane alpha
+    screen "Sessions · 1 of 2 · Filter: alpha"
     exec tmux send-keys -t $pane Enter
-    puts [settled "picked referenced"]
+    settled "picked referenced"
     screen "Context referenced"
-    screen "beta answered"
     contextFile $home/extensions {32_000 90}
-    exec tmux send-keys -t $pane "/reference $alpha" Enter
+    quit
     settled "direct referenced"
-    screen "picked referenced"
     file delete $home/extensions/context.gleam
-    exec tmux send-keys -t $pane "/resume $alpha" Enter
-    screen "alpha answered"
-    screen "second answered"
-    quit
-    until {[string first "Session ID: $alpha" [output]] >= 0} {Expected reference session $alpha}
-    puts [screen "Sessions · 2"]
-    exec tmux send-keys -t $pane "alpha prompt"
-    screen "› just now  alpha prompt"
-    exec tmux send-keys -t $pane Enter
-    settled "reopened referenced"
-    quit
-    settled "started referenced"
-    set states {idle working done working done idle working done working done working done idle clear idle working done clear idle working done clear}
+    set states {idle working done working done idle working done clear idle working done clear idle working done clear}
     } elseif {$argv eq "input"} {
     screen " alpha"
     statusRow {"new: " <> data.phase}
@@ -2914,7 +2887,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     statusRow {"changed: " <> data.phase <> "  jobs: " <> s.number(data.processes)}
     screen "changed: idle"
     exec tmux send-keys -t $pane /help Enter
-    set help [screen "Sessions: /clear"]
+    set help [screen "Sessions: /continue"]
     if {[string first "/review" $help] >= 0} {error "Unexpected review command"}
     puts $help
     if {[string first "PLAN.md" $help] >= 0} {error "Unexpected plan integration"}
@@ -2937,22 +2910,23 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     screen "│ typing "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
     contextFile $home/extensions {{-> workflow(command, empty)} {-> decide(event)}}
-    exec tmux send-keys -t $pane /reference-this Enter
+    exec tmux send-keys -t $pane /compact Enter
     exec tmux send-keys -t $pane draft
     puts [screen "Session unchanged: context.gleam:"]
     screen "│ draft "
-    contextFile $home/extensions {{c.ResumeSaved(} {c.ResumeSaved(_, _, _, [_, ..], _, _, _, _) -> decide(event)
-    c.ResumeSaved(}}
-    exec tmux send-keys -t $pane C-u /reference-this Enter probe
+    set manual {{"/compact", True -> c.Notice("Nothing to compact yet.")} {"/compact", True -> c.Handoff} {"/compact", False -> c.Compact} {"/compact", False -> c.Handoff}}
+    contextFile $home/extensions [concat $manual {{c.ResumeSaved(} {c.ResumeSaved(_, _, _, [_, ..], _, _, _, _) -> decide(event)
+    c.ResumeSaved(}}]
+    exec tmux send-keys -t $pane C-u /compact Enter probe
     screen "│ probe "
     herdr error
     screen "Evaluation limit exceeded"
-    file delete $home/extensions/context.gleam
+    contextFile $home/extensions $manual
     set savedDir [glob $home/.config/pank/sessions/project-*]
     set previous [glob $savedDir/*.jsonl]
     set original [file rootname [file tail $previous]]
     touch reference-$original
-    exec tmux send-keys -t $pane C-u /reference-this Enter
+    exec tmux send-keys -t $pane C-u /compact Enter
     screen "cancel continuation"
     exec tmux send-keys -t $pane Escape
     screen "cancelled"
@@ -2961,7 +2935,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     herdr idle
     set cancelledStates [states]
     if {[lrange $cancelledStates end-1 end] ne {working idle}} {error "Cancellation did not settle: $cancelledStates"}
-    exec tmux send-keys -t $pane /reference-this Enter
+    exec tmux send-keys -t $pane /compact Enter
     screen "changed: streaming"
     exec tmux send-keys -t $pane "change direction" Enter pending
     screen "│ pending "
@@ -2974,7 +2948,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
     screen "Background job 2"
     screen "jobs: 2"
-    exec tmux send-keys -t $pane /reference-this Enter
+    exec tmux send-keys -t $pane /compact Enter
     screen "changed: streaming"
     puts [screen "jobs: 1"]
     gleam interface [bundledView interface {{Session unchanged:} {Feedback:}}]
@@ -3057,7 +3031,9 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     exec tmux send-keys -t $pane "/stop-job 1" Enter
     screen "Stopped background job 1"
     statusRow {"changed: " <> data.phase}
-    exec tmux send-keys -t $pane "/resume $original" Enter
+    exec tmux send-keys -t $pane /sessions Enter
+    screen "Sessions ·"
+    exec tmux send-keys -t $pane $original Enter
     exec tmux resize-window -t $pane -x 240 -y 100
     screen "unrelated answer"
     screen "manual handoff resumed"
@@ -3101,7 +3077,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     screen "Provider error:"
     managed "3 of 3"
     exec tmux send-keys -t $pane /sessions Enter
-    screen "/resume "
+    screen "Sessions ·"
+    exec tmux send-keys -t $pane Escape
     models {[c.preset("codex/gpt-6.3-astra:medium")]} $workerFields
     absent "Provider error:"
     exec tmux send-keys -t $pane delegate Enter draft

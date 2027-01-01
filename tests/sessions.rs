@@ -472,7 +472,7 @@ async fn checkpoint_readers_wait_for_publication_or_rollback() {
     let provisional = serde_json::json!({"project":"/project","history":[{"role":"user","content":"unconfirmed"}]});
     fixture(&root, "provisional", &provisional, 20).await;
     let load_task = sessions::resume(&root, "/project");
-    let list_task = sessions::list(&root, "/project");
+    let list_task = sessions::entries(&root, "/project");
     let mut resume = Box::pin(load_task);
     let mut list = Box::pin(list_task);
     let delay = time::Duration::from_millis(50);
@@ -496,10 +496,9 @@ async fn checkpoint_readers_wait_for_publication_or_rollback() {
             .expect("messages")
             .clone()
     );
-    assert_eq!(
-        listed.expect("confirmed sessions"),
-        "/resume original  (1 turn)"
-    );
+    let entries = listed.expect("confirmed sessions");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.first().expect("entry").id, "original");
     fs::remove_dir_all(&root).await.expect("cleanup");
 }
 
@@ -619,10 +618,9 @@ async fn named_recovery_is_scoped_to_native_project_checkpoints() {
         1,
     )
     .await;
-    assert_eq!(
-        sessions::list(&root, "a").await.expect("list"),
-        "/resume here  (0 turns)\n/resume older  (0 turns)"
-    );
+    let entries = sessions::entries(&root, "a").await.expect("list");
+    let ids: Vec<_> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["here", "older"]);
     assert_eq!(
         sessions::load(&root, "a", "here")
             .await

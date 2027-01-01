@@ -9,8 +9,20 @@ enum Listing {
     Ready(Vec<Entry>),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Intent {
+    Reference,
+    Resume,
+}
+
+#[derive(Debug)]
+pub struct Selection {
+    pub id: String,
+    pub intent: Intent,
+}
+
 pub enum Reaction {
-    Chosen(String),
+    Chosen(Selection),
     Handled,
     Ignored,
 }
@@ -19,6 +31,7 @@ pub struct Picker {
     command: String,
     cursor: usize,
     filter: Editor,
+    intent: Intent,
     listing: Listing,
     shown: Vec<usize>,
 }
@@ -26,8 +39,9 @@ pub struct Picker {
 use pank_gleam::contracts::context::{self, Card, Heading, Overlay};
 
 #[must_use]
-pub fn picker(command: String) -> Picker {
+pub fn picker(intent: Intent, command: String) -> Picker {
     Picker {
+        intent,
         command,
         cursor: 0,
         filter: Editor::default(),
@@ -76,10 +90,10 @@ pub fn paste(picker: &mut Picker, text: &str) {
 
 fn choose(picker: &Picker) -> Reaction {
     match selected(picker, picker.cursor) {
-        Some(entry) => {
-            let message = format!("{} {}", picker.command, entry.id);
-            Reaction::Chosen(message)
-        }
+        Some(entry) => Reaction::Chosen(Selection {
+            intent: picker.intent,
+            id: entry.id.clone(),
+        }),
         None => Reaction::Handled,
     }
 }
@@ -145,7 +159,7 @@ pub fn overlay(picker: &Picker, width: usize, now: u64) -> Overlay {
         Listing::Ready(_) => context::Listing::Ready,
     };
     let heading = Heading::Sessions {
-        command: picker.command.trim_start_matches('/').to_owned(),
+        command: picker.command.clone(),
         filter: editor::draft(&picker.filter).to_owned(),
         shown: picker.shown.len(),
         total: entries(picker).len(),

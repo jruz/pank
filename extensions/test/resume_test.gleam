@@ -1,4 +1,6 @@
 import agent
+import context
+import pank/context as c
 import pank/document as d
 import pank/tools as t
 
@@ -37,4 +39,10 @@ pub fn spawn_confirms_automatic_resumption_test() {
     == d.Str(
       "Subagent abc (worker) started.\nPank resumes you when the subagent finishes or fails. Continue other work or end your turn. Do not sleep or poll.",
     )
+}
+
+pub fn session_workflow_test() {
+  assert context.decide(c.Workflow("sessions", False, False)) == c.Pick
+  assert context.decide(c.Workflow("resume", False, False)) == c.Resume
+  assert context.decide(c.Reopened) == c.Compact
 }

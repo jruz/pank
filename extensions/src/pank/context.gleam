@@ -112,6 +112,7 @@ pub type Event {
     entries: Rows(Entry),
   )
   Refresh(input: status.Optional(Int), minimum: Int)
+  Reopened
 }
 
 pub type Decision {
@@ -121,7 +122,6 @@ pub type Decision {
   Compact
   Handoff
   Reset
-  ListSessions
   Pick
   Reference
   Resume

@@ -72,7 +72,7 @@ pub fn help_groups_and_shortcuts_test() {
     == "Codex accounts: /account [name]
 Commands: /api-keys  /config  /fast  /help  /palette (Ctrl+Space)
 Context: /cache  /compact  /context  /omit N  /restore N  /usage
-Sessions: /clear  /clw  /continue  /new  /reference id  /reference-this  /resume [id[@entry]]  /sessions
+Sessions: /continue  /new  /sessions
 DeepSeek: /deepseek status | balance | models | endpoint [URL | reset]
 Instructions: /instructions  /reload
 Jobs: /job N  /jobs  /log N/M  /stop-job N

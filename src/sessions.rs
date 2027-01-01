@@ -495,29 +495,6 @@ pub async fn entries(root: &Path, project: &str) -> Result<Vec<Entry>, Error> {
     .await
 }
 
-pub async fn list(root: &Path, project: &str) -> Result<String, Error> {
-    inspect(root, project, |path, name| {
-        let mut lines = Vec::new();
-        for (id, candidate) in resumable(path, name)? {
-            let Some(saved) = read(path, name, &candidate.file, None)? else {
-                continue;
-            };
-            let count = context::turns(&saved);
-            let unit = if count == 1 { "turn" } else { "turns" };
-            lines.push(format!("/resume {id}  ({count} {unit})"));
-            if lines.len() == 10 {
-                break;
-            }
-        }
-        if lines.is_empty() {
-            return Err(Error::NotFound);
-        }
-        let report = lines.join("\n");
-        Ok(report)
-    })
-    .await
-}
-
 pub async fn resume(root: &Path, project: &str) -> Result<Conversation, Error> {
     load(root, project, "").await
 }

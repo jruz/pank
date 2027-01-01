@@ -39,6 +39,7 @@ pub enum Compact {
     Handoff,
     Manual,
     Reference(String),
+    Reopened,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
