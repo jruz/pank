@@ -1,3 +1,34 @@
+use std/assert
+
+export def extensions [args: list<string>]: nothing -> list<string> {
+    mut flags = []
+    mut pending = ''
+    for arg in $args {
+        if $pending != '' {
+            $flags ++= [$'($pending)=($arg)']
+            $pending = ''
+            continue
+        }
+        match $arg {
+            '--' => { break }
+            '-e' | '--extension' => { $pending = '--extension' }
+            '--extensions-dir' => { $pending = $arg }
+            '--no-extensions' => { $flags ++= [$arg] }
+            _ if $arg =~ '^--(extension|extensions-dir)=' => { $flags ++= [$arg] }
+            _ if $arg =~ '^-e.' => { $flags ++= [($arg | str replace --regex '^-e=?' '--extension=')] }
+        }
+    }
+    $flags
+}
+
+export def resume-command [session: string, flags: list<string>]: nothing -> string {
+    let quoted = $flags | each {|flag|
+        assert ($flag !~ "['[:cntrl:]]") 'Unsafe characters in extension path'
+        $"'($flag)'"
+    }
+    ['~/.cargo/bin/pank' ...$quoted '--resume' $session] | str join ' '
+}
+
 export def installed [pid: int]: nothing -> bool {
     let binary = $env.HOME | path join .cargo bin pank
     let exe = ^readlink --no-newline $"/proc/($pid)/exe"

@@ -30,11 +30,14 @@ agent-list:
 agent-restart PROJECT:
     nu scripts/restart.nu agent {{ quote(PROJECT) }}
 
+[arg('message', long='message')]
 [arg('restart', long='restart', value='yes')]
-install restart='no':
+install restart='no' $message='':
     #!/usr/bin/env nu
     if '{{ restart }}' == 'yes' {
         ^nu scripts/restart.nu
+    } else if ($env.message | is-not-empty) {
+        error make {msg: '--message requires --restart'}
     } else {
         ^just rust::install
     }
