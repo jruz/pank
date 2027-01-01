@@ -22,10 +22,9 @@ async fn investigate() {
     assert!(launch.contains("job://1/2"), "{launch}");
     let deadline = Duration::from_secs(8);
     let completion = jobs::next_notice(&worker);
-    let report = timeout(deadline, completion)
-        .await
-        .expect("completion")
-        .text;
+    let notice = timeout(deadline, completion).await.expect("completion");
+    assert_eq!(notice.text, "Background job 1 finished");
+    let (_, report) = jobs::pending(&worker).await.expect("model");
     assert!(report.contains("sample.rs:42"), "{report}");
     let search = read(
         &worker,
@@ -142,11 +141,13 @@ async fn wake_and_continue() {
     let first = read(&owner, json!({"path":"job://1"})).await;
     let (_, cursor) = first.split_once("after: ").expect("cursor");
     assert_eq!(cursor, "1");
-    for expected in ["ready:", "alert:", "finished"] {
-        let pending = jobs::next_notice(&owner);
-        let notice = timeout(deadline, pending).await.expect("notice").text;
-        assert!(notice.contains(expected), "{notice}");
-    }
+    let pending = jobs::next_notice(&owner);
+    let notice = timeout(deadline, pending).await.expect("completion");
+    assert_eq!(notice.text, "Background job 1 finished");
+    let (_, report) = jobs::pending(&owner).await.expect("model");
+    assert!(report.contains("ready:"));
+    assert!(report.contains("alert:"));
+    assert!(report.contains("finished"));
     let next = read(&owner, json!({"path":"job://1","after":cursor})).await;
     assert!(next.starts_with("job://1/1:2: ready"));
     assert!(next.contains("1003: last"));

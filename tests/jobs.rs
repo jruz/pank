@@ -28,7 +28,8 @@ async fn ordered_report_for_different_directories_and_failed_launch() {
         "{started}"
     );
     assert!(started.contains("3. Started \u{2014} pwd"));
-    let report = notice(&registry).await;
+    assert_eq!(notice(&registry).await, "Background job 1 finished");
+    let (sequence, report) = jobs::pending(&registry).await.expect("model");
     let first = report.find("1. Exited (7)").expect("first");
     let second = report
         .find("2. Launch failed \u{2014} pwd")
@@ -44,8 +45,6 @@ async fn ordered_report_for_different_directories_and_failed_launch() {
     )
     .await;
     assert_eq!(status, report);
-    let (sequence, pending) = jobs::pending(&registry).await.expect("model");
-    assert_eq!(pending, report);
     jobs::acknowledge(&registry, sequence).await;
     assert!(jobs::pending(&registry).await.is_none());
 }
@@ -108,7 +107,8 @@ async fn bounded_output_and_immediate_delivery() {
     assert!(status.ends_with("1tail"));
     assert!(status.contains("job://1/1") && status.len() < 4096);
     assert!(jobs::wake(&registry).await);
-    let report = notice(&registry).await;
+    assert_eq!(notice(&registry).await, "Background job 1 finished");
+    let (_, report) = jobs::pending(&registry).await.expect("model");
     assert!(report.starts_with("Background job 1 finished\n\n1. Exited (7) ("));
     assert!(report.contains("job://1/1") && report.len() < 2048);
     assert!(report.ends_with("1tail"));
@@ -126,10 +126,11 @@ async fn report_tails_count_characters_and_history_is_opt_in() {
     assert_eq!(
         started,
         format!(
-            "Background job 1\n\n1. Started \u{2014} {command}  [job://1/1]\n2. Started \u{2014} true  [job://1/2]\n\nPank resumes you when the job finishes, a command fails or interactive output needs attention. Continue other work or end your turn. Do not sleep or poll."
+            "Background job 1\n\n1. Started \u{2014} {command}  [job://1/1]\n2. Started \u{2014} true  [job://1/2]"
         )
     );
-    let report = notice(&registry).await;
+    assert_eq!(notice(&registry).await, "Background job 1 finished");
+    let (_, report) = jobs::pending(&registry).await.expect("model");
     let tail = report.lines().nth(3).expect("first command output");
     assert_eq!(tail, letters);
     let list = call(&registry, "background_list", serde_json::json!({})).await;
@@ -225,7 +226,7 @@ async fn forgetting_a_completed_job_preserves_other_notices() {
     let (sequence, report) = jobs::pending(&registry).await.expect("remaining report");
     assert!(report.starts_with("Background job 2 finished"));
     assert!(!report.contains("Background job 1"));
-    assert_eq!(notice(&registry).await, report);
+    assert_eq!(notice(&registry).await, "Background job 2 finished");
     jobs::acknowledge(&registry, sequence).await;
     assert!(!jobs::wake(&registry).await);
     let short = Duration::from_millis(100);

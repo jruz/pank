@@ -2999,7 +2999,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     settled "unrelated answer"
     screen "│ pending "
     launchJobs {{while ! test -f ../release-job; do sleep 0.05; done}} single 20 {
-        {d.Field("ui", text)} {d.Field("ui", d.Str("Delivered " <> job(row, "notice")))}
+        {d.Field("ui", d.Str(status))} {d.Field("ui", d.Str("Delivered " <> status))}
     }
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
     screen "#2/1  Running"

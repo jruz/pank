@@ -90,8 +90,8 @@ pub struct Scope {
 
 struct Report {
     id: u64,
+    message: ModelMessage,
     sequence: u64,
-    text: String,
 }
 
 #[derive(Default)]
@@ -252,10 +252,16 @@ struct Request {
 }
 
 #[derive(serde::Deserialize)]
+struct ModelMessage(String);
+
+#[derive(serde::Deserialize)]
+struct DisplayText(String);
+
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Delivery {
-    model: Option<String>,
-    ui: Option<String>,
+    model: Option<ModelMessage>,
+    ui: Option<DisplayText>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -890,6 +896,36 @@ fn background(
     Ok(pipe)
 }
 
+fn deliver(
+    inbox: &mut Inbox,
+    id: u64,
+    call: Option<String>,
+    result: Result<Delivery, Error>,
+) -> Option<String> {
+    let delivery = match result {
+        Ok(value) => value,
+        Err(error) => {
+            inbox.notifications.push_back((id, Err(error)));
+            return None;
+        }
+    };
+    if let Some(message) = delivery.model {
+        inbox.sequence += 1;
+        inbox.delivery.push_back(Report {
+            id,
+            sequence: inbox.sequence,
+            message,
+        });
+    }
+    let DisplayText(text) = delivery.ui?;
+    let notice = Notice {
+        call,
+        text: text.clone(),
+    };
+    inbox.notifications.push_back((id, Ok(notice)));
+    Some(text)
+}
+
 async fn completion(file: Option<&Path>, event: &Value, mode: &str) -> Result<Delivery, Error> {
     let request = Policy::JobComplete {
         row: event.clone(),
@@ -1002,36 +1038,19 @@ async fn complete(registry: &Registry, id: u64) {
         jobs.ready.notify_waiters();
         return;
     }
-    let mut notice = None;
-    if !job.stopped
+    let notice = if !job.stopped
         && let Some(delivery) = result
     {
         let owner = job.owner.clone();
         let inbox = jobs.inboxes.entry(owner).or_default();
-        match delivery {
-            Ok(delivery) => {
-                if let Some(message) = delivery.model {
-                    inbox.sequence += 1;
-                    inbox.delivery.push_back(Report {
-                        id,
-                        sequence: inbox.sequence,
-                        text: message,
-                    });
-                }
-                notice.clone_from(&delivery.ui);
-                if let Some(text) = delivery.ui {
-                    let call = registry
-                        .invocation
-                        .as_ref()
-                        .map(|source| source.call.clone());
-                    inbox
-                        .notifications
-                        .push_back((id, Ok(Notice { call, text })));
-                }
-            }
-            Err(error) => inbox.notifications.push_back((id, Err(error))),
-        }
-    }
+        let call = registry
+            .invocation
+            .as_ref()
+            .map(|source| source.call.clone());
+        deliver(inbox, id, call, delivery)
+    } else {
+        None
+    };
     let outcome = job
         .commands
         .iter()
@@ -1173,7 +1192,7 @@ fn report(inbox: &Inbox) -> Option<(u64, String)> {
     let report = inbox
         .delivery
         .iter()
-        .map(|report| report.text.as_str())
+        .map(|report| report.message.0.as_str())
         .collect::<Vec<_>>()
         .join("\n");
     Some((through, report))
@@ -1647,7 +1666,7 @@ async fn deliver_alert(
         reference,
         line,
     };
-    let result = policy::<String>(file, request).await;
+    let result = policy::<Delivery>(file, request).await;
     let mut jobs = registry.shared.lock().await;
     if !jobs
         .running
@@ -1658,17 +1677,10 @@ async fn deliver_alert(
     }
     let owner = registry.owner.clone();
     let inbox = jobs.inboxes.entry(owner).or_default();
-    let notice = result.map(|text| {
-        inbox.sequence += 1;
-        inbox.delivery.push_back(Report {
-            id,
-            sequence: inbox.sequence,
-            text: text.clone(),
-        });
-        Notice { call: None, text }
-    });
-    inbox.notifications.push_back((id, notice));
+    deliver(inbox, id, None, result);
     jobs.ready.notify_waiters();
+    drop(jobs);
+    registry.changes.send_modify(|revision| *revision += 1);
 }
 
 async fn launch_foreground(

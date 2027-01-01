@@ -20,7 +20,7 @@ pub fn session<'request>(body: &'request serde_json::Value, call: &str) -> &'req
         .expect("spawned subagent")
         .split_once(' ')
         .expect("session UUID and role");
-    assert!(role.ends_with(") started.\nPank resumes you when the subagent finishes or fails. Continue other work or end your turn. Do not sleep or poll."), "{output}");
+    assert!(role.ends_with(") started."), "{output}");
     let parts = id.split('-').map(str::len).collect::<Vec<_>>();
     assert_eq!(parts, [8, 4, 4, 4, 12]);
     assert!(

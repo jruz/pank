@@ -428,9 +428,7 @@ pub async fn jobs() {
         super::update(&mut view, started);
         let active = super::draw(&mut view);
         assert!(active.contains("Process: 3"), "{active}");
-        let output = format!(
-            "Background job {id}\n\n1. Started \u{2014} {command}\n\nPank resumes you when the job finishes, a command fails or interactive output needs attention. Continue other work or end your turn. Do not sleep or poll."
-        );
+        let output = format!("Background job {id}\n\n1. Started \u{2014} {command}");
         let finished = chat::Update::Finished { call, output };
         super::update(&mut view, finished);
     }
@@ -498,7 +496,7 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     terminal::update(&mut view.screen, reset);
     let items = [
         serde_json::json!({"type":"function_call","name":"background_start","arguments":"{\"commands\":[{\"command\":\"printf job-output\"}]}","call_id":"job"}),
-        serde_json::json!({"type":"function_call_output","call_id":"job","output":"Background job 1\n\n1. Started \u{2014} printf job-output\n\nPank resumes you when the job finishes, a command fails or interactive output needs attention. Continue other work or end your turn. Do not sleep or poll."}),
+        serde_json::json!({"type":"function_call_output","call_id":"job","output":"Background job 1\n\n1. Started \u{2014} printf job-output"}),
     ];
     let history = ui::Message::ToolHistory(&items);
     terminal::update(&mut view.screen, history);
