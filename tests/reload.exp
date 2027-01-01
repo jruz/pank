@@ -1727,7 +1727,7 @@ pub fn render(data: s.Status) -> s.Rows {
     herdr idle
     exec tmux send-keys -t $pane /palette Enter xyz
     screen "Commands › xyz"
-    herdr blocked "Choose a command"
+    herdr idle
     exec tmux send-keys -t $pane Escape
     herdr idle
     exec tmux send-keys -t $pane C-c
@@ -2420,7 +2420,7 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 2 of 2 turns active"
     screen "last input 200k/272k"
-    herdr blocked "Select context turns"
+    herdr done
     puts [screen "› ✓ 1  first prompt"]
     screen "✓ 2  second prompt"
     exec tmux send-keys -t $pane Down
@@ -2430,7 +2430,7 @@ pub fn render(data: s.Status) -> s.Rows {
     herdr done
     exec tmux send-keys -t $pane Escape
     absent "Help · Keyboard shortcuts"
-    herdr blocked "Select context turns"
+    herdr done
     exec tmux send-keys -t $pane Up Space
     screen "Context: 1 of 2 turns active"
     puts [screen "› ○ 1  first prompt"]
@@ -2527,7 +2527,7 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "› just now  alpha prompt"
     exec tmux send-keys -t $pane zzz
     screen "No session matches zzz"
-    herdr blocked "Choose a session"
+    herdr done
     exec tmux send-keys -t $pane Enter C-u
     screen "Sessions · 2"
     exec tmux send-keys -t $pane "PROMPT alp"

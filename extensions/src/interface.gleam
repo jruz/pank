@@ -2,15 +2,11 @@ import pank/interface as i
 import pank/status
 
 fn hint(prompt: i.Prompt) -> String {
-  case prompt.armed, prompt.working, prompt.mode {
-    "true", _, _ -> "Confirm exit with Ctrl-C"
-    "workers", _, _ -> "Press Esc to stop subagents"
-    "jobs", _, _ -> "Press Esc to stop background jobs"
-    _, True, _ -> ""
-    _, _, "palette" -> "Choose a command"
-    _, _, "sessions" -> "Choose a session"
-    _, _, "context" -> "Select context turns"
-    _, _, _ -> ""
+  case prompt.armed {
+    "true" -> "Confirm exit with Ctrl-C"
+    "workers" -> "Press Esc to stop subagents"
+    "jobs" -> "Press Esc to stop background jobs"
+    _ -> ""
   }
 }
 
