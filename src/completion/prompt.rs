@@ -232,7 +232,7 @@ pub fn input_dialog(
     colors: &theme::Palette,
     state: crate::capabilities::popup::State,
     searchable: bool,
-) {
+) -> Option<ratatui::layout::Rect> {
     let panel = render::Panel {
         fill_height: false,
         state,
@@ -247,7 +247,7 @@ pub fn input_dialog(
         None => render::Start::Row(top),
     };
     let count = view.cards.len();
-    render::overlay(frame, &panel, count, (start, (0, 0)), |index| {
+    let position = render::overlay(frame, &panel, count, (start, (0, 0)), |index| {
         let Some(card) = view.cards.get(index) else {
             return Vec::new();
         };
@@ -256,4 +256,5 @@ pub fn input_dialog(
             Err(error) => vec![Line::from(error.to_string())],
         }
     });
+    position.map(|(_, bounds)| bounds.outer)
 }

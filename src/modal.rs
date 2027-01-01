@@ -41,7 +41,9 @@ pub enum Place {
 
 #[derive(Clone, Copy, Default)]
 pub struct Scroll {
+    pub body: ratatui::layout::Rect,
     pub down: usize,
+    pub outer: Option<ratatui::layout::Rect>,
     pub place: Place,
     pub up: usize,
 }
@@ -466,7 +468,8 @@ pub fn update(
             }
             Choices::Turns(manager) => turns::overlay(manager, width, input, window),
         };
-        live::update(view, data);
+        let private = searching(history);
+        live::update_sensitive(view, data, private);
     }
     Ok(())
 }
@@ -556,12 +559,14 @@ fn opening(history: &History, items: &[Item], place: Place) -> Start {
     }
 }
 
-fn anchored(items: &[Item], row: Row) -> Scroll {
+fn anchored(items: &[Item], (row, popup): (Row, render::Popup)) -> Scroll {
     let place = match items.get(row.item) {
         Some(item) if (row.item, row.offset) != (0, 0) => Place::At(*item, row.offset),
         _ => Place::Top,
     };
     Scroll {
+        body: popup.body,
+        outer: Some(popup.outer),
         place,
         ..Scroll::default()
     }
@@ -623,8 +628,15 @@ fn render_help(
     row.map_or(scroll, |position| anchored(items, position))
 }
 
-fn context_panel(view: &View) -> policy::Panel {
-    let mut panel = live::value(view);
+pub fn searching(history: &History) -> bool {
+    history.selector.as_ref().is_some_and(
+        |selector| matches!(&selector.choices, Choices::Sessions(list) if picker::searching(list)),
+    )
+}
+
+fn context_panel(view: &View, history: &History) -> Option<policy::Panel> {
+    let private = searching(history);
+    let mut panel = live::dialog(view, private)?;
     if let Some(error) = live::error(view, crate::handoff::FILE) {
         let message = error
             .lines()
@@ -634,7 +646,7 @@ fn context_panel(view: &View) -> policy::Panel {
             .join(" ");
         panel.modal.controls = vec![(String::new(), message)];
     }
-    panel
+    Some(panel)
 }
 
 fn render_tools(
@@ -705,7 +717,10 @@ pub fn render(
         Some(Preview::Help(help)) => return render_help(frame, &isolated, colors, help, start),
         _ => {}
     }
-    let scroll = placement(history);
+    let scroll = Scroll {
+        outer: None,
+        ..placement(history)
+    };
     if !open(history) {
         return scroll;
     }
@@ -730,11 +745,16 @@ pub fn render(
         return if output.window == expected {
             next
         } else {
-            scroll
+            Scroll {
+                outer: next.outer,
+                ..scroll
+            }
         };
     }
     let items = items(history, limit);
-    let content = context_panel(renderers.context);
+    let Some(content) = context_panel(renderers.context, history) else {
+        return scroll;
+    };
     render_context(frame, history, colors, &content, &items, scroll)
 }
 fn render_context(

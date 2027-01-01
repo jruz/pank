@@ -74,7 +74,7 @@ pub fn capture(
     }
     let visible = frame.area();
     let area = area.intersection(visible);
-    if anchor(selection).is_some() {
+    if anchor(selection).is_some() && area == selection.surface.area {
         hold(selection, frame, area);
         highlight(selection, frame, area, modifier);
         return Ok(None);
@@ -146,7 +146,7 @@ fn highlight(
         });
 }
 
-fn visible(cells: &[buffer::Cell], left: u16) -> impl Iterator<Item = (u16, &str)> {
+pub fn visible(cells: &[buffer::Cell], left: u16) -> impl Iterator<Item = (u16, &buffer::Cell)> {
     let origin = usize::from(left);
     cells
         .iter()
@@ -159,7 +159,7 @@ fn visible(cells: &[buffer::Cell], left: u16) -> impl Iterator<Item = (u16, &str
                 let width = unicode_width::UnicodeWidthStr::width(symbol);
                 *covered = column + width;
             }
-            let entry = shown.then_some((x, symbol));
+            let entry = shown.then_some((x, cell));
             Some(entry)
         })
         .flatten()
@@ -177,7 +177,7 @@ fn line(
             let point = layout::Position::new(*x, y);
             contains(start, end, point)
         })
-        .map(|(_, symbol)| symbol)
+        .map(|(_, cell)| cell.symbol())
         .collect();
     line.trim_end().to_owned()
 }

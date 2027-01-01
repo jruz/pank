@@ -82,6 +82,10 @@ pub fn fill(picker: &mut Picker, listing: Result<Vec<Entry>, String>) {
     search(picker);
 }
 
+pub fn searching(picker: &Picker) -> bool {
+    !editor::draft(&picker.filter).is_empty()
+}
+
 pub fn paste(picker: &mut Picker, text: &str) {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     editor::insert(&mut picker.filter, &line);

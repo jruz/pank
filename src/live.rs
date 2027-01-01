@@ -12,13 +12,14 @@ type Query<I, O> = (I, oneshot::Sender<Result<O, gleam::Error>>);
 #[derive(Default)]
 struct Frame<O> {
     error: Option<String>,
+    private: bool,
     rejection: Option<String>,
     scenarios: std::sync::Arc<scenario::Catalog>,
     value: O,
 }
 
 pub struct View<I, O> {
-    input: channel::Sender<Option<I>>,
+    input: channel::Sender<Option<(I, bool)>>,
     output: channel::Receiver<Frame<O>>,
     queries: mpsc::Sender<Query<I, O>>,
 }
@@ -63,7 +64,7 @@ async fn probe<I, O>(
     session: &mut gleam::Session,
     source: &Source,
     contract: &'static Contract<I, O>,
-    input: &mut channel::Receiver<Option<I>>,
+    input: &mut channel::Receiver<Option<(I, bool)>>,
 ) -> Result<(Feature<I, O>, Frame<O>), gleam::Error>
 where
     I: Clone + Send + Sync,
@@ -71,7 +72,7 @@ where
 {
     let mut candidate = compile(session, source, contract).await?;
     loop {
-        let data = input
+        let (data, private) = input
             .borrow_and_update()
             .clone()
             .ok_or(gleam::Error::Stopped)?;
@@ -80,6 +81,7 @@ where
         if !input.has_changed().is_ok_and(|changed| changed) {
             let scenarios = scenario::validate(&mut candidate, sample).await?;
             let frame = Frame {
+                private,
                 value,
                 scenarios: std::sync::Arc::new(scenarios),
                 error: None,
@@ -95,7 +97,7 @@ async fn follow<I, O>(
     source: Source,
     contract: &'static Contract<I, O>,
     mut edits: watch::Changes,
-    mut input: channel::Receiver<Option<I>>,
+    mut input: channel::Receiver<Option<(I, bool)>>,
     output: channel::Sender<Frame<O>>,
     mut queries: mpsc::Receiver<Query<I, O>>,
 ) where
@@ -147,12 +149,13 @@ async fn follow<I, O>(
         let Some(active) = view.as_mut() else {
             continue;
         };
-        let Some(data) = input.borrow_and_update().clone() else {
+        let Some((data, private)) = input.borrow_and_update().clone() else {
             continue;
         };
         let render = contracts::request(active, data).await;
         output.send_modify(|frame| match render {
             Ok(value) => {
+                frame.private = private;
                 frame.value = value;
                 frame.error = None;
             }
@@ -214,6 +217,14 @@ pub fn update<I, O>(view: &View<I, O>, facts: I)
 where
     I: PartialEq,
 {
+    update_sensitive(view, facts, false);
+}
+
+pub fn update_sensitive<I, O>(view: &View<I, O>, data: I, private: bool)
+where
+    I: PartialEq,
+{
+    let facts = (data, private);
     view.input.send_if_modified(|previous| {
         if previous.as_ref() == Some(&facts) {
             return false;
@@ -234,6 +245,14 @@ pub fn error<I, O>(view: &View<I, O>, name: &str) -> Option<String> {
 pub fn ready<I, O>(view: &View<I, Option<O>>) -> bool {
     let frame = view.output.borrow();
     frame.value.is_some() && frame.error.is_none() && frame.rejection.is_none()
+}
+
+pub fn dialog<I, O>(view: &View<I, O>, private: bool) -> Option<O>
+where
+    O: Clone,
+{
+    let frame = view.output.borrow();
+    (!frame.private || private).then(|| frame.value.clone())
 }
 
 pub fn value<I, O>(view: &View<I, O>) -> O

@@ -3,7 +3,7 @@ use crate::capabilities::{api, blocks, commands as command_host, layout, render}
 use crate::capabilities::{appearance, popup};
 use crate::completion::{bindings as rules, menu as completion, prompt};
 use crate::terminal_errors as errors;
-use crate::ui_control;
+use crate::{terminal_snapshot, ui_control};
 use pank_gleam::contracts::scenario::{Catalog, Preview};
 use std::sync::Arc;
 
@@ -148,6 +148,7 @@ struct PendingStop {
 
 pub struct Screen {
     api_keys: Option<api_keys::Dialog>,
+    capture: Option<ui_control::Capture>,
     flow: Flow,
     log: Option<job_view::Viewer>,
     model: ui::Model,
@@ -679,6 +680,7 @@ pub async fn new_screen(
 fn make_screen(model: ui::Model, views: Views) -> Screen {
     Screen {
         api_keys: None,
+        capture: None,
         log: None,
         pending_stop: None,
         reopened: false,
@@ -1589,7 +1591,8 @@ fn completion_menu(
         },
         colors,
     );
-    live::update(&views.prompt, facts);
+    let private = keys.is_some() || private_draft(model);
+    live::update_sensitive(&views.prompt, facts, private);
     if visible {
         prompt::rows(&view.menu, colors)
     } else {
@@ -1806,14 +1809,63 @@ fn dialog_focus(
     Some((palette.popup, true))
 }
 
+fn private_draft(model: &ui::Model) -> bool {
+    let palette = model
+        .palette
+        .as_ref()
+        .is_some_and(|menu| !editor::draft(&menu.query).is_empty());
+    let search = modal::searching(&model.transcript.tools);
+    palette || search || !editor::draft(&model.editor).is_empty()
+}
+
+fn paint_dialog(
+    frame: &mut ratatui::Frame<'_>,
+    views: &Views,
+    colors: &theme::Palette,
+    model: &ui::Model,
+    keys: Option<&api_keys::Dialog>,
+    jobs: Option<&job_view::Viewer>,
+) -> Option<ratatui::layout::Rect> {
+    if let Some((state, searchable)) = dialog_focus(keys, model) {
+        let private = keys.is_some() || private_draft(model);
+        let prompt = live::dialog(&views.prompt, private)?;
+        return prompt::input_dialog(frame, &prompt.dialog, colors, state, searchable);
+    }
+    jobs.map(|view| job_view::render(frame, view, colors))
+}
+
+fn snapshot(
+    screen: &mut Screen,
+    buffer: &ratatui::buffer::Buffer,
+    popup_area: Option<ratatui::layout::Rect>,
+) {
+    let Some(request) = screen.capture.take() else {
+        return;
+    };
+    let result = if selected(&screen.views).is_some() {
+        let reason = "Clear the debug_ui preview first".to_owned();
+        Err(reason)
+    } else if screen.api_keys.is_some() {
+        let reason = "Credential dialog is private".to_owned();
+        Err(reason)
+    } else if private_draft(&screen.model) {
+        let reason = "Unsent drafts are private".to_owned();
+        Err(reason)
+    } else {
+        terminal_snapshot::render(&request, buffer, popup_area)
+    };
+    respond(request.reply, result);
+}
+
 fn view(
     terminal: &mut ratatui::Terminal<impl ratatui::backend::Backend<Error: Send + Sync + 'static>>,
-    views: &mut Views,
-    model: &ui::Model,
+    screen: &mut Screen,
     loading: bool,
-    jobs: Option<&job_view::Viewer>,
-    keys: Option<&api_keys::Dialog>,
 ) -> Result<ui::Message<'static>, Error> {
+    let views = &mut screen.views;
+    let model = &screen.model;
+    let keys = screen.api_keys.as_ref();
+    let jobs = screen.log.as_ref();
     let area = terminal.size().map_err(io::Error::other)?;
     views.sample = choose(views);
     let prepared = update_views(views, model, area)?;
@@ -1827,15 +1879,12 @@ fn view(
     let mut tools = modal::placement(&model.transcript.tools);
     let mut surface = Ok(None);
     let mut scroll_label = Ok(None);
-    let mut messages = crate::feedback::Viewport {
-        offset: if sample.is_some() {
-            0
-        } else {
-            crate::feedback::offset(&model.feedback)
-        },
-        ..crate::feedback::Viewport::default()
-    };
-    terminal
+    let mut messages = crate::feedback::Viewport::default();
+    if sample.is_none() {
+        messages.offset = crate::feedback::offset(&model.feedback);
+    }
+    let mut popup_area = None;
+    let completed = terminal
         .draw(|frame| {
             if let Some(Preview::Log { heading, text }) = sample {
                 let state = popup::State::default();
@@ -1851,13 +1900,12 @@ fn view(
                 &mut scroll,
                 &mut messages,
             );
-            surface = crate::selection::capture(
-                frame,
-                scene.selectable,
-                &model.selection,
-                scene.modifier,
-                loading,
-            );
+            let capture = |target: &mut ratatui::Frame<'_>, body| {
+                crate::selection::capture(target, body, &model.selection, scene.modifier, loading)
+            };
+            if !modal::open(&transcript.tools) {
+                surface = capture(frame, scene.selectable);
+            }
             if let (Some(region), Some(line)) = (border, scene.draft.working.clone()) {
                 let drawing = (&views.prompt, &scene.colors);
                 let reading = (transcript, &scroll);
@@ -1866,18 +1914,9 @@ fn view(
             let menu = std::mem::take(&mut scene.menu);
             layout::completion(frame, border, menu);
             layout::hyperlinks(frame, &mut views.conversation);
-            if let Some((state, searchable)) = dialog_focus(keys, model) {
-                let prompt = live::value(&views.prompt);
-                return prompt::input_dialog(
-                    frame,
-                    &prompt.dialog,
-                    &scene.colors,
-                    state,
-                    searchable,
-                );
-            }
-            if let Some(view) = jobs {
-                return job_view::render(frame, view, &scene.colors);
+            if keys.is_some() || model.palette.is_some() || jobs.is_some() {
+                popup_area = paint_dialog(frame, views, &scene.colors, model, keys, jobs);
+                return;
             }
             if !loading {
                 let renderers = modal_renderers(views);
@@ -1894,6 +1933,10 @@ fn view(
                         &renderers,
                         sample,
                     );
+                    if modal::open(&transcript.tools) {
+                        popup_area = tools.outer;
+                        surface = capture(frame, tools.body);
+                    }
                 }
             }
         })
@@ -1906,8 +1949,10 @@ fn view(
         surface: surface?,
         tools,
     };
-    if sample.is_some() {
-        views.sample = selection;
+    let preview = sample.is_some();
+    views.sample = selection;
+    snapshot(screen, completed.buffer, popup_area);
+    if preview {
         return Ok(ui::Message::Refresh);
     }
     let layout = ui::Message::Layout(arrangement);
@@ -3335,16 +3380,7 @@ where
     B::Error: Send + Sync + 'static,
 {
     deliver_previews(screen);
-    let jobs = screen.log.as_ref();
-    let keys = screen.api_keys.as_ref();
-    let layout = view(
-        terminal,
-        &mut screen.views,
-        &screen.model,
-        loading,
-        jobs,
-        keys,
-    )?;
+    let layout = view(terminal, screen, loading)?;
     ui::update(&mut screen.model, layout);
     Ok(())
 }
@@ -3653,7 +3689,14 @@ fn apply_ready(screen: &mut Screen, turn: &mut session::Turn<'_>) {
 }
 
 fn control(screen: &mut Screen, request: ui_control::Request) {
-    if request.reply.is_closed() {
+    let (action, reply) = match request {
+        ui_control::Request::Snapshot(capture) => {
+            screen.capture = Some(capture);
+            return;
+        }
+        ui_control::Request::Control(action, reply) => (action, reply),
+    };
+    if reply.is_closed() {
         return;
     }
     let result = if selected(&screen.views).is_some() {
@@ -3666,12 +3709,16 @@ fn control(screen: &mut Screen, request: ui_control::Request) {
         crate::terminal_control::apply(
             &mut screen.model,
             &mut screen.log,
-            request.action,
+            action,
             screen.reopened,
             &screen.views.interface.resume,
         )
     };
-    if let Err(_undelivered) = request.reply.send(result) {
+    respond(reply, result);
+}
+
+fn respond(reply: ui_control::Reply, result: Result<String, String>) {
+    if let Err(_undelivered) = reply.send(result) {
         tracing::debug!("UI request cancelled");
     }
 }

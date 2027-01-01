@@ -43,6 +43,11 @@ pub struct Document {
     pub lines: Vec<Line<'static>>,
 }
 
+pub struct Popup {
+    pub body: Rect,
+    pub outer: Rect,
+}
+
 pub struct Panel<'text> {
     pub colors: &'text Palette,
     pub fill_height: bool,
@@ -425,7 +430,7 @@ pub fn overlay<Card>(
     count: usize,
     (start, moves): (Start, (usize, usize)),
     mut card: Card,
-) -> Option<Row>
+) -> Option<(Row, Popup)>
 where
     Card: FnMut(usize) -> Vec<Line<'static>>,
 {
@@ -479,7 +484,8 @@ where
             }
         }
     }
-    let inner = popup(dialog, frame, panel.colors, lines);
+    let bounds = popup(dialog, frame, panel.colors, lines);
+    let inner = bounds.body;
     if inner.is_empty() {
         return None;
     }
@@ -498,7 +504,7 @@ where
         }
     }
     stack(frame, inner, blocks, row.offset);
-    Some(row)
+    Some((row, bounds))
 }
 
 pub fn take_columns(mut text: String, mut columns: usize) -> String {
@@ -871,7 +877,7 @@ fn padded(line: Line<'static>) -> Line<'static> {
     title
 }
 
-pub fn popup(dialog: popup::Dialog, frame: &mut Frame<'_>, colors: &Palette, lines: usize) -> Rect {
+fn popup(dialog: popup::Dialog, frame: &mut Frame<'_>, colors: &Palette, lines: usize) -> Popup {
     let canvas = frame.area();
     let width = popup::outer_width(canvas.width, dialog.limit);
     let limit = popup::maximum(canvas.height);
@@ -914,12 +920,13 @@ pub fn popup(dialog: popup::Dialog, frame: &mut Frame<'_>, colors: &Palette, lin
     let footer = Rect::new(inner.x, inner.bottom() - hints, inner.width, hints);
     let widget = Paragraph::new(dialog.footer);
     frame.render_widget(widget, footer);
-    Rect::new(
+    let body = Rect::new(
         inner.x,
         inner.y + u16::from(padding >= 2),
         inner.width,
         room - padding,
-    )
+    );
+    Popup { outer: area, body }
 }
 
 pub fn list<Lines>(
@@ -929,10 +936,12 @@ pub fn list<Lines>(
     count: usize,
     cursor: Option<usize>,
     lines: Lines,
-) where
+) -> Rect
+where
     Lines: Iterator<Item = Line<'static>>,
 {
-    let area = popup(dialog, frame, colors, count);
+    let bounds = popup(dialog, frame, colors, count);
+    let area = bounds.body;
     let height = usize::from(area.height);
     let width = usize::from(area.width);
     let last = count.saturating_sub(height);
@@ -951,6 +960,7 @@ pub fn list<Lines>(
         })
         .collect();
     rows(frame, area, visible);
+    bounds.outer
 }
 
 fn rows(frame: &mut Frame<'_>, area: Rect, rows: Vec<Line<'_>>) {

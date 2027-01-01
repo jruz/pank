@@ -1,12 +1,12 @@
 import pank/editor as e
 
 pub fn bindings() -> e.Mouse {
-  let chat = [e.Mode("chat"), e.Shift(False)]
+  let selectable = [e.Shift(False)]
   e.Mouse(1, [
-    e.MouseRule(e.Release, True, False, chat, e.Copy),
+    e.MouseRule(e.Release, True, False, selectable, e.Copy),
     e.MouseRule(e.Release, False, False, [], e.CancelSelection),
-    e.MouseRule(e.Press, True, True, chat, e.Jump),
-    e.MouseRule(e.Press, True, False, chat, e.Start),
-    e.MouseRule(e.Drag, True, False, chat, e.Extend),
+    e.MouseRule(e.Press, True, True, [e.Mode("chat"), ..selectable], e.Jump),
+    e.MouseRule(e.Press, True, False, selectable, e.Start),
+    e.MouseRule(e.Drag, True, False, selectable, e.Extend),
   ])
 }

@@ -242,7 +242,11 @@ fn job_row(entry: &Entry, focused: bool, colors: &theme::Palette, width: usize) 
     line
 }
 
-pub fn render(frame: &mut Frame<'_>, view: &Viewer, colors: &theme::Palette) {
+pub fn render(
+    frame: &mut Frame<'_>,
+    view: &Viewer,
+    colors: &theme::Palette,
+) -> ratatui::layout::Rect {
     if let Some(log) = &view.log {
         return log_view::render(frame, log, colors);
     }
@@ -268,5 +272,5 @@ pub fn render(frame: &mut Frame<'_>, view: &Viewer, colors: &theme::Palette) {
         .enumerate()
         .map(|(index, entry)| job_row(entry, index == view.index, colors, width));
     let cursor = Some(view.index);
-    render::list(frame, dialog, colors, count, cursor, lines);
+    render::list(frame, dialog, colors, count, cursor, lines)
 }

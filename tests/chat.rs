@@ -1024,6 +1024,39 @@ async fn rejections(server: &net::TcpListener) {
     reject(invalid, "invalid_request_error", "Unknown field").await;
 }
 
+async fn terminal_snapshots(server: &net::TcpListener, mut socket: net::TcpStream) {
+    wait_for_terminal("tools-open").await;
+    for (id, scope) in [(10001, "screen"), (10002, "modal")] {
+        let modal = scope == "modal";
+        let args = serde_json::json!({"action":"snapshot","scope":scope,"colors":modal});
+        exa::call(socket, id, "ui_control", &args).await;
+        let (next, result, _) = capture(server).await;
+        socket = next;
+        let output = result
+            .get("input")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|items| items.last())
+            .and_then(|item| item.get("output"))
+            .and_then(serde_json::Value::as_str)
+            .expect("snapshot output");
+        let frame: serde_json::Value = serde_json::from_str(output).expect("snapshot");
+        let text = frame
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .expect("text");
+        assert!(text.contains("1 Main \u{2500}\u{2500} 2 Subagents"));
+        assert!(text.contains("ui_control"));
+        assert!(!text.contains("snapshot"));
+        assert!(!text.contains('\x1b'));
+        let height = text.split('\n').count();
+        assert_eq!(frame.get("height"), Some(&serde_json::json!(height)));
+        assert_eq!(text.starts_with('\u{256d}'), modal);
+        let colors = frame.get("colors").and_then(serde_json::Value::as_array);
+        assert_eq!(colors.is_some_and(|runs| !runs.is_empty()), modal);
+    }
+    respond(socket, "updated").await;
+}
+
 async fn preview_turn(server: &net::TcpListener, id: usize) {
     let (request, body, _) = capture(server).await;
     let name = body
@@ -1034,11 +1067,15 @@ async fn preview_turn(server: &net::TcpListener, id: usize) {
         .and_then(serde_json::Value::as_str)
         .expect("preview request");
     let args = match name {
+        "private input" => {
+            wait_for_terminal("draft-visible").await;
+            serde_json::json!({"action":"snapshot"})
+        }
         "live tools" => serde_json::json!({"action":"open","modal":"tools"}),
         "clear" | "list" => serde_json::json!({"action":name}),
         scenario => serde_json::json!({"action":"show","scenario":scenario}),
     };
-    let tool = if name == "live tools" {
+    let tool = if matches!(name, "live tools" | "private input") {
         "ui_control"
     } else {
         "debug_ui"
@@ -1060,15 +1097,19 @@ async fn preview_turn(server: &net::TcpListener, id: usize) {
         }
         return;
     }
+    if name == "private input" {
+        assert_eq!(output, "Unsent drafts are private");
+        return respond(response, "draft protected").await;
+    }
     if name == "live tools" {
         let state: serde_json::Value = serde_json::from_str(output).expect("live state");
         assert_eq!(
             state,
             serde_json::json!({"modal":"tools","focus":"list","fullscreen":false,"state":{"page":"main","expanded":false}})
         );
-    } else {
-        assert_eq!(output, "Preview updated");
+        return terminal_snapshots(server, response).await;
     }
+    assert_eq!(output, "Preview updated");
     respond(response, "updated").await;
 }
 

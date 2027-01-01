@@ -103,7 +103,7 @@ fn script_preview(call: c.ScriptCall) -> c.Node {
     c.OpSettled(_, _) -> "error"
   }
   let command = case c.script_command(call) {
-    c.LaunchTool(name, _) -> c.Text(name)
+    c.LaunchTool(name, query) -> c.Text(name <> "  " <> c.first_line(query))
     c.LaunchBash(source) ->
       c.Row([c.Text("bash  "), c.Highlight("bash", c.first_line(source))])
   }
@@ -145,10 +145,7 @@ fn more_commands(detail: c.CallDetail) -> String {
 fn call_row(call: c.LiveCall) -> c.Node {
   let state = call_state_name(call)
   let source = call_source(call)
-  let label = case call.detail {
-    c.Script(_, _) -> c.script_icon
-    _ -> call.label
-  }
+  let label = call.label
   let more = more_commands(call.detail)
   let duration = case call_elapsed(call) {
     s.Present(ms) ->

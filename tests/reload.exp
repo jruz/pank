@@ -447,9 +447,18 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
             absent $text
             screen "Status: idle"
         }
-        preview {live tools}
+        exec tmux send-keys -t $pane "private input" Enter
+        screen "Status: streaming"
+        exec tmux send-keys -t $pane "unsent fixture"
+        screen "unsent fixture"
+        touch draft-visible
+        screen "draft protected"
+        exec tmux send-keys -t $pane C-u "live tools" Enter
         screen {1 Main ── 2 Subagents}
         screen {ui_control}
+        touch tools-open
+        screen "Status: idle"
+        absent {snapshot}
         exec tmux send-keys -t $pane Escape
         absent {1 Main ── 2 Subagents}
         preview ui.statusline.active

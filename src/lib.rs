@@ -102,6 +102,7 @@ mod stop;
 pub mod terminal;
 mod terminal_control;
 mod terminal_errors;
+mod terminal_snapshot;
 mod theme;
 pub mod tool_log;
 mod tool_policy;

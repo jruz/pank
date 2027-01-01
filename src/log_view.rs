@@ -210,7 +210,11 @@ pub async fn handle(view: &mut Viewer, event: Event, keys: &Bindings) -> bool {
     false
 }
 
-pub fn render(frame: &mut Frame<'_>, view: &Viewer, colors: &theme::Palette) {
+pub fn render(
+    frame: &mut Frame<'_>,
+    view: &Viewer,
+    colors: &theme::Palette,
+) -> ratatui::layout::Rect {
     paint(
         frame,
         &view.heading,
@@ -218,7 +222,7 @@ pub fn render(frame: &mut Frame<'_>, view: &Viewer, colors: &theme::Palette) {
         view.cursor,
         colors,
         view.popup,
-    );
+    )
 }
 pub fn paint(
     frame: &mut Frame<'_>,
@@ -227,7 +231,7 @@ pub fn paint(
     cursor: Option<usize>,
     colors: &theme::Palette,
     state: popup::State,
-) {
+) -> ratatui::layout::Rect {
     let limit = popup::size(state, popup::Size::Wide);
     let width = popup::width(frame.area().width, limit);
     let footer = popup::shortcuts(&heading.controls, colors, width);
@@ -246,7 +250,7 @@ pub fn paint(
         let numbered = format!("{:>6}  {safe}", index + 1);
         ratatui::text::Line::from(numbered)
     });
-    render::list(frame, dialog, colors, count, cursor, lines);
+    render::list(frame, dialog, colors, count, cursor, lines)
 }
 
 pub fn clipboard(text: &str) -> io::Result<()> {

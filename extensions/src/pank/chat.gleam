@@ -151,8 +151,6 @@ pub type EditLine {
   Truncated
 }
 
-pub const script_icon = "</>"
-
 pub type ScriptCall {
   ScriptCall(
     name: String,

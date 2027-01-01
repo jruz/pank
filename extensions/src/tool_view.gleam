@@ -209,7 +209,7 @@ fn launch_card(
   c.Column([c.Target("tools.name", c.Text(label)), c.Column(rows), fallback])
 }
 
-fn script_call(call: c.ScriptCall, expanded: Bool) -> c.Node {
+fn script_call(call: c.ScriptCall) -> c.Node {
   let info = case call.operation {
     c.OpRunning(ms) -> OpInfo("running", s.Present(ms), s.Absent, s.Absent)
     c.OpSettled(ms, outcome) -> outcome_info(ms, outcome)
@@ -218,27 +218,23 @@ fn script_call(call: c.ScriptCall, expanded: Bool) -> c.Node {
     c.LaunchTool(tool, query) -> #(tool, "json", query)
     c.LaunchBash(command) -> #("bash", "bash", command)
   }
-  case expanded {
-    False -> c.Row([icon(info.state), c.Target("tools.name", c.Text(name))])
-    True -> source_row(info.state, name, language, args, info.elapsed)
-  }
+  source_row(info.state, name, language, args, info.elapsed)
 }
 
 fn script_head(
-  state: String,
-  elapsed: s.Optional(Int),
+  label: String,
   source: c.Snippet,
   calls: List(c.ScriptCall),
   expanded: Bool,
 ) -> c.Node {
-  let head = tool_row(state, c.script_icon, c.Empty, elapsed)
-  let rows = list.map(calls, fn(call) { script_call(call, expanded) })
+  let head = c.Target("tools.name", c.Text(label))
+  let rows = list.map(calls, script_call)
   let code = case expanded {
     True ->
       c.Target("tools.command", c.Highlight("javascript", c.full_text(source)))
     False -> c.Empty
   }
-  c.Column([head, code, c.Column(rows)])
+  c.Column([head, c.Column(rows), code])
 }
 
 fn delegation_card(
@@ -308,8 +304,7 @@ fn command_card(
   let head = case detail {
     c.BashCommand(command, _) ->
       source_row(state, label, "bash", command, elapsed)
-    c.Script(source, calls) ->
-      script_head(state, elapsed, source, calls, expanded)
+    c.Script(source, calls) -> script_head(label, source, calls, expanded)
     c.Edits(summary, _) -> {
       let text = c.full_text(summary)
       tool_row(state, label, c.Text(text), elapsed)

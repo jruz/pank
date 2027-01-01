@@ -208,6 +208,14 @@ pub fn output(call: &Call) -> Option<&str> {
     }
 }
 
+fn visible_arguments(name: &str, raw: &str) -> Option<Value> {
+    let arguments = parse_arguments(raw);
+    if name == "ui_control" && arguments.get("action").and_then(Value::as_str) == Some("snapshot") {
+        return None;
+    }
+    Some(arguments)
+}
+
 fn parse_arguments(raw: &str) -> Value {
     match serde_json::from_str::<Value>(raw) {
         Ok(value @ Value::Object(_)) => value,
@@ -502,9 +510,12 @@ pub fn start(history: &mut History, call: String, label: String, arguments: Stri
     if call.is_empty() || shows(history, &call) {
         return;
     }
+    let Some(parsed) = visible_arguments(&label, &arguments) else {
+        return;
+    };
     let now = Instant::now();
     let invocation = Invocation {
-        arguments: parse_arguments(&arguments),
+        arguments: parsed,
         raw: arguments,
         call,
         label,
@@ -806,6 +817,9 @@ pub fn replay(history: &mut History, items: &[Value]) {
         if id.is_empty() || !seen.insert(id) {
             continue;
         }
+        let Some(parsed) = visible_arguments(name, arguments) else {
+            continue;
+        };
         let result = results.get(id).copied();
         let label = match result.and_then(|data| data.get("status")?.as_str()) {
             None | Some("error" | "success") => name.to_owned(),
@@ -816,7 +830,7 @@ pub fn replay(history: &mut History, items: &[Value]) {
             None => State::Missing,
         };
         let invocation = Invocation {
-            arguments: parse_arguments(arguments),
+            arguments: parsed,
             raw: arguments.to_owned(),
             call: id.to_owned(),
             label,

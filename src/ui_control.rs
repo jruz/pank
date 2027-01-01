@@ -26,6 +26,7 @@ enum Input {
     Open,
     PageDown,
     PageUp,
+    Snapshot,
     Subagents,
     Toggle,
     Top,
@@ -36,7 +37,22 @@ enum Input {
 #[serde(deny_unknown_fields)]
 struct Arguments {
     action: Input,
+    colors: Option<bool>,
     modal: Option<Modal>,
+    scope: Option<Scope>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Modal,
+    Screen,
+}
+
+pub struct Capture {
+    pub colors: bool,
+    pub reply: Reply,
+    pub scope: Option<Scope>,
 }
 
 pub enum Action {
@@ -51,9 +67,11 @@ pub enum Action {
     Tools,
 }
 
-pub struct Request {
-    pub action: Action,
-    pub reply: oneshot::Sender<Result<String, String>>,
+pub type Reply = oneshot::Sender<Result<String, String>>;
+
+pub enum Request {
+    Control(Action, Reply),
+    Snapshot(Capture),
 }
 
 tokio::task_local! {
@@ -65,13 +83,28 @@ async fn prepare(
     history: &context::Conversation,
     registry: &jobs::Registry,
     handlers: Option<&std::path::Path>,
-) -> Result<Action, String> {
+    reply: Reply,
+) -> Result<Request, String> {
     use crate::editor::Binding;
     if input.modal.is_some() && !matches!(input.action, Input::Open) {
         let reason = "modal requires open".to_owned();
         return Err(reason);
     }
+    if (input.scope.is_some() || input.colors.is_some()) && !matches!(input.action, Input::Snapshot)
+    {
+        let reason = "scope and colors require snapshot".to_owned();
+        return Err(reason);
+    }
     let action = match input.action {
+        Input::Snapshot => {
+            let capture = Capture {
+                scope: input.scope,
+                colors: input.colors == Some(true),
+                reply,
+            };
+            let request = Request::Snapshot(capture);
+            return Ok(request);
+        }
         Input::Inspect => Action::Inspect,
         Input::Open => match input.modal.ok_or("open requires modal")? {
             Modal::Tools => Action::Tools,
@@ -114,7 +147,8 @@ async fn prepare(
         Input::Focus => Action::Navigate(Binding::ToggleFocus),
         Input::Fullscreen => Action::Navigate(Binding::ToggleScreen),
     };
-    Ok(action)
+    let request = Request::Control(action, reply);
+    Ok(request)
 }
 
 pub async fn request(
@@ -128,9 +162,8 @@ pub async fn request(
     let sender = TERMINAL
         .try_with(Clone::clone)
         .map_err(|error| format!("{unavailable}: {error}"))?;
-    let action = prepare(input, history, registry, handlers).await?;
     let (reply, result) = oneshot::channel();
-    let request = Request { action, reply };
+    let request = prepare(input, history, registry, handlers, reply).await?;
     sender
         .send(request)
         .await
