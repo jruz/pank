@@ -22,12 +22,19 @@ pub enum Outcome {
     Success,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct Invocation {
+    pub arguments: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Operation {
-    Running(Instant),
+    Running(Instant, Option<Box<Invocation>>),
     Settled {
         elapsed: Duration,
         finished: Option<Instant>,
+        invocation: Option<Box<Invocation>>,
         outcome: Outcome,
     },
 }
@@ -57,6 +64,8 @@ struct Record {
     call_id: String,
     duration_ms: u64,
     index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    invocation: Option<Box<Invocation>>,
     status: Outcome,
     #[serde(rename = "type")]
     tag: Tag,
@@ -71,17 +80,18 @@ enum Tag {
 #[must_use]
 pub fn start() -> Operation {
     let now = Instant::now();
-    Operation::Running(now)
+    Operation::Running(now, None)
 }
 
 #[must_use]
 pub fn settle(operation: Operation, outcome: Outcome) -> Operation {
     match operation {
-        Operation::Running(started) => {
+        Operation::Running(started, invocation) => {
             let now = Instant::now();
             Operation::Settled {
                 elapsed: now - started,
                 finished: Some(now),
+                invocation,
                 outcome,
             }
         }
@@ -90,9 +100,19 @@ pub fn settle(operation: Operation, outcome: Outcome) -> Operation {
 }
 
 #[must_use]
+pub fn invocation(operation: &Operation) -> Option<&Invocation> {
+    match operation {
+        Operation::Running(_, call)
+        | Operation::Settled {
+            invocation: call, ..
+        } => call.as_deref(),
+    }
+}
+
+#[must_use]
 pub fn state(operation: &Operation) -> &'static str {
     match operation {
-        Operation::Running(_) => "running",
+        Operation::Running(..) => "running",
         Operation::Settled {
             outcome: Outcome::Error | Outcome::Rejected(_) | Outcome::LaunchFailed(_),
             ..
@@ -107,7 +127,7 @@ pub fn state(operation: &Operation) -> &'static str {
 #[must_use]
 pub fn elapsed(operation: &Operation) -> Duration {
     match operation {
-        Operation::Running(started) => started.elapsed(),
+        Operation::Running(started, _) => started.elapsed(),
         Operation::Settled { elapsed, .. } => *elapsed,
     }
 }
@@ -115,7 +135,7 @@ pub fn elapsed(operation: &Operation) -> Duration {
 #[must_use]
 pub fn finished(operation: &Operation) -> Option<Instant> {
     match operation {
-        Operation::Running(_) => None,
+        Operation::Running(..) => None,
         Operation::Settled { finished, .. } => *finished,
     }
 }
@@ -146,7 +166,7 @@ pub fn elapsed_ms(duration: Duration) -> u64 {
 #[must_use]
 pub fn live(operation: &Operation) -> chat::LiveOperation {
     match operation {
-        Operation::Running(started) => {
+        Operation::Running(started, _) => {
             let elapsed = started.elapsed();
             let ms = elapsed_ms(elapsed);
             chat::LiveOperation::Running(ms)
@@ -163,7 +183,7 @@ pub fn live(operation: &Operation) -> chat::LiveOperation {
 #[must_use]
 pub fn restored(operation: &Operation) -> Option<chat::RestoredOperation> {
     match operation {
-        Operation::Running(_) => None,
+        Operation::Running(..) => None,
         Operation::Settled {
             elapsed, outcome, ..
         } => Some(chat::RestoredOperation {
@@ -175,7 +195,10 @@ pub fn restored(operation: &Operation) -> Option<chat::RestoredOperation> {
 
 pub fn encode(change: &Change) -> Result<Option<Value>, Error> {
     let Operation::Settled {
-        elapsed, outcome, ..
+        elapsed,
+        outcome,
+        invocation,
+        ..
     } = &change.operation
     else {
         return Ok(None);
@@ -186,6 +209,7 @@ pub fn encode(change: &Change) -> Result<Option<Value>, Error> {
         duration_ms: u64::try_from(milliseconds)?,
         index: change.index,
         status: outcome.clone(),
+        invocation: invocation.clone(),
         tag: Tag::Operation,
     };
     let value = serde_json::to_value(record)?;
@@ -201,7 +225,37 @@ pub fn decode(value: Value) -> Result<Change, Error> {
         operation: Operation::Settled {
             elapsed: Duration::from_millis(record.duration_ms),
             finished: None,
+            invocation: record.invocation,
             outcome: record.status,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, Invocation, Operation, Outcome};
+
+    #[test]
+    fn nested_failure_retains_dispatch_index_and_arguments_on_replay() {
+        let read = Box::new(Invocation {
+            arguments: r#"{"path":"missing"}"#.to_owned(),
+            name: "read".to_owned(),
+        });
+        let now = std::time::Instant::now();
+        let invocation = Some(read);
+        let started = Operation::Running(now, invocation);
+        let change = Change {
+            call: "script".to_owned(),
+            index: 3,
+            operation: super::settle(started, Outcome::Error),
+        };
+        let record = super::encode(&change).expect("encode").expect("settled");
+        let restored = super::decode(record).expect("restore");
+        assert_eq!(restored.index, change.index);
+        assert_eq!(
+            super::invocation(&restored.operation),
+            super::invocation(&change.operation)
+        );
+        assert_eq!(super::state(&restored.operation), "error");
+    }
 }

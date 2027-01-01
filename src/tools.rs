@@ -440,9 +440,11 @@ pub async fn write_checked(checked: lifecycle::Checked<'_>) -> Result<String, Er
 async fn track<T, E>(
     progress: &Progress,
     index: usize,
+    invocation: Option<Box<operation::Invocation>>,
     task: impl Future<Output = Result<T, E>>,
 ) -> Result<Result<T, E>, Error> {
-    let started = operation::start();
+    let now = std::time::Instant::now();
+    let started = Operation::Running(now, invocation);
     progress.send((index, started.clone()))?;
     let result = task.await;
     let outcome = result.as_ref().map_or(Outcome::Error, |_| Outcome::Success);
@@ -627,6 +629,19 @@ fn limits(code: &Code) -> Result<(code_budget::Preview, std::time::Duration), Er
     Ok((preview, limit))
 }
 
+fn preload_requests(sources: Vec<Source>) -> (Vec<String>, Vec<Read>) {
+    let requests = sources.into_iter().map(|source| match source {
+        Source::Path(path) => Read {
+            path,
+            query: crate::log_read::Query::default(),
+        },
+        Source::Query(query) => query,
+    });
+    requests
+        .map(|request| (request.path.display().to_string(), request))
+        .unzip()
+}
+
 pub async fn code_checked<R, F>(
     checked: lifecycle::Checked<'_>,
     progress: &Progress,
@@ -643,13 +658,38 @@ where
     let raw = lifecycle::arguments(&checked);
     let cwd = lifecycle::directory(&checked);
     let submission: Request = serde_json::from_str(raw)?;
+    let first = match &submission {
+        Request::Run(code) => code.paths.len() + 1,
+        Request::Control(_) => 1,
+    };
+    let next = std::sync::atomic::AtomicUsize::new(first);
+    let invoke = |tool: javascript::Tool, arguments: String| {
+        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nested = Box::new(operation::Invocation {
+            name: tool.name.clone(),
+            arguments: arguments.clone(),
+        });
+        let invocation = Some(nested);
+        let task = (access.invoke)(tool, arguments);
+        async move {
+            track(progress, index, invocation, task)
+                .await
+                .map_err(|error| error.to_string())?
+        }
+    };
+    let access = javascript::Access {
+        invoke,
+        enabled: access.enabled,
+        scripts: access.scripts,
+        store: access.store,
+    };
     let code = match submission {
         Request::Run(code) => code,
         Request::Control(control) => {
             let scripts = access.scripts.as_ref();
             let mut preview = code_budget::preview(None).map_err(Error::Code)?;
             let task = javascript::control(scripts, control, &mut preview, access.invoke);
-            let result = track(progress, 0, task)
+            let result = track(progress, 0, None, task)
                 .await?
                 .map_err(|error| script_error(&error));
             let report = String::new();
@@ -663,16 +703,7 @@ where
         return Err(error);
     }
     let denied = !decisions.is_empty() && decisions.iter().all(Result::is_err);
-    let requests = code.paths.into_iter().map(|source| match source {
-        Source::Path(path) => Read {
-            path,
-            query: crate::log_read::Query::default(),
-        },
-        Source::Query(query) => query,
-    });
-    let (paths, requests): (Vec<_>, Vec<_>) = requests
-        .map(|request| (request.path.display().to_string(), request))
-        .unzip();
+    let (paths, requests) = preload_requests(code.paths);
     let reads =
         requests
             .into_iter()
@@ -683,7 +714,7 @@ where
                     decision.map_err(Error::Denied)?;
                     source(request, cwd, observer, call, registry, strategy).await
                 };
-                track(progress, index, task)
+                track(progress, index, None, task)
             });
     let results = futures_util::stream::iter(reads).buffered(8);
     tokio::pin!(results);
@@ -720,7 +751,7 @@ where
     }
     let script = files.len();
     let evaluation = evaluate(code.source, limit, files, paths, preview, access);
-    let result = track(progress, script, evaluation).await?;
+    let result = track(progress, script, None, evaluation).await?;
     code_report(result, report, preview, registry).await
 }
 

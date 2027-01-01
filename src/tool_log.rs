@@ -104,7 +104,6 @@ struct CallArgs {
     message: Option<String>,
     patch: Option<String>,
     path: Option<String>,
-    paths: Option<Vec<String>>,
     phase: Option<PhaseArgument>,
     query: Option<String>,
     role: Option<String>,
@@ -288,6 +287,33 @@ fn launch_command(item: LaunchItemArgs) -> Option<chat::LaunchCommand> {
     }
 }
 
+fn script_call(parent: &Value, index: usize, op: &Operation) -> Option<chat::ScriptCall> {
+    let operation = operation::live(op);
+    if let Some(call) = operation::invocation(op) {
+        let args = parse_arguments(&call.arguments);
+        let command = args.get("command").and_then(Value::as_str).map(snippet);
+        return Some(chat::ScriptCall {
+            name: call.name.clone(),
+            arguments: snippet(&call.arguments),
+            command,
+            operation,
+        });
+    }
+    let input = parent.get("paths")?.get(index)?;
+    let arguments = if let Some(path) = input.as_str() {
+        snippet(path)
+    } else {
+        let json = input.to_string();
+        snippet(&json)
+    };
+    Some(chat::ScriptCall {
+        name: "read".to_owned(),
+        arguments,
+        command: None,
+        operation,
+    })
+}
+
 #[must_use]
 pub fn call_detail(call: &Call) -> chat::CallDetail {
     if let State::Settled {
@@ -342,17 +368,14 @@ pub fn call_detail(call: &Call) -> chat::CallDetail {
             shell,
         };
     }
-    if let Some(source) = args.source {
-        let paths = args
-            .paths
-            .into_iter()
-            .flatten()
-            .map(|item| snippet(&item))
+    if args.source.is_some() || call.entry.label == "codemode" {
+        let source = args.source.as_deref().map_or(raw, snippet);
+        let calls = call
+            .operations
+            .iter()
+            .filter_map(|(&index, op)| script_call(&call.entry.arguments, index, op))
             .collect();
-        return chat::CallDetail::Script {
-            source: snippet(&source),
-            paths,
-        };
+        return chat::CallDetail::Script { source, calls };
     }
     if args.patch.is_some() {
         let summary = snippet("patch");
@@ -657,7 +680,7 @@ fn activity(call: &Call) -> Activity {
         || call
             .operations
             .values()
-            .any(|item| matches!(item, Operation::Running(_)))
+            .any(|item| matches!(item, Operation::Running(..)))
     {
         return Activity::Running;
     }

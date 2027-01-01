@@ -333,6 +333,14 @@ pub enum EditLine {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ScriptCall {
+    pub arguments: Snippet,
+    pub command: Option<Snippet>,
+    pub name: String,
+    pub operation: LiveOperation,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum CallDetail {
     Delegation {
         kind: DelegationKind,
@@ -350,7 +358,7 @@ pub enum CallDetail {
     },
     Script {
         source: Snippet,
-        paths: Vec<Snippet>,
+        calls: Vec<ScriptCall>,
     },
     Edits {
         summary: Snippet,
@@ -719,9 +727,23 @@ fn encode_call_detail(detail: &CallDetail) -> Value {
                 optional_ref(shell, |s| schema::encode(s, SHELL_OUTPUT)),
             ],
         ),
-        CallDetail::Script { source, paths } => {
-            variant(3, [encode_snippet(source), list_val(paths, encode_snippet)])
-        }
+        CallDetail::Script { source, calls } => variant(
+            3,
+            [
+                encode_snippet(source),
+                list_val(calls, |call| {
+                    variant(
+                        0,
+                        [
+                            text(&call.name),
+                            encode_snippet(&call.arguments),
+                            optional_ref(&call.command, encode_snippet),
+                            encode_live_op(&call.operation),
+                        ],
+                    )
+                }),
+            ],
+        ),
         CallDetail::Edits { summary, lines } => variant(
             4,
             [encode_snippet(summary), list_val(lines, encode_edit_line)],
@@ -1392,6 +1414,19 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("LaunchBash", &["command: Snippet"]),
         ],
     )?;
+    schema::variants(
+        module,
+        "ScriptCall",
+        &[(
+            "ScriptCall",
+            &[
+                "name: String",
+                "arguments: Snippet",
+                "command: pank/status.Optional(Snippet)",
+                "operation: LiveOperation",
+            ],
+        )],
+    )?;
     schema::record(module, "ShellOutput", SHELL_OUTPUT)?;
     schema::variants(
         module,
@@ -1440,7 +1475,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                     "shell: pank/status.Optional(ShellOutput)",
                 ],
             ),
-            ("Script", &["source: Snippet", "paths: List(Snippet)"]),
+            ("Script", &["source: Snippet", "calls: List(ScriptCall)"]),
             ("Edits", &["summary: Snippet", "lines: List(EditLine)"]),
             ("Generic", &["summary: Snippet"]),
         ],

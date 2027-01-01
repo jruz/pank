@@ -209,20 +209,36 @@ fn launch_card(
   c.Column([c.Target("tools.name", c.Text(label)), c.Column(rows), fallback])
 }
 
-fn script_rows(
-  status: c.CallStatus,
-  paths: List(c.Snippet),
-  index: Int,
-  acc: List(c.Node),
-) -> List(c.Node) {
-  case paths {
-    [] -> list.reverse(acc)
-    [path, ..rest] -> {
-      let info = op_info(status, index)
-      let row = source_row(info.state, "read", "text", path, info.elapsed)
-      script_rows(status, rest, index + 1, [row, ..acc])
-    }
+fn script_call(call: c.ScriptCall, expanded: Bool) -> c.Node {
+  let info = case call.operation {
+    c.OpRunning(ms) -> OpInfo("running", s.Present(ms), s.Absent, s.Absent)
+    c.OpSettled(ms, outcome) -> outcome_info(ms, outcome)
   }
+  let #(name, language, args) = case c.script_command(call) {
+    c.LaunchTool(tool, query) -> #(tool, "json", query)
+    c.LaunchBash(command) -> #("bash", "bash", command)
+  }
+  case expanded {
+    False -> c.Row([icon(info.state), c.Target("tools.name", c.Text(name))])
+    True -> source_row(info.state, name, language, args, info.elapsed)
+  }
+}
+
+fn script_head(
+  state: String,
+  elapsed: s.Optional(Int),
+  source: c.Snippet,
+  calls: List(c.ScriptCall),
+  expanded: Bool,
+) -> c.Node {
+  let head = tool_row(state, c.script_icon, c.Empty, elapsed)
+  let rows = list.map(calls, fn(call) { script_call(call, expanded) })
+  let code = case expanded {
+    True ->
+      c.Target("tools.command", c.Highlight("javascript", c.full_text(source)))
+    False -> c.Empty
+  }
+  c.Column([head, code, c.Column(rows)])
 }
 
 fn delegation_card(
@@ -292,24 +308,8 @@ fn command_card(
   let head = case detail {
     c.BashCommand(command, _) ->
       source_row(state, label, "bash", command, elapsed)
-    c.Script(source, paths) -> {
-      let reads = script_rows(status, paths, 0, [])
-      let count = s.size(paths)
-      let script_info = op_info(status, count)
-      let script =
-        source_row(
-          script_info.state,
-          "script",
-          "javascript",
-          source,
-          script_info.elapsed,
-        )
-      c.Column([
-        tool_row(state, label, c.Empty, elapsed),
-        c.Column(reads),
-        script,
-      ])
-    }
+    c.Script(source, calls) ->
+      script_head(state, elapsed, source, calls, expanded)
     c.Edits(summary, _) -> {
       let text = c.full_text(summary)
       tool_row(state, label, c.Text(text), elapsed)

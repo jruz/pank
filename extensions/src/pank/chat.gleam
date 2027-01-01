@@ -151,6 +151,24 @@ pub type EditLine {
   Truncated
 }
 
+pub const script_icon = "</>"
+
+pub type ScriptCall {
+  ScriptCall(
+    name: String,
+    arguments: Snippet,
+    command: s.Optional(Snippet),
+    operation: LiveOperation,
+  )
+}
+
+pub fn script_command(call: ScriptCall) -> LaunchCommand {
+  case call.name, call.command {
+    "bash", s.Present(command) -> LaunchBash(command)
+    _, _ -> LaunchTool(call.name, call.arguments)
+  }
+}
+
 pub type CallDetail {
   Delegation(
     kind: DelegationKind,
@@ -163,7 +181,7 @@ pub type CallDetail {
   )
   Launch(commands: List(LaunchCommand))
   BashCommand(command: Snippet, shell: s.Optional(ShellOutput))
-  Script(source: Snippet, paths: List(Snippet))
+  Script(source: Snippet, calls: List(ScriptCall))
   Edits(summary: Snippet, lines: List(EditLine))
   Generic(summary: Snippet)
 }

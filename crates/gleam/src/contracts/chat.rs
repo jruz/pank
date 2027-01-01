@@ -5,8 +5,9 @@ pub use crate::adapters::chat::{
     ConversationItem, ConversationOutput, ConversationSnapshot, DelegationKind, EditLine, Inline,
     LaunchCommand, LiveCall, LiveCallState, LiveOperation, MarkdownBlock, MessageRow,
     MessagesSnapshot, Moment, Node, Pause, RenderedItem, ResponseFrame, RestoredCallState,
-    RestoredOperation, Retry, SessionActivity, SettledOutcome, ShellOutput, Snippet, ToolCardItem,
-    ToolMode, ToolPanel, ToolsOutput, ToolsSnapshot, WorkerCard, WorkerSettlement, WorkerState,
+    RestoredOperation, Retry, ScriptCall, SessionActivity, SettledOutcome, ShellOutput, Snippet,
+    ToolCardItem, ToolMode, ToolPanel, ToolsOutput, ToolsSnapshot, WorkerCard, WorkerSettlement,
+    WorkerState,
 };
 use crate::adapters::chat::{
     activity_modules, conversation_modules, messages_modules, tools_modules,

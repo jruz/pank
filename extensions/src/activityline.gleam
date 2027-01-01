@@ -96,7 +96,21 @@ fn call_elapsed(call: c.LiveCall) -> s.Optional(Int) {
   }
 }
 
-fn call_source(call: c.LiveCall) -> #(String, String) {
+fn script_preview(call: c.ScriptCall) -> c.Node {
+  let state = case call.operation {
+    c.OpRunning(_) -> "running"
+    c.OpSettled(_, c.OpSuccess) -> "success"
+    c.OpSettled(_, _) -> "error"
+  }
+  let command = case c.script_command(call) {
+    c.LaunchTool(name, _) -> c.Text(name)
+    c.LaunchBash(source) ->
+      c.Row([c.Text("bash  "), c.Highlight("bash", c.first_line(source))])
+  }
+  c.Row([icon(state), command, c.Text("  ")])
+}
+
+fn call_source(call: c.LiveCall) -> c.Node {
   case call.detail {
     c.Delegation(kind, role, phase, cwd, id, message, raw) -> {
       let head = c.delegation_detail(kind, role, phase, cwd, id, raw)
@@ -104,34 +118,37 @@ fn call_source(call: c.LiveCall) -> #(String, String) {
         s.Present(text) -> "  " <> c.first_line(text)
         s.Absent -> ""
       }
-      #("text", head <> tail)
+      c.Highlight("text", head <> tail)
     }
-    c.Launch([c.LaunchTool(tool, _), ..]) -> #("text", tool)
-    c.Launch([c.LaunchBash(command), ..]) -> #("bash", c.first_line(command))
-    c.Launch([]) -> #("text", "")
-    c.BashCommand(command, _) -> #("bash", c.first_line(command))
-    c.Script(source, _) -> #("javascript", c.first_line(source))
-    c.Edits(summary, _) -> #("text", c.first_line(summary))
-    c.Generic(summary) -> #("text", c.first_line(summary))
+    c.Launch([c.LaunchTool(tool, _), ..]) -> c.Highlight("text", tool)
+    c.Launch([c.LaunchBash(command), ..]) ->
+      c.Highlight("bash", c.first_line(command))
+    c.Launch([]) -> c.Highlight("text", "")
+    c.BashCommand(command, _) -> c.Highlight("bash", c.first_line(command))
+    c.Script(_, calls) -> c.Row(list.map(calls, script_preview))
+    c.Edits(summary, _) -> c.Highlight("text", c.first_line(summary))
+    c.Generic(summary) -> c.Highlight("text", c.first_line(summary))
   }
 }
 
 fn more_commands(detail: c.CallDetail) -> String {
-  case detail {
-    c.Launch(commands) -> {
-      let count = s.size(commands)
-      case count > 1 {
-        True -> "  +" <> s.number(count - 1)
-        False -> ""
-      }
-    }
-    _ -> ""
+  let count = case detail {
+    c.Launch(commands) -> s.size(commands)
+    _ -> 0
+  }
+  case count > 1 {
+    True -> "  +" <> s.number(count - 1)
+    False -> ""
   }
 }
 
 fn call_row(call: c.LiveCall) -> c.Node {
   let state = call_state_name(call)
-  let #(language, source) = call_source(call)
+  let source = call_source(call)
+  let label = case call.detail {
+    c.Script(_, _) -> c.script_icon
+    _ -> call.label
+  }
   let more = more_commands(call.detail)
   let duration = case call_elapsed(call) {
     s.Present(ms) ->
@@ -145,14 +162,11 @@ fn call_row(call: c.LiveCall) -> c.Node {
   let detail =
     c.Row([
       c.Text("  "),
-      c.Target(
-        "activity.tool.command",
-        c.Row([c.Fit("…", c.Highlight(language, source)), extra]),
-      ),
+      c.Target("activity.tool.command", c.Row([c.Fit("…", source), extra])),
     ])
   c.Row([
     icon(state),
-    c.Target("activity.tool.name", c.Text(call.label)),
+    c.Target("activity.tool.name", c.Text(label)),
     detail,
     duration,
   ])
