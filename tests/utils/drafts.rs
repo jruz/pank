@@ -80,6 +80,7 @@ pub async fn accepted_failure() {
             &mut input,
             &mut turn,
             &mut execution,
+            tokio::sync::mpsc::channel(1).1,
         )
         .await
         .expect("presentation");

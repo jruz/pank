@@ -1182,6 +1182,24 @@ async fn fixture(server: &net::TcpListener, scenario: &str) {
     }
 }
 
+async fn nested_interrupt(server: &net::TcpListener) {
+    let (mut stalled, _, _) = capture(server).await;
+    let source = "await Promise.all([tools.bash({command:'printf ready > nested-started; sleep 60'}),tools.read({path:'example.txt'}),tools.background_list({}),tools.grep({pattern:'fixture-stage'})])";
+    let args = serde_json::json!({"paths":[],"source":source}).to_string();
+    let call = serde_json::json!({"type":"function_call","name":"codemode","call_id":"nested","arguments":args});
+    let completed = serde_json::json!({"type":"response.completed","response":{"output":[call]}});
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {completed}\n\n"
+    );
+    let bytes = response.as_bytes();
+    stalled.write_all(bytes).await.expect("concurrent tools");
+    drop(stalled);
+    let (final_socket, body, _) = capture(server).await;
+    let history = body.get("input").expect("history").to_string();
+    assert_eq!(history.matches("Tool cancelled").count(), 2);
+    respond(final_socket, "nested cancellation verified").await;
+}
+
 async fn scripted(server: &net::TcpListener, scenario: &str) {
     if scenario == "performance" {
         let (mut socket, _, _) = capture(server).await;
@@ -1197,6 +1215,7 @@ async fn scripted(server: &net::TcpListener, scenario: &str) {
         );
         stalled_tool(&mut socket).await;
         interrupted_history(server).await;
+        nested_interrupt(server).await;
         return;
     }
     if scenario == "notice" {

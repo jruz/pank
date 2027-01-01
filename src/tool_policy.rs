@@ -173,24 +173,18 @@ pub async fn agent(file: Option<&Path>) -> io::Result<(Agent, Option<String>)> {
     result
 }
 
-pub fn invoke(policy: &Agent, event: Event) -> io::Result<Value> {
-    let result = tokio::task::block_in_place(|| {
-        futures_executor::block_on(async {
-            let mut active = policy.lock().await;
-            contracts::request(&mut active, event).await
-        })
-    });
-    result.map_err(io::Error::other)
+pub async fn invoke(policy: &Agent, event: Event) -> io::Result<Value> {
+    let mut active = policy.lock().await;
+    contracts::request(&mut active, event)
+        .await
+        .map_err(io::Error::other)
 }
+
 pub async fn request<T>(file: Option<&Path>, event: Event) -> io::Result<T>
 where
     T: serde::de::DeserializeOwned,
 {
     let (active, _diagnostic) = agent(file).await?;
-    let mut policy = active.lock().await;
-    let reply = contracts::request(&mut policy, event)
-        .await
-        .map_err(io::Error::other)?;
-    drop(policy);
+    let reply = invoke(&active, event).await?;
     serde_json::from_value(reply).map_err(io::Error::other)
 }

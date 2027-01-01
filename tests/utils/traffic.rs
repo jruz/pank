@@ -124,6 +124,7 @@ pub async fn run(view: super::View) {
         &mut input,
         &mut turn,
         &mut execution,
+        tokio::sync::mpsc::channel(1).1,
     );
     let completed = tokio::time::timeout(STREAM_LIMIT, task)
         .await

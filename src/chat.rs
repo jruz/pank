@@ -306,14 +306,14 @@ async fn report(handlers: Option<&std::path::Path>, event: ContextEvent) -> Stri
     }
 }
 
-fn record(
+async fn record(
     runtime: &mut Runtime,
     provider: &Provider,
     metrics: &mut Metrics,
     window: Window,
 ) -> Result<(), Error> {
     let policy = runtime::policy(runtime);
-    match runtime::slot(policy, provider, window.minutes)? {
+    match runtime::slot(policy, provider, window.minutes).await? {
         runtime::Slot::Short => metrics.five_hour = Some(window),
         runtime::Slot::Long => metrics.weekly = Some(window),
         runtime::Slot::Ignore => {}
@@ -341,7 +341,7 @@ where
     Ok(parsed)
 }
 
-fn update_window(
+async fn update_window(
     runtime: &mut Runtime,
     provider: &Provider,
     metrics: &mut Metrics,
@@ -360,7 +360,7 @@ fn update_window(
             Ok(timestamp) => window.reset_at = timestamp,
             Err(error) => tracing::warn!(%error),
         }
-        record(runtime, provider, metrics, window)?;
+        record(runtime, provider, metrics, window).await?;
     }
     Ok(())
 }
@@ -393,7 +393,7 @@ async fn request(
     } = notes;
     // Keep the prefix identical as ordinary turns and tool results are appended.
     let omitted = format!("{:?}", input.omitted);
-    let instructions = runtime::instructions(runtime, omitted, &input.instructions.prompt)?;
+    let instructions = runtime::instructions(runtime, omitted, &input.instructions.prompt).await?;
     let mut working = context::working(input);
     if let Some(note) = reminder
         && let Some(index) = working
@@ -410,14 +410,14 @@ async fn request(
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     });
-    let replay = runtime::replay(runtime, provider, working)?;
+    let replay = runtime::replay(runtime, provider, working).await?;
     let attached = runtime::is_process(runtime, provider)? || runtime::is_acp(runtime, provider)?;
     let body = if attached {
         serde_json::json!({"model":provider.model})
     } else {
         let serialized = serde_json::to_string(&replay)?;
         let elapsed = started.elapsed();
-        runtime::body(runtime, provider, &instructions, &serialized, key, elapsed)?
+        runtime::body(runtime, provider, &instructions, &serialized, key, elapsed).await?
     };
     let sent = time::SystemTime::now()
         .duration_since(time::UNIX_EPOCH)?
@@ -477,7 +477,7 @@ async fn explain(
     })?;
     let event = pank_gleam::contracts::provider::Event::Rejection { status, body, now };
     let adapter = runtime::policy(runtime);
-    let rejection = runtime::request(adapter, provider, event)?;
+    let rejection = runtime::request(adapter, provider, event).await?;
     Ok(rejection)
 }
 
@@ -781,7 +781,7 @@ async fn follow(
             Activity::Limits { windows } => {
                 for value in windows {
                     let window = Window::deserialize(value)?;
-                    record(runtime, provider, metrics, window)?;
+                    record(runtime, provider, metrics, window).await?;
                 }
             }
             Activity::Calls {
@@ -901,6 +901,21 @@ async fn receive(
     }
 }
 
+async fn normalize_items(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    output: &[serde_json::Value],
+) -> Result<Vec<serde_json::Value>, Error> {
+    let count = output.len();
+    let mut items = Vec::with_capacity(count);
+    for item in output {
+        let adapter = runtime::policy(runtime);
+        let normalized = runtime::normalize(adapter, provider, item).await?;
+        items.push(normalized);
+    }
+    Ok(items)
+}
+
 async fn stream(
     runtime: &mut Runtime,
     link: &Link<'_>,
@@ -920,7 +935,7 @@ async fn stream(
     let definition = runtime::policy(runtime);
     let quota = runtime::quota(definition, provider)?;
     for group in &quota.headers {
-        if let Err(error) = update_window(runtime, provider, metrics, headers, group) {
+        if let Err(error) = update_window(runtime, provider, metrics, headers, group).await {
             tracing::warn!(%error);
         }
     }
@@ -941,7 +956,7 @@ async fn stream(
             .ok_or(Error::Interrupted)?
             .map_err(broken)?;
         let policy = runtime::policy(runtime);
-        let event = runtime::event(policy, provider, &event.data)?;
+        let event = runtime::event(policy, provider, &event.data).await?;
         if !matches!(event, Event::Limits { .. } | Event::Metadata) {
             let active = matches!(event, Event::Reasoning(true));
             reasoning(output, &mut thinking, active).await?;
@@ -961,15 +976,7 @@ async fn stream(
                     }
                 }
                 account(metrics, response.usage);
-                let items = response
-                    .output
-                    .iter()
-                    .map(|item| {
-                        let adapter = runtime::policy(runtime);
-                        runtime::normalize(adapter, provider, item)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                break Ok(items);
+                break normalize_items(runtime, provider, &response.output).await;
             }
             Event::Limits { rate_limits } => {
                 if capture.is_some() {
@@ -980,7 +987,7 @@ async fn stream(
                     if let Some(value) = rate_limits.pointer(path)
                         && let Ok(window) = Window::deserialize(value)
                     {
-                        record(runtime, provider, metrics, window)?;
+                        record(runtime, provider, metrics, window).await?;
                     }
                 }
             }
@@ -1332,7 +1339,7 @@ async fn job_request(
     arguments: String,
 ) -> Result<String, Error> {
     let running = jobs::running(registry).await;
-    let request = runtime::job_request(runtime, &arguments, running)?;
+    let request = runtime::job_request(runtime, &arguments, running).await?;
     Ok(request)
 }
 
@@ -1828,7 +1835,7 @@ async fn finish_tool(
         content: crate::images::content(&result.content, &result.images),
     };
     let adapter = runtime::policy(runtime);
-    let item = runtime::record(adapter, event)?;
+    let item = runtime::record(adapter, event).await?;
     Ok((item, result))
 }
 
@@ -1886,7 +1893,7 @@ async fn assemble(
         Agent::Main(channel) => {
             if let Some(delegation) = channel {
                 let connection = delegation.clone();
-                runtime::delegate(&mut runtime, connection)?;
+                runtime::delegate(&mut runtime, connection).await?;
             }
             (None, crate::config::options())
         }
@@ -1912,7 +1919,7 @@ async fn assemble(
         }
     }
     let fresh = restriction.is_none();
-    runtime::select_tools(&mut runtime, names, fresh, options)?;
+    runtime::select_tools(&mut runtime, names, fresh, options).await?;
     let assembled = Assembled {
         restriction,
         runtime,
@@ -2359,12 +2366,12 @@ async fn job_messages(
         }
     }
 }
-fn completion_notice(
+async fn completion_notice(
     runtime: &mut Runtime,
     notices: Option<&(u64, String)>,
 ) -> Result<Option<serde_json::Value>, Error> {
     if let Some((_, report)) = notices {
-        let content = runtime::job_notice(runtime, report)?;
+        let content = runtime::job_notice(runtime, report).await?;
         let item = serde_json::json!({"role":"developer","content":content});
         let message = Some(item);
         return Ok(message);
@@ -2381,7 +2388,7 @@ async fn scheduled(
     output: &mpsc::Sender<Update>,
 ) -> Result<Option<Invocation>, Error> {
     let remaining = calls.len();
-    let next = runtime::schedule(runtime, remaining, waiting)?;
+    let next = runtime::schedule(runtime, remaining, waiting).await?;
     let invalid = runtime::Error::Action("schedule");
     let call = match next {
         runtime::Schedule::First => calls.pop_front(),
@@ -2416,7 +2423,7 @@ pub async fn send_with_handlers(
     Ok(reply.metrics)
 }
 
-fn record_round(
+async fn record_round(
     runtime: &mut Runtime,
     input: &mut Conversation,
     mut record: Record,
@@ -2426,14 +2433,16 @@ fn record_round(
 ) -> Result<Vec<Invocation>, Error> {
     let mut calls = Vec::new();
     if !items.is_empty() {
-        input.history.truncate(start);
+        let mut entries = Vec::new();
         for (offset, item) in items.iter().enumerate() {
-            if let Some((call, entry)) = runtime::invocation(runtime, item)? {
+            if let Some((call, entry)) = runtime::invocation(runtime, item).await? {
                 let invocation = serde_json::from_value(call)?;
                 calls.push(invocation);
-                input.journal.records.insert(start + offset, entry);
+                entries.push((start + offset, entry));
             }
         }
+        input.history.truncate(start);
+        input.journal.records.extend(entries);
         input.history.append(&mut items);
     }
     record.usage.clone_from(&metrics.reported);
@@ -2537,7 +2546,7 @@ async fn execute(
         details: serde_json::to_value(&content.details)?,
     };
     let adapter = runtime::policy(runtime);
-    let record = runtime::record(adapter, event)?;
+    let record = runtime::record(adapter, event).await?;
     let index = input.history.len();
     input.journal.records.insert(index, record);
     input.history.push(result);
@@ -2799,6 +2808,26 @@ async fn flush_calls(input: &mut Conversation, count: usize) -> Result<(), Error
     Ok(())
 }
 
+async fn after_round(
+    runtime: &mut Runtime,
+    calls: Vec<Invocation>,
+    turn: &Turn<'_>,
+    metrics: &Metrics,
+    input: &mut Conversation,
+    output: &mpsc::Sender<Update>,
+) -> Result<runtime::Round, Error> {
+    let count = calls.len();
+    flush_calls(input, count).await?;
+    let mut messages = run_calls(runtime, calls, turn, metrics, input, output).await?;
+    if count == 0 && messages == 0 {
+        let worker = delegated(&turn.agent);
+        messages = job_messages(worker, turn.registry, &turn.steering, input, output).await?;
+    }
+    runtime::round_action(runtime, count, messages)
+        .await
+        .map_err(Error::from)
+}
+
 async fn converse(
     client: &reqwest::Client,
     local_port: Option<u16>,
@@ -2832,7 +2861,7 @@ async fn converse(
         let runtime = &mut active.runtime;
         let notices = jobs::for_request(registry).await;
         let notice = notices.as_ref();
-        let completion = completion_notice(runtime, notice)?;
+        let completion = completion_notice(runtime, notice).await?;
         let notes = Notes {
             completion: completion.as_ref(),
             reminder: note.as_ref(),
@@ -2873,7 +2902,7 @@ async fn converse(
         let reply_text = round_text(&items, streamed, output).await?;
         let seconds = received.as_secs();
         record.received = (!reply_text.trim().is_empty()).then_some(seconds);
-        let calls = record_round(runtime, input, record, &mut metrics, start, items)?;
+        let calls = record_round(runtime, input, record, &mut metrics, start, items).await?;
         if let Some(identity) = session {
             agent::finish(input, &selected, identity)?;
         }
@@ -2885,13 +2914,7 @@ async fn converse(
         if let Some(channel) = &turn.progress {
             channel.send_modify(|current| current.clone_from(&metrics));
         }
-        let count = calls.len();
-        flush_calls(input, count).await?;
-        let mut messages = run_calls(runtime, calls, &turn, &metrics, input, output).await?;
-        if count == 0 && messages == 0 {
-            messages = job_messages(worker, registry, &turn.steering, input, output).await?;
-        }
-        match runtime::round_action(runtime, count, messages)? {
+        match after_round(runtime, calls, &turn, &metrics, input, output).await? {
             runtime::Round::Continue => {}
             runtime::Round::Finish => break (reply_text, revision),
         }

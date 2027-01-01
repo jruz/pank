@@ -1848,7 +1848,21 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane again Enter
     screen "history verified"
     screen "changed: idle"
-    set states {idle working idle working idle working error idle working done clear}
+    herdr done
+    exec tmux send-keys -t $pane nested Enter
+    marker fixture/nested-started
+    herdr working
+    exec tmux send-keys -t $pane /tools Enter
+    screen {1 Main ── 2 Subagents}
+    screen "codemode"
+    exec tmux send-keys -t $pane Escape
+    screen "changed: streaming"
+    exec tmux send-keys -t $pane C-c
+    herdr idle
+    screen "changed: idle"
+    exec tmux send-keys -t $pane verify Enter
+    screen "nested cancellation verified"
+    set states {idle working idle working idle working error idle working done working idle working done clear}
     } elseif {$argv eq "messenger"} {
     proc sockets {count} {
         global home

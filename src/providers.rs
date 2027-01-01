@@ -203,14 +203,12 @@ pub fn profile<'adapter>(adapter: &'adapter Adapter, name: &str) -> io::Result<&
         })
 }
 
-fn invoke(policy: &mut Policy, event: Event) -> io::Result<Reply> {
-    let result = tokio::task::block_in_place(|| {
-        let call = contracts::request(policy, event);
-        futures_executor::block_on(call)
-    });
-    result.map_err(io::Error::other)
+async fn invoke(policy: &mut Policy, event: Event) -> io::Result<Reply> {
+    contracts::request(policy, event)
+        .await
+        .map_err(io::Error::other)
 }
-pub fn request(adapter: &mut Adapter, name: &str, event: Event) -> io::Result<Reply> {
+pub async fn request(adapter: &mut Adapter, name: &str, event: Event) -> io::Result<Reply> {
     let loaded = adapter
         .loaded
         .get_mut(name)
@@ -220,10 +218,10 @@ pub fn request(adapter: &mut Adapter, name: &str, event: Event) -> io::Result<Re
             let reason = error.to_string();
             io::Error::other(reason)
         })?;
-    invoke(&mut loaded.policy, event)
+    invoke(&mut loaded.policy, event).await
 }
-pub fn record(adapter: &mut Adapter, event: Event) -> io::Result<Reply> {
-    invoke(&mut adapter.records, event)
+pub async fn record(adapter: &mut Adapter, event: Event) -> io::Result<Reply> {
+    invoke(&mut adapter.records, event).await
 }
 
 pub fn authentication(auth: &Authentication) -> transport::Authentication {

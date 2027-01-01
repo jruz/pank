@@ -129,20 +129,20 @@ pub async fn run(args: &Arguments) -> Result<String, Error> {
     if !roles.is_empty() {
         let (sender, _receiver) = tokio::sync::mpsc::channel(1);
         let delegation = runtime::Delegation { roles, sender };
-        runtime::delegate(&mut engine, delegation)?;
+        runtime::delegate(&mut engine, delegation).await?;
     }
     let names = extensions::role(&settings).map(|named| &named.tools);
     let options = config::options();
     let restriction = pank::handoff::restriction(directory, &provider, false).await?;
     let unrestricted = restriction.is_none();
-    runtime::select_tools(&mut engine, names, unrestricted, options)?;
+    runtime::select_tools(&mut engine, names, unrestricted, options).await?;
     if args.show_config {
         let tools = runtime::definitions(&engine);
         let text = report(&settings, &profile, &snapshot, tools)?;
         Ok(text)
     } else {
         let omitted = "[]".to_owned();
-        let prompt = runtime::instructions(&mut engine, omitted, &snapshot.prompt)?;
+        let prompt = runtime::instructions(&mut engine, omitted, &snapshot.prompt).await?;
         Ok(prompt)
     }
 }

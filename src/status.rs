@@ -92,7 +92,7 @@ async fn load(
     let raw = response.error_for_status()?.text().await?;
     let data = serde_json::from_str(&raw).map_err(runtime::Error::Json)?;
     let event = pank_gleam::contracts::provider::Event::Status(data);
-    let reply = runtime::request(adapter, provider, event)?;
+    let reply = runtime::request(adapter, provider, event).await?;
     if let Reply::Balance(amount) = reply {
         let report = Report::Balance(amount);
         return Ok(report);
@@ -112,7 +112,7 @@ async fn load(
     .map_err(runtime::Error::Json)?;
     let mut metrics = chat::Metrics::default();
     for window in windows {
-        match runtime::slot(adapter, provider, window.minutes)? {
+        match runtime::slot(adapter, provider, window.minutes).await? {
             runtime::Slot::Short => metrics.five_hour = Some(window),
             runtime::Slot::Long => metrics.weekly = Some(window),
             runtime::Slot::Ignore => {}

@@ -73,7 +73,7 @@ fn checkpoint(input: &Conversation, provider: &Provider) -> Result<Option<Checkp
     Ok(current)
 }
 
-fn map_acp_event(
+async fn map_acp_event(
     runtime: &mut Runtime,
     provider: &Provider,
     event: acp::Event,
@@ -91,7 +91,7 @@ fn map_acp_event(
             metadata,
         } => {
             let turn = if let Some(meta) = metadata {
-                match runtime::acp_usage(runtime, provider, meta) {
+                match runtime::acp_usage(runtime, provider, meta).await {
                     Ok(counts) => counts,
                     Err(error) => {
                         let runtime::Error::Json(cause) = error else {
@@ -143,11 +143,11 @@ async fn step(
         let activity = match &mut attachment.session {
             AttachmentSession::Acp(state) => {
                 let event = acp::advance(&mut attachment.process, state, cancelling).await?;
-                map_acp_event(runtime, provider, event)?
+                map_acp_event(runtime, provider, event).await?
             }
             AttachmentSession::Process(_) => {
                 let line = process::read(&mut attachment.process).await?;
-                runtime::activity(runtime, provider, &line)?
+                runtime::activity(runtime, provider, &line).await?
             }
         };
         match &activity {
@@ -218,7 +218,7 @@ async fn launch(
     mark: context::Mark,
     resume: &[String],
 ) -> Result<Box<Attachment>, Error> {
-    let selected = select(runtime, provider)?;
+    let selected = select(runtime, provider).await?;
     let extra = [selected.arguments.as_slice(), resume].concat();
     let process = process::start(launch, &extra)?;
     let session = launch.clone();
@@ -254,7 +254,7 @@ async fn launch(
     }
 }
 
-fn select(runtime: &mut Runtime, provider: &Provider) -> Result<Selection, Error> {
+async fn select(runtime: &mut Runtime, provider: &Provider) -> Result<Selection, Error> {
     let level = provider::thinking_text(&provider.effort).to_owned();
     let name = provider.model.clone();
     let event = Input::Select {
@@ -263,7 +263,7 @@ fn select(runtime: &mut Runtime, provider: &Provider) -> Result<Selection, Error
     };
     let Reply::Selection(data) = ({
         let adapter = runtime::policy(runtime);
-        runtime::request(adapter, provider, event)?
+        runtime::request(adapter, provider, event).await?
     }) else {
         let failure = runtime::Error::Action("selection");
         let error = Error::Runtime(failure);
@@ -293,7 +293,7 @@ async fn resume(
     let event = Input::Resume(session);
     let Reply::Arguments(arguments) = ({
         let adapter = runtime::policy(runtime);
-        runtime::request(adapter, provider, event)?
+        runtime::request(adapter, provider, event).await?
     }) else {
         let failure = runtime::Error::Action("resume");
         let error = Error::Runtime(failure);
@@ -374,7 +374,7 @@ async fn submit_acp(
     let phase = guard.as_ref();
     let continued = running(phase);
     let current = input.attachment.take();
-    let config = runtime::acp_config(runtime, provider)?;
+    let config = runtime::acp_config(runtime, provider).await?;
     let selection = acp::selection(provider);
     let active = match current {
         Some(attachment) if continued => Some(attachment),
@@ -425,7 +425,7 @@ async fn submit_acp(
             (attachment, items, "restore")
         }
     };
-    let replay = runtime::replay(runtime, provider, items)?;
+    let replay = runtime::replay(runtime, provider, items).await?;
     let owned = replay
         .into_iter()
         .map(std::borrow::Cow::into_owned)
@@ -454,7 +454,7 @@ async fn submit_acp(
     Ok(())
 }
 
-fn deliver(
+async fn deliver(
     runtime: &mut Runtime,
     provider: &Provider,
     attachment: &Attachment,
@@ -463,10 +463,10 @@ fn deliver(
     prompt: &Prompt<'_>,
 ) -> Result<(), Error> {
     if attachment.provider != *provider {
-        let selected = select(runtime, provider)?;
+        let selected = select(runtime, provider).await?;
         process::write(&attachment.process, &selected.input);
     }
-    let replay = runtime::replay(runtime, provider, items)?;
+    let replay = runtime::replay(runtime, provider, items).await?;
     let history = replay
         .into_iter()
         .map(std::borrow::Cow::into_owned)
@@ -480,7 +480,8 @@ fn deliver(
         history,
         note,
         completion,
-    )?;
+    )
+    .await?;
     process::write(&attachment.process, &lines);
     Ok(())
 }
@@ -506,7 +507,7 @@ pub async fn submit(
     let phase = guard.as_ref();
     let continued = running(phase);
     let current = input.attachment.take();
-    let settings = runtime::launch(runtime, provider, prompt.instructions)?;
+    let settings = runtime::launch(runtime, provider, prompt.instructions).await?;
     let active = match current {
         Some(attachment) if continued => Some(attachment),
         Some(attachment) => reuse(runtime, provider, input, &settings, attachment).await,
@@ -527,7 +528,7 @@ pub async fn submit(
         let watched = process::guard(&attachment.process);
         *guard = Some(watched);
     }
-    deliver(runtime, provider, &attachment, items, mode, &prompt)?;
+    deliver(runtime, provider, &attachment, items, mode, &prompt).await?;
     attachment.settled = false;
     attachment.provider = provider.clone();
     let length = input.history.len();

@@ -84,6 +84,8 @@ pub enum Error {
     Size(#[from] std::num::TryFromIntError),
     #[error(transparent)]
     Theme(#[from] theme::Error),
+    #[error(transparent)]
+    Turn(#[from] tokio::task::JoinError),
 }
 
 #[derive(Debug)]
@@ -2582,11 +2584,31 @@ async fn run_turn(
     let Some(parent) = setup_workers(screen, client, port)? else {
         return Ok(ui::TurnOutcome::Failed);
     };
-    let mut turn = session::start(&parent, &provider, request, execution, origin);
-    screen.flow = Flow::Idle;
     let begin = ui::Message::Begin(&provider);
     ui::update(&mut screen.model, begin);
-    let result = present(terminal, screen, events, &mut turn, execution).await;
+    screen.flow = Flow::Idle;
+    let registry = session::registry(execution);
+    let (sender, controls) = tokio::sync::mpsc::channel(1);
+    let mut history = std::mem::take(request);
+    let owner = parent.clone();
+    let (mut turn, task) = session::connect_turn(&parent, execution, |channels| {
+        let (mut reply, result) = tokio::sync::oneshot::channel();
+        let run = async move {
+            let response =
+                session::execute(&owner, &provider, &mut history, &registry, origin, channels);
+            tokio::select! {
+                biased;
+                () = reply.closed() => {},
+                value = response => { drop(reply.send(value)); }
+            }
+            history
+        };
+        let scoped = ui_control::TERMINAL.scope(sender, run).in_current_span();
+        let task = tokio::spawn(scoped);
+        let wait = async move { result.await? };
+        (wait, task)
+    });
+    let result = present(terminal, screen, events, &mut turn, execution, controls).await;
     session::close(turn, |delta| {
         let event = if let chat::Update::Steered(message) = delta {
             ui::Message::Retain(message)
@@ -2597,6 +2619,11 @@ async fn run_turn(
         update(screen, event);
     })
     .await;
+    let restore = async {
+        *request = task.await?;
+        Ok::<(), Error>(())
+    };
+    responsive(terminal, events, screen, execution, restore).await??;
     result
 }
 
@@ -3729,14 +3756,14 @@ pub async fn present(
     events: &mut Input<'_>,
     turn: &mut session::Turn<'_>,
     execution: &mut session::Execution,
+    mut controls: tokio::sync::mpsc::Receiver<ui_control::Request>,
 ) -> Result<ui::TurnOutcome, Error> {
-    let (sender, mut controls) = tokio::sync::mpsc::channel(1);
     loop {
         paint(terminal, screen, execution)?;
         let active = Some(&mut *turn);
         let pending = input(events, screen, execution, active);
         let message = tokio::select! {
-            message = ui_control::TERMINAL.scope(sender.clone(), pending) => message?,
+            message = pending => message?,
             Some(request) = controls.recv() => {
                 control(screen, request);
                 ui::Message::Refresh

@@ -235,10 +235,10 @@ pub async fn phase(
     tool_policy::request(path, event).await.map_err(Error::Io)
 }
 
-fn expand(runtime: &Runtime, names: &BTreeSet<String>) -> Result<BTreeSet<String>, Error> {
+async fn expand(runtime: &Runtime, names: &BTreeSet<String>) -> Result<BTreeSet<String>, Error> {
     let data = serde_json::to_value(names)?;
     let event = Policy::Roles(data);
-    let expanded = tool_policy::invoke(&runtime.agent, event)?;
+    let expanded = tool_policy::invoke(&runtime.agent, event).await?;
     let values: BTreeSet<String> = serde_json::from_value(expanded)?;
     for name in &values {
         let delegated = runtime
@@ -254,7 +254,7 @@ fn expand(runtime: &Runtime, names: &BTreeSet<String>) -> Result<BTreeSet<String
     Ok(values)
 }
 
-pub fn select_tools(
+pub async fn select_tools(
     runtime: &mut Runtime,
     names: Option<&BTreeSet<String>>,
     fresh: bool,
@@ -263,9 +263,9 @@ pub fn select_tools(
     let exact = options.no_tools || !options.tools.is_empty();
     let mut allowed = if exact {
         let requested = options.tools.iter().cloned().collect();
-        expand(runtime, &requested)?
+        expand(runtime, &requested).await?
     } else if let Some(selected) = names {
-        expand(runtime, selected)?
+        expand(runtime, selected).await?
     } else {
         let mut available: BTreeSet<String> = runtime.tools.actions.keys().cloned().collect();
         if let Some(requests) = &runtime.delegation {
@@ -275,7 +275,7 @@ pub fn select_tools(
         available
     };
     if exact && let Some(role) = names {
-        let permitted = expand(runtime, role)?;
+        let permitted = expand(runtime, role).await?;
         allowed.retain(|name| permitted.contains(name));
     }
     if !fresh {
@@ -288,7 +288,7 @@ pub fn select_tools(
     }
     if !options.exclude_tools.is_empty() {
         let excluded = options.exclude_tools.iter().cloned().collect();
-        let removed = expand(runtime, &excluded)?;
+        let removed = expand(runtime, &excluded).await?;
         allowed.retain(|name| !removed.contains(name));
     }
     if let Some(requests) = &mut runtime.delegation {
@@ -395,10 +395,10 @@ pub fn extend(runtime: &mut Runtime, offers: Vec<Offer>) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Error> {
+pub async fn delegate(runtime: &mut Runtime, delegation: Delegation) -> Result<(), Error> {
     let data = serde_json::to_value(&delegation.roles)?;
     let event = Policy::Delegation(data);
-    let reply = tool_policy::invoke(&runtime.agent, event)?;
+    let reply = tool_policy::invoke(&runtime.agent, event).await?;
     let schema: DelegationSchema = serde_json::from_value(reply)?;
     let mut names = BTreeSet::new();
     for tool in &schema.tools {
@@ -512,20 +512,29 @@ pub fn policy(runtime: &mut Runtime) -> &mut Adapter {
     &mut runtime.adapter
 }
 
-pub fn request(adapter: &mut Adapter, provider: &Provider, event: Input) -> Result<Reply, Error> {
-    providers::request(adapter, &provider.name, event).map_err(Error::Io)
+pub async fn request(
+    adapter: &mut Adapter,
+    provider: &Provider,
+    event: Input,
+) -> Result<Reply, Error> {
+    providers::request(adapter, &provider.name, event)
+        .await
+        .map_err(Error::Io)
 }
-pub fn record(adapter: &mut Adapter, input: Input) -> Result<Value, Error> {
-    let Reply::Record(value) = providers::record(adapter, input)? else {
+pub async fn record(adapter: &mut Adapter, input: Input) -> Result<Value, Error> {
+    let Reply::Record(value) = providers::record(adapter, input).await? else {
         let error = Error::Action("session record");
         return Err(error);
     };
     Ok(value)
 }
-pub fn invocation(runtime: &mut Runtime, item: &Value) -> Result<Option<(Value, Value)>, Error> {
+pub async fn invocation(
+    runtime: &mut Runtime,
+    item: &Value,
+) -> Result<Option<(Value, Value)>, Error> {
     let data = item.clone();
     let event = Input::Invocation(data);
-    let Reply::Invocation(call) = providers::record(&mut runtime.adapter, event)? else {
+    let Reply::Invocation(call) = providers::record(&mut runtime.adapter, event).await? else {
         let error = Error::Action("invocation");
         return Err(error);
     };
@@ -550,20 +559,25 @@ pub fn is_acp(runtime: &mut Runtime, provider: &Provider) -> Result<bool, Error>
         Interface::Acp
     ))
 }
-pub fn acp_config(runtime: &mut Runtime, provider: &Provider) -> Result<acp::Config, Error> {
-    let Reply::Configuration(value) = request(&mut runtime.adapter, provider, Input::AcpConfig)?
+pub async fn acp_config(runtime: &mut Runtime, provider: &Provider) -> Result<acp::Config, Error> {
+    let Reply::Configuration(value) =
+        request(&mut runtime.adapter, provider, Input::AcpConfig).await?
     else {
         let error = Error::Action("ACP configuration");
         return Err(error);
     };
     serde_json::from_value(value).map_err(Error::Json)
 }
-pub fn acp_usage<T>(runtime: &mut Runtime, provider: &Provider, raw: Value) -> Result<T, Error>
+pub async fn acp_usage<T>(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    raw: Value,
+) -> Result<T, Error>
 where
     T: serde::de::DeserializeOwned,
 {
     let event = Input::AcpUsage(raw);
-    let Reply::Usage(value) = request(&mut runtime.adapter, provider, event)? else {
+    let Reply::Usage(value) = request(&mut runtime.adapter, provider, event).await? else {
         let error = Error::Action("ACP usage");
         return Err(error);
     };
@@ -609,7 +623,7 @@ pub fn label(runtime: &mut Runtime, provider: &Provider) -> Result<String, Error
     let name = profile.label.clone();
     Ok(name)
 }
-pub fn launch(
+pub async fn launch(
     runtime: &mut Runtime,
     provider: &Provider,
     instructions: &str,
@@ -618,7 +632,8 @@ pub fn launch(
         instructions: instructions.to_owned(),
         tools: runtime.tools.definitions.clone(),
     };
-    let Reply::Launched(value, state) = request(&mut runtime.adapter, provider, event)? else {
+    let Reply::Launched(value, state) = request(&mut runtime.adapter, provider, event).await?
+    else {
         let error = Error::Action("launch");
         return Err(error);
     };
@@ -628,12 +643,16 @@ pub fn launch(
     }
     Ok(launch)
 }
-pub fn activity(runtime: &mut Runtime, provider: &Provider, line: &str) -> Result<Activity, Error> {
+pub async fn activity(
+    runtime: &mut Runtime,
+    provider: &Provider,
+    line: &str,
+) -> Result<Activity, Error> {
     let raw = serde_json::from_str(line)?;
     let missing = Error::Action("launch");
     let state = providers::state(&runtime.adapter).ok_or(missing)?;
     let Reply::Activity(data, next) =
-        request(&mut runtime.adapter, provider, Input::Line { raw, state })?
+        request(&mut runtime.adapter, provider, Input::Line { raw, state }).await?
     else {
         let error = Error::Action("activity");
         return Err(error);
@@ -642,7 +661,7 @@ pub fn activity(runtime: &mut Runtime, provider: &Provider, line: &str) -> Resul
     providers::advance(&mut runtime.adapter, next);
     Ok(activity)
 }
-pub fn process_input(
+pub async fn process_input(
     runtime: &mut Runtime,
     provider: &Provider,
     restore: bool,
@@ -659,7 +678,7 @@ pub fn process_input(
         completion,
         state,
     };
-    let Reply::Lines(lines, next) = request(&mut runtime.adapter, provider, event)? else {
+    let Reply::Lines(lines, next) = request(&mut runtime.adapter, provider, event).await? else {
         let error = Error::Action("input");
         return Err(error);
     };
@@ -667,52 +686,53 @@ pub fn process_input(
     let inputs = lines.iter().map(Value::to_string).collect();
     Ok(inputs)
 }
-pub fn replay<'input>(
+pub async fn replay<'input>(
     runtime: &mut Runtime,
     provider: &Provider,
     items: Vec<&'input Value>,
 ) -> Result<Vec<Cow<'input, Value>>, Error> {
-    items
-        .into_iter()
-        .map(|item| {
-            let mut wire = if item.get("type").and_then(Value::as_str) == Some("tool_result") {
-                let data = item.clone();
-                let event = Input::Replay(data);
-                let replay = record(&mut runtime.adapter, event)?;
-                Cow::Owned(replay)
-            } else {
-                Cow::Borrowed(item)
+    let count = items.len();
+    let mut replayed = Vec::with_capacity(count);
+    for item in items {
+        let mut wire = if item.get("type").and_then(Value::as_str) == Some("tool_result") {
+            let data = item.clone();
+            let event = Input::Replay(data);
+            let replay = record(&mut runtime.adapter, event).await?;
+            Cow::Owned(replay)
+        } else {
+            Cow::Borrowed(item)
+        };
+        if wire.get("inline_context").is_some_and(Value::is_array)
+            && let Value::Object(fields) = wire.to_mut()
+        {
+            fields.remove("inline_context");
+            let role = String::from("role");
+            let value = String::from("user");
+            let user = Value::String(value);
+            fields.insert(role, user);
+        }
+        if wire.get("display_badges").is_some()
+            && let Value::Object(fields) = wire.to_mut()
+        {
+            fields.remove("display_badges");
+        }
+        if let Some(parts) = wire.get("output").filter(|output| output.is_array()) {
+            let Value::Array(values) = parts else {
+                let error = Error::Action("tool parts");
+                return Err(error);
             };
-            if wire.get("inline_context").is_some_and(Value::is_array)
-                && let Value::Object(fields) = wire.to_mut()
-            {
-                fields.remove("inline_context");
-                let role = String::from("role");
-                let value = String::from("user");
-                let user = Value::String(value);
-                fields.insert(role, user);
-            }
-            if wire.get("display_badges").is_some()
-                && let Value::Object(fields) = wire.to_mut()
-            {
-                fields.remove("display_badges");
-            }
-            if let Some(parts) = wire.get("output").filter(|output| output.is_array()) {
-                let Value::Array(values) = parts else {
-                    let error = Error::Action("tool parts");
-                    return Err(error);
-                };
-                let data = values.clone();
-                let event = Input::Parts(data);
-                let Reply::Content(output) = request(&mut runtime.adapter, provider, event)? else {
-                    let error = Error::Action("tool parts");
-                    return Err(error);
-                };
-                wire.to_mut()["output"] = output;
-            }
-            Ok(wire)
-        })
-        .collect()
+            let data = values.clone();
+            let event = Input::Parts(data);
+            let Reply::Content(output) = request(&mut runtime.adapter, provider, event).await?
+            else {
+                let error = Error::Action("tool parts");
+                return Err(error);
+            };
+            wire.to_mut()["output"] = output;
+        }
+        replayed.push(wire);
+    }
+    Ok(replayed)
 }
 
 pub fn transport(adapter: &mut Adapter, provider: &Provider) -> Result<Transport, Error> {
@@ -760,7 +780,7 @@ pub fn quota(adapter: &mut Adapter, provider: &Provider) -> Result<Quota, Error>
         paths: windows.iter().map(|w| w.path.clone()).collect(),
     })
 }
-pub fn body(
+pub async fn body(
     runtime: &mut Runtime,
     provider: &Provider,
     instructions: &str,
@@ -782,7 +802,7 @@ pub fn body(
     };
     let payload = Box::new(build);
     let event = Input::Build(payload);
-    let Reply::Body(value) = request(&mut runtime.adapter, provider, event)? else {
+    let Reply::Body(value) = request(&mut runtime.adapter, provider, event).await? else {
         let error = Error::Action("request body");
         return Err(error);
     };
@@ -796,19 +816,23 @@ pub fn transcript_reader(runtime: &Runtime) -> Option<&str> {
     })
 }
 
-pub fn normalize(adapter: &mut Adapter, provider: &Provider, item: &Value) -> Result<Value, Error> {
+pub async fn normalize(
+    adapter: &mut Adapter,
+    provider: &Provider,
+    item: &Value,
+) -> Result<Value, Error> {
     let data = item.clone();
     let event = Input::Normalize(data);
-    let Reply::Item(value) = request(adapter, provider, event)? else {
+    let Reply::Item(value) = request(adapter, provider, event).await? else {
         let error = Error::Action("response item");
         return Err(error);
     };
     Ok(value)
 }
-pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<Event, Error> {
+pub async fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<Event, Error> {
     let raw = serde_json::from_str(data)?;
     let event = Input::Stream(raw);
-    let reply = request(adapter, provider, event)?;
+    let reply = request(adapter, provider, event).await?;
     if let Reply::Refused { message } = reply {
         return Ok(Event::Refused { message });
     }
@@ -832,9 +856,9 @@ pub fn event(adapter: &mut Adapter, provider: &Provider, data: &str) -> Result<E
         Stream::Ignore => Ok(Event::Metadata),
     }
 }
-pub fn slot(adapter: &mut Adapter, provider: &Provider, minutes: u32) -> Result<Slot, Error> {
+pub async fn slot(adapter: &mut Adapter, provider: &Provider, minutes: u32) -> Result<Slot, Error> {
     let event = Input::QuotaSlot(minutes);
-    let Reply::Slot(slot) = request(adapter, provider, event)? else {
+    let Reply::Slot(slot) = request(adapter, provider, event).await? else {
         let error = Error::Action("quota slot");
         return Err(error);
     };
@@ -844,15 +868,19 @@ pub fn slot(adapter: &mut Adapter, provider: &Provider, minutes: u32) -> Result<
         WindowSlot::Untracked => Ok(Slot::Ignore),
     }
 }
-pub fn instructions(runtime: &mut Runtime, omitted: String, prompt: &str) -> Result<String, Error> {
+pub async fn instructions(
+    runtime: &mut Runtime,
+    omitted: String,
+    prompt: &str,
+) -> Result<String, Error> {
     let event = Policy::Instructions {
         omitted,
         prompt: prompt.to_owned(),
     };
-    agent_text(&runtime.agent, event)
+    agent_text(&runtime.agent, event).await
 }
-fn agent_text(policy: &tool_policy::Agent, event: Policy) -> Result<String, Error> {
-    let value = tool_policy::invoke(policy, event)?;
+async fn agent_text(policy: &tool_policy::Agent, event: Policy) -> Result<String, Error> {
+    let value = tool_policy::invoke(policy, event).await?;
     serde_json::from_value(value).map_err(Error::Json)
 }
 
@@ -911,7 +939,7 @@ pub async fn delegation_request(route: &mut Route<'_>) -> Result<delegation::Act
         name: route.name.0.clone(),
         arguments,
     };
-    let mut request = tool_policy::invoke(route.agent, event)?;
+    let mut request = tool_policy::invoke(route.agent, event).await?;
     if request.is_null() {
         let invalid = Error::Action("delegation-request");
         return Err(invalid);
@@ -919,7 +947,7 @@ pub async fn delegation_request(route: &mut Route<'_>) -> Result<delegation::Act
     let action = request.get("action").and_then(Value::as_str);
     if action == Some("spawn") {
         let phase_event = assignment(&mut request).await?;
-        let message = agent_text(route.agent, phase_event)?;
+        let message = agent_text(route.agent, phase_event).await?;
         let invalid = Error::Action("delegation-request");
         let fields = request.as_object_mut().ok_or(invalid)?;
         let key = String::from("message");
@@ -952,10 +980,10 @@ pub async fn delegation_result(route: Route<'_>, response: String) -> Result<Str
         arguments: serde_json::from_str(route.arguments)?,
         response,
     };
-    agent_text(route.agent, event)
+    agent_text(route.agent, event).await
 }
 
-pub fn job_request(
+pub async fn job_request(
     runtime: &mut Runtime,
     arguments: &str,
     running: usize,
@@ -964,34 +992,42 @@ pub fn job_request(
         arguments: serde_json::from_str(arguments)?,
         running: u32::try_from(running).map_err(std::io::Error::other)?,
     };
-    let result = tool_policy::invoke(&runtime.agent, event)?;
+    let result = tool_policy::invoke(&runtime.agent, event).await?;
     serde_json::to_string(&result).map_err(Error::Json)
 }
 
-pub fn job_notice(runtime: &mut Runtime, report: &str) -> Result<String, Error> {
+pub async fn job_notice(runtime: &mut Runtime, report: &str) -> Result<String, Error> {
     let text = report.to_owned();
     let event = Policy::JobNotice(text);
-    agent_text(&runtime.agent, event)
+    agent_text(&runtime.agent, event).await
 }
 
-pub fn schedule(runtime: &mut Runtime, calls: usize, messages: usize) -> Result<Schedule, Error> {
+pub async fn schedule(
+    runtime: &mut Runtime,
+    calls: usize,
+    messages: usize,
+) -> Result<Schedule, Error> {
     let event = Policy::Schedule {
         calls: u32::try_from(calls).map_err(std::io::Error::other)?,
         messages: u32::try_from(messages).map_err(std::io::Error::other)?,
     };
-    let action = agent_text(&runtime.agent, event)?;
+    let action = agent_text(&runtime.agent, event).await?;
     clap::ValueEnum::from_str(&action, false).map_err(|reason| {
         tracing::error!(%reason);
         Error::Action("schedule")
     })
 }
 
-pub fn round_action(runtime: &mut Runtime, calls: usize, messages: usize) -> Result<Round, Error> {
+pub async fn round_action(
+    runtime: &mut Runtime,
+    calls: usize,
+    messages: usize,
+) -> Result<Round, Error> {
     let event = Policy::Round {
         calls: u32::try_from(calls).map_err(std::io::Error::other)?,
         messages: u32::try_from(messages).map_err(std::io::Error::other)?,
     };
-    let action = agent_text(&runtime.agent, event)?;
+    let action = agent_text(&runtime.agent, event).await?;
     clap::ValueEnum::from_str(&action, false).map_err(|reason| {
         tracing::error!(%reason);
         Error::Action("after-round")

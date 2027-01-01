@@ -5,6 +5,7 @@ use crate::{
 use std::{env, path};
 use tokio::sync::mpsc;
 
+#[derive(Clone)]
 pub struct Parent {
     pub context: std::num::NonZeroU32,
     pub launch: model::Launch,

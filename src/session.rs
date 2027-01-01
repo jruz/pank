@@ -481,38 +481,49 @@ pub fn start<'turn>(
     origin: events::TurnOrigin,
 ) -> Turn<'turn> {
     let registry = std::sync::Arc::clone(&execution.workers.jobs);
-    let launch = &parent.launch;
     stream(parent, execution, move |channels| async move {
-        let Channels {
-            delegation,
-            progress: report,
-            steering: messages,
-            updates: sender,
-        } = channels;
-        let client = &launch.client;
-        let port = launch.port;
-        let agent = match &parent.tools {
-            Some(tools) => chat::Agent::Standalone(tools),
-            None => chat::Agent::Main(delegation),
-        };
-        let turn = chat::Turn {
-            agent,
-            context: parent.context,
-            refresh_min_tokens: launch.refresh_min_tokens,
-            handlers: Some(&launch.handlers),
-            origin,
-            progress: Some(report),
-            registry: &registry,
-            steering: messages,
-        };
-        let policy = chat::Policy {
-            response_timeout: launch.response_timeout,
-            resume: launch.resume_after_limit,
-            retries: launch.request_retries,
-            strategy: launch.edit_strategy,
-        };
-        chat::run_turn(client, port, provider, history, &sender, turn, policy).await
+        execute(parent, provider, history, &registry, origin, channels).await
     })
+}
+
+pub async fn execute(
+    parent: &orchestration::Parent,
+    provider: &provider::Provider,
+    history: &mut context::Conversation,
+    registry: &jobs::Registry,
+    origin: events::TurnOrigin,
+    channels: Channels,
+) -> Result<chat::Reply, chat::Error> {
+    let launch = &parent.launch;
+    let Channels {
+        delegation,
+        progress: report,
+        steering: messages,
+        updates: sender,
+    } = channels;
+    let client = &launch.client;
+    let port = launch.port;
+    let agent = match &parent.tools {
+        Some(tools) => chat::Agent::Standalone(tools),
+        None => chat::Agent::Main(delegation),
+    };
+    let turn = chat::Turn {
+        agent,
+        context: parent.context,
+        refresh_min_tokens: launch.refresh_min_tokens,
+        handlers: Some(&launch.handlers),
+        origin,
+        progress: Some(report),
+        registry,
+        steering: messages,
+    };
+    let policy = chat::Policy {
+        response_timeout: launch.response_timeout,
+        resume: launch.resume_after_limit,
+        retries: launch.request_retries,
+        strategy: launch.edit_strategy,
+    };
+    chat::run_turn(client, port, provider, history, &sender, turn, policy).await
 }
 
 pub fn stream<'turn, F, Task>(
@@ -522,6 +533,19 @@ pub fn stream<'turn, F, Task>(
 ) -> Turn<'turn>
 where
     F: FnOnce(Channels) -> Task,
+    Task: std::future::Future<Output = Result<chat::Reply, chat::Error>> + Send + 'turn,
+{
+    let (turn, ()) = connect_turn(parent, execution, |channels| (run(channels), ()));
+    turn
+}
+
+pub fn connect_turn<'turn, F, Task, T>(
+    parent: &'turn orchestration::Parent,
+    execution: &Execution,
+    run: F,
+) -> (Turn<'turn>, T)
+where
+    F: FnOnce(Channels) -> (Task, T),
     Task: std::future::Future<Output = Result<chat::Reply, chat::Error>> + Send + 'turn,
 {
     let orchestration::Turn {
@@ -539,16 +563,17 @@ where
         steering: messages,
         updates: sender,
     };
-    let task = run(channels);
+    let (task, owner) = run(channels);
     let request = Box::pin(task);
-    Turn {
+    let turn = Turn {
         actions,
         parent,
         progress,
         request,
         steering,
         updates,
-    }
+    };
+    (turn, owner)
 }
 
 pub fn steer(turn: &Turn<'_>, message: String) {

@@ -854,7 +854,7 @@ async fn batch(
                 };
                 let data = item.clone();
                 let event = pank_gleam::contracts::provider::Event::Entry(data);
-                runtime::record(policy, event)?
+                runtime::record(policy, event).await?
             }
             None => json!({"type":"message"}),
         };
