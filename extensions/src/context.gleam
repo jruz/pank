@@ -21,15 +21,13 @@ fn limit(input, added, threshold) {
   }
 }
 
-fn workflow(command, empty) {
-  case command, empty {
-    "/compact", True -> c.Notice("Nothing to compact yet.")
-    "/compact", False -> c.Compact
-    "new", _ -> c.Reset
-    "sessions", _ -> c.Pick
-    "reference", _ -> c.Reference
-    "resume", _ -> c.Resume
-    _, _ -> c.Notice("Unknown session workflow. Session unchanged.")
+fn workflow(command, _empty) {
+  case command {
+    "new" -> c.Reset
+    "sessions" -> c.Pick
+    "reference" -> c.Reference
+    "resume" -> c.Resume
+    _ -> c.Notice("Unknown session workflow. Session unchanged.")
   }
 }
 
@@ -457,35 +455,50 @@ fn compact(n) {
   }
 }
 
-fn context_title(active, total, input, size) {
-  let left = case input {
-    s.Absent -> compact(size) <> " token budget"
-    s.Present(n) ->
-      { remaining(size, n) |> compact }
-      <> " of "
-      <> compact(size)
-      <> " tokens left after the last request"
+fn estimate(bytes) {
+  "~" <> s.number({ bytes + bytes_per_token - 1 } / bytes_per_token)
+}
+
+fn context_title(active, total, bytes, reference, reopened, input, window) {
+  let budget = case input {
+    s.Absent -> compact(window) <> " budget"
+    s.Present(n) -> "last input " <> compact(n) <> "/" <> compact(window)
   }
-  " Context: "
+  let source = case reference {
+    s.Present(size) -> " · reference " <> estimate(size)
+    s.Absent -> ""
+  }
+  let name = case reopened {
+    True -> " Saved · Context: "
+    False -> " Context: "
+  }
+  name
   <> s.number(active)
   <> " of "
   <> s.number(total)
-  <> " turns active · "
-  <> left
+  <> " turns active"
+  <> source
+  <> " · "
+  <> estimate(bytes)
+  <> " tokens"
+  <> " · "
+  <> budget
   <> " "
 }
 
 pub fn heading(data: c.Heading) -> c.Panel {
   case data {
-    c.Context(active, total, notice, input, window) -> {
-      let help = case notice {
-        "" -> " ↑↓ select · Space omit or restore · Esc close · ? help "
-        _ -> " " <> notice <> " "
+    c.Context(active, bytes, reference, reopened, total, notice, input, window) -> {
+      let help = case notice, reopened {
+        "", True ->
+          " Fresh reference on next send · Space omit or restore · Esc close "
+        "", False -> " ↑↓ select · Space omit or restore · Esc close · ? help "
+        _, _ -> " " <> notice <> " "
       }
       c.Panel(
-        context_title(active, total, input, window),
+        context_title(active, total, bytes, reference, reopened, input, window),
         help,
-        "No completed turns yet",
+        "No individual turns in context",
         "2 1",
       )
     }
@@ -552,7 +565,7 @@ pub fn card(data: c.Card) -> List(c.Span) {
         mark,
         c.Span("muted", s.number(number) <> "  "),
         c.Fit(style, text, columns(width - 34), False),
-        c.Span("muted", "  ~" <> compact(bytes / bytes_per_token) <> " tokens"),
+        c.Span("muted", "  " <> estimate(bytes) <> " tokens"),
         state,
       ]
     }

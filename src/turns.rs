@@ -1,4 +1,4 @@
-use crate::context::Turn;
+use crate::context::Outline;
 use std::collections::BTreeMap;
 
 pub type Selections = BTreeMap<usize, bool>;
@@ -8,29 +8,31 @@ pub struct Manager {
     cursor: usize,
     notice: String,
     pending: Selections,
-    rows: Vec<Turn>,
+    snapshot: Outline,
 }
 
 use pank_gleam::contracts::context::{Card, Heading, Overlay};
 
 #[must_use]
-pub fn manager(rows: Vec<Turn>) -> Manager {
+pub fn manager(snapshot: Outline) -> Manager {
     Manager {
-        rows,
+        snapshot,
         ..Manager::default()
     }
 }
 
 fn last(manager: &Manager) -> usize {
-    manager.rows.len().saturating_sub(1)
+    manager.snapshot.rows.len().saturating_sub(1)
 }
 
-pub fn refresh(manager: &mut Manager, rows: Vec<Turn>) {
+pub fn refresh(manager: &mut Manager, snapshot: Outline) {
     manager.pending.retain(|number, include| {
-        rows.iter()
+        snapshot
+            .rows
+            .iter()
             .any(|turn| turn.number == *number && turn.included != *include)
     });
-    manager.rows = rows;
+    manager.snapshot = snapshot;
     let limit = last(manager);
     manager.cursor = manager.cursor.min(limit);
 }
@@ -55,7 +57,7 @@ pub fn end(manager: &mut Manager) {
 
 pub fn toggle(manager: &mut Manager) {
     manager.notice.clear();
-    let Some(turn) = manager.rows.get(manager.cursor) else {
+    let Some(turn) = manager.snapshot.rows.get(manager.cursor) else {
         return;
     };
     if manager.pending.remove(&turn.number).is_none() {
@@ -70,7 +72,7 @@ pub fn cursor(manager: &Manager) -> usize {
 
 #[must_use]
 pub fn count(manager: &Manager) -> usize {
-    manager.rows.len()
+    manager.snapshot.rows.len()
 }
 
 #[must_use]
@@ -85,15 +87,24 @@ pub fn overlay(
     input: Option<u32>,
     window: std::num::NonZeroU32,
 ) -> Overlay {
-    let active = manager.rows.iter().filter(|turn| turn.included).count();
+    let active = manager
+        .snapshot
+        .rows
+        .iter()
+        .filter(|turn| turn.included)
+        .count();
     let heading = Heading::Context {
         active,
-        total: manager.rows.len(),
+        bytes: manager.snapshot.bytes,
+        reference: manager.snapshot.reference,
+        reopened: manager.snapshot.reopened,
+        total: manager.snapshot.rows.len(),
         notice: manager.notice.replace('\n', " "),
         input,
         window,
     };
     let cards = manager
+        .snapshot
         .rows
         .iter()
         .enumerate()

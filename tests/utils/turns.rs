@@ -19,13 +19,15 @@ pub async fn fixture(server: &net::TcpListener) {
     assert!(stored.contains("fixture-stage"), "{stored}");
     let complete = answer(server, "second answered").await;
     assert!(complete.starts_with(&archived));
-    let (current, earlier) = complete.split_last().expect("second prompt");
+    let current = complete.last().expect("second prompt");
     let omitted = answer(server, "third answered").await;
     assert_eq!(omitted.first(), Some(current));
     let restored = answer(server, "fourth answered").await;
-    let latest = [
-        json!({"role":"assistant","content":"third answered"}),
-        json!({"role":"user","content":"fourth prompt"}),
-    ];
-    assert_eq!(restored, [earlier, &omitted, &latest].concat());
+    let source = restored.first().expect("reference");
+    let reference = source.to_string();
+    assert!(reference.contains("first answered"));
+    assert!(reference.contains("third answered"));
+    assert!(!reference.contains("fixture-stage"));
+    let last = json!({"role":"user","content":"fourth prompt"});
+    assert_eq!(restored.last(), Some(&last));
 }

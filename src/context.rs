@@ -91,6 +91,14 @@ pub struct Turn {
     pub text: String,
 }
 
+#[derive(Default)]
+pub struct Outline {
+    pub bytes: usize,
+    pub reference: Option<usize>,
+    pub reopened: bool,
+    pub rows: Vec<Turn>,
+}
+
 #[must_use]
 pub fn mark(conversation: &Conversation, length: usize) -> Mark {
     let hash = conversation
@@ -122,17 +130,17 @@ pub fn extends(conversation: &Conversation, earlier: &Mark) -> bool {
 
 #[must_use]
 pub fn report(conversation: &Conversation) -> String {
-    let count = turns(conversation);
-    let omitted = conversation
-        .omitted
+    let snapshot = outline(conversation);
+    let count = snapshot.rows.len();
+    let active = snapshot.rows.iter().filter(|row| row.included).count();
+    let omitted = snapshot
+        .rows
         .iter()
-        .map(usize::to_string)
+        .filter(|row| !row.included)
+        .map(|row| row.number.to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
-        "Context: {} of {count} turns active. Omitted: [{omitted}]",
-        count.saturating_sub(conversation.omitted.len())
-    )
+    format!("Context: {active} of {count} turns active. Omitted: [{omitted}]")
 }
 
 pub fn select(
@@ -256,38 +264,57 @@ pub fn headline(item: &Value) -> String {
 }
 
 #[must_use]
-pub fn outline(conversation: &Conversation) -> Vec<Turn> {
-    let mut rows = Vec::<Turn>::new();
-    let mut attached = false;
-    for (index, item) in conversation.history.iter().enumerate() {
+pub fn outline(conversation: &Conversation) -> Outline {
+    let mut result = Outline::default();
+    visit(conversation, |item, owner, included, reference| {
+        let bytes = crate::images::text_size(item);
+        if included {
+            result.bytes += bytes;
+        }
+        if reference && included {
+            result.reference = Some(bytes);
+        }
+        let Some(number) = owner else { return };
         if user(item) {
-            let number = rows.len() + 1;
-            rows.push(Turn {
-                bytes: 0,
-                included: !conversation.omitted.contains(&number),
+            result.rows.push(Turn {
                 number,
+                included,
+                bytes: 0,
                 text: headline(item),
             });
-            attached = true;
         }
-        if conversation.notice_starts.contains(&index) {
-            attached = false;
+        if let Some(row) = result.rows.last_mut()
+            && row.number == number
+        {
+            row.bytes += bytes;
         }
-        if attached && let Some(turn) = rows.last_mut() {
-            turn.bytes += crate::images::text_size(item);
-        }
-    }
-    rows
+    });
+    result
 }
 
-// Number against the archive, never the filtered request. A call and its
-// output belong to the same user turn and cannot be separated by selection.
 #[must_use]
 pub fn working(conversation: &Conversation) -> Vec<&Value> {
+    let mut selected = Vec::new();
+    visit(conversation, |item, _, included, reference| {
+        if included {
+            if reference {
+                selected.insert(0, item);
+            } else {
+                selected.push(item);
+            }
+        }
+    });
+    selected
+}
+
+fn visit<'history>(
+    conversation: &'history Conversation,
+    mut emit: impl FnMut(&'history Value, Option<usize>, bool, bool),
+) {
     let mut turn: usize = 0;
+    let mut owner = None;
     let mut included = true;
     let mut calls = std::collections::HashMap::new();
-    let mut selected = Vec::new();
     for (index, item) in conversation.history.iter().enumerate() {
         if let Some(turns) = item.get("inline_context").and_then(Value::as_array)
             && conversation
@@ -301,13 +328,15 @@ pub fn working(conversation: &Conversation) -> Vec<&Value> {
                     .iter()
                     .any(|omitted| number == *omitted)
             }) {
-                selected.insert(0, item);
+                emit(item, None, true, true);
             }
             included = true;
+            owner = None;
             continue;
         }
         if user(item) {
             turn += 1;
+            owner = Some(turn);
             included = !conversation.omitted.contains(&turn);
         }
         if conversation
@@ -318,28 +347,67 @@ pub fn working(conversation: &Conversation) -> Vec<&Value> {
             continue;
         }
         if conversation.notice_starts.contains(&index) {
+            owner = None;
             included = true;
         }
         if let Some(record) = conversation.journal.records.get(&index)
             && let Some(id) = record.get("callId").and_then(Value::as_str)
         {
             if record.get("type").and_then(Value::as_str) == Some("tool_call") {
-                calls.insert(id, included);
+                calls.insert(id, (owner, included));
             } else {
-                if calls.remove(id).is_some_and(|active| active) {
-                    selected.push(item);
+                if let Some((origin, active)) = calls.remove(id) {
+                    emit(item, origin, active, false);
                 }
                 continue;
             }
         }
-        if included {
-            selected.push(item);
-        }
+        emit(item, owner, included, false);
     }
-    selected
 }
 
 #[must_use]
 pub fn user(item: &Value) -> bool {
     item.get("role").and_then(Value::as_str) == Some("user")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Conversation, hand_off, outline, projection, select, working};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn context_after_splits_tracks_only_the_current_reference_and_turns() {
+        let mut conversation = Conversation::default();
+        for number in [1_usize, 2] {
+            let old = json!({"role":"user","content":"archived"});
+            conversation.history.push(old);
+            let end = conversation.history.len();
+            let roles = BTreeSet::new();
+            let cut = projection(&conversation, end, roles);
+            let reference =
+                json!({"role":"developer","content":"summary","inline_context":[number]});
+            hand_off(&mut conversation, cut, reference);
+        }
+        let recent = json!({"role":"user","content":"recent"});
+        conversation.history.push(recent);
+        let initial = outline(&conversation);
+        assert_eq!(initial.rows.len(), 1);
+        let row = initial.rows.first().expect("visible turn");
+        assert_eq!(row.number, 3);
+        assert_eq!(row.text, "recent");
+        let bytes = initial.reference.expect("current reference");
+        assert_eq!(initial.bytes, bytes + row.bytes);
+        select(&mut conversation, 3, false, 3);
+        let omitted = outline(&conversation);
+        assert_eq!(omitted.bytes, bytes);
+        assert!(!omitted.rows.first().expect("restorable").included);
+        select(&mut conversation, 3, true, 3);
+        let expected = working(&conversation)
+            .into_iter()
+            .map(crate::images::text_size)
+            .sum::<usize>();
+        assert_eq!(initial.bytes, expected);
+    }
 }

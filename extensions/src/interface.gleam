@@ -66,11 +66,11 @@ pub fn feedback(event: i.Event) -> String {
     i.Selection(detail) -> "Cannot save selection: " <> detail <> "\n"
     i.Save(detail) -> "\nCannot save conversation: " <> detail
     i.Continued(tokens) -> context("referenced", tokens)
-    i.Manual(tokens) -> context("compacted via /compact", tokens)
+    i.Manual(tokens) -> context("compacted", tokens)
     i.Agent(tokens) -> context("compacted by agent", tokens)
     i.Budget(tokens) -> context("compacted at budget limit", tokens)
     i.Oversized ->
       "Message text and current state exceed the context budget. Nothing was removed. Shorten the message or reduce the included context."
-    i.Turn -> "Choose a completed turn: /omit N or /restore N."
+    i.Turn -> "Use Space in /context to omit or restore a turn."
   }
 }

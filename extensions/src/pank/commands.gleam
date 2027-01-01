@@ -27,15 +27,12 @@ pub type Target {
   Model(String)
   New
   Notice
-  Omit
   Palette
   Reload
-  Restore
   Sessions
   StopJob
   Subagents
   Usage
-  Workflow
   Alias(String)
   PeerNotice
 }

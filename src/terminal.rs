@@ -922,16 +922,13 @@ async fn instruction_command(
         }
         ResolvedTarget::ApiKeys
         | ResolvedTarget::Cache
-        | ResolvedTarget::Workflow
         | ResolvedTarget::Context
         | ResolvedTarget::Extension
         | ResolvedTarget::Job
         | ResolvedTarget::Log
         | ResolvedTarget::Jobs
         | ResolvedTarget::New
-        | ResolvedTarget::Omit
         | ResolvedTarget::Continue
-        | ResolvedTarget::Restore
         | ResolvedTarget::Help
         | ResolvedTarget::Notice
         | ResolvedTarget::PeerNotice
@@ -949,30 +946,25 @@ async fn instruction_command(
 async fn context_command(
     handlers: &std::path::Path,
     settings: &Settings,
-    conversation: &mut Conversation,
+    conversation: &Conversation,
     command: &ResolvedTarget,
-    arguments: &str,
     metrics: &chat::Metrics,
 ) -> Option<String> {
-    let mut words = arguments.split_whitespace();
-    let include = match command {
+    match command {
         ResolvedTarget::Usage => {
             let window = extensions::model_details(settings).context;
             let path = Some(handlers);
             let minimum = extensions::refresh_min_tokens(settings);
             let report = chat::usage_report(conversation, metrics, window, minimum, path).await;
-            return Some(report);
+            Some(report)
         }
         ResolvedTarget::Cache => {
             let journal = &conversation.journal;
             let path = Some(handlers);
             let report = chat::cache_report(&journal.requests, journal.restored, path).await;
-            return Some(report);
+            Some(report)
         }
-        ResolvedTarget::Omit => false,
-        ResolvedTarget::Restore => true,
         ResolvedTarget::ApiKeys
-        | ResolvedTarget::Workflow
         | ResolvedTarget::Context
         | ResolvedTarget::Extension
         | ResolvedTarget::Instructions
@@ -990,18 +982,8 @@ async fn context_command(
         | ResolvedTarget::Palette
         | ResolvedTarget::Subagents
         | ResolvedTarget::Sessions
-        | ResolvedTarget::StopJob => return None,
-    };
-    let number = words.next().map(str::parse::<usize>);
-    if let Some(Ok(turn)) = number
-        && words.next().is_none()
-    {
-        let completed = context::turns(conversation);
-        let notice = context::select(conversation, turn, include, completed);
-        return Some(notice);
+        | ResolvedTarget::StopJob => None,
     }
-    let hint = feedback(handlers, Feedback::Turn).await;
-    Some(hint)
 }
 
 fn split_nonempty(text: &str) -> Vec<String> {
@@ -2343,7 +2325,8 @@ async fn local_action(
             }
         }
         ResolvedTarget::Context => {
-            let turns = context::outline(&state.conversation);
+            let mut turns = context::outline(&state.conversation);
+            turns.reopened = screen.reopened;
             let opened = ui::Message::ContextOpened(turns);
             ui::update(&mut screen.model, opened);
         }
@@ -2400,13 +2383,10 @@ async fn local_action(
             show_text(screen, &message);
         }
         ResolvedTarget::Cache
-        | ResolvedTarget::Workflow
         | ResolvedTarget::Instructions
         | ResolvedTarget::New
-        | ResolvedTarget::Omit
         | ResolvedTarget::Continue
         | ResolvedTarget::Reload
-        | ResolvedTarget::Restore
         | ResolvedTarget::Sessions
         | ResolvedTarget::Usage => return Ok(false),
     }
@@ -2588,12 +2568,10 @@ async fn workflow(
 }
 
 fn session_route(invocation: &commands::Invocation) -> Option<&str> {
-    let slash = commands::invocation_slash(invocation);
     let route = match commands::invocation_target(invocation) {
         ResolvedTarget::New => "new",
         ResolvedTarget::Continue => "resume",
         ResolvedTarget::Sessions => "sessions",
-        ResolvedTarget::Workflow => slash,
         ResolvedTarget::ApiKeys
         | ResolvedTarget::Cache
         | ResolvedTarget::Context
@@ -2607,10 +2585,8 @@ fn session_route(invocation: &commands::Invocation) -> Option<&str> {
         | ResolvedTarget::Model(_)
         | ResolvedTarget::Notice
         | ResolvedTarget::PeerNotice
-        | ResolvedTarget::Omit
         | ResolvedTarget::Palette
         | ResolvedTarget::Reload
-        | ResolvedTarget::Restore
         | ResolvedTarget::StopJob
         | ResolvedTarget::Subagents
         | ResolvedTarget::Usage => return None,
@@ -3041,7 +3017,8 @@ fn draw_initial(resume: bool, terminal: &mut Render<'_>, screen: &mut Screen) ->
 
 fn show_turns(screen: &mut Screen, conversation: &Conversation) {
     if modal::managing(&screen.model.transcript.tools) {
-        let turns = context::outline(conversation);
+        let mut turns = context::outline(conversation);
+        turns.reopened = screen.reopened;
         let changed = ui::Message::ContextChanged(turns);
         ui::update(&mut screen.model, changed);
     }
@@ -3103,39 +3080,24 @@ async fn apply_selections(
 }
 
 async fn handle_context(
-    terminal: &mut Render<'_>,
-    events: &mut Input<'_>,
     screen: &mut Screen,
-    state: &mut session::Session,
+    state: &session::Session,
     command: &ResolvedTarget,
-    args: &str,
 ) -> Result<bool, Error> {
-    if matches!(
-        command,
-        ResolvedTarget::Context | ResolvedTarget::Omit | ResolvedTarget::Restore
-    ) && edits_restricted(screen).await
-    {
+    if matches!(command, ResolvedTarget::Context) && edits_restricted(screen).await {
         return Ok(true);
     }
-    let previous = state.conversation.omitted.clone();
     let metrics = measurements::metrics(&screen.model.measurements);
     if let Some(notice) = context_command(
         &screen.views.handlers,
         &screen.views.settings,
-        &mut state.conversation,
+        &state.conversation,
         command,
-        args,
         metrics,
     )
     .await
     {
         show_text(screen, &notice);
-        if previous != state.conversation.omitted {
-            let failure = save_selection(terminal, events, screen, state).await?;
-            if let Some(warning) = failure {
-                show_text(screen, &warning);
-            }
-        }
         return Ok(true);
     }
     Ok(false)
@@ -3245,7 +3207,7 @@ async fn handle_command(
     let command = commands::invocation_target(invocation);
     let args = commands::invocation_args(invocation);
     if instruction_command(terminal, events, screen, state, command).await?
-        || handle_context(terminal, events, screen, state, command, args).await?
+        || handle_context(screen, state, command).await?
         || local_action(invocation, state, screen, terminal, events).await?
     {
         return Ok(None);

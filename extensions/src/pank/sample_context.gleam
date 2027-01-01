@@ -6,10 +6,22 @@ pub fn context() {
   [
     scenario.Scenario(
       "turns",
-      #(c.Context(1, 2, "", s.Present(12_000), 128_000), [
-        c.Turn(1, 2000, True, False, True, 70, "Review changes"),
-        c.Turn(2, 450, False, True, False, 70, "Run checks"),
-      ]),
+      #(
+        c.Context(
+          1,
+          8000,
+          s.Present(6000),
+          False,
+          2,
+          "",
+          s.Present(12_000),
+          128_000,
+        ),
+        [
+          c.Turn(1, 2000, True, False, True, 70, "Review changes"),
+          c.Turn(2, 450, False, True, False, 70, "Run checks"),
+        ],
+      ),
     ),
     scenario.Scenario(
       "sessions",
@@ -22,7 +34,7 @@ pub fn context() {
 
 pub fn notices() {
   [
-    scenario.Scenario("empty", c.Workflow("/compact", False, True)),
+    scenario.Scenario("empty", c.Workflow("unknown", False, True)),
     scenario.Scenario(
       "usage",
       c.Usage("Usage", s.Present(42_000), 128_000, 50_000, []),

@@ -1,6 +1,6 @@
 use crate::{
     capabilities::render::{self, Panel, Row, Start},
-    context::Turn,
+    context::Outline,
     editor::{Binding, Wheel},
     live, picker,
     sessions::Entry,
@@ -175,7 +175,7 @@ fn choose(history: &mut History, choices: Choices) {
     });
 }
 
-pub fn manage(history: &mut History, rows: Vec<Turn>) {
+pub fn manage(history: &mut History, rows: Outline) {
     let manager = turns::manager(rows);
     let turns = Choices::Turns(manager);
     choose(history, turns);
@@ -212,7 +212,7 @@ pub fn pick(history: &mut History, binding: Binding, key: &str) -> picker::React
     reaction
 }
 
-pub fn refresh(history: &mut History, rows: Vec<Turn>) {
+pub fn refresh(history: &mut History, rows: Outline) {
     if let Some(manager) = manager(history) {
         turns::refresh(manager, rows);
     }

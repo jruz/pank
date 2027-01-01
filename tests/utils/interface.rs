@@ -64,12 +64,10 @@ async fn command_loop(resume: bool) {
             .await
             .expect("checkpoint");
         let commands = [
-            ("/omit 1", "Omitted turn 1"),
             ("/sessions", "Sessions \u{b7} 1"),
             ("/new", "codex/gpt-6.3-astra:medium"),
             ("/continue", " alpha"),
-            ("/context", "Context: 0 of 1 turns active"),
-            ("/restore 1", "Restored turn 1"),
+            ("/context", "Context: 1 of 1 turns active"),
         ];
         run_commands(&commands, true).await;
         return;
@@ -156,9 +154,6 @@ fn verify_replies(text: &str, replies: &[String]) {
 fn verify_session_command(command: &str, text: &str) {
     if command == "/sessions" {
         assert!(text.contains("first"), "{text}");
-    }
-    if command == "/restore 1" {
-        assert!(text.contains("codex/gpt-6.3-astra:medium"));
     }
 }
 

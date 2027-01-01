@@ -531,6 +531,9 @@ pub enum Listing {
 pub enum Heading {
     Context {
         active: usize,
+        bytes: usize,
+        reference: Option<usize>,
+        reopened: bool,
         total: usize,
         notice: String,
         input: Option<u32>,
@@ -585,6 +588,9 @@ fn heading(data: &Heading) -> Value {
     match data {
         Heading::Context {
             active,
+            bytes,
+            reference,
+            reopened,
             total,
             notice,
             input,
@@ -593,6 +599,9 @@ fn heading(data: &Heading) -> Value {
             0,
             [
                 size(*active),
+                size(*bytes),
+                optional(*reference, size),
+                Value::Boolean(*reopened),
                 size(*total),
                 text(notice),
                 optional(*input, count),
@@ -959,6 +968,9 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "Context",
                 &[
                     "active: Int",
+                    "bytes: Int",
+                    "reference: pank/status.Optional(Int)",
+                    "reopened: Bool",
                     "total: Int",
                     "notice: String",
                     "input: pank/status.Optional(Int)",

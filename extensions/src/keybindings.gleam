@@ -96,10 +96,6 @@ fn editing() {
       e.Consume(e.Compact),
     ),
     e.Rule([e.Key("Enter"), e.Draft("/toggle-tools")], e.Consume(e.Chat)),
-    e.Rule(
-      [e.Key("Enter"), e.Streaming, e.Draft("/compact")],
-      e.Latest(e.Queue),
-    ),
     e.Rule([e.Key("Enter"), e.QuotaPaused, e.Draft("")], e.Edit(e.Ignore)),
     e.Rule([e.Key("Enter"), e.Streaming], e.Latest(e.Steer)),
     e.Rule([e.Key("Enter"), e.Prefix("/")], e.Edit(e.Submit)),

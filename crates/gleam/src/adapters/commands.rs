@@ -75,15 +75,12 @@ pub enum Target {
     New,
     Notice,
     PeerNotice,
-    Omit,
     Palette,
     Reload,
-    Restore,
     Sessions,
     StopJob,
     Subagents,
     Usage,
-    Workflow,
     Alias(CommandId),
 }
 
@@ -104,15 +101,12 @@ pub enum ResolvedTarget {
     New,
     Notice,
     PeerNotice,
-    Omit,
     Palette,
     Reload,
-    Restore,
     Sessions,
     StopJob,
     Subagents,
     Usage,
-    Workflow,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -232,15 +226,12 @@ fn resolved_target(target: &Target) -> Option<ResolvedTarget> {
         Target::New => ResolvedTarget::New,
         Target::PeerNotice => ResolvedTarget::PeerNotice,
         Target::Notice => ResolvedTarget::Notice,
-        Target::Omit => ResolvedTarget::Omit,
         Target::Palette => ResolvedTarget::Palette,
         Target::Reload => ResolvedTarget::Reload,
-        Target::Restore => ResolvedTarget::Restore,
         Target::Sessions => ResolvedTarget::Sessions,
         Target::StopJob => ResolvedTarget::StopJob,
         Target::Subagents => ResolvedTarget::Subagents,
         Target::Usage => ResolvedTarget::Usage,
-        Target::Workflow => ResolvedTarget::Workflow,
         Target::Alias(_) => return None,
     };
     Some(resolved)
@@ -566,15 +557,12 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Model", &["String"]),
             ("New", &[]),
             ("Notice", &[]),
-            ("Omit", &[]),
             ("Palette", &[]),
             ("Reload", &[]),
-            ("Restore", &[]),
             ("Sessions", &[]),
             ("StopJob", &[]),
             ("Subagents", &[]),
             ("Usage", &[]),
-            ("Workflow", &[]),
             ("Alias", &["String"]),
             ("PeerNotice", &[]),
         ],
@@ -743,17 +731,14 @@ fn target(value: &Value) -> Result<Target, String> {
         }
         (12, []) => Target::New,
         (13, []) => Target::Notice,
-        (14, []) => Target::Omit,
-        (15, []) => Target::Palette,
-        (16, []) => Target::Reload,
-        (17, []) => Target::Restore,
-        (18, []) => Target::Sessions,
-        (19, []) => Target::StopJob,
-        (20, []) => Target::Subagents,
-        (21, []) => Target::Usage,
-        (22, []) => Target::Workflow,
-        (24, []) => Target::PeerNotice,
-        (23, [Value::Text(id)]) => {
+        (14, []) => Target::Palette,
+        (15, []) => Target::Reload,
+        (16, []) => Target::Sessions,
+        (17, []) => Target::StopJob,
+        (18, []) => Target::Subagents,
+        (19, []) => Target::Usage,
+        (21, []) => Target::PeerNotice,
+        (20, [Value::Text(id)]) => {
             let alias = command_id(id)?;
             Target::Alias(alias)
         }

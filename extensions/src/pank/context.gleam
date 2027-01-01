@@ -138,6 +138,9 @@ pub type Listing {
 pub type Heading {
   Context(
     active: Int,
+    bytes: Int,
+    reference: status.Optional(Int),
+    reopened: Bool,
     total: Int,
     notice: String,
     input: status.Optional(Int),

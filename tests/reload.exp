@@ -420,7 +420,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
             ui.messages.feedback {Session restored}
             ui.activityline.running {gleam test}
             ui.conversation.turn {The checks passed.}
-            ui.context.empty {Nothing to compact yet.}
+            ui.context.empty {Unknown session workflow. Session unchanged.}
             ui.context.turns {1 of 2 turns active}
             ui.context.sessions {Sessions · 1}
             ui.tools.calls {Tools · Main}
@@ -450,11 +450,11 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
         preview ui.statusline.active
         screen "Status: streaming"
         preview ui.context.empty
-        screen "Nothing to compact yet."
+        screen "Unknown session workflow. Session unchanged."
         exec tmux send-keys -t $pane /context Enter
         screen "turns active"
         exec tmux send-keys -t $pane Escape
-        absent "Nothing to compact yet."
+        absent "Unknown session workflow. Session unchanged."
         screen "Status: streaming"
         statusRow {case data.phase { "streaming" -> panic as "cannot preview" _ -> "candidate" }}
         screen "Scenario active"
@@ -517,19 +517,19 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     set ignore [open $home/fixture/.gitignore w]
     puts $ignore "nested/ignored.txt"
     close $ignore
-    exec tmux send-keys -t $pane /re
-    puts [screen "› /reload"]
+    exec tmux send-keys -t $pane /con
+    puts [screen "› /config"]
     exec tmux send-keys -t $pane Down Tab
-    screen "│ /restore "
-    absent "› /restore"
+    screen "│ /context "
+    absent "› /context"
     exec tmux send-keys -t $pane C-u /hel Tab
     screen "│ /help "
     absent "Sessions: /continue"
     exec tmux send-keys -t $pane C-u /hel Enter
     screen "Sessions: /continue"
-    exec tmux send-keys -t $pane /res Enter
-    screen "│ /restore "
-    absent "› /restore"
+    exec tmux send-keys -t $pane /conti Enter
+    screen "│ /continue "
+    absent "› /continue"
     exec tmux send-keys -t $pane C-u "read @nested/old later" Left Left Left Left Left Left Left Left Left
     screen "│ read @nested/old later "
     puts [screen "› @nested/alpha.txt"]
@@ -744,8 +744,11 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     file rename $savedDir.bak $savedDir
     exec tmux send-keys -t $pane "($launch -c; $finish; echo saved-exited:\$result)" Enter
     screen "checkpoint marker"
-    exec tmux send-keys -t $pane "/restore 1" Enter
-    screen "Restored turn 1"
+    exec tmux send-keys -t $pane /context Enter
+    screen "Context: 0 of 1 turns active"
+    exec tmux send-keys -t $pane Space
+    screen "Context: 1 of 1 turns active"
+    exec tmux send-keys -t $pane Escape
     managed "1 of 1"
     quit
     restored saved
@@ -1455,7 +1458,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     exec tmux send-keys -t $pane Escape
     statuses {idle working idle}
     contextFile $home/extensions {{-> workflow(command, empty)} {-> decide(event)}}
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /compact Enter
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /sessions Enter
     screen "Evaluation limit exceeded"
     file delete $home/extensions/context.gleam
     models {[c.preset("invalid")]}
@@ -2415,7 +2418,8 @@ pub fn render(data: s.Status) -> s.Rows {
         settled "$turn answered"
     }
     exec tmux send-keys -t $pane /context Enter
-    screen "Context: 2 of 2 turns active · 72k of 272k tokens left after the last request"
+    screen "Context: 2 of 2 turns active"
+    screen "last input 200k/272k"
     herdr blocked "Select context turns"
     puts [screen "› ✓ 1  first prompt"]
     screen "✓ 2  second prompt"
@@ -2478,8 +2482,8 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "first prompt"
     absent "Agents:"
     exec tmux send-keys -t $pane /context Enter
-    screen "Context: 2 of 2 turns active"
-    puts [screen "› ✓ 1  first prompt"]
+    screen "reference ~"
+    absent "✓ 1  first prompt"
     exec tmux send-keys -t $pane Escape
     absent "turns active"
     set original [glob $home/.config/pank/sessions/project-*/*.jsonl]
@@ -2910,14 +2914,14 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     screen "│ typing "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace
     contextFile $home/extensions {{-> workflow(command, empty)} {-> decide(event)}}
-    exec tmux send-keys -t $pane /compact Enter
+    exec tmux send-keys -t $pane /sessions Enter
     exec tmux send-keys -t $pane draft
     puts [screen "Session unchanged: context.gleam:"]
     screen "│ draft "
-    set manual {{"/compact", True -> c.Notice("Nothing to compact yet.")} {"/compact", True -> c.Handoff} {"/compact", False -> c.Compact} {"/compact", False -> c.Handoff}}
+    set manual {{"sessions" -> c.Pick} {"sessions" -> c.Handoff}}
     contextFile $home/extensions [concat $manual {{c.ResumeSaved(} {c.ResumeSaved(_, _, _, [_, ..], _, _, _, _) -> decide(event)
     c.ResumeSaved(}}]
-    exec tmux send-keys -t $pane C-u /compact Enter probe
+    exec tmux send-keys -t $pane C-u /sessions Enter probe
     screen "│ probe "
     herdr error
     screen "Evaluation limit exceeded"
@@ -2926,7 +2930,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     set previous [glob $savedDir/*.jsonl]
     set original [file rootname [file tail $previous]]
     touch reference-$original
-    exec tmux send-keys -t $pane C-u /compact Enter
+    exec tmux send-keys -t $pane C-u /sessions Enter
     screen "cancel continuation"
     exec tmux send-keys -t $pane Escape
     screen "cancelled"
@@ -2935,7 +2939,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     herdr idle
     set cancelledStates [states]
     if {[lrange $cancelledStates end-1 end] ne {working idle}} {error "Cancellation did not settle: $cancelledStates"}
-    exec tmux send-keys -t $pane /compact Enter
+    exec tmux send-keys -t $pane /sessions Enter
     screen "changed: streaming"
     exec tmux send-keys -t $pane "change direction" Enter pending
     screen "│ pending "
@@ -2948,7 +2952,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
     screen "Background job 2"
     screen "jobs: 2"
-    exec tmux send-keys -t $pane /compact Enter
+    exec tmux send-keys -t $pane /sessions Enter
     screen "changed: streaming"
     puts [screen "jobs: 1"]
     gleam interface [bundledView interface {{Session unchanged:} {Feedback:}}]

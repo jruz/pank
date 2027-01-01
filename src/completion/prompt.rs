@@ -170,14 +170,11 @@ pub fn choose(
                 | ResolvedTarget::New
                 | ResolvedTarget::PeerNotice
                 | ResolvedTarget::Notice
-                | ResolvedTarget::Omit
                 | ResolvedTarget::Reload
-                | ResolvedTarget::Restore
                 | ResolvedTarget::Sessions
                 | ResolvedTarget::StopJob
                 | ResolvedTarget::Subagents
-                | ResolvedTarget::Usage
-                | ResolvedTarget::Workflow => Choice::Invoke(invocation),
+                | ResolvedTarget::Usage => Choice::Invoke(invocation),
             };
             Some(choice)
         }
