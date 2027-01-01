@@ -32,6 +32,8 @@ pub type Binding {
   StopJobs
   StopWorkers
   Submit
+  ToggleFocus
+  ToggleScreen
   ToggleMouse
   ToggleOutput
   ToggleTurn
@@ -86,9 +88,7 @@ pub type Secret {
   Erase
   Clear
   Remove
-  Below
   Save
-  Above
 }
 
 pub type Bindings {

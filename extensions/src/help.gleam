@@ -1,12 +1,10 @@
 import pank/help as h
+import pank/modal as m
 
 pub fn render() -> h.View {
   h.View(
-    title: " Help · Keyboard shortcuts ",
-    help: " ↑↓ scroll · Esc back ",
+    modal: m.view("Help · Keyboard shortcuts", [m.Scroll, m.Fullscreen, m.Back]),
     empty: "No shortcuts",
-    horizontal: 2,
-    vertical: 1,
     key_column: 24,
     sections: [
       h.Section("Any view", [
@@ -46,7 +44,8 @@ pub fn render() -> h.View {
       ]),
       h.Section("Main tools and subagents", [
         h.Shortcut("?", "Open this help"),
-        h.Shortcut("Ctrl+O", "Show or hide output"),
+        h.Shortcut("1 / 2", "Main / subagent tools"),
+        h.Shortcut("Space, Ctrl+O", "Show or hide output"),
         h.Shortcut("Up, Down, PgUp, PgDn", "Scroll"),
         h.Shortcut("Home, End", "Jump to the top or bottom"),
         h.Shortcut("Esc", "Return to chat"),

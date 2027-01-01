@@ -1,3 +1,4 @@
+import pank/modal as m
 import pank/chat as c
 import pank/list
 
@@ -21,7 +22,7 @@ fn card(item) {
 
 pub fn render(data: c.ToolsSnapshot) {
   c.ToolsOutput(
-    c.ToolPanel("Custom tools", "Close", "Empty", 2, 1),
+    c.ToolPanel(m.view("Custom tools", [m.Close]), "Empty", False),
     list.map(data.items, card),
   )
 }

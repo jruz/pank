@@ -211,6 +211,7 @@ pub fn modules(source: &str) -> Vec<Module> {
         primitives::module("pank/sources", sources::SOURCE),
         primitives::module("pank/facts", primitives::FACTS),
         primitives::module("pank/status", ui_schema::STATUS_SOURCE),
+        primitives::modal_module(),
         primitives::module("pank/chat", chat::SOURCE),
         primitives::list_module(),
         primitives::module(

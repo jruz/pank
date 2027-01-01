@@ -225,3 +225,35 @@ pub fn scroll(view: &input::View, colors: &theme::Palette, room: u16) -> io::Res
     }
     Ok(label)
 }
+
+pub fn input_dialog(
+    frame: &mut ratatui::Frame<'_>,
+    view: &input::Dialog,
+    colors: &theme::Palette,
+    state: crate::capabilities::popup::State,
+    searchable: bool,
+) {
+    let panel = render::Panel {
+        fill_height: false,
+        state,
+        searchable,
+        modal: &view.modal,
+        colors,
+    };
+    let top = render::Row { item: 0, offset: 0 };
+
+    let start = match view.focus {
+        Some(item) => render::Start::Reveal { item, top },
+        None => render::Start::Row(top),
+    };
+    let count = view.cards.len();
+    render::overlay(frame, &panel, count, (start, (0, 0)), |index| {
+        let Some(card) = view.cards.get(index) else {
+            return Vec::new();
+        };
+        match rows(card, colors) {
+            Ok(lines) => lines,
+            Err(error) => vec![Line::from(error.to_string())],
+        }
+    });
+}

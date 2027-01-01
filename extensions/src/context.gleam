@@ -1,4 +1,5 @@
 import pank/context as c
+import pank/modal as m
 import pank/status as s
 
 const bytes_per_token = 3
@@ -489,18 +490,18 @@ fn context_title(active, total, bytes, reference, reopened, input, window) {
 pub fn heading(data: c.Heading) -> c.Panel {
   case data {
     c.Context(active, bytes, reference, reopened, total, notice, input, window) -> {
-      let help = case notice, reopened {
-        "", True ->
-          " Fresh reference on next send · Space omit or restore · Esc close "
-        "", False -> " ↑↓ select · Space omit or restore · Esc close · ? help "
-        _, _ -> " " <> notice <> " "
+      let actions = case notice, reopened {
+        "", True -> [
+          m.Notice("Fresh reference on next send"),
+          m.Inclusion,
+          m.Close,
+        ]
+        "", False -> [m.Select, m.Fullscreen, m.Inclusion, m.Close, m.Help]
+        _, _ -> [m.Notice(notice)]
       }
-      c.Panel(
-        context_title(active, total, bytes, reference, reopened, input, window),
-        help,
-        "No individual turns in context",
-        "2 1",
-      )
+      let title =
+        context_title(active, total, bytes, reference, reopened, input, window)
+      c.Panel(m.view(title, actions), "No individual turns in context")
     }
     c.Sessions(command, filter, shown, total, state) -> {
       let counts = case state, filter {
@@ -518,12 +519,7 @@ pub fn heading(data: c.Heading) -> c.Panel {
         c.Ready, "" -> "No saved sessions in this project yet"
         c.Ready, _ -> "No session matches " <> filter
       }
-      c.Panel(
-        " Sessions" <> counts <> query <> " ",
-        " Type to filter · ↑↓ select · Enter " <> command <> " · Esc cancel ",
-        empty,
-        "2 1",
-      )
+      c.Panel(m.picker("Sessions" <> counts <> query, m.Open(command)), empty)
     }
   }
 }

@@ -21,10 +21,16 @@ pub fn job_panel_keeps_commands_in_log_order_test() {
   }
   let entries = fn(commands) {
     let data = d.Obj([d.Field("rows", d.Arr([job(commands)]))])
-    d.array(agent.handle(tools.JobPanel(data)), "entries")
+    let event = tools.JobPanel(data)
+    let panel = agent.handle(event)
+    d.array(panel, "entries")
   }
-  let assert [single] = entries([command(1)])
-  assert d.field(single, "label") == "#7"
+  case entries([command(1)]) {
+    [single] -> {
+      assert d.field(single, "label") == "#7"
+    }
+    _ -> panic as "Expected a single command"
+  }
   case entries([command(1), command(2)]) {
     [first, second] -> {
       assert d.field(first, "path") == "job://7/1"

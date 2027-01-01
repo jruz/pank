@@ -1,4 +1,5 @@
 import pank/editor as e
+import pank/modal as m
 
 fn edit(key: String, action: e.Binding) -> e.Rule(e.Shortcut) {
   e.Rule([e.Key(key)], e.Edit(action))
@@ -16,8 +17,19 @@ fn completion(key: String, action: e.Completion) -> e.Rule(e.Completion) {
   e.Rule([e.Key(key), e.Shift(False), e.Alt(False), e.Control(False)], action)
 }
 
+fn list_key(mode: String, key: String, binding: e.Binding) {
+  e.Rule(
+    [e.Mode(mode), e.Key(key), e.Control(False), e.Alt(False)],
+    e.Edit(binding),
+  )
+}
+
 fn scroll(mode: String, rest: List(e.Rule(e.Shortcut))) {
+  let fullscreen = m.key(m.Fullscreen)
   [
+    list_key(mode, "k", e.Up),
+    list_key(mode, "j", e.Down),
+    list_key(mode, fullscreen, e.ToggleScreen),
     e.Rule([e.Mode(mode), e.Key("Up")], e.Edit(e.Up)),
     e.Rule([e.Mode(mode), e.Key("Down")], e.Edit(e.Down)),
     e.Rule([e.Mode(mode), e.Key("PageUp")], e.Edit(e.PageUp)),
@@ -29,8 +41,25 @@ fn scroll(mode: String, rest: List(e.Rule(e.Shortcut))) {
 }
 
 fn search(mode: String, close: e.Binding, rest: List(e.Rule(e.Shortcut))) {
+  let focus = m.key(m.Focus)
+  let escape = m.key(m.Close)
+  let submit = m.key(m.Run)
+  let list = mode <> "-list"
   [
-    e.Rule([e.Mode(mode), e.Key("Esc")], e.Edit(close)),
+    list_key(mode, focus, e.ToggleFocus),
+    list_key(list, focus, e.ToggleFocus),
+    list_key(list, escape, close),
+    list_key(list, submit, e.Submit),
+    ..scroll(list, [
+      e.Rule([e.Mode(list)], e.Edit(e.Ignore)),
+      ..query(mode, close, rest)
+    ])
+  ]
+}
+
+fn query(mode: String, close: e.Binding, rest: List(e.Rule(e.Shortcut))) {
+  [
+    e.Rule([e.Mode(mode), e.Key(m.key(m.Close))], e.Edit(close)),
     e.Rule([e.Mode(mode), e.Key("Enter")], e.Edit(e.Submit)),
     e.Rule([e.Mode(mode), e.Key("Backspace")], e.Edit(e.Backspace)),
     e.Rule(
@@ -87,15 +116,11 @@ fn editing() {
       e.Model("fast-usage"),
     ),
     e.Rule([e.Key("Enter"), e.Mode("chat"), e.Draft("/palette")], e.OpenPalette),
-    e.Rule([e.Key("Enter"), e.Draft("/tools 0")], e.Consume(e.Chat)),
-    e.Rule([e.Key("Enter"), e.Draft("/tools")], e.Consume(e.Compact)),
-    e.Rule([e.Key("Enter"), e.Draft("/tools 1")], e.Consume(e.Compact)),
-    e.Rule([e.Key("Enter"), e.Draft("/tools 2")], e.Consume(e.Full)),
     e.Rule(
-      [e.Key("Enter"), e.Draft("/toggle-tools"), e.Mode("chat")],
+      [e.Key("Enter"), e.Draft("/tools"), e.Mode("chat")],
       e.Consume(e.Compact),
     ),
-    e.Rule([e.Key("Enter"), e.Draft("/toggle-tools")], e.Consume(e.Chat)),
+    e.Rule([e.Key("Enter"), e.Draft("/tools")], e.Consume(e.Chat)),
     e.Rule([e.Key("Enter"), e.QuotaPaused, e.Draft("")], e.Edit(e.Ignore)),
     e.Rule([e.Key("Enter"), e.Streaming], e.Latest(e.Steer)),
     e.Rule([e.Key("Enter"), e.Prefix("/")], e.Edit(e.Submit)),
@@ -114,10 +139,14 @@ fn editing() {
 }
 
 fn tools(mode: String, rest: List(e.Rule(e.Shortcut))) {
+  let output = m.key(m.Output)
   [
-    e.Rule([e.Mode(mode), e.Key("Esc")], e.Edit(e.Chat)),
+    list_key(mode, "1", e.Compact),
+    list_key(mode, "2", e.Full),
+    list_key(mode, output, e.ToggleOutput),
+    e.Rule([e.Mode(mode), e.Key(m.key(m.Close))], e.Edit(e.Chat)),
     e.Rule(
-      [e.Mode(mode), e.Key("?"), e.Control(False), e.Alt(False)],
+      [e.Mode(mode), e.Key(m.key(m.Help)), e.Control(False), e.Alt(False)],
       e.Edit(e.Help),
     ),
     ..scroll(mode, rest)
@@ -137,10 +166,10 @@ fn overlays() {
   let help =
     scroll("help", [e.Rule([e.Mode("help")], e.Edit(e.Ignore)), ..context])
   [
-    e.Rule([e.Key("Esc"), e.Mode("help")], e.Edit(e.Back)),
-    e.Rule([e.Key("Esc"), e.Mode("context")], e.Edit(e.Chat)),
-    e.Rule([e.Key("?"), e.Mode("context")], e.Edit(e.Help)),
-    e.Rule([e.Key(" "), e.Mode("context")], e.Edit(e.ToggleTurn)),
+    e.Rule([e.Key(m.key(m.Back)), e.Mode("help")], e.Edit(e.Back)),
+    e.Rule([e.Key(m.key(m.Close)), e.Mode("context")], e.Edit(e.Chat)),
+    e.Rule([e.Key(m.key(m.Help)), e.Mode("context")], e.Edit(e.Help)),
+    e.Rule([e.Key(m.key(m.Inclusion)), e.Mode("context")], e.Edit(e.ToggleTurn)),
     e.Rule([e.Key("Enter"), e.Mode("context")], e.Edit(e.ToggleTurn)),
     ..help
   ]
@@ -173,8 +202,9 @@ fn shortcuts() {
 
 pub fn bindings() -> e.Bindings {
   let rest = shortcuts()
+  let palette = search("palette", e.Back, rest)
   e.Bindings(
-    keys: search("palette", e.Back, rest),
+    keys: scroll("list", palette),
     completion: [
       completion("Up", e.Previous),
       completion("Down", e.Next),
@@ -187,8 +217,6 @@ pub fn bindings() -> e.Bindings {
       e.Rule([e.Key("c"), e.Control(True)], e.Close),
       e.Rule([e.Key("Enter")], e.Save),
       e.Rule([e.Key("Delete")], e.Remove),
-      e.Rule([e.Key("Up")], e.Above),
-      e.Rule([e.Key("Down")], e.Below),
       e.Rule([e.Key("Backspace")], e.Erase),
       e.Rule([e.Key("u"), e.Control(True)], e.Clear),
     ],

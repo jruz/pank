@@ -21,6 +21,7 @@ pub mod stop;
 pub mod theme;
 pub mod tools;
 
+pub use crate::adapters::modal::Modal;
 pub use crate::primitives::Imports;
 use crate::{
     primitives::{Error, Module},

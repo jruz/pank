@@ -1,8 +1,9 @@
 use crate::api_keys;
-use crate::capabilities::appearance;
 use crate::capabilities::{api, blocks, commands as command_host, layout, render};
+use crate::capabilities::{appearance, popup};
 use crate::completion::{bindings as rules, menu as completion, prompt};
 use crate::terminal_errors as errors;
+use crate::ui_control;
 use pank_gleam::contracts::scenario::{Catalog, Preview};
 use std::sync::Arc;
 
@@ -473,6 +474,7 @@ async fn start_tools(
     live::update(
         &view,
         chat_view::ToolsSnapshot {
+            window: Some(0..0),
             mode: chat_view::ToolMode::Main,
             expanded: false,
             width: 80,
@@ -1544,6 +1546,7 @@ fn completion_menu(
     model: &ui::Model,
     loading: bool,
     colors: &theme::Palette,
+    keys: Option<&api_keys::Dialog>,
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
     if !is_visible(views, Extension::Input) {
         views.completion = completion::Menu::default();
@@ -1556,7 +1559,10 @@ fn completion_menu(
     let view = live::value(&views.prompt);
     let active = live::value(&views.commands);
     let registry = active.as_deref().map(commands::active_registry);
-    let menu = if loading || modal::open(&model.transcript.tools) {
+    let menu = if loading
+        || keys.is_some()
+        || (model.palette.is_none() && modal::open(&model.transcript.tools))
+    {
         views.completion = completion::Menu::default();
         entry::Menu::Hidden
     } else if let Some(palette) = &model.palette {
@@ -1577,7 +1583,10 @@ fn completion_menu(
         &views.settings,
         registry,
         menu,
-        entry::Panel::Closed,
+        match keys {
+            Some(dialog) => api_keys::panel(dialog)?,
+            None => entry::Panel::Closed,
+        },
         colors,
     );
     live::update(&views.prompt, facts);
@@ -1663,10 +1672,12 @@ fn update_views(
         let snapshot = activity_snapshot(views, model, area.width);
         live::update(&views.activity, snapshot);
     }
-    let modal_width = usize::from(area.width).saturating_sub(6);
+    let limit = popup::size(model.transcript.tools.popup, popup::Size::Wide);
+    let modal_width = popup::width(area.width, limit);
     let tools_data = modal::tools_snapshot(
         &model.transcript.tools,
         modal_width,
+        area.height,
         views.interface.worker_limit,
     );
     live::update(&views.overlays.tools, tools_data);
@@ -1678,6 +1689,7 @@ fn prepare_scene(
     area: ratatui::layout::Size,
     loading: bool,
     prepared: extensions::Layout,
+    keys: Option<&api_keys::Dialog>,
 ) -> Result<Scene, Error> {
     let (area, prepared) = match selected(views) {
         Some(Preview::Layout(size, layout)) => {
@@ -1696,7 +1708,7 @@ fn prepare_scene(
         _ => views.colors.clone(),
     };
     let draft = draft(views, model, area, &spacing, &colors)?;
-    let menu = completion_menu(views, model, loading, &colors)?;
+    let menu = completion_menu(views, model, loading, &colors, keys)?;
     let blocks = prepare_blocks(views, area, &draft, &colors, prepared.blocks)?;
     let composition = position_blocks(area, blocks);
     let selectable = selection_area(&composition);
@@ -1782,17 +1794,30 @@ fn paint_blocks(
     border
 }
 
+fn dialog_focus(
+    keys: Option<&api_keys::Dialog>,
+    model: &ui::Model,
+) -> Option<(popup::State, bool)> {
+    if let Some(dialog) = keys {
+        let state = api_keys::state(dialog);
+        return Some((state, false));
+    }
+    let palette = model.palette.as_ref()?;
+    Some((palette.popup, true))
+}
+
 fn view(
     terminal: &mut ratatui::Terminal<impl ratatui::backend::Backend<Error: Send + Sync + 'static>>,
     views: &mut Views,
     model: &ui::Model,
     loading: bool,
     jobs: Option<&job_view::Viewer>,
+    keys: Option<&api_keys::Dialog>,
 ) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size().map_err(io::Error::other)?;
     views.sample = choose(views);
     let prepared = update_views(views, model, area)?;
-    let mut scene = prepare_scene(views, model, area, loading, prepared)?;
+    let mut scene = prepare_scene(views, model, area, loading, prepared, keys)?;
     let selection = views.sample.take();
     let sample = selection
         .as_ref()
@@ -1813,7 +1838,8 @@ fn view(
     terminal
         .draw(|frame| {
             if let Some(Preview::Log { heading, text }) = sample {
-                log_view::paint(frame, heading, text, None, &scene.colors);
+                let state = popup::State::default();
+                log_view::paint(frame, heading, text, None, &scene.colors, state);
                 return;
             }
             let border = paint_blocks(
@@ -1840,6 +1866,16 @@ fn view(
             let menu = std::mem::take(&mut scene.menu);
             layout::completion(frame, border, menu);
             layout::hyperlinks(frame, &mut views.conversation);
+            if let Some((state, searchable)) = dialog_focus(keys, model) {
+                let prompt = live::value(&views.prompt);
+                return prompt::input_dialog(
+                    frame,
+                    &prompt.dialog,
+                    &scene.colors,
+                    state,
+                    searchable,
+                );
+            }
             if let Some(view) = jobs {
                 return job_view::render(frame, view, &scene.colors);
             }
@@ -1848,7 +1884,8 @@ fn view(
                 if let Some(Preview::Input(_, view)) = sample
                     && !view.dialog.cards.is_empty()
                 {
-                    api_keys::paint(frame, &view.dialog, &scene.colors, 0);
+                    let state = popup::State::default();
+                    prompt::input_dialog(frame, &view.dialog, &scene.colors, state, false);
                 } else {
                     tools = modal::render(
                         frame,
@@ -1902,7 +1939,8 @@ pub async fn input(
         return Ok(ui::Message::Refresh);
     }
     if let Some(view) = &mut screen.log {
-        if job_view::handle(view, event).await {
+        let bindings = live::value(&screen.views.bindings);
+        if job_view::handle(view, event, &bindings).await {
             screen.log = None;
         }
         return Ok(ui::Message::Refresh);
@@ -2147,10 +2185,14 @@ fn prompt_input(model: &ui::Model) -> interface::Prompt {
     }
 }
 fn input_mode(model: &ui::Model) -> &'static str {
-    if model.palette.is_some() {
-        return "palette";
+    if let Some(palette) = &model.palette {
+        return if popup::list(palette.popup) {
+            "palette-list"
+        } else {
+            "palette"
+        };
     }
-    modal::mode(&model.transcript.tools)
+    modal::input_mode(&model.transcript.tools)
 }
 
 fn armed_action(model: &ui::Model, now: tokio::time::Instant) -> &'static str {
@@ -3293,34 +3335,17 @@ where
     B::Error: Send + Sync + 'static,
 {
     deliver_previews(screen);
-    if let Some(dialog) = &screen.api_keys {
-        let colors = screen.views.colors.clone();
-        let state = api_keys::panel(dialog)?;
-        let active = live::value(&screen.views.commands);
-        let registry = active.as_deref().map(commands::active_registry);
-        let data = prompt::facts(
-            &screen.model,
-            &screen.views.settings,
-            registry,
-            entry::Menu::Hidden,
-            state,
-            &colors,
-        );
-        live::update(&screen.views.prompt, data);
-        let view = live::value(&screen.views.prompt);
-        terminal
-            .draw(|frame| api_keys::render(frame, dialog, &view.dialog, &colors))
-            .map_err(io::Error::other)?;
-    } else {
-        let layout = view(
-            terminal,
-            &mut screen.views,
-            &screen.model,
-            loading,
-            screen.log.as_ref(),
-        )?;
-        ui::update(&mut screen.model, layout);
-    }
+    let jobs = screen.log.as_ref();
+    let keys = screen.api_keys.as_ref();
+    let layout = view(
+        terminal,
+        &mut screen.views,
+        &screen.model,
+        loading,
+        jobs,
+        keys,
+    )?;
+    ui::update(&mut screen.model, layout);
     Ok(())
 }
 
@@ -3627,6 +3652,30 @@ fn apply_ready(screen: &mut Screen, turn: &mut session::Turn<'_>) {
     });
 }
 
+fn control(screen: &mut Screen, request: ui_control::Request) {
+    if request.reply.is_closed() {
+        return;
+    }
+    let result = if selected(&screen.views).is_some() {
+        let reason = "Clear the debug_ui preview first".to_owned();
+        Err(reason)
+    } else if screen.api_keys.is_some() {
+        let reason = "Credential dialog is private".to_owned();
+        Err(reason)
+    } else {
+        crate::terminal_control::apply(
+            &mut screen.model,
+            &mut screen.log,
+            request.action,
+            screen.reopened,
+            &screen.views.interface.resume,
+        )
+    };
+    if let Err(_undelivered) = request.reply.send(result) {
+        tracing::debug!("UI request cancelled");
+    }
+}
+
 pub async fn present(
     terminal: &mut Render<'_>,
     screen: &mut Screen,
@@ -3634,10 +3683,18 @@ pub async fn present(
     turn: &mut session::Turn<'_>,
     execution: &mut session::Execution,
 ) -> Result<ui::TurnOutcome, Error> {
+    let (sender, mut controls) = tokio::sync::mpsc::channel(1);
     loop {
         paint(terminal, screen, execution)?;
         let active = Some(&mut *turn);
-        let message = input(events, screen, execution, active).await?;
+        let pending = input(events, screen, execution, active);
+        let message = tokio::select! {
+            message = ui_control::TERMINAL.scope(sender.clone(), pending) => message?,
+            Some(request) = controls.recv() => {
+                control(screen, request);
+                ui::Message::Refresh
+            }
+        };
         let updated = matches!(message, ui::Message::Agent(session::Event::Update(_)));
         if !updated {
             apply_ready(screen, turn);

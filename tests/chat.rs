@@ -1034,10 +1034,16 @@ async fn preview_turn(server: &net::TcpListener, id: usize) {
         .and_then(serde_json::Value::as_str)
         .expect("preview request");
     let args = match name {
+        "live tools" => serde_json::json!({"action":"open","modal":"tools"}),
         "clear" | "list" => serde_json::json!({"action":name}),
         scenario => serde_json::json!({"action":"show","scenario":scenario}),
     };
-    exa::call(request, id, "debug_ui", &args).await;
+    let tool = if name == "live tools" {
+        "ui_control"
+    } else {
+        "debug_ui"
+    };
+    exa::call(request, id, tool, &args).await;
     let (response, result, _) = capture(server).await;
     let output = result
         .get("input")
@@ -1054,7 +1060,15 @@ async fn preview_turn(server: &net::TcpListener, id: usize) {
         }
         return;
     }
-    assert_eq!(output, "Preview updated");
+    if name == "live tools" {
+        let state: serde_json::Value = serde_json::from_str(output).expect("live state");
+        assert_eq!(
+            state,
+            serde_json::json!({"modal":"tools","focus":"list","fullscreen":false,"state":{"page":"main","expanded":false}})
+        );
+    } else {
+        assert_eq!(output, "Preview updated");
+    }
     respond(response, "updated").await;
 }
 

@@ -42,6 +42,8 @@ pub enum Binding {
     StopJobs,
     StopWorkers,
     Submit,
+    ToggleFocus,
+    ToggleScreen,
     ToggleMouse,
     ToggleOutput,
     ToggleTurn,
@@ -51,7 +53,7 @@ pub enum Binding {
     WordRight,
     Yank,
 }
-const BINDING: [(&str, Binding); 41] = [
+const BINDING: [(&str, Binding); 43] = [
     ("Back", Binding::Back),
     ("Backspace", Binding::Backspace),
     ("Bottom", Binding::Bottom),
@@ -85,6 +87,8 @@ const BINDING: [(&str, Binding); 41] = [
     ("StopJobs", Binding::StopJobs),
     ("StopWorkers", Binding::StopWorkers),
     ("Submit", Binding::Submit),
+    ("ToggleFocus", Binding::ToggleFocus),
+    ("ToggleScreen", Binding::ToggleScreen),
     ("ToggleMouse", Binding::ToggleMouse),
     ("ToggleOutput", Binding::ToggleOutput),
     ("ToggleTurn", Binding::ToggleTurn),
@@ -115,18 +119,14 @@ pub enum Secret {
     Backspace,
     Clear,
     Delete,
-    Down,
     Submit,
-    Up,
 }
-const SECRET: [(&str, Secret); 7] = [
+const SECRET: [(&str, Secret); 5] = [
     ("Close", Secret::Back),
     ("Erase", Secret::Backspace),
     ("Clear", Secret::Clear),
     ("Remove", Secret::Delete),
-    ("Below", Secret::Down),
     ("Save", Secret::Submit),
-    ("Above", Secret::Up),
 ];
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Gesture {
@@ -224,6 +224,7 @@ pub struct Mouse {
 pub(super) const SOURCE: &str = include_str!("../../../../extensions/src/pank/editor.gleam");
 pub fn keys_modules(source: &str) -> Vec<Module> {
     vec![
+        primitives::modal_module(),
         primitives::module("pank/editor", SOURCE),
         primitives::module("keybindings", source),
         primitives::module(

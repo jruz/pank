@@ -1,6 +1,10 @@
-use crate::capabilities::render;
-use crate::{command_output, jobs, log_view, theme, tool_policy};
+use crate::capabilities::{
+    popup::{self, safe},
+    render,
+};
+use crate::{command_output, completion::bindings, jobs, log_view, theme, tool_policy};
 use crossterm::event::{Event, KeyCode, KeyEventKind};
+use pank_gleam::contracts::editor::Bindings;
 use pank_gleam::contracts::tools::Event as Policy;
 use ratatui::{
     Frame,
@@ -25,19 +29,19 @@ struct Entry {
 #[derive(serde::Deserialize)]
 struct Panel {
     confirmation: Vec<(String, String)>,
-    controls: Vec<(String, String)>,
     empty: String,
     entries: Vec<Entry>,
+    modal: pank_gleam::contracts::Modal,
 }
 
 pub struct Viewer {
     confirming: bool,
     file: PathBuf,
-    heading: String,
     index: usize,
     log: Option<log_view::Viewer>,
     message: String,
     panel: Panel,
+    popup: popup::State,
     registry: jobs::Registry,
 }
 
@@ -51,18 +55,14 @@ async fn panel(registry: &jobs::Registry, file: &std::path::Path) -> Result<Pane
 }
 
 pub async fn open(registry: jobs::Registry, file: PathBuf) -> Result<Viewer, String> {
-    let path = file.as_path();
-    let source = Some(path);
-    let heading = jobs::dispatch(&registry, source, "jobs", "").await;
-
     let panel = panel(&registry, &file).await?;
     Ok(Viewer {
+        popup: popup::State::default(),
         registry,
         file,
         panel,
         index: 0,
         confirming: false,
-        heading,
         message: String::new(),
         log: None,
     })
@@ -125,8 +125,6 @@ async fn apply(view: &mut Viewer, name: String) -> Result<bool, String> {
     }
     match (action.as_str(), view.panel.entries.get(view.index)) {
         ("close", _) => return Ok(true),
-        ("up", _) => view.index = view.index.saturating_sub(1),
-        ("down", _) if view.index + 1 < view.panel.entries.len() => view.index += 1,
         ("open", Some(entry)) => {
             let registry = std::sync::Arc::clone(&view.registry);
             let source = view.file.clone();
@@ -140,9 +138,34 @@ async fn apply(view: &mut Viewer, name: String) -> Result<bool, String> {
     Ok(false)
 }
 
-pub async fn handle(view: &mut Viewer, event: Event) -> bool {
+pub fn position(view: &Viewer) -> (&'static str, popup::State, Option<usize>) {
+    if let Some(log) = &view.log {
+        let (state, cursor) = log_view::position(log);
+        return ("log", state, cursor);
+    }
+    let cursor = (view.index < view.panel.entries.len()).then_some(view.index);
+    ("jobs", view.popup, cursor)
+}
+
+pub fn navigate(view: &mut Viewer, binding: crate::editor::Binding) -> bool {
     if let Some(log) = &mut view.log {
-        if log_view::handle(log, event).await {
+        return log_view::navigate(log, binding);
+    }
+    let count = view.panel.entries.len();
+    if view.confirming || !popup::navigate(&mut view.popup, &mut view.index, count, binding) {
+        return false;
+    }
+    view.message.clear();
+    true
+}
+
+pub fn back(view: &mut Viewer) -> bool {
+    !std::mem::take(&mut view.confirming) && view.log.take().is_none()
+}
+
+pub async fn handle(view: &mut Viewer, event: Event, keys: &Bindings) -> bool {
+    if let Some(log) = &mut view.log {
+        if log_view::handle(log, event, keys).await {
             view.log = None;
             refresh(view).await;
         }
@@ -157,6 +180,12 @@ pub async fn handle(view: &mut Viewer, event: Event) -> bool {
     } else {
         format!("{:?}", key.code)
     };
+    if !view.confirming
+        && let Some(binding) = bindings::navigation(key, &name, keys)
+        && navigate(view, binding)
+    {
+        return false;
+    }
     match apply(view, name).await {
         Ok(close) => close,
         Err(error) => {
@@ -166,49 +195,25 @@ pub async fn handle(view: &mut Viewer, event: Event) -> bool {
     }
 }
 
-fn safe(text: &str) -> Span<'static> {
-    Span::raw(
-        text.chars()
-            .filter(|ch| !ch.is_control())
-            .collect::<String>(),
-    )
-}
-
 fn footer(view: &Viewer, colors: &theme::Palette, width: usize) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
     let controls = if view.confirming
         && let Some(entry) = selected(view)
     {
-        rows.push(
-            Line::from(safe(&entry.confirm))
-                .fg(colors.warning)
-                .bold()
-                .centered(),
-        );
+        let question = safe(&entry.confirm);
+        let line = Line::from(question).fg(colors.warning).bold().centered();
+        rows.push(line);
         &view.panel.confirmation
     } else {
         if !view.message.is_empty() {
-            rows.push(Line::from(safe(&view.message)).centered());
+            let message = safe(&view.message);
+            let line = Line::from(message).centered();
+            rows.push(line);
         }
-        &view.panel.controls
+        &view.panel.modal.controls
     };
-    let mut line = Line::default();
-    for (key, action) in controls {
-        let key = safe(key).fg(colors.accent).bold();
-        let label = safe(action).fg(colors.text);
-        if line.width() > 0 {
-            if line.width() + key.width() + label.width() + 5 > width {
-                rows.push(line.centered());
-                line = Line::default();
-            } else {
-                line.push_span("    ");
-            }
-        }
-        line.push_span(key);
-        line.push_span(" ");
-        line.push_span(label);
-    }
-    rows.push(line.centered());
+    let shortcuts = popup::shortcuts(controls, colors, width);
+    rows.extend(shortcuts);
     rows
 }
 
@@ -227,58 +232,41 @@ fn job_row(entry: &Entry, focused: bool, colors: &theme::Palette, width: usize) 
     if width >= status.width() + 14 {
         let space = width - status.width() - 1;
         line = render::fit_line(line, space - 2, "\u{2026}");
-        line.push_span(" ".repeat(space - line.width()));
+        let fill = " ".repeat(space - line.width());
+        line.push_span(fill);
         line.push_span(status);
         line.push_span(" ");
     } else {
         line = render::fit_line(line, width, "\u{2026}");
-        line.push_span(" ".repeat(width.saturating_sub(line.width())));
     }
-    if focused { line.bg(colors.panel) } else { line }
+    line
 }
 
 pub fn render(frame: &mut Frame<'_>, view: &Viewer, colors: &theme::Palette) {
     if let Some(log) = &view.log {
         return log_view::render(frame, log, colors);
     }
-    let title = Line::from(vec![Span::raw(" "), safe(&view.heading), Span::raw(" ")])
-        .fg(colors.accent)
-        .bold();
-    let width = usize::from(render::popup_width(frame, 76));
-    let hints = footer(view, colors, width);
+    let limit = popup::size(view.popup, popup::Size::Standard);
+    let width = popup::width(frame.area().width, limit);
     let count = view.panel.entries.len();
-    let height = (count + hints.len() + 3).max(9);
-    let area = render::popup(frame, 76, height, title);
-    let room = usize::from(area.height).saturating_sub(hints.len());
-    let padding = room.saturating_sub(1).min(3);
-    let available = room - padding;
-    let first = view
-        .index
-        .saturating_sub(available.midpoint(0))
-        .min(count.saturating_sub(available));
-    let mut rows = Vec::new();
-    if padding >= 2 {
-        rows.push(Line::default());
-    }
+    let dialog = popup::Dialog {
+        tabs: popup::tabs(&view.panel.modal, colors),
+        title: popup::heading(&view.panel.modal.title, colors),
+        limit,
+        footer: footer(view, colors, width),
+    };
     if count == 0 {
-        rows.push(
-            Line::from(safe(&view.panel.empty))
-                .fg(colors.muted)
-                .centered(),
-        );
+        let empty = safe(&view.panel.empty);
+        let line = Line::from(empty).fg(colors.muted).centered();
+        let lines = std::iter::once(line);
+        return render::list(frame, dialog, colors, 1, None, lines);
     }
-    for (index, entry) in view
+    let lines = view
         .panel
         .entries
         .iter()
         .enumerate()
-        .skip(first)
-        .take(available)
-    {
-        rows.push(job_row(entry, index == view.index, colors, width));
-    }
-    let footer_start = room.saturating_sub(usize::from(padding == 3));
-    rows.resize_with(footer_start, Line::default);
-    rows.extend(hints);
-    render::rows(frame, area, rows);
+        .map(|(index, entry)| job_row(entry, index == view.index, colors, width));
+    let cursor = Some(view.index);
+    render::list(frame, dialog, colors, count, cursor, lines);
 }

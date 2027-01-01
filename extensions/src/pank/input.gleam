@@ -1,4 +1,5 @@
 import pank/editor
+import pank/modal as m
 
 pub type Preset {
   Preset(provider: String, model: String, effort: String, default_effort: Bool)
@@ -75,14 +76,13 @@ pub type Span {
   Span(style: String, text: String)
 }
 
+pub type Focus {
+  NoFocus
+  Focused(Int)
+}
+
 pub type Dialog {
-  Dialog(
-    title: String,
-    help: String,
-    horizontal: Int,
-    vertical: Int,
-    cards: List(List(List(Span))),
-  )
+  Dialog(modal: m.Modal, focus: Focus, cards: List(List(List(Span))))
 }
 
 pub type Selection {

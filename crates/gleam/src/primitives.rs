@@ -73,6 +73,11 @@ pub fn module(name: &str, source: &str) -> Module {
     }
 }
 
+pub(super) fn modal_module() -> Module {
+    let source = include_str!("../../../extensions/src/pank/modal.gleam");
+    module("pank/modal", source)
+}
+
 pub(super) fn list_module() -> Module {
     let source = include_str!("../../../extensions/src/pank/list.gleam");
     module("pank/list", source)

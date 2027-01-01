@@ -119,6 +119,7 @@ pub fn modules(source: &str) -> Vec<Module> {
             "pank/document",
             include_str!("../../../../extensions/src/pank/document.gleam"),
         ),
+        primitives::modal_module(),
         primitives::module(
             "pank/tools",
             include_str!("../../../../extensions/src/pank/tools.gleam"),

@@ -1,14 +1,9 @@
-use crate::{
-    capabilities::render::{self, Panel, Row, Start},
-    completion::{bindings, prompt},
-    secrets, theme,
-};
+use crate::{capabilities::popup, completion::bindings, secrets};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use pank_gleam::contracts::{
     editor::{Bindings, Secret as Action},
     input,
 };
-use ratatui::{Frame, text::Line};
 use std::io;
 use tokio::task::JoinHandle;
 
@@ -38,7 +33,12 @@ pub struct Dialog {
     entries: Vec<secrets::Status>,
     index: usize,
     notice: Option<String>,
+    popup: popup::State,
     state: State,
+}
+
+pub fn state(dialog: &Dialog) -> popup::State {
+    dialog.popup
 }
 
 async fn load(names: Vec<String>) -> Listing {
@@ -58,6 +58,7 @@ pub fn open(view: &input::View) -> io::Result<Dialog> {
     let listing = load(names);
     let task = tokio::spawn(listing);
     Ok(Dialog {
+        popup: popup::State::default(),
         changed: false,
         entries: Vec::new(),
         index: 0,
@@ -129,8 +130,6 @@ fn select(dialog: &mut Dialog, action: Action) {
         return;
     };
     match action {
-        Action::Up => dialog.index = dialog.index.saturating_sub(1),
-        Action::Down => dialog.index = (dialog.index + 1).min(dialog.entries.len() - 1),
         Action::Submit => {
             let draft = String::new();
             dialog.state = State::Edit(draft);
@@ -174,6 +173,7 @@ fn press(dialog: &mut Dialog, bindings: &Bindings, key: KeyEvent) -> bool {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     if let KeyCode::Char(ch) = key.code
+        && matches!(dialog.state, State::Edit(_))
         && !ctrl
     {
         if !alt {
@@ -187,6 +187,14 @@ fn press(dialog: &mut Dialog, bindings: &Bindings, key: KeyEvent) -> bool {
     } else {
         format!("{:?}", key.code)
     };
+    if matches!(dialog.state, State::List)
+        && let Some(binding) = bindings::navigation(key, &name, bindings)
+    {
+        let count = dialog.entries.len();
+        if popup::navigate(&mut dialog.popup, &mut dialog.index, count, binding) {
+            return false;
+        }
+    }
     let event = bindings::secret(key, &name);
     bindings::action(&event, &bindings.secrets).is_some_and(|action| apply(dialog, action))
 }
@@ -247,42 +255,4 @@ pub fn panel(dialog: &Dialog) -> io::Result<input::Panel> {
         }
     };
     Ok(state)
-}
-pub fn render(
-    frame: &mut Frame<'_>,
-    dialog: &Dialog,
-    view: &input::Dialog,
-    colors: &theme::Palette,
-) {
-    paint(
-        frame,
-        view,
-        colors,
-        if matches!(dialog.state, State::List) {
-            dialog.index
-        } else {
-            0
-        },
-    );
-}
-
-pub fn paint(frame: &mut Frame<'_>, view: &input::Dialog, colors: &theme::Palette, item: usize) {
-    let panel = Panel {
-        help: &view.help,
-        spacing: &view.spacing,
-        title: &view.title,
-    };
-    let top = Row { item: 0, offset: 0 };
-
-    let start = Start::Reveal { item, top };
-    let count = view.cards.len();
-    render::overlay(frame, &panel, count, (start, (0, 0)), |index| {
-        let Some(card) = view.cards.get(index) else {
-            return Vec::new();
-        };
-        match prompt::rows(card, colors) {
-            Ok(lines) => lines,
-            Err(error) => vec![Line::from(error.to_string())],
-        }
-    });
 }

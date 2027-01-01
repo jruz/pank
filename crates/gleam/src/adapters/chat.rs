@@ -84,6 +84,7 @@ fn feature_modules(name: &'static str, source: &str, entry: &'static str) -> Vec
         primitives::module("pank/sources", super::sources::SOURCE),
         primitives::module("pank/status", STATUS_SOURCE),
         primitives::list_module(),
+        primitives::modal_module(),
         primitives::module("pank/chat", SOURCE),
         primitives::module(
             "pank/scenario",
@@ -493,6 +494,7 @@ pub enum ToolMode {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ToolsSnapshot {
+    pub window: Option<std::ops::Range<usize>>,
     pub mode: ToolMode,
     pub expanded: bool,
     pub width: usize,
@@ -501,15 +503,14 @@ pub struct ToolsSnapshot {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ToolPanel {
-    pub title: String,
-    pub help: String,
+    pub modal: super::modal::Modal,
     pub empty: String,
-    pub horizontal: u16,
-    pub vertical: u16,
+    pub fill_height: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ToolsOutput {
+    pub window: Option<std::ops::Range<usize>>,
     pub panel: ToolPanel,
     pub cards: Vec<Node>,
 }
@@ -1093,16 +1094,14 @@ fn decode_tool_panel(value: &Value) -> Result<ToolPanel, String> {
         let error = "Expected ToolPanel".to_owned();
         return Err(error);
     };
-    let [title, help, empty, horizontal, vertical] = record.fields.as_ref() else {
+    let [modal, empty, fill_height] = record.fields.as_ref() else {
         let error = "Invalid ToolPanel".to_owned();
         return Err(error);
     };
     Ok(ToolPanel {
-        title: decode_text(title, "ToolPanel.title")?,
-        help: decode_text(help, "ToolPanel.help")?,
+        modal: super::modal::decode(modal)?,
         empty: decode_text(empty, "ToolPanel.empty")?,
-        horizontal: decode_u16(horizontal, "ToolPanel.horizontal")?,
-        vertical: decode_u16(vertical, "ToolPanel.vertical")?,
+        fill_height: decode_bool(fill_height, "ToolPanel.fill_height")?,
     })
 }
 
@@ -1203,7 +1202,9 @@ fn render_tools(
     snapshot: &ToolsSnapshot,
 ) -> Result<ToolsOutput, String> {
     let input = schema::encode(snapshot, TOOLS_SNAPSHOT);
-    tools(program, modules, input)
+    let mut output = tools(program, modules, input)?;
+    output.window.clone_from(&snapshot.window);
+    Ok(output)
 }
 
 pub(super) fn tools(
@@ -1220,6 +1221,7 @@ pub(super) fn tools(
         return Err(error);
     };
     Ok(ToolsOutput {
+        window: None,
         panel: decode_tool_panel(panel)?,
         cards: run::items(cards)
             .map(decode_node)
@@ -1575,11 +1577,9 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         &[(
             "ToolPanel",
             &[
-                "title: String",
-                "help: String",
+                "modal: pank/modal.Modal",
                 "empty: String",
-                "horizontal: Int",
-                "vertical: Int",
+                "fill_height: Bool",
             ],
         )],
     )?;

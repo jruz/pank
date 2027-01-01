@@ -1,3 +1,4 @@
+use crate::capabilities::popup;
 use crate::{
     capabilities::render::{self, Panel, Row, Start},
     context::Outline,
@@ -61,6 +62,7 @@ pub struct History {
     pub help: Option<Scroll>,
     pub log: tool_log::History,
     pub mode: Mode,
+    pub popup: popup::State,
     pub scroll: Scroll,
     pub selector: Option<Selector>,
     pub worker_expanded: bool,
@@ -83,6 +85,9 @@ pub struct Renderers<'views> {
 }
 
 fn show(history: &mut History, mode: Mode) {
+    if mode == Mode::Chat || history.mode == Mode::Chat {
+        history.popup = popup::State::default();
+    }
     history.help = None;
     history.mode = mode;
     history.scroll = Scroll::default();
@@ -243,6 +248,13 @@ pub fn shows_workers(history: &History) -> bool {
     history.mode == Mode::Full
 }
 
+pub fn input_mode(history: &History) -> &'static str {
+    match mode(history) {
+        "sessions" if popup::list(history.popup) => "sessions-list",
+        current => current,
+    }
+}
+
 pub fn mode(history: &History) -> &'static str {
     if history.help.is_some() {
         return "help";
@@ -271,6 +283,9 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         }
         Binding::Back => history.help = None,
         _ if !open(history) => return false,
+        Binding::ToggleFocus | Binding::ToggleScreen => {
+            return popup::change(&mut history.popup, binding);
+        }
         Binding::Up => shift(history, 1, 0),
         Binding::Down => shift(history, 0, 1),
         Binding::PageUp => shift(history, 10, 0),
@@ -367,10 +382,30 @@ fn worker_item(worker: &tool_log::Snapshot) -> chat::ToolCardItem {
     chat::ToolCardItem::Worker(boxed)
 }
 
+fn call_window(history: &History, height: u16) -> std::ops::Range<usize> {
+    let total = tool_log::recent(&history.log).len();
+    let page = usize::from(height).max(10);
+    let anchor = match history.scroll.place {
+        Place::Bottom => total,
+        Place::At(Item::Call(index), _) => total.saturating_sub(index + 1),
+        Place::Top | Place::At(_, _) => 0,
+    };
+    let chunk = anchor.div_euclid(page) * page;
+    let first = chunk.saturating_sub(page);
+    let last = total.min(chunk + 2 * page);
+    total - last..total - first
+}
+
 #[must_use]
-pub fn tools_snapshot(history: &History, width: usize, worker_limit: usize) -> chat::ToolsSnapshot {
+pub fn tools_snapshot(
+    history: &History,
+    width: usize,
+    height: u16,
+    worker_limit: usize,
+) -> chat::ToolsSnapshot {
     if history.help.is_some() || history.selector.is_some() || history.mode == Mode::Chat {
         return chat::ToolsSnapshot {
+            window: Some(0..0),
             mode: chat::ToolMode::Main,
             expanded: false,
             width,
@@ -378,11 +413,15 @@ pub fn tools_snapshot(history: &History, width: usize, worker_limit: usize) -> c
         };
     }
     if history.mode != Mode::Full {
-        let items = tool_log::recent(&history.log)
+        let window = call_window(history, height);
+        let items = window
+            .clone()
+            .rev()
             .filter_map(|index| entry_item(&history.log, index))
             .collect();
         return chat::ToolsSnapshot {
             mode: chat::ToolMode::Main,
+            window: Some(window),
             expanded: history.expanded,
             width,
             items,
@@ -399,6 +438,7 @@ pub fn tools_snapshot(history: &History, width: usize, worker_limit: usize) -> c
         }
     }
     chat::ToolsSnapshot {
+        window: None,
         mode: chat::ToolMode::Subagents,
         expanded: history.worker_expanded,
         width,
@@ -414,7 +454,8 @@ pub fn update(
     columns: u16,
 ) -> io::Result<()> {
     if let Some(selector) = &history.selector {
-        let width = usize::from(columns).saturating_sub(6);
+        let limit = popup::size(history.popup, popup::Size::Wide);
+        let width = popup::width(columns, limit);
         let data = match &selector.choices {
             Choices::Sessions(picker) => {
                 let now = std::time::SystemTime::now()
@@ -462,10 +503,6 @@ fn items(history: &History, limit: usize) -> Vec<Item> {
             Choices::Turns(manager) => (0..turns::count(manager)).map(Item::Turn).collect(),
         };
         return rows;
-    }
-    if history.mode != Mode::Full {
-        let calls = tool_log::recent(&history.log).map(Item::Call).collect();
-        return calls;
     }
     history
         .workers
@@ -567,9 +604,11 @@ fn render_help(
     scroll: Scroll,
 ) -> Scroll {
     let panel = Panel {
-        help: &view.help,
-        spacing: &view.spacing,
-        title: &view.title,
+        state: history.popup,
+        fill_height: false,
+        searchable: false,
+        modal: &view.modal,
+        colors,
     };
     let items = &[Item::Help];
     let start = opening(history, items, scroll.place);
@@ -587,12 +626,13 @@ fn render_help(
 fn context_panel(view: &View) -> policy::Panel {
     let mut panel = live::value(view);
     if let Some(error) = live::error(view, crate::handoff::FILE) {
-        panel.help = error
+        let message = error
             .lines()
             .take(2)
             .map(str::trim)
             .collect::<Vec<_>>()
             .join(" ");
+        panel.modal.controls = vec![(String::new(), message)];
     }
     panel
 }
@@ -605,13 +645,15 @@ fn render_tools(
     items: &[Item],
     scroll: Scroll,
 ) -> Scroll {
-    let spacing = format!("{} {}", output.panel.horizontal, output.panel.vertical);
+    let limit = popup::size(history.popup, popup::Size::Wide);
+    let width = popup::width(frame.area().width, limit);
     let panel = Panel {
-        help: &output.panel.help,
-        spacing: &spacing,
-        title: &output.panel.title,
+        state: history.popup,
+        fill_height: output.panel.fill_height,
+        searchable: false,
+        modal: &output.panel.modal,
+        colors,
     };
-    let width = usize::from(frame.area().width).saturating_sub(6);
     let start = opening(history, items, scroll.place);
     let moves = (scroll.up, scroll.down);
     let count = items.len().max(1);
@@ -630,7 +672,16 @@ fn render_tools(
             }
         }
     });
-    row.map_or(scroll, |position| anchored(items, position))
+    let Some(position) = row else { return scroll };
+    let mut next = anchored(items, position);
+    if matches!(next.place, Place::Top)
+        && let Some(window) = &output.window
+        && window.end < tool_log::recent(&history.log).len()
+        && let Some(first) = items.first()
+    {
+        next.place = Place::At(*first, 0);
+    }
+    next
 }
 
 pub fn render(
@@ -665,13 +716,24 @@ pub fn render(
         return render_help(frame, history, colors, help, scroll);
     }
     let limit = renderers.worker_limit;
-    let items = items(history, limit);
     if history.selector.is_none() {
         let Some(output) = live::value(renderers.tools) else {
             return scroll;
         };
-        return render_tools(frame, history, colors, &output, &items, scroll);
+        let items = match &output.window {
+            Some(window) => window.clone().rev().map(Item::Call).collect(),
+            None => items(history, limit),
+        };
+        let next = render_tools(frame, history, colors, &output, &items, scroll);
+        let expected =
+            (history.mode == Mode::Compact).then(|| call_window(history, frame.area().height));
+        return if output.window == expected {
+            next
+        } else {
+            scroll
+        };
     }
+    let items = items(history, limit);
     let content = context_panel(renderers.context);
     render_context(frame, history, colors, &content, &items, scroll)
 }
@@ -684,9 +746,11 @@ fn render_context(
     scroll: Scroll,
 ) -> Scroll {
     let panel = Panel {
-        help: &content.help,
-        spacing: &content.spacing,
-        title: &content.title,
+        state: history.popup,
+        fill_height: false,
+        searchable: mode(history) == "sessions",
+        modal: &content.modal,
+        colors,
     };
     let start = opening(history, items, scroll.place);
     let moves = (scroll.up, scroll.down);

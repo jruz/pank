@@ -424,7 +424,7 @@ pub fn nested_tools(runtime: &Runtime) -> impl Iterator<Item = (&str, tools::Cap
         let name = schema.get("name")?.as_str()?;
         let action = runtime.tools.actions.get(name)?;
         match action {
-            Capability::Compact | Capability::Codemode => None,
+            Capability::Compact | Capability::Codemode | Capability::UiControl => None,
             Capability::Read
             | Capability::Search(_)
             | Capability::Shell

@@ -1,18 +1,20 @@
 import pank/chat as c
 import pank/list
+import pank/modal as m
 import pank/status as s
 
 pub fn panel(mode: c.ToolMode) -> c.ToolPanel {
-  let name = case mode {
-    c.MainTools -> "Main"
-    c.SubagentTools -> "Subagents"
-  }
   c.ToolPanel(
-    title: " Tools · " <> name <> " ",
-    help: " ↑↓ scroll · Ctrl+O output · Esc close · ? help ",
+    modal: m.tabbed(
+      "Tools",
+      [
+        m.Tab("1 Main", mode == c.MainTools),
+        m.Tab("2 Subagents", mode == c.SubagentTools),
+      ],
+      [m.Scroll, m.Fullscreen, m.Output, m.Close, m.Help],
+    ),
     empty: "No tool calls yet",
-    horizontal: 2,
-    vertical: 1,
+    fill_height: True,
   )
 }
 

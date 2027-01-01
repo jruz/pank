@@ -81,9 +81,8 @@ pub struct Span {
 pub type Rows = Vec<Vec<Span>>;
 #[derive(Default, Serialize, Deserialize)]
 pub struct Dialog {
-    pub title: String,
-    pub help: String,
-    pub spacing: String,
+    pub modal: super::modal::Modal,
+    pub focus: Option<usize>,
     pub cards: Vec<Rows>,
 }
 #[derive(Serialize, Deserialize)]
@@ -119,6 +118,7 @@ pub fn scenarios(_: Nil) -> List(scenario.Scenario(#(List(String), i.Facts))) { 
 pub fn modules(source: &str) -> Vec<Module> {
     vec![
         primitives::module("pank/editor", editor::SOURCE),
+        primitives::modal_module(),
         primitives::module("pank/input", SOURCE),
         primitives::module(
             "pank/scenario",
@@ -273,16 +273,15 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "Span",
         &[("Span", &["style: String", "text: String"])],
     )?;
+    schema::variants(module, "Focus", &[("NoFocus", &[]), ("Focused", &["Int"])])?;
     schema::variants(
         module,
         "Dialog",
         &[(
             "Dialog",
             &[
-                "title: String",
-                "help: String",
-                "horizontal: Int",
-                "vertical: Int",
+                "modal: pank/modal.Modal",
+                "focus: Focus",
                 "cards: List(List(List(Span)))",
             ],
         )],
@@ -343,27 +342,30 @@ fn rows(value: &Value) -> Result<Rows, String> {
     list(value, |row| list(row, span))
 }
 fn dialog(value: &Value) -> Result<Dialog, String> {
-    let (
-        _,
-        [
-            Value::Text(title),
-            Value::Text(help),
-            Value::Integer(x),
-            Value::Integer(y),
-            cards,
-        ],
-    ) = parts(value)?
-    else {
+    let (_, [modal, focus, cards]) = parts(value)? else {
         let reason = "input.gleam: invalid dialog".to_owned();
         return Err(reason);
     };
-    let x = u16::try_from(*x).map_err(|e| e.to_string())?;
-    let y = u16::try_from(*y).map_err(|e| e.to_string())?;
+    let focus = match parts(focus)? {
+        (0, []) => None,
+        (1, [Value::Integer(index)]) => {
+            let item = usize::try_from(*index).map_err(|error| error.to_string())?;
+            Some(item)
+        }
+        _ => {
+            let reason = "input.gleam: invalid focus".to_owned();
+            return Err(reason);
+        }
+    };
+    let cards = list(cards, rows)?;
+    if focus.is_some_and(|index| index >= cards.len()) {
+        let reason = "input.gleam: focus outside dialog".to_owned();
+        return Err(reason);
+    }
     Ok(Dialog {
-        title: title.to_string(),
-        help: help.to_string(),
-        spacing: format!("{x} {y}"),
-        cards: list(cards, rows)?,
+        modal: super::modal::decode(modal)?,
+        focus,
+        cards,
     })
 }
 fn provider(value: &Value) -> Result<String, String> {

@@ -24,6 +24,7 @@ pub enum Wheel {
 #[derive(Default)]
 pub struct Palette {
     pub offset: i64,
+    pub popup: crate::capabilities::popup::State,
     pub query: Editor,
 }
 
@@ -148,6 +149,8 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::Queue
         | Binding::Steer
         | Binding::ToggleMouse
+        | Binding::ToggleScreen
+        | Binding::ToggleFocus
         | Binding::ToggleOutput
         | Binding::ToggleTurn
         | Binding::Submit

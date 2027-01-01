@@ -27,6 +27,7 @@ pub fn modules(source: &str) -> Vec<Module> {
         primitives::module("pank/facts", primitives::FACTS),
         primitives::module("pank/sources", super::sources::SOURCE),
         primitives::module("pank/status", STATUS),
+        primitives::modal_module(),
         primitives::module("pank/context", TYPES),
         primitives::module(
             "pank/scenario",
@@ -573,10 +574,8 @@ pub struct Overlay {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Panel {
-    pub title: String,
-    pub help: String,
+    pub modal: super::modal::Modal,
     pub empty: String,
-    pub spacing: String,
     pub rows: Vec<Vec<Span>>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -771,13 +770,7 @@ fn panel(
             Err(reason)
         };
     };
-    let [
-        Value::Text(title),
-        Value::Text(help),
-        Value::Text(empty),
-        Value::Text(spacing),
-    ] = r.fields.as_ref()
-    else {
+    let [modal, Value::Text(empty)] = r.fields.as_ref() else {
         return {
             let reason = "Invalid panel".into();
             Err(reason)
@@ -795,10 +788,8 @@ fn panel(
         })
         .collect::<Result<_, String>>()?;
     Ok(Panel {
-        title: title.to_string(),
-        help: help.to_string(),
+        modal: super::modal::decode(modal)?,
         empty: empty.to_string(),
-        spacing: spacing.to_string(),
         rows,
     })
 }
@@ -1022,15 +1013,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     schema::variants(
         module,
         "Panel",
-        &[(
-            "Panel",
-            &[
-                "title: String",
-                "help: String",
-                "empty: String",
-                "spacing: String",
-            ],
-        )],
+        &[("Panel", &["modal: pank/modal.Modal", "empty: String"])],
     )?;
     schema::variants(
         module,

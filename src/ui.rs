@@ -216,11 +216,13 @@ pub fn reported(model: &Model) -> herdr::State {
     model.state
 }
 
-fn filter_palette(model: &mut Model, binding: editor::Binding, name: &str) {
+pub fn filter_palette(model: &mut Model, binding: editor::Binding, name: &str) {
     let Some(palette) = &mut model.palette else {
         return;
     };
-    if matches!(binding, editor::Binding::Ignore) {
+    if matches!(binding, editor::Binding::Ignore)
+        || crate::capabilities::popup::change(&mut palette.popup, binding)
+    {
         return;
     }
     if matches!(binding, editor::Binding::Back) {

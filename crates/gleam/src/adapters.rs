@@ -15,6 +15,7 @@ pub(crate) mod interface;
 pub(crate) mod layout;
 pub(crate) mod lifecycle;
 pub(crate) mod listener;
+pub(crate) mod modal;
 pub(crate) mod panel;
 pub(crate) mod provider;
 pub(crate) mod scenario;

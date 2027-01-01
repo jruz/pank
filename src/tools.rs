@@ -127,6 +127,8 @@ pub enum Capability {
     Search(crate::search::Kind),
     Sessions(Query),
     Shell,
+    #[serde(rename = "ui_control")]
+    UiControl,
     Usage,
     Write,
 }

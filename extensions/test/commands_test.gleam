@@ -78,7 +78,7 @@ Instructions: /instructions  /reload
 Jobs: /jobs
 Messages between sessions: /messenger
 Delegation: /subagents
-Tools: /toggle-tools (Alt+O)  /tools 0|1|2 (Ctrl+1)
+Tools: /tools (Alt+O)
 CI watches: /woodpecker
 Codex models: /codex-models
 Shortcuts: ? on an empty draft or in tool views

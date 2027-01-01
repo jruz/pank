@@ -31,7 +31,10 @@ pub enum Preview {
     Input(Vec<String>, Box<input::View>),
     Interface(Box<interface::Interface>),
     Layout(layout::Size, layout::Layout),
-    Log { heading: String, text: String },
+    Log {
+        heading: super::modal::Modal,
+        text: String,
+    },
     Messages(Vec<chat::MessageRow>),
     Notice(String),
     Panel(panel::Rows),

@@ -9,6 +9,7 @@ pub struct Palette {
     pub border: Style,
     pub code: Color,
     pub input: Style,
+    pub modal: Modal,
     pub muted: Color,
     pub number: Color,
     pub panel: Color,
@@ -20,6 +21,19 @@ pub struct Palette {
     pub text: Color,
     pub user: Style,
     pub warning: Color,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Modal {
+    pub action: Style,
+    pub active: Style,
+    pub backdrop: Style,
+    pub border: Style,
+    pub key: Style,
+    pub selected: Style,
+    pub surface: Style,
+    pub tab: Style,
+    pub title: Style,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -139,6 +153,17 @@ fn palette(colors: &Colors<'_>, styles: BTreeMap<String, Style>) -> Result<Palet
         border: get("input.border")?,
         input: get("input.text")?,
         code: required(colors, "code")?,
+        modal: Modal {
+            action: get("modal.action")?,
+            backdrop: get("modal.backdrop")?,
+            border: get("modal.border")?,
+            key: get("modal.key")?,
+            selected: get("modal.selected")?,
+            surface: get("modal.surface")?,
+            tab: get("modal.tab")?,
+            active: get("modal.tab.active")?,
+            title: get("modal.title")?,
+        },
         muted: required(colors, "muted")?,
         number: required(colors, "number")?,
         panel: required(colors, "panel")?,

@@ -1,3 +1,4 @@
+import pank/modal as m
 import pank/status
 
 pub type Worker {
@@ -177,7 +178,7 @@ pub type Card {
 }
 
 pub type Panel {
-  Panel(title: String, help: String, empty: String, spacing: String)
+  Panel(modal: m.Modal, empty: String)
 }
 
 pub type Span {

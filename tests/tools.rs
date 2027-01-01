@@ -187,6 +187,7 @@ async fn tools_contract() {
                 "sessions_list",
                 "sessions_read",
                 "sessions_search",
+                "ui_control",
                 "write",
             ]
         );

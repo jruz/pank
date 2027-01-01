@@ -1,5 +1,6 @@
 import pank/document as d
 import pank/list
+import pank/modal as m
 import pank/tools as t
 
 const blocked =
@@ -103,23 +104,16 @@ pub fn handle(event: t.Event) -> d.Json {
       })
     t.JobPanel(data) -> {
       let rows = d.array(data, "rows")
-      let close = shortcut("Esc", "Close")
       let controls = case rows {
-        [] -> [close]
-        _ -> [
-          shortcut("↑↓", "Select"),
-          shortcut("Enter", "View log"),
-          shortcut("x", "Stop job"),
-          close,
-        ]
+        [] -> [m.Fullscreen, m.Close]
+        _ -> [m.Select, m.Fullscreen, m.ViewLog, m.StopJob, m.Close]
       }
+      let view = m.view("Background jobs", controls)
+      let confirmation = m.controls([m.ConfirmStop, m.Cancel])
       d.Obj([
         d.Field("empty", d.Str("No background jobs.")),
-        d.Field("controls", d.Arr(controls)),
-        d.Field(
-          "confirmation",
-          d.Arr([shortcut("y", "Stop"), shortcut("Esc", "Cancel")]),
-        ),
+        d.Field("modal", modal(view)),
+        d.Field("confirmation", hints(confirmation)),
         d.Field("entries", d.Arr(entries(rows, []))),
       ])
     }
@@ -130,10 +124,23 @@ pub fn handle(event: t.Event) -> d.Json {
         _ -> "  line " <> cursor
       }
       let help = case editing {
-        True -> "  /" <> query
-        False -> "  / search  n/N match  e/E error  f follow  y copy  q back"
+        True -> [m.Find, m.Cancel]
+        False -> [
+          m.Search,
+          m.Match,
+          m.ErrorMatch,
+          m.Follow,
+          m.Fullscreen,
+          m.Copy,
+          m.Back,
+        ]
       }
-      d.Str(path <> position <> help <> "  " <> message)
+      let title = case editing {
+        True -> "/" <> query <> "▏"
+        False -> path <> position
+      }
+      let view = m.view(title <> "  " <> message, help)
+      modal(view)
     }
     _ -> d.Null
   }
@@ -564,8 +571,26 @@ fn line(item: d.Json, view: String) -> String {
   }
 }
 
-fn shortcut(key, label) {
-  d.Arr([d.Str(key), d.Str(label)])
+fn modal(view: m.Modal) {
+  d.Obj([
+    d.Field("title", d.Str(view.title)),
+    d.Field("separator", d.Str(view.separator)),
+    d.Field(
+      "tabs",
+      d.Arr(
+        list.map(view.tabs, fn(tab) {
+          d.Arr([d.Str(tab.label), d.Flag(tab.active)])
+        }),
+      ),
+    ),
+    d.Field("controls", hints(view.controls)),
+  ])
+}
+
+fn hints(actions: List(m.Hint)) {
+  d.Arr(
+    list.map(actions, fn(hint) { d.Arr([d.Str(hint.key), d.Str(hint.label)]) }),
+  )
 }
 
 fn entries(rows, acc) {
@@ -710,9 +735,7 @@ fn log_key(key: String, editing: Bool) -> String {
     True, "Backspace" -> "delete"
     True, _ -> "insert"
     False, "q" | False, "Esc" -> "close"
-    False, "Up" | False, "k" -> "up"
-    False, "Down" | False, "j" -> "down"
-    False, "f" -> "follow"
+    False, " " -> "follow"
     False, "/" -> "search"
     False, "n" -> "find"
     False, "N" -> "previous"

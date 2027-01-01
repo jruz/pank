@@ -1,8 +1,11 @@
-use crate::{command_output, jobs, theme, tool_policy};
+use crate::capabilities::{popup, render};
+use crate::{command_output, completion::bindings, jobs, theme, tool_policy};
 use base64::Engine as _;
 use crossterm::event::{Event, KeyCode, KeyEventKind};
+use pank_gleam::contracts::Modal;
+use pank_gleam::contracts::editor::{Binding, Bindings};
 use pank_gleam::contracts::tools::Event as Policy;
-use ratatui::{Frame, style::Stylize as _};
+use ratatui::Frame;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 
@@ -10,10 +13,11 @@ pub struct Viewer {
     cursor: Option<usize>,
     editing: bool,
     file: PathBuf,
-    heading: String,
+    heading: Modal,
     message: String,
     offset: usize,
     path: String,
+    popup: popup::State,
     query: String,
     registry: jobs::Registry,
     text: String,
@@ -29,6 +33,7 @@ async fn policy(view: &Viewer, event: Policy) -> Result<String, String> {
 
 pub async fn open(registry: jobs::Registry, file: PathBuf, args: &str) -> Result<Viewer, String> {
     let mut view = Viewer {
+        popup: popup::State::default(),
         registry,
         file,
         offset: 0,
@@ -38,7 +43,7 @@ pub async fn open(registry: jobs::Registry, file: PathBuf, args: &str) -> Result
         query: String::new(),
         editing: false,
         message: String::new(),
-        heading: String::new(),
+        heading: Modal::default(),
     };
     let path = args.to_owned();
     let event = Policy::LogReference(path);
@@ -60,7 +65,11 @@ async fn heading(view: &mut Viewer) -> Result<(), String> {
         query: view.query.clone(),
         message: view.message.clone(),
     };
-    view.heading = policy(view, event).await?;
+    let file = view.file.as_path();
+    let source = Some(file);
+    view.heading = tool_policy::request(source, event)
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -70,7 +79,7 @@ async fn update(view: &mut Viewer) -> Result<(), command_output::Error> {
     if !warning.is_empty() && view.message != warning {
         warning.clone_into(&mut view.message);
         if let Err(error) = heading(view).await {
-            view.heading = error;
+            view.heading.title = error;
         }
     }
     let (text, offset) = command_output::live(log, view.offset).await?;
@@ -81,7 +90,7 @@ async fn update(view: &mut Viewer) -> Result<(), command_output::Error> {
 
 pub async fn refresh(view: &mut Viewer) {
     if let Err(error) = update(view).await {
-        view.heading = error.to_string();
+        view.heading.title = error.to_string();
     }
 }
 
@@ -113,6 +122,10 @@ fn jump(view: &Viewer, pattern: &str, reverse: bool) -> Result<usize, String> {
         .ok_or_else(|| "No match".to_owned())
 }
 
+pub fn position(view: &Viewer) -> (popup::State, Option<usize>) {
+    (view.popup, view.cursor)
+}
+
 async fn apply(view: &mut Viewer, key: &str) -> Result<bool, String> {
     let event = Policy::LogKey {
         key: key.to_owned(),
@@ -121,10 +134,7 @@ async fn apply(view: &mut Viewer, key: &str) -> Result<bool, String> {
     let action = policy(view, event).await?;
     view.message.clear();
     let end = view.text.lines().count().saturating_sub(1);
-    let current = match view.cursor {
-        Some(index) => index,
-        None => end,
-    };
+
     match action.as_str() {
         "close" => return Ok(true),
         "search" => {
@@ -146,15 +156,7 @@ async fn apply(view: &mut Viewer, key: &str) -> Result<bool, String> {
             let index = jump(view, &pattern, action == "prior-error")?;
             view.cursor = Some(index);
         }
-        "follow" => view.cursor = None,
-        "up" | "down" => {
-            let index = if action == "up" {
-                current.saturating_sub(1)
-            } else {
-                end.min(current + 1)
-            };
-            view.cursor = Some(index);
-        }
+        "follow" => view.cursor = view.cursor.is_none().then_some(end),
         "copy" => {
             clipboard(&view.text).map_err(|error| error.to_string())?;
             view.message.push_str("Copied");
@@ -165,7 +167,23 @@ async fn apply(view: &mut Viewer, key: &str) -> Result<bool, String> {
     Ok(false)
 }
 
-pub async fn handle(view: &mut Viewer, event: Event) -> bool {
+pub fn navigate(view: &mut Viewer, binding: Binding) -> bool {
+    let count = view.text.lines().count();
+    let mut index = match view.cursor {
+        Some(selected) => selected,
+        None => count.saturating_sub(1),
+    };
+    if !popup::navigate(&mut view.popup, &mut index, count, binding) {
+        return false;
+    }
+    if !matches!(binding, Binding::ToggleScreen) {
+        view.cursor = Some(index);
+    }
+    view.message.clear();
+    true
+}
+
+pub async fn handle(view: &mut Viewer, event: Event, keys: &Bindings) -> bool {
     let Event::Key(key) = event else {
         return false;
     };
@@ -177,50 +195,58 @@ pub async fn handle(view: &mut Viewer, event: Event) -> bool {
     } else {
         format!("{:?}", key.code)
     };
-    match apply(view, &name).await {
-        Ok(true) => return true,
-        Ok(false) => {}
-        Err(error) => view.message = error,
+    if view.editing
+        || !bindings::navigation(key, &name, keys).is_some_and(|binding| navigate(view, binding))
+    {
+        match apply(view, &name).await {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(error) => view.message = error,
+        }
     }
     if let Err(error) = heading(view).await {
-        view.heading = error;
+        view.heading.title = error;
     }
     false
 }
 
 pub fn render(frame: &mut Frame<'_>, view: &Viewer, colors: &theme::Palette) {
-    paint(frame, &view.heading, &view.text, view.cursor, colors);
+    paint(
+        frame,
+        &view.heading,
+        &view.text,
+        view.cursor,
+        colors,
+        view.popup,
+    );
 }
 pub fn paint(
     frame: &mut Frame<'_>,
-    heading: &str,
+    heading: &Modal,
     text: &str,
     cursor: Option<usize>,
     colors: &theme::Palette,
+    state: popup::State,
 ) {
-    let title = ratatui::text::Line::from(heading).fg(colors.accent).bold();
-    let area = crate::capabilities::render::popup(frame, 104, 22, title);
-    let height = usize::from(area.height);
-    let middle = height.midpoint(0);
-    let first = match cursor {
-        None => text.lines().count().saturating_sub(height),
-        Some(index) => index.saturating_sub(middle),
+    let limit = popup::size(state, popup::Size::Wide);
+    let width = popup::width(frame.area().width, limit);
+    let footer = popup::shortcuts(&heading.controls, colors, width);
+    let dialog = popup::Dialog {
+        tabs: popup::tabs(heading, colors),
+        title: popup::heading(&heading.title, colors),
+        limit,
+        footer,
     };
-    let mut rows = Vec::new();
-    for (index, line) in text.lines().enumerate().skip(first).take(height) {
+    let count = text.lines().count();
+    let lines = text.lines().enumerate().map(|(index, line)| {
         let safe = line
             .chars()
             .filter(|ch| !ch.is_control())
             .collect::<String>();
         let numbered = format!("{:>6}  {safe}", index + 1);
-        let row = ratatui::text::Line::from(numbered);
-        rows.push(if cursor == Some(index) {
-            row.reversed()
-        } else {
-            row
-        });
-    }
-    crate::capabilities::render::rows(frame, area, rows);
+        ratatui::text::Line::from(numbered)
+    });
+    render::list(frame, dialog, colors, count, cursor, lines);
 }
 
 pub fn clipboard(text: &str) -> io::Result<()> {

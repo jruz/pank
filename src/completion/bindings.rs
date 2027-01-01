@@ -1,5 +1,5 @@
 use crossterm::event::{KeyEvent, KeyModifiers};
-use pank_gleam::contracts::editor::{Condition, Rule};
+use pank_gleam::contracts::editor::{Binding, Bindings, Condition, Rule, Shortcut};
 
 pub struct Event<'event> {
     pub armed: &'event str,
@@ -21,6 +21,16 @@ pub fn secret(key: KeyEvent, name: &str) -> Event<'_> {
         phase: "idle",
         armed: "false",
         draft: "",
+    }
+}
+
+#[must_use]
+pub fn navigation(key: KeyEvent, name: &str, bindings: &Bindings) -> Option<Binding> {
+    let mut event = secret(key, name);
+    event.mode = "list";
+    match action(&event, &bindings.keys)? {
+        Shortcut::Key { binding, .. } => Some(binding),
+        Shortcut::Command(_) | Shortcut::Palette { .. } | Shortcut::SelectModel { .. } => None,
     }
 }
 

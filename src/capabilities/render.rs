@@ -1,10 +1,12 @@
+use super::popup;
 use crate::{highlight, theme::Palette};
 use pank_gleam::contracts::chat;
 use ratatui::{
-    layout::{Margin, Rect},
+    Frame,
+    layout::{Constraint, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap},
 };
 use std::collections::BTreeMap;
 
@@ -42,9 +44,11 @@ pub struct Document {
 }
 
 pub struct Panel<'text> {
-    pub help: &'text str,
-    pub spacing: &'text str,
-    pub title: &'text str,
+    pub colors: &'text Palette,
+    pub fill_height: bool,
+    pub modal: &'text pank_gleam::contracts::Modal,
+    pub searchable: bool,
+    pub state: popup::State,
 }
 
 #[derive(Clone, Copy)]
@@ -420,34 +424,66 @@ pub fn overlay<Card>(
     panel: &Panel<'_>,
     count: usize,
     (start, moves): (Start, (usize, usize)),
-    card: Card,
+    mut card: Card,
 ) -> Option<Row>
 where
     Card: FnMut(usize) -> Vec<Line<'static>>,
 {
-    let mut values = panel.spacing.split_whitespace().map(str::parse::<u16>);
-    let (Some(Ok(horizontal)), Some(Ok(vertical))) = (values.next(), values.next()) else {
+    let limit = popup::size(panel.state, popup::Size::Wide);
+    let columns = popup::inner_width(frame.area().width, limit);
+    let width = usize::from(columns);
+    let mut title = popup::heading(&panel.modal.title, panel.colors);
+    if panel.searchable {
+        let focus = if popup::list(panel.state) {
+            " \u{b7} List"
+        } else {
+            " \u{b7} Search"
+        };
+        let span = Span::styled(focus, panel.colors.modal.title);
+        title.push_span(span);
+    }
+    let dialog = popup::Dialog {
+        title,
+        tabs: popup::tabs(panel.modal, panel.colors),
+        limit,
+        footer: popup::shortcuts(&panel.modal.controls, panel.colors, width),
+    };
+    if width == 0 {
         return None;
-    };
-    let margin = Margin {
-        horizontal,
-        vertical,
-    };
-    let canvas = frame.area();
-    let area = canvas.inner(margin);
-    let border = Block::bordered()
-        .title(panel.title)
-        .title_bottom(panel.help);
-    let inner = border.inner(area);
-    frame.render_widget(Clear, canvas);
-    frame.render_widget(border, area);
-    let page = usize::from(inner.height);
+    }
     let mut list = List {
-        card,
+        card: |index| {
+            let mut rows = card(index);
+            if let Start::Reveal { item, .. } = start
+                && index == item
+                && let Some(line) = rows.first_mut()
+            {
+                let row = std::mem::take(line);
+                *line = popup::selected(row, panel.colors, width);
+            }
+            rows
+        },
         cards: BTreeMap::new(),
         count,
-        width: inner.width,
+        width: columns,
     };
+    let rows = popup::maximum(frame.area().height);
+    let maximum = usize::from(rows);
+    let mut lines = maximum;
+    if !panel.fill_height {
+        lines = 0;
+        for index in 0..count.min(maximum) {
+            lines += measured(&mut list, index);
+            if lines >= maximum {
+                break;
+            }
+        }
+    }
+    let inner = popup(dialog, frame, panel.colors, lines);
+    if inner.is_empty() {
+        return None;
+    }
+    let page = usize::from(inner.height);
     let row = position(&mut list, start, moves, page);
     let mut blocks = Vec::new();
     let mut total = 0;
@@ -824,39 +860,100 @@ pub fn nodes(
     Ok(lines)
 }
 
-pub fn popup_width(frame: &ratatui::Frame<'_>, width: u16) -> u16 {
-    width
-        .min(frame.area().width.saturating_sub(4))
-        .saturating_sub(4)
+fn capped(size: usize, limit: u16) -> u16 {
+    u16::try_from(size).map_or(limit, |value| value.min(limit))
 }
 
-pub fn popup(
-    frame: &mut ratatui::Frame<'_>,
-    width: u16,
-    lines: usize,
-    title: Line<'_>,
-) -> ratatui::layout::Rect {
+fn padded(line: Line<'static>) -> Line<'static> {
+    let mut title = Line::from(" ");
+    title.extend(line.spans);
+    title.push_span(" ");
+    title
+}
+
+pub fn popup(dialog: popup::Dialog, frame: &mut Frame<'_>, colors: &Palette, lines: usize) -> Rect {
     let canvas = frame.area();
-    let width = popup_width(frame, width) + 4;
-    let limit = canvas.height.saturating_sub(canvas.height.div_euclid(4));
-    let height = u16::try_from(lines.saturating_add(2))
-        .unwrap_or(u16::MAX)
-        .min(limit);
-    let area = canvas.centered(
-        ratatui::layout::Constraint::Length(width),
-        ratatui::layout::Constraint::Length(height),
-    );
-    let border = Block::bordered()
-        .border_type(ratatui::widgets::BorderType::Rounded)
-        .title(title)
-        .padding(ratatui::widgets::Padding::horizontal(1));
+    let width = popup::outer_width(canvas.width, dialog.limit);
+    let limit = popup::maximum(canvas.height);
+    let needed = lines.saturating_add(dialog.footer.len() + 4).max(11);
+    let height = match dialog.limit {
+        popup::Size::Screen => canvas.height,
+        popup::Size::Wide | popup::Size::Standard => capped(needed, limit),
+    };
+    let horizontal = Constraint::Length(width);
+    let vertical = Constraint::Length(height);
+    let area = canvas.centered(horizontal, vertical);
+    let backdrop = colors.modal.backdrop;
+    if area != canvas && backdrop != Style::new() {
+        let muted = Style::reset().patch(backdrop);
+        frame.buffer_mut().set_style(canvas, muted);
+    }
+    let inset = Padding::horizontal(1);
+    let mut border = Block::bordered()
+        .style(colors.modal.surface)
+        .border_style(colors.modal.border)
+        .border_type(BorderType::Rounded)
+        .padding(inset);
+    let tabs = dialog.tabs.width();
+    if tabs > 0 {
+        let left = padded(dialog.tabs);
+        border = border.title(left);
+    }
+    if tabs == 0 || tabs + dialog.title.width() + 7 <= usize::from(width) {
+        let right = padded(dialog.title).right_aligned();
+        border = border.title(right);
+    }
     let inner = border.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(border, area);
-    inner
+    let max_hints = inner.height.saturating_sub(1);
+    let count = dialog.footer.len();
+    let hints = capped(count, max_hints);
+    let room = inner.height - hints;
+    let padding = room.saturating_sub(1).min(2);
+    let footer = Rect::new(inner.x, inner.bottom() - hints, inner.width, hints);
+    let widget = Paragraph::new(dialog.footer);
+    frame.render_widget(widget, footer);
+    Rect::new(
+        inner.x,
+        inner.y + u16::from(padding >= 2),
+        inner.width,
+        room - padding,
+    )
 }
 
-pub fn rows(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, rows: Vec<Line<'_>>) {
-    let widget = Paragraph::new(rows);
-    frame.render_widget(widget, area);
+pub fn list<Lines>(
+    frame: &mut Frame<'_>,
+    dialog: popup::Dialog,
+    colors: &Palette,
+    count: usize,
+    cursor: Option<usize>,
+    lines: Lines,
+) where
+    Lines: Iterator<Item = Line<'static>>,
+{
+    let area = popup(dialog, frame, colors, count);
+    let height = usize::from(area.height);
+    let width = usize::from(area.width);
+    let last = count.saturating_sub(height);
+    let middle = height.midpoint(0);
+    let first = cursor.map_or(last, |index| index.saturating_sub(middle).min(last));
+    let visible = lines
+        .enumerate()
+        .skip(first)
+        .take(height)
+        .map(|(index, line)| {
+            if cursor == Some(index) {
+                popup::selected(line, colors, width)
+            } else {
+                line
+            }
+        })
+        .collect();
+    rows(frame, area, visible);
+}
+
+fn rows(frame: &mut Frame<'_>, area: Rect, rows: Vec<Line<'_>>) {
+    let body = Paragraph::new(rows);
+    frame.render_widget(body, area);
 }

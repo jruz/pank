@@ -610,7 +610,7 @@ fn snapshot(history: &History, entry: &Arc<Invocation>, agent: Option<&str>) -> 
     }
 }
 
-pub fn recent(history: &History) -> impl Iterator<Item = usize> {
+pub fn recent(history: &History) -> impl ExactSizeIterator<Item = usize> {
     (0..history.entries.len()).rev()
 }
 

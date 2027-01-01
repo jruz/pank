@@ -458,10 +458,8 @@ pub struct HelpSection {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct HelpView {
-    pub title: String,
-    pub help: String,
+    pub modal: super::modal::Modal,
     pub empty: String,
-    pub spacing: String,
     pub key_column: NonZeroU16,
     pub sections: Vec<HelpSection>,
 }
@@ -509,6 +507,7 @@ pub fn command_modules(source: &str) -> Vec<Module> {
 
 pub fn help_modules(source: &str) -> Vec<Module> {
     vec![
+        primitives::modal_module(),
         primitives::module("pank/help", HELP_SOURCE),
         primitives::module(
             "pank/scenario",
@@ -671,11 +670,8 @@ pub(super) fn validate_help(module: &gleam_core::ast::TypedModule) -> Result<(),
         &[(
             "View",
             &[
-                "title: String",
-                "help: String",
+                "modal: pank/modal.Modal",
                 "empty: String",
-                "horizontal: Int",
-                "vertical: Int",
                 "key_column: Int",
                 "sections: List(Section)",
             ],
@@ -996,11 +992,8 @@ pub(super) fn render_help(
     let (
         _,
         [
-            Value::Text(title),
-            Value::Text(help),
+            modal,
             Value::Text(empty),
-            Value::Integer(horizontal),
-            Value::Integer(vertical),
             Value::Integer(key_column),
             sections,
         ],
@@ -1009,21 +1002,18 @@ pub(super) fn render_help(
         let reason = "help.gleam: invalid help view".to_owned();
         return Err(reason);
     };
-    if title.trim().is_empty() {
+    let modal = super::modal::decode(modal)?;
+    if modal.title.is_empty() {
         let reason = "help.gleam: title must not be empty".to_owned();
         return Err(reason);
     }
-    let horizontal = u16::try_from(*horizontal).map_err(|error| error.to_string())?;
-    let vertical = u16::try_from(*vertical).map_err(|error| error.to_string())?;
     let column = u16::try_from(*key_column).map_err(|error| error.to_string())?;
     let key_column = NonZeroU16::new(column)
         .ok_or_else(|| "help.gleam: key_column must be positive".to_owned())?;
     let parsed_sections = list(sections, help_section)?;
     let view = HelpView {
-        title: title.to_string(),
-        help: help.to_string(),
+        modal,
         empty: empty.to_string(),
-        spacing: format!("{horizontal} {vertical}"),
         key_column,
         sections: parsed_sections,
     };

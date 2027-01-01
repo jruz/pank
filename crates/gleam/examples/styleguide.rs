@@ -87,6 +87,14 @@ fn status(text: &str) -> Line {
         .collect()
 }
 
+fn hints(items: &[(String, String)]) -> String {
+    items
+        .iter()
+        .map(|(key, label)| format!("{key} {label}"))
+        .collect::<Vec<_>>()
+        .join("    ")
+}
+
 fn rows(view: &Preview) -> Rows {
     match view {
         Preview::Activity(activity) => activity.rows.iter().flat_map(|row| node(row, "")).collect(),
@@ -108,18 +116,19 @@ fn rows(view: &Preview) -> Rows {
             })
             .collect(),
         Preview::Context(panel) => {
-            let mut lines = vec![line("accent", &panel.title)];
+            let mut lines = vec![line("accent", &panel.modal.title)];
             let rows = panel
                 .rows
                 .iter()
                 .map(|row| row.iter().map(|s| span(&s.style, &s.text)).collect());
             lines.extend(rows);
-            let row = line("muted", &panel.help);
+            let controls = hints(&panel.modal.controls);
+            let row = line("muted", &controls);
             lines.push(row);
             lines
         }
         Preview::Help(help) => {
-            let mut lines = vec![line("accent", &help.title)];
+            let mut lines = vec![line("accent", &help.modal.title)];
             let width = help.key_column.get();
             let width = usize::from(width);
             for section in &help.sections {
@@ -131,14 +140,15 @@ fn rows(view: &Preview) -> Rows {
                 });
                 lines.extend(shortcuts);
             }
-            let row = line("muted", &help.help);
+            let controls = hints(&help.modal.controls);
+            let row = line("muted", &controls);
             lines.push(row);
             lines
         }
         Preview::Input(draft, input) => {
             let mut lines = Vec::new();
             if !input.dialog.cards.is_empty() {
-                let row = line("accent", &input.dialog.title);
+                let row = line("accent", &input.dialog.modal.title);
                 lines.push(row);
             }
             let rows = input
@@ -150,7 +160,8 @@ fn rows(view: &Preview) -> Rows {
                 .map(|row| row.iter().map(|s| span(&s.style, &s.text)).collect());
             lines.extend(rows);
             if !input.dialog.cards.is_empty() {
-                let row = line("muted", &input.dialog.help);
+                let controls = hints(&input.dialog.modal.controls);
+                let row = line("muted", &controls);
                 lines.push(row);
             }
             if !draft.is_empty() {
@@ -172,7 +183,11 @@ fn rows(view: &Preview) -> Rows {
             lines.extend(rows);
             lines
         }
-        Preview::Log { heading, text } => vec![line("accent", heading), line("", text)],
+        Preview::Log { heading, text } => vec![
+            line("accent", &heading.title),
+            line("", text),
+            line("muted", &hints(&heading.controls)),
+        ],
         Preview::Messages(messages) => messages.iter().map(|m| line(&m.target, &m.text)).collect(),
         Preview::Notice(text) => vec![line("", text)],
         Preview::Panel(panel) => panel
@@ -196,10 +211,11 @@ fn rows(view: &Preview) -> Rows {
             .map(|(name, color)| line(name, &format!("■ {name}  {color}")))
             .collect(),
         Preview::Tools(tools) => {
-            let mut lines = vec![line("accent", &tools.panel.title)];
+            let mut lines = vec![line("keyword", &tools.panel.modal.title)];
             let cards = tools.cards.iter().flat_map(|card| node(card, ""));
             lines.extend(cards);
-            let row = line("muted", &tools.panel.help);
+            let controls = hints(&tools.panel.modal.controls);
+            let row = line("muted", &controls);
             lines.push(row);
             lines
         }

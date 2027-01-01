@@ -1,5 +1,6 @@
 import pank/editor as e
 import pank/input as i
+import pank/modal as m
 
 fn command_items(items: List(i.Command)) -> List(i.Item) {
   case items {
@@ -44,7 +45,7 @@ fn presets(items: List(i.Preset), index: Int) -> List(i.Item) {
 fn extras(items: List(i.Preset)) {
   [
     i.Item(
-      "/tools 2",
+      "",
       "Subagent tools",
       "Ctrl+2",
       "Inspect subagent tool calls.",
@@ -157,19 +158,40 @@ fn listing(
   }
 }
 
-fn panel(help: String, cards: List(List(List(i.Span)))) {
-  i.Dialog(" API keys ", help, 2, 1, cards)
+fn panel(actions: List(m.Shortcut), cards: List(List(List(i.Span)))) {
+  i.Dialog(m.view("API keys", actions), i.NoFocus, cards)
+}
+
+fn key_focus(keys: List(i.Key), index: Int) {
+  case keys {
+    [] -> i.NoFocus
+    [key, ..rest] ->
+      case key.selected {
+        True -> i.Focused(index)
+        False -> key_focus(rest, index + 1)
+      }
+  }
 }
 
 fn dialog(state: i.Panel) {
   case state {
-    i.Closed -> panel("", [])
-    i.Loading -> panel("", [[[i.Span("", "  Loading keys…")]]])
-    i.Saving -> panel("", [[[i.Span("", "  Saving changes…")]]])
-    i.Failed(reason) -> panel(" Esc close ", [[[i.Span("error", reason)]]])
+    i.Closed -> panel([], [])
+    i.Loading -> panel([], [[[i.Span("", "  Loading keys…")]]])
+    i.Saving -> panel([], [[[i.Span("", "  Saving changes…")]]])
+    i.Failed(reason) -> panel([m.Close], [[[i.Span("error", reason)]]])
     i.Listing(keys, message, changed) -> {
       let cards = listing(keys, message, changed)
-      panel(" ↑↓ select · Enter add/replace · Del delete · Esc close ", cards)
+      i.Dialog(
+        m.view("API keys", [
+          m.Select,
+          m.Fullscreen,
+          m.EditKey,
+          m.DeleteKey,
+          m.Close,
+        ]),
+        key_focus(keys, 0),
+        cards,
+      )
     }
 
     i.Deleting(key, message) -> {
@@ -177,7 +199,7 @@ fn dialog(state: i.Panel) {
       let item = provider(key, all)
       let question =
         "  Delete the saved " <> item.label <> " key from auth.json?"
-      panel(" Enter delete · Esc cancel ", [
+      panel([m.ConfirmDelete, m.Cancel], [
         [[i.Span("warning", question)], ..notice(message)],
       ])
     }
@@ -188,7 +210,7 @@ fn dialog(state: i.Panel) {
         True -> "Replace "
         False -> "Add "
       }
-      panel(" Enter save · Ctrl+U clear · Esc cancel ", [
+      panel([m.Save, m.Clear, m.Cancel], [
         [
           [i.Span("", "  " <> action <> item.label <> " key")],
           [i.Span("muted", "  " <> item.name <> " · " <> item.site)],
@@ -245,15 +267,14 @@ fn count(items: List(i.Item), total: Int) -> Int {
   }
 }
 
-fn window(items: List(i.Item), index: Int, room: Int) -> List(i.Choice) {
-  case items, room {
-    [], _ | _, 0 -> []
-    [_, ..rest], _ if index > 4 -> window(rest, index - 1, room)
-    [item, ..rest], _ -> {
+fn results(items: List(i.Item), index: Int) -> List(i.Choice) {
+  case items {
+    [] -> []
+    [item, ..rest] -> {
       let label = item.title <> "  " <> item.command
       [
         i.Choice(label, "  " <> item.shortcut, index == 0),
-        ..window(rest, index - 1, room - 1)
+        ..results(rest, index - 1)
       ]
     }
   }
@@ -267,14 +288,24 @@ fn selection(items: List(i.Item), index: Int) -> #(i.Selection, String) {
   }
 }
 
+fn cards(rows: List(List(i.Span))) {
+  case rows {
+    [] -> []
+    [row, ..rest] -> [[row], ..cards(rest)]
+  }
+}
+
+fn suggestions(menu: i.Menu) {
+  case menu {
+    i.Hidden | i.Palette(_, _) -> []
+    i.Finding -> [[i.Span("muted", "   Finding project files…")]]
+    i.Problem(reason) -> [[i.Span("error", reason)]]
+    i.Suggestions(items) -> choices(items, [])
+  }
+}
+
 fn menu(data: i.Facts, commands: List(i.Item), contains: Matches) {
   case data.menu {
-    i.Hidden -> #(i.Unselected, [])
-    i.Finding -> #(i.Unselected, [
-      [i.Span("muted", "   Finding project files…")],
-    ])
-    i.Problem(reason) -> #(i.Unselected, [[i.Span("error", reason)]])
-    i.Suggestions(items) -> #(i.Unselected, choices(items, []))
     i.Palette(query, offset) -> {
       let presets = extras(data.presets)
       let extra = filter(presets, query, contains, [])
@@ -285,14 +316,16 @@ fn menu(data: i.Facts, commands: List(i.Item), contains: Matches) {
         _ -> { offset % size + size } % size
       }
       let #(selected, help) = selection(items, index)
-      let heading = [i.Span("accent", " Commands › "), i.Span("", query <> "▏")]
-      let tail = [
-        [i.Span("", "   " <> help)],
-        [i.Span("muted", "   ↑↓ select · Enter run · Esc back")],
-      ]
-      let visible = window(items, index, 6)
-      #(selected, [heading, ..choices(visible, tail)])
+      let heading = " Commands › " <> query <> "▏ "
+      let visible = results(items, index)
+      let rows = choices(visible, [[i.Span("", "   " <> help)]])
+      let focus = case size, index {
+        0, _ -> i.NoFocus
+        _, n -> i.Focused(n)
+      }
+      #(selected, [], i.Dialog(m.picker(heading, m.Run), focus, cards(rows)))
     }
+    _ -> #(i.Unselected, suggestions(data.menu), dialog(data.panel))
   }
 }
 
@@ -306,7 +339,7 @@ fn scroll(messages: String) {
 
 pub fn render(data: i.Facts, contains_ignore_case: Matches) -> i.View {
   let items = command_items(data.commands)
-  let #(selected, rows) = menu(data, items, contains_ignore_case)
+  let #(selected, rows, panel) = menu(data, items, contains_ignore_case)
   i.View(
     prefix: "",
     working: [],
@@ -316,6 +349,6 @@ pub fn render(data: i.Facts, contains_ignore_case: Matches) -> i.View {
     file_marker: "@",
     menu: rows,
     providers: providers(),
-    dialog: dialog(data.panel),
+    dialog: panel,
   )
 }

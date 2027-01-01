@@ -1,3 +1,4 @@
+import pank/modal as m
 import pank/status as s
 
 pub type Node {
@@ -288,13 +289,7 @@ pub type ToolsSnapshot {
 }
 
 pub type ToolPanel {
-  ToolPanel(
-    title: String,
-    help: String,
-    empty: String,
-    horizontal: Int,
-    vertical: Int,
-  )
+  ToolPanel(modal: m.Modal, empty: String, fill_height: Bool)
 }
 
 pub type ToolsOutput {

@@ -1352,6 +1352,17 @@ fn debug_errors(registry: &jobs::Registry, raw: &str) -> Outcome {
     }
 }
 
+async fn control_ui(arguments: &str, input: &Conversation, turn: &Turn<'_>) -> Outcome {
+    if matches!(turn.agent, Agent::Delegated(_)) {
+        let reason = "ui_control requires the main terminal".to_owned();
+        return outcome(reason, false);
+    }
+    match crate::ui_control::request(arguments, input, turn.registry, turn.handlers).await {
+        Ok(state) => outcome(state, true),
+        Err(reason) => outcome(reason, false),
+    }
+}
+
 fn debug_ui(registry: &jobs::Registry, raw: &str) -> Outcome {
     use crate::listeners::debug;
     let emitter = jobs::emitter(registry);
@@ -1707,6 +1718,10 @@ async fn run(
                 )
                 .await;
                 outcome(report, true)
+            }
+            Some(Capability::UiControl) => {
+                let request = control_ui(&call.arguments, input, turn);
+                Box::pin(request).await
             }
             Some(Capability::Compact) => refresh_tool(&checked, input, turn).await,
             Some(Capability::Codemode) => {
