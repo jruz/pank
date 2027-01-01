@@ -176,7 +176,7 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
         {
             return;
         }
-        if !resume && submitted && !text.contains("turns active") {
+        if !resume && submitted && !text.contains("turns active") && !text.contains("live jobs") {
             verify_replies(text, &replies);
         }
         if verified == commands.len() {
@@ -200,7 +200,10 @@ async fn run_commands(commands: &[(&str, &str)], resume: bool) {
             keys.send(input).expect("command input");
         };
         if let Some((command, _)) = commands.get(verified) {
-            if text.contains("turns active") || text.contains("Sessions \u{b7}") {
+            if text.contains("turns active")
+                || text.contains("Sessions \u{b7}")
+                || text.contains("live jobs")
+            {
                 let escape = super::press(event::KeyCode::Esc);
                 send(escape);
             }

@@ -21,16 +21,13 @@ pub type Target {
   Extension
   Help
   Instructions
-  Job
   Jobs
-  Log
   Model(String)
   New
   Notice
   Palette
   Reload
   Sessions
-  StopJob
   Subagents
   Usage
   Alias(String)

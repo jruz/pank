@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use crate::events::{Bus, Notice};
 use crate::host::{self, Notices};
-use crate::log_view;
 use crate::measurements;
 use crate::modal;
 use crate::modules::{self, Extension};
@@ -31,6 +30,7 @@ use crate::{
     theme,
 };
 use crate::{handoff, live, statusline};
+use crate::{job_view, log_view};
 use pank_gleam::contracts::commands::{self, InputDecision, ResolvedTarget};
 use pank_gleam::contracts::{
     cache, chat as chat_view,
@@ -148,7 +148,7 @@ struct PendingStop {
 pub struct Screen {
     api_keys: Option<api_keys::Dialog>,
     flow: Flow,
-    log: Option<log_view::Viewer>,
+    log: Option<job_view::Viewer>,
     model: ui::Model,
     pending_stop: Option<PendingStop>,
     prompt: Option<crate::events::PromptKind>,
@@ -924,8 +924,6 @@ async fn instruction_command(
         | ResolvedTarget::Cache
         | ResolvedTarget::Context
         | ResolvedTarget::Extension
-        | ResolvedTarget::Job
-        | ResolvedTarget::Log
         | ResolvedTarget::Jobs
         | ResolvedTarget::New
         | ResolvedTarget::Continue
@@ -937,7 +935,6 @@ async fn instruction_command(
         | ResolvedTarget::Palette
         | ResolvedTarget::Subagents
         | ResolvedTarget::Sessions
-        | ResolvedTarget::StopJob
         | ResolvedTarget::Usage => return Ok(false),
     }
     Ok(true)
@@ -968,8 +965,6 @@ async fn context_command(
         | ResolvedTarget::Context
         | ResolvedTarget::Extension
         | ResolvedTarget::Instructions
-        | ResolvedTarget::Job
-        | ResolvedTarget::Log
         | ResolvedTarget::Jobs
         | ResolvedTarget::New
         | ResolvedTarget::Continue
@@ -981,8 +976,7 @@ async fn context_command(
         | ResolvedTarget::Model(_)
         | ResolvedTarget::Palette
         | ResolvedTarget::Subagents
-        | ResolvedTarget::Sessions
-        | ResolvedTarget::StopJob => None,
+        | ResolvedTarget::Sessions => None,
     }
 }
 
@@ -1793,6 +1787,7 @@ fn view(
     views: &mut Views,
     model: &ui::Model,
     loading: bool,
+    jobs: Option<&job_view::Viewer>,
 ) -> Result<ui::Message<'static>, Error> {
     let area = terminal.size().map_err(io::Error::other)?;
     views.sample = choose(views);
@@ -1845,6 +1840,9 @@ fn view(
             let menu = std::mem::take(&mut scene.menu);
             layout::completion(frame, border, menu);
             layout::hyperlinks(frame, &mut views.conversation);
+            if let Some(view) = jobs {
+                return job_view::render(frame, view, &scene.colors);
+            }
             if !loading {
                 let renderers = modal_renderers(views);
                 if let Some(Preview::Input(_, view)) = sample
@@ -1890,7 +1888,7 @@ pub async fn input(
         biased;
         event = events.next() => event,
         ()=tokio::time::sleep(Duration::from_millis(200)),if watching=>{
-            if let Some(view)=&mut screen.log {log_view::refresh(view).await;}
+            if let Some(view)=&mut screen.log {job_view::refresh(view).await;}
             return Ok(ui::Message::Refresh);
         }
         message = background(screen, execution, turn) => return message,
@@ -1904,7 +1902,7 @@ pub async fn input(
         return Ok(ui::Message::Refresh);
     }
     if let Some(view) = &mut screen.log {
-        if log_view::handle(view, event).await {
+        if job_view::handle(view, event).await {
             screen.log = None;
         }
         return Ok(ui::Message::Refresh);
@@ -2359,28 +2357,14 @@ async fn local_action(
                 show_text(screen, &reason);
             }
         }
-        ResolvedTarget::Log => {
+        ResolvedTarget::Jobs => {
             let registry = session::registry(&state.execution);
             let file = screen.views.handlers.with_file_name("agent.gleam");
-            match log_view::open(registry, file, arguments).await {
+            let task = job_view::open(registry, file);
+            match responsive(terminal, events, screen, &mut state.execution, task).await? {
                 Ok(view) => screen.log = Some(view),
                 Err(error) => show_text(screen, &error),
             }
-        }
-        ResolvedTarget::Jobs | ResolvedTarget::Job | ResolvedTarget::StopJob => {
-            let route = if matches!(command, ResolvedTarget::Jobs) {
-                "jobs"
-            } else if matches!(command, ResolvedTarget::Job) {
-                "job"
-            } else {
-                "stop-job"
-            };
-            let path = screen.views.handlers.with_file_name("agent.gleam");
-            let registry = session::registry(&state.execution);
-            let file = Some(&*path);
-            let task = crate::jobs::dispatch(&registry, file, route, arguments);
-            let message = responsive(terminal, events, screen, &mut state.execution, task).await?;
-            show_text(screen, &message);
         }
         ResolvedTarget::Cache
         | ResolvedTarget::Instructions
@@ -2579,15 +2563,12 @@ fn session_route(invocation: &commands::Invocation) -> Option<&str> {
         | ResolvedTarget::Extension
         | ResolvedTarget::Help
         | ResolvedTarget::Instructions
-        | ResolvedTarget::Job
         | ResolvedTarget::Jobs
-        | ResolvedTarget::Log
         | ResolvedTarget::Model(_)
         | ResolvedTarget::Notice
         | ResolvedTarget::PeerNotice
         | ResolvedTarget::Palette
         | ResolvedTarget::Reload
-        | ResolvedTarget::StopJob
         | ResolvedTarget::Subagents
         | ResolvedTarget::Usage => return None,
     };
@@ -3330,13 +3311,14 @@ where
         terminal
             .draw(|frame| api_keys::render(frame, dialog, &view.dialog, &colors))
             .map_err(io::Error::other)?;
-    } else if let Some(view) = &screen.log {
-        let colors = screen.views.colors.clone();
-        terminal
-            .draw(|frame| log_view::render(frame, view, &colors))
-            .map_err(io::Error::other)?;
     } else {
-        let layout = view(terminal, &mut screen.views, &screen.model, loading)?;
+        let layout = view(
+            terminal,
+            &mut screen.views,
+            &screen.model,
+            loading,
+            screen.log.as_ref(),
+        )?;
         ui::update(&mut screen.model, layout);
     }
     Ok(())

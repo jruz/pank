@@ -1,4 +1,5 @@
 import pank/document as d
+import pank/list
 import pank/tools as t
 
 const blocked =
@@ -93,6 +94,35 @@ pub fn handle(event: t.Event) -> d.Json {
         _ -> d.Str("job://" <> path)
       }
     t.LogErrors -> d.Str(errors)
+    t.JobKey(key) ->
+      d.Str(case key {
+        "Enter" -> "open"
+        "x" -> "stop"
+        "y" -> "confirm"
+        _ -> log_key(key, False)
+      })
+    t.JobPanel(data) -> {
+      let rows = d.array(data, "rows")
+      let close = shortcut("Esc", "Close")
+      let controls = case rows {
+        [] -> [close]
+        _ -> [
+          shortcut("↑↓", "Select"),
+          shortcut("Enter", "View log"),
+          shortcut("x", "Stop job"),
+          close,
+        ]
+      }
+      d.Obj([
+        d.Field("empty", d.Str("No background jobs.")),
+        d.Field("controls", d.Arr(controls)),
+        d.Field(
+          "confirmation",
+          d.Arr([shortcut("y", "Stop"), shortcut("Esc", "Cancel")]),
+        ),
+        d.Field("entries", d.Arr(entries(rows, []))),
+      ])
+    }
     t.LogKey(key, editing) -> d.Str(log_key(key, editing))
     t.LogHeading(path, cursor, editing, query, message) -> {
       let position = case cursor {
@@ -101,8 +131,7 @@ pub fn handle(event: t.Event) -> d.Json {
       }
       let help = case editing {
         True -> "  /" <> query
-        False ->
-          "  / search  n/N match  e/E error  f follow  y copy  x stop  q close"
+        False -> "  / search  n/N match  e/E error  f follow  y copy  q back"
       }
       d.Str(path <> position <> help <> "  " <> message)
     }
@@ -405,7 +434,7 @@ fn message(text: String) -> d.Json {
 fn target(op: String, id: d.Json) -> d.Json {
   case id {
     d.Num(n) if n > 0 -> d.Obj([d.Field("op", d.Str(op)), d.Field("id", id)])
-    _ -> message("Usage: /job N or /stop-job N")
+    _ -> message("Expected a positive job ID")
   }
 }
 
@@ -419,7 +448,8 @@ fn command(route: String, args: d.Json) -> d.Json {
         d.Field("line", d.get(args, "line")),
         d.Field("blocked", d.Str(blocked)),
       ])
-    "jobs", _ | "background_list", 0 ->
+    "jobs", _ -> message("Background jobs")
+    "background_list", 0 ->
       d.Obj([
         d.Field("op", d.Str("snapshot")),
         d.Field("include_completed", d.Flag(False)),
@@ -429,8 +459,6 @@ fn command(route: String, args: d.Json) -> d.Json {
         d.Field("op", d.Str("snapshot")),
         d.Field("include_completed", d.get(args, "include_completed")),
       ])
-    "job", _ -> target("inspect", args)
-    "stop-job", _ -> target("cancel", args)
     "background_status", 1 -> {
       let id = d.get(args, "id")
       target("inspect", id)
@@ -519,16 +547,62 @@ fn line(item: d.Json, view: String) -> String {
     "" -> ""
     _ -> "\n" <> output
   }
-  d.field(item, "number")
-  <> ". "
-  <> label
-  <> " — "
-  <> d.field(item, "command")
-  <> "  ["
-  <> d.field(item, "ref")
-  <> "]"
-  <> elapsed
-  <> body
+  case view {
+    "panel" -> label <> elapsed
+    "compact" -> label
+    _ ->
+      d.field(item, "number")
+      <> ". "
+      <> label
+      <> " — "
+      <> d.field(item, "command")
+      <> "  ["
+      <> d.field(item, "ref")
+      <> "]"
+      <> elapsed
+      <> body
+  }
+}
+
+fn shortcut(key, label) {
+  d.Arr([d.Str(key), d.Str(label)])
+}
+
+fn entries(rows, acc) {
+  case rows {
+    [] -> list.reverse(acc)
+    [job, ..rest] -> {
+      let commands = d.array(job, "commands")
+      let next = command_entries(job, commands, list.length(commands) > 1, acc)
+      entries(rest, next)
+    }
+  }
+}
+
+fn command_entries(job, commands, multiple, acc) {
+  case commands {
+    [] -> acc
+    [item, ..rest] -> {
+      let id = d.field(job, "id")
+      let label = case multiple {
+        True -> "#" <> id <> "." <> d.field(item, "number")
+        False -> "#" <> id
+      }
+      let entry =
+        d.Obj([
+          d.Field("path", d.get(item, "ref")),
+          d.Field("label", d.Str(label)),
+          d.Field("command", d.get(item, "command")),
+          d.Field("status", d.Str(line(item, "panel"))),
+          d.Field("compact", d.Str(line(item, "compact"))),
+          d.Field("active", d.get(job, "active")),
+          d.Field("confirm", d.Str("Stop entire job " <> id <> "?")),
+          d.Field("stopping", d.Str("Stopping job " <> id)),
+          d.Field("finished", d.Str("Job " <> id <> " already finished")),
+        ])
+      command_entries(job, rest, multiple, [entry, ..acc])
+    }
+  }
 }
 
 fn lines(items: List(d.Json), view: String) -> String {
@@ -644,7 +718,6 @@ fn log_key(key: String, editing: Bool) -> String {
     False, "N" -> "previous"
     False, "e" -> "error"
     False, "E" -> "prior-error"
-    False, "x" -> "stop"
     False, "y" -> "copy"
     _, _ -> "ignore"
   }

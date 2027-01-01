@@ -75,7 +75,7 @@ Context: /cache  /context  /usage
 Sessions: /continue  /new  /sessions
 DeepSeek: /deepseek status | balance | models | endpoint [URL | reset]
 Instructions: /instructions  /reload
-Jobs: /job N  /jobs  /log N/M  /stop-job N
+Jobs: /jobs
 Messages between sessions: /messenger
 Delegation: /subagents
 Tools: /toggle-tools (Alt+O)  /tools 0|1|2 (Ctrl+1)

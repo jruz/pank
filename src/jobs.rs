@@ -1282,6 +1282,20 @@ fn cancel(job: &mut Job) {
     }
 }
 
+pub async fn stop_running(registry: &Registry, id: u64) -> bool {
+    let mut jobs = registry.shared.lock().await;
+    let target = jobs.running.iter_mut().find(|job| {
+        job.id == id
+            && visible(registry, job)
+            && job.foreground.is_none()
+            && job.commands.values().any(active)
+    });
+    let Some(job) = target else { return false };
+    cancel(job);
+    drop(jobs);
+    true
+}
+
 pub async fn stop_all(registry: &Registry) {
     let mut jobs = registry.shared.lock().await;
     for job in &mut jobs.running {
@@ -1383,6 +1397,23 @@ where
     policy(file, feedback).await
 }
 
+pub async fn listing(registry: &Registry, include_completed: bool) -> Value {
+    let jobs = registry.shared.lock().await;
+    let rows = jobs
+        .running
+        .iter()
+        .chain(&jobs.completed)
+        .filter(|job| {
+            visible(registry, job)
+                && job.foreground.is_none()
+                && (include_completed || job.commands.values().any(active))
+        })
+        .map(|job| row(job, false))
+        .collect::<Vec<_>>();
+    drop(jobs);
+    json!({"rows":rows,"include_completed":include_completed})
+}
+
 async fn apply<P, F>(
     registry: &Registry,
     file: Option<&Path>,
@@ -1394,21 +1425,7 @@ where
     F: Future<Output = Result<Option<Task>, String>> + Send,
 {
     let event = match action {
-        Action::Snapshot { include_completed } => {
-            let jobs = registry.shared.lock().await;
-            let rows = jobs
-                .running
-                .iter()
-                .chain(&jobs.completed)
-                .filter(|job| {
-                    visible(registry, job)
-                        && (include_completed || job.commands.values().any(active))
-                })
-                .map(|job| row(job, false))
-                .collect::<Vec<_>>();
-            drop(jobs);
-            json!({"rows":rows,"include_completed":include_completed})
-        }
+        Action::Snapshot { include_completed } => listing(registry, include_completed).await,
         Action::Input(request) => {
             let response = send_input(registry, file, request);
             Box::pin(response).await?

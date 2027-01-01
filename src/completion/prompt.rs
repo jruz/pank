@@ -164,15 +164,12 @@ pub fn choose(
                 | ResolvedTarget::Extension
                 | ResolvedTarget::Help
                 | ResolvedTarget::Instructions
-                | ResolvedTarget::Job
                 | ResolvedTarget::Jobs
-                | ResolvedTarget::Log
                 | ResolvedTarget::New
                 | ResolvedTarget::PeerNotice
                 | ResolvedTarget::Notice
                 | ResolvedTarget::Reload
                 | ResolvedTarget::Sessions
-                | ResolvedTarget::StopJob
                 | ResolvedTarget::Subagents
                 | ResolvedTarget::Usage => Choice::Invoke(invocation),
             };

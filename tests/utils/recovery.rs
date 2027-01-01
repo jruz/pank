@@ -672,7 +672,7 @@ async fn job_commands(core: &mut Core) {
     .await;
     assert!(!stopped.contains("Background job 2"), "{stopped}");
     assert!(stopped.contains("Background job 1\n1. Exited (0)"));
-    let inspect = session::job_command(execution, agent, "job", "1").await;
+    let inspect = session::job_command(execution, agent, "background_status", r#"{"id":1}"#).await;
     assert!(inspect.contains("\njob-output"));
     let override_source=include_str!("../../extensions/src/agent.gleam").replace("command(route, args)",r#"d.Parsed("{\"op\":\"launch\",\"mode\":\"single\",\"interval_ms\":5000,\"request\":{\"commands\":[{\"command\":\"sleep 60\"}]}}")"#);
     fs::write(agent, override_source)
@@ -682,16 +682,16 @@ async fn job_commands(core: &mut Core) {
     assert_eq!(session::activity(execution, false).await.processes, 1);
     fs::remove_file(agent).await.expect("remove policy");
     resume(&mut core.state).await;
-    let active = session::job_command(&core.state.execution, agent, "jobs", "").await;
+    let active = session::job_command(&core.state.execution, agent, "background_list", "{}").await;
     assert!(active.contains("Background job 5\n1. Running"));
     let fresh = context::Conversation::default();
     session::replace(&mut core.state, fresh, session::Transition::Switch)
         .await
         .expect("replace");
     let current = &core.state.execution;
-    let running = session::job_command(current, agent, "job", "5").await;
+    let running = session::job_command(current, agent, "background_status", r#"{"id":5}"#).await;
     assert!(running.contains("Background job 5 running"));
-    let output = session::job_command(current, agent, "job", "1").await;
+    let output = session::job_command(current, agent, "background_status", r#"{"id":1}"#).await;
     assert!(output.contains("job-output"));
     session::stop_jobs(current).await;
     interrupted_turns(core).await;

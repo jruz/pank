@@ -583,7 +583,7 @@ fn contains_fit(node: &chat::Node) -> bool {
     }
 }
 
-fn fit_line(line: Line<'static>, columns: usize, marker: &str) -> Line<'static> {
+pub fn fit_line(line: Line<'static>, columns: usize, marker: &str) -> Line<'static> {
     use unicode_width::UnicodeWidthStr as _;
     if columns == 0 {
         return Line::default();
@@ -824,8 +824,39 @@ pub fn nodes(
     Ok(lines)
 }
 
-pub fn rows(frame: &mut ratatui::Frame<'_>, rows: Vec<Line<'_>>) {
-    let area = frame.area();
+pub fn popup_width(frame: &ratatui::Frame<'_>, width: u16) -> u16 {
+    width
+        .min(frame.area().width.saturating_sub(4))
+        .saturating_sub(4)
+}
+
+pub fn popup(
+    frame: &mut ratatui::Frame<'_>,
+    width: u16,
+    lines: usize,
+    title: Line<'_>,
+) -> ratatui::layout::Rect {
+    let canvas = frame.area();
+    let width = popup_width(frame, width) + 4;
+    let limit = canvas.height.saturating_sub(canvas.height.div_euclid(4));
+    let height = u16::try_from(lines.saturating_add(2))
+        .unwrap_or(u16::MAX)
+        .min(limit);
+    let area = canvas.centered(
+        ratatui::layout::Constraint::Length(width),
+        ratatui::layout::Constraint::Length(height),
+    );
+    let border = Block::bordered()
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .title(title)
+        .padding(ratatui::widgets::Padding::horizontal(1));
+    let inner = border.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(border, area);
+    inner
+}
+
+pub fn rows(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, rows: Vec<Line<'_>>) {
     let widget = Paragraph::new(rows);
     frame.render_widget(widget, area);
 }

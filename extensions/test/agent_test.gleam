@@ -2,6 +2,43 @@ import agent
 import pank/document as d
 import pank/tools
 
+pub fn job_panel_keeps_commands_in_log_order_test() {
+  let command = fn(number) {
+    d.Obj([
+      d.Field("number", d.Num(number)),
+      d.Field("ref", d.Str("job://7/" <> d.decimal(number))),
+      d.Field("command", d.Str("watch")),
+      d.Field("elapsed", d.Num(1500)),
+      d.Field("state", d.Obj([d.Field("kind", d.Str("running"))])),
+    ])
+  }
+  let job = fn(commands) {
+    d.Obj([
+      d.Field("id", d.Num(7)),
+      d.Field("active", d.Flag(True)),
+      d.Field("commands", d.Arr(commands)),
+    ])
+  }
+  let entries = fn(commands) {
+    let data = d.Obj([d.Field("rows", d.Arr([job(commands)]))])
+    d.array(agent.handle(tools.JobPanel(data)), "entries")
+  }
+  let assert [single] = entries([command(1)])
+  assert d.field(single, "label") == "#7"
+  case entries([command(1), command(2)]) {
+    [first, second] -> {
+      assert d.field(first, "path") == "job://7/1"
+      assert d.field(second, "path") == "job://7/2"
+      assert d.field(first, "label") == "#7.1"
+      assert d.field(second, "label") == "#7.2"
+      assert d.field(second, "status") == "Running (1.5s)"
+      assert d.field(second, "command") == "watch"
+      assert d.field(second, "confirm") == "Stop entire job 7?"
+    }
+    _ -> panic as "Expected both commands"
+  }
+}
+
 fn notice(outcome, resuming, details) {
   let settlement =
     d.Obj([

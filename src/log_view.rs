@@ -159,14 +159,6 @@ async fn apply(view: &mut Viewer, key: &str) -> Result<bool, String> {
             clipboard(&view.text).map_err(|error| error.to_string())?;
             view.message.push_str("Copied");
         }
-        "stop" => {
-            let (id, _) =
-                command_output::reference(&view.path).map_err(|error| error.to_string())?;
-            let raw = id.to_string();
-            let path = view.file.as_path();
-            let file = Some(path);
-            view.message = jobs::dispatch(&view.registry, file, "stop-job", &raw).await;
-        }
         "ignore" => {}
         _ => return Err(format!("Unknown log action: {action}")),
     }
@@ -206,15 +198,15 @@ pub fn paint(
     cursor: Option<usize>,
     colors: &theme::Palette,
 ) {
-    let area = frame.area();
-    let available = area.height.saturating_sub(1);
-    let height = usize::from(available);
+    let title = ratatui::text::Line::from(heading).fg(colors.accent).bold();
+    let area = crate::capabilities::render::popup(frame, 104, 22, title);
+    let height = usize::from(area.height);
     let middle = height.midpoint(0);
     let first = match cursor {
         None => text.lines().count().saturating_sub(height),
         Some(index) => index.saturating_sub(middle),
     };
-    let mut rows = vec![ratatui::text::Line::from(heading).fg(colors.accent).bold()];
+    let mut rows = Vec::new();
     for (index, line) in text.lines().enumerate().skip(first).take(height) {
         let safe = line
             .chars()
@@ -228,7 +220,7 @@ pub fn paint(
             row
         });
     }
-    crate::capabilities::render::rows(frame, rows);
+    crate::capabilities::render::rows(frame, area, rows);
 }
 
 pub fn clipboard(text: &str) -> io::Result<()> {

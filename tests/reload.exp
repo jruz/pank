@@ -475,8 +475,9 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
         exec tmux send-keys -t $pane "cd '$home/fixture' && env -i TERM=xterm-256color HOME='$home' PATH='$env(PATH)' PANK_CONFIG_DIR='$home' PANK_EXTENSIONS_DIR='$home/extensions' '$program'" Enter
         screen "codex/gpt-6.3-astra:medium"
         exec tmux send-keys -t $pane /jobs Enter
-        screen "Background job 1"
-        exec tmux send-keys -t $pane "/log 1/2" Enter
+        screen "#1.2"
+        screen "View log"
+        exec tmux send-keys -t $pane Down Enter
         screen "job://1/2  FOLLOW"
         screen "error:two"
         exec tmux send-keys -t $pane e
@@ -491,8 +492,12 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
         puts [screen "appended"]
         exec tmux send-keys -t $pane y
         screen "Copied"
-        exec tmux send-keys -t $pane x
-        screen "Stopped background job 1"
+        exec tmux send-keys -t $pane q x
+        screen "Stop entire job 1?"
+        exec tmux send-keys -t $pane Escape
+        screen "#1.2"
+        exec tmux send-keys -t $pane x y
+        screen "No background jobs."
         exec tmux send-keys -t $pane q
         absent "FOLLOW"
         return
@@ -1738,6 +1743,7 @@ pub fn render(data: s.Status) -> s.Rows {
     }
     exec tmux send-keys -t $pane /jobs Enter
     screen "fixture job started"
+    exec tmux send-keys -t $pane q
     exec tmux send-keys -t $pane Escape
     herdr blocked "Press Esc to stop background jobs"
     exec tmux send-keys -t $pane Escape
@@ -2901,7 +2907,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     file delete $home/extensions/context.gleam
     launchJobs {{printf server-ready; sleep 90}} silent 0
     exec tmux send-keys -t $pane /jobs Enter
-    screen "Background job 1"
+    screen "#1/1  Running"
+    exec tmux send-keys -t $pane q
     file delete $home/extensions/agent.gleam
     exec tmux send-keys -t $pane /new Enter
     absent " alpha"
@@ -2950,7 +2957,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
         {d.Field("ui", text)} {d.Field("ui", d.Str("Delivered " <> job(row, "notice")))}
     }
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
-    screen "Background job 2"
+    screen "#2/1  Running"
+    exec tmux send-keys -t $pane q
     screen "jobs: 2"
     exec tmux send-keys -t $pane /sessions Enter
     screen "changed: streaming"
@@ -3030,10 +3038,15 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
     if {[string first "5h:" $weekly] < 0} {error "Lost same-account five-hour quota"}
     puts $weekly
-    exec tmux send-keys -t $pane "/job 1" Enter
-    puts [screen "\n server-ready"]
-    exec tmux send-keys -t $pane "/stop-job 1" Enter
-    screen "Stopped background job 1"
+    exec tmux send-keys -t $pane /jobs Enter
+    screen "#1/1  Running"
+    exec tmux send-keys -t $pane Enter
+    puts [screen "1  server-ready"]
+    exec tmux send-keys -t $pane q x
+    screen "Stop entire job 1?"
+    exec tmux send-keys -t $pane y
+    absent "#1/1  Running"
+    exec tmux send-keys -t $pane q
     statusRow {"changed: " <> data.phase}
     exec tmux send-keys -t $pane /sessions Enter
     screen "Sessions ·"

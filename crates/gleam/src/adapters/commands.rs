@@ -68,9 +68,7 @@ pub enum Target {
     Extension,
     Help,
     Instructions,
-    Job,
     Jobs,
-    Log,
     Model(String),
     New,
     Notice,
@@ -78,7 +76,6 @@ pub enum Target {
     Palette,
     Reload,
     Sessions,
-    StopJob,
     Subagents,
     Usage,
     Alias(CommandId),
@@ -94,9 +91,7 @@ pub enum ResolvedTarget {
     Extension,
     Help,
     Instructions,
-    Job,
     Jobs,
-    Log,
     Model(String),
     New,
     Notice,
@@ -104,7 +99,6 @@ pub enum ResolvedTarget {
     Palette,
     Reload,
     Sessions,
-    StopJob,
     Subagents,
     Usage,
 }
@@ -216,9 +210,7 @@ fn resolved_target(target: &Target) -> Option<ResolvedTarget> {
         Target::Extension => ResolvedTarget::Extension,
         Target::Help => ResolvedTarget::Help,
         Target::Instructions => ResolvedTarget::Instructions,
-        Target::Job => ResolvedTarget::Job,
         Target::Jobs => ResolvedTarget::Jobs,
-        Target::Log => ResolvedTarget::Log,
         Target::Model(action) => {
             let name = action.clone();
             ResolvedTarget::Model(name)
@@ -229,7 +221,6 @@ fn resolved_target(target: &Target) -> Option<ResolvedTarget> {
         Target::Palette => ResolvedTarget::Palette,
         Target::Reload => ResolvedTarget::Reload,
         Target::Sessions => ResolvedTarget::Sessions,
-        Target::StopJob => ResolvedTarget::StopJob,
         Target::Subagents => ResolvedTarget::Subagents,
         Target::Usage => ResolvedTarget::Usage,
         Target::Alias(_) => return None,
@@ -551,16 +542,13 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Extension", &[]),
             ("Help", &[]),
             ("Instructions", &[]),
-            ("Job", &[]),
             ("Jobs", &[]),
-            ("Log", &[]),
             ("Model", &["String"]),
             ("New", &[]),
             ("Notice", &[]),
             ("Palette", &[]),
             ("Reload", &[]),
             ("Sessions", &[]),
-            ("StopJob", &[]),
             ("Subagents", &[]),
             ("Usage", &[]),
             ("Alias", &["String"]),
@@ -720,25 +708,22 @@ fn target(value: &Value) -> Result<Target, String> {
         (5, []) => Target::Extension,
         (6, []) => Target::Help,
         (7, []) => Target::Instructions,
-        (8, []) => Target::Job,
-        (9, []) => Target::Jobs,
-        (10, []) => Target::Log,
-        (11, [Value::Text(action)])
+        (8, []) => Target::Jobs,
+        (9, [Value::Text(action)])
             if !action.trim().is_empty() && !action.starts_with("choose:") =>
         {
             let name = action.to_string();
             Target::Model(name)
         }
-        (12, []) => Target::New,
-        (13, []) => Target::Notice,
-        (14, []) => Target::Palette,
-        (15, []) => Target::Reload,
-        (16, []) => Target::Sessions,
-        (17, []) => Target::StopJob,
-        (18, []) => Target::Subagents,
-        (19, []) => Target::Usage,
-        (21, []) => Target::PeerNotice,
-        (20, [Value::Text(id)]) => {
+        (10, []) => Target::New,
+        (11, []) => Target::Notice,
+        (12, []) => Target::Palette,
+        (13, []) => Target::Reload,
+        (14, []) => Target::Sessions,
+        (15, []) => Target::Subagents,
+        (16, []) => Target::Usage,
+        (18, []) => Target::PeerNotice,
+        (17, [Value::Text(id)]) => {
             let alias = command_id(id)?;
             Target::Alias(alias)
         }

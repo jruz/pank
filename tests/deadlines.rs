@@ -74,12 +74,13 @@ async fn configured_deadline_and_overrides() {
         ] {
             assert!(listing.contains(expected), "{listing}");
         }
-        let status = jobs::dispatch(&registry, file, "job", "1").await;
+        let status = jobs::dispatch(&registry, file, "background_status", r#"{"id":1}"#).await;
         assert!(status.contains("1. Running") && status.ends_with("ready"));
-        let stop = jobs::dispatch(&registry, file, "stop-job", "1").await;
+        let stop = jobs::dispatch(&registry, file, "background_stop", r#"{"id":1}"#).await;
         assert!(stop.contains("Stopped background job 1"));
         jobs::shutdown(&registry).await.expect("stop");
-        let final_status = jobs::dispatch(&registry, file, "job", "1").await;
+        let final_status =
+            jobs::dispatch(&registry, file, "background_status", r#"{"id":1}"#).await;
         assert_eq!(final_status, "unknown background job: 1");
     };
     let limit = Duration::from_secs(60);

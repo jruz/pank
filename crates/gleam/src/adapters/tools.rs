@@ -65,6 +65,8 @@ pub enum Event {
         mode: String,
     },
     JobFeedback(Json),
+    JobPanel(Json),
+    JobKey(String),
     Delivery(String),
     Alert {
         kind: String,
@@ -112,6 +114,7 @@ pub fn scenarios(_:Nil)->List(scenario.Scenario(#(List(String), tools.Event))){s
 
 pub fn modules(source: &str) -> Vec<Module> {
     vec![
+        primitives::list_module(),
         primitives::module(
             "pank/document",
             include_str!("../../../../extensions/src/pank/document.gleam"),
@@ -214,6 +217,8 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 &["server: String", "response: pank/document.Json"],
             ),
             ("Assignment", &["scope: String", "verification: String"]),
+            ("JobPanel", &[JSON]),
+            ("JobKey", &["String"]),
         ],
     )
 }
@@ -279,6 +284,8 @@ fn encode(event: Event) -> Result<Value, String> {
             ],
         ),
         Event::LogKey { key, editing } => variant(25, [text(&key), Value::Boolean(editing)]),
+        Event::JobPanel(data) => variant(31, [json(&data)?]),
+        Event::JobKey(key) => variant(32, [text(&key)]),
         Event::LogErrors => variant(26, []),
         Event::Startup => variant(27, []),
         Event::Describe { server, tool } => variant(28, [text(&server), json(&tool)?]),
