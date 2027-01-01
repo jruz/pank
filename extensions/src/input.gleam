@@ -87,7 +87,7 @@ fn providers() {
   [
     i.Provider("EXA_API_KEY", "Exa", "dashboard.exa.ai"),
     i.Provider("DEEPSEEK_API_KEY", "DeepSeek", "platform.deepseek.com/api_keys"),
-    i.Provider("OPENAI_API_KEY", "OpenAI", "platform.openai.com/api-keys"),
+    i.Provider("OPENAI_API_KEY", "OpenAI (API)", "platform.openai.com/api-keys"),
     i.Provider(
       "WOODPECKER_TOKEN",
       "Woodpecker",

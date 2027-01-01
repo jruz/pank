@@ -33,7 +33,7 @@ pub fn handle(event: p.Event) -> p.Reply {
   case event {
     p.Describe(_) ->
       p.Profile(
-        "OpenAI",
+        "OpenAI (API)",
         3600,
         [],
         p.Http(

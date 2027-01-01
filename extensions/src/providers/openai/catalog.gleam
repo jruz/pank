@@ -35,7 +35,7 @@ pub fn catalog(saved: List(c.SavedCatalog)) -> c.ProviderCatalog {
   }
   c.ProviderCatalog(
     id: id,
-    label: "OpenAI",
+    label: "OpenAI (API)",
     cache_seconds: c.Present(3600),
     models: models,
   )
