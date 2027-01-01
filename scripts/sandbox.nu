@@ -298,6 +298,30 @@ def repository-mounts [root: path]: nothing -> list<string> {
     [$repository] | bind-mounts --readonly
 }
 
+def "main cleanup" []: nothing -> nothing {
+    ^waitpid --exited $env.SANDBOX_OWNER_PID
+    let label = $"label=sandbox.owner=($env.SANDBOX_TOKEN)"
+    let containers = (^docker ps --all --quiet --no-trunc --filter $label)
+    for container in ($containers | lines) {
+        ^docker rm --force $container
+    }
+}
+
+def ownership [options: list<string>]: nothing -> list<string> {
+    if $nu.os-info.name != linux { return [] }
+    let detached = ('--detach' in $options or '-d' in $options or '--detach=true' in $options)
+    let owner = if $detached { $env.SANDBOX_OWNER_PID? } else { $nu.pid }
+    if $owner == null { return [] }
+    let token = (random uuid)
+    let directory = (cache-home | path join sandbox)
+    mkdir $directory
+    let log = ($directory | path join cleanup.log)
+    const SCRIPT = path self
+    load-env {SANDBOX_OWNER_PID: ($owner | into string), SANDBOX_TOKEN: $token}
+    ^setsid --fork $nu.current-exe $SCRIPT cleanup out+err>> $log
+    [--label $"sandbox.owner=($token)"]
+}
+
 def run-sandbox [request: record]: record -> nothing {
     let project = $in
     let root = $project.root
@@ -309,7 +333,7 @@ def run-sandbox [request: record]: record -> nothing {
     let options = if $release {
         [--pull never --userns keep-id]
     } else {
-        [--interactive ...(tty-flags)]
+        [--interactive ...(tty-flags) ...(ownership $request.docker_options)]
     }
     let image = (runtime-image $root $runtime)
     let caches = (cache-dirs $runtime | create-dirs)

@@ -25,6 +25,7 @@ def main []: nothing -> nothing {
     let ip = (^tailscale ip -4 | str trim)
     assert ($ip | is-not-empty) 'Missing Tailnet IPv4 address'
     let port = (port)
+    $env.SANDBOX_OWNER_PID = ($nu.pid | into string)
     let container = (^sandbox --detach
         --publish $"($ip):($port):4321"
         --publish $"127.0.0.1:($port):4321"

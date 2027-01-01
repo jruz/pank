@@ -34,11 +34,14 @@
         platform = release.platforms.${system};
         sandbox = pkgs.writeShellScriptBin "sandbox" ''
           export PATH=${
-            pkgs.lib.makeBinPath [
-              pkgs.docker-client
-              pkgs.git
-              pkgs.coreutils
-            ]
+            pkgs.lib.makeBinPath (
+              [
+                pkgs.docker-client
+                pkgs.git
+                pkgs.coreutils
+              ]
+              ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.util-linux ]
+            )
           }:"$PATH"
           exec ${pkgs.nushell}/bin/nu ${./scripts/sandbox.nu} "$@"
         '';
