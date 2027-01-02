@@ -3,7 +3,7 @@ use lib/targets.nu [TARGETS]
 
 
 def cargo-set-version [version: string]: nothing -> nothing {
-    ^sandbox cargo set-version --workspace $version
+    ^sandbox cargo set-version $version
 }
 
 
@@ -75,10 +75,8 @@ def is-manifest-current [version: string]: nothing -> bool {
 
 
 def commit-manifest [version: string]: nothing -> nothing {
-    let members = open Cargo.toml | get workspace.members | each {|dir| $dir | path join Cargo.toml }
-    let files = [Cargo.toml Cargo.lock ...$members release.json]
-    ^git add -- ...$files
-    ^git commit --only --message $"[tool] Release: ($version)" -- ...$files
+    ^git add -- Cargo.toml Cargo.lock release.json
+    ^git commit --only --message $"[tool] Release: ($version)" -- Cargo.toml Cargo.lock release.json
 }
 
 
@@ -217,8 +215,8 @@ def is-older [version: string, current: string]: nothing -> bool {
 
 def build-artifacts [name: string]: nothing -> list<path> {
     with-env {REVISION: (head-commit)} {
-        ^nix develop --no-update-lock-file --command just check test test-e2e
-        ^nu scripts/build.nu all release
+        ^nix develop --no-update-lock-file --command just check test
+        ^just rust::build all release
     }
     $TARGETS | each {|target| $"target/dist/($name)-($target.os)-($target.arch)" }
 }

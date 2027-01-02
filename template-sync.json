@@ -7,6 +7,6 @@
     "scripts/architecture-check.test.nu",
     "scripts/sandbox.nu"
   ],
-  "revision": "3d95b174a66f4551068a8523c0cb549e13e368a1",
+  "revision": "4e6542906515856e5464aa810ec6d17917dadaed",
   "template": "jruz/template-rs"
 }
