@@ -107,65 +107,66 @@ fn entries(saved: &Conversation, end: usize, selected: Option<usize>, tools: boo
     found
 }
 
-fn split(text: &str, limit: usize) -> Vec<String> {
-    let mut parts = vec![String::new()];
-    for character in text.chars() {
-        let full = parts
-            .last()
-            .is_some_and(|part| !part.is_empty() && part.len() + character.len_utf8() > limit);
-        if full {
-            let next = String::new();
-            parts.push(next);
-        }
-        if let Some(part) = parts.last_mut() {
-            part.push(character);
-        }
-    }
-    parts
-}
-
-fn pieces(entry: &Entry, limit: usize) -> Vec<Entry> {
-    split(&entry.text, limit)
-        .into_iter()
-        .enumerate()
-        .map(|(index, text)| Entry {
-            continued: index > 0,
-            text,
-            ..entry.clone()
-        })
-        .collect()
-}
-
-fn paginate(entries: &[Entry], limit: NonZeroUsize) -> Vec<Vec<Entry>> {
-    let room = limit.get().saturating_sub(LABEL_BYTES);
-    let mut pages = vec![Vec::new()];
-    let mut used = 0;
-    for piece in entries.iter().flat_map(|entry| pieces(entry, room)) {
-        let size = piece.text.len() + LABEL_BYTES;
-        if used > 0 && used + size > limit.get() {
-            let next = Vec::new();
-            pages.push(next);
-            used = 0;
-        }
-        used += size;
-        if let Some(page) = pages.last_mut() {
-            page.push(piece);
+fn paginate(entries: Vec<Entry>, limit: NonZeroUsize) -> Vec<Vec<Entry>> {
+    let mut pages = Vec::new();
+    let mut page = Vec::new();
+    let mut remaining = limit.get();
+    for mut entry in entries.into_iter().rev() {
+        loop {
+            let room = remaining.saturating_sub(LABEL_BYTES);
+            let start = entry.text.len().saturating_sub(room);
+            let mut cut = entry.text.ceil_char_boundary(start);
+            if cut == 0 {
+                remaining = room - entry.text.len();
+                page.push(entry);
+                break;
+            }
+            if cut == entry.text.len() && page.is_empty() {
+                cut = entry.text.floor_char_boundary(cut - 1);
+            }
+            if cut < entry.text.len() {
+                let text = entry.text.split_off(cut);
+                page.push(Entry {
+                    continued: cut > 0,
+                    speaker: entry.speaker.clone(),
+                    turn: entry.turn,
+                    text,
+                });
+            }
+            page.reverse();
+            pages.push(page);
+            page = Vec::new();
+            remaining = limit.get();
+            if cut == 0 {
+                break;
+            }
         }
     }
+    if !page.is_empty() || pages.is_empty() {
+        page.reverse();
+        pages.push(page);
+    }
+    pages.reverse();
     pages
 }
 
-fn page_at(pages: Vec<Vec<Entry>>, page: NonZeroI64) -> Result<Vec<Entry>, Error> {
+pub fn page(
+    entries: Vec<Entry>,
+    limit: NonZeroUsize,
+    page: NonZeroI64,
+) -> Result<(Vec<Entry>, usize), Error> {
+    let pages = paginate(entries, limit);
     let total = pages.len();
     let missing = || Error::Page { page, pages: total };
     let offset = usize::try_from(page.get().unsigned_abs() - 1)?;
     let mut list = pages.into_iter();
-    let entries = if page.get() < 0 {
+    let found = if page.get() < 0 {
         list.nth_back(offset)
     } else {
         list.nth(offset)
     };
-    entries.ok_or_else(missing)
+    let selected = found.ok_or_else(missing)?;
+    Ok((selected, total))
 }
 
 pub async fn latest(
@@ -175,11 +176,9 @@ pub async fn latest(
 ) -> Result<(Vec<Entry>, bool), Error> {
     let (_, bytes) = sizes(file).await?;
     let conversation = entries(saved, end, None, false);
-    let pages = paginate(&conversation, bytes);
-    let older = pages.len() > 1;
     let latest = -NonZeroI64::from(std::num::NonZeroU8::MIN);
-    let recent = page_at(pages, latest)?;
-    Ok((recent, older))
+    let (recent, total) = page(conversation, bytes, latest)?;
+    Ok((recent, total > 1))
 }
 
 fn select(saved: &Conversation, request: Request, limit: NonZeroUsize) -> Result<Event, Error> {
@@ -191,13 +190,11 @@ fn select(saved: &Conversation, request: Request, limit: NonZeroUsize) -> Result
     }
     let end = saved.history.len();
     let conversation = entries(saved, end, request.turn, request.tools);
-    let pages = paginate(&conversation, limit);
     let page = match request.page {
         Some(page) => page,
         None => NonZeroI64::from(std::num::NonZeroU8::MIN),
     };
-    let total = pages.len();
-    let entries = page_at(pages, page)?;
+    let (entries, total) = self::page(conversation, limit, page)?;
     Ok(Event::Page {
         entries,
         id: request.id,
@@ -352,4 +349,47 @@ pub async fn execute(
     };
     let page = handoff::prompt(file, event).await?;
     Ok(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, NonZeroI64, NonZeroUsize, Speaker};
+
+    #[test]
+    fn references_fill_from_the_latest_message() {
+        let original = "\u{754c}".repeat(11_000);
+        let entries = vec![
+            Entry {
+                speaker: Speaker::Assistant,
+                turn: 1,
+                continued: false,
+                text: original.clone(),
+            },
+            Entry {
+                speaker: Speaker::User,
+                turn: 2,
+                continued: false,
+                text: "next".to_owned(),
+            },
+        ];
+        let read = |number: i64| -> Result<_, super::Error> {
+            let index = NonZeroI64::try_from(number)?;
+            let limit = NonZeroUsize::try_from(32_000_usize)?;
+            let history = entries.clone();
+            let (page, total) = super::page(history, limit, index)?;
+            let parts = page
+                .into_iter()
+                .map(|item| (item.turn, item.continued, item.text))
+                .collect::<Vec<_>>();
+            Ok((parts, total))
+        };
+        let (head, tail) = original.split_at(1_134);
+        let previous = vec![(1, false, head.to_owned())];
+        let recent = vec![(1, true, tail.to_owned()), (2, false, "next".to_owned())];
+        for (index, expected) in [(1, &previous), (-2, &previous), (2, &recent), (-1, &recent)] {
+            let result = read(index);
+            let actual = result.as_ref().map(|(items, count)| (items, *count));
+            assert_eq!(actual.ok(), Some((expected, 2)), "{result:?}");
+        }
+    }
 }
