@@ -234,14 +234,10 @@ fn panel(data: &Panel) -> Value {
         Panel::Subscriptions(label, count, message) => {
             variant(7, [text(label), text(count), text(message)])
         }
-        Panel::Accounts(label, items, message) => variant(
-            8,
-            [
-                text(label),
-                run::list(items.iter().map(account), None),
-                text(message),
-            ],
-        ),
+        Panel::Accounts(label, items, message) => {
+            let rows = items.iter().map(account);
+            variant(8, [text(label), run::list(rows, None), text(message)])
+        }
         Panel::Logout(label, item) => variant(9, [text(label), account(item)]),
         Panel::SigningIn(label, message) => variant(10, [text(label), text(message)]),
         Panel::RetryLogin(label, message) => variant(11, [text(label), text(message)]),

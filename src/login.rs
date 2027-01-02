@@ -31,19 +31,30 @@ pub enum Error {
     Denied,
     #[error("Authorization code exchange failed")]
     Exchange,
+    #[error("Invalid browser login configuration")]
+    InvalidUrl(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("Cannot listen for the local browser callback")]
-    Listener,
+    Listener(#[from] std::io::Error),
     #[error("Cannot generate login challenge")]
-    Random,
+    Random(#[from] getrandom::Error),
+    #[error("Authorization code exchange failed")]
+    Request(#[source] reqwest::Error),
     #[error("Login timed out")]
-    Timeout,
+    Timeout(#[from] tokio::time::error::Elapsed),
 }
 
 fn secret() -> Result<String, Error> {
     let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|_error| Error::Random)?;
+    getrandom::fill(&mut bytes)?;
     let encoded = BASE64.encode(bytes);
     Ok(encoded)
+}
+
+fn configured_url(input: &str) -> Result<Url, Error> {
+    Url::parse(input).map_err(|error| {
+        let source = Box::new(error);
+        Error::InvalidUrl(source)
+    })
 }
 
 fn authorization(
@@ -53,12 +64,13 @@ fn authorization(
     state: &str,
     verifier: &str,
 ) -> Result<Url, Error> {
-    let mut url = Url::parse(endpoint).map_err(|_error| Error::Configuration)?;
-    let issuer = Url::parse(auth::TOKEN_ENDPOINT).map_err(|_error| Error::Configuration)?;
+    let mut url = configured_url(endpoint)?;
+    let issuer = configured_url(auth::TOKEN_ENDPOINT)?;
     if url.origin() != issuer.origin() || !url.username().is_empty() || url.password().is_some() {
         return Err(Error::Configuration);
     }
-    let challenge = BASE64.encode(Sha256::digest(verifier));
+    let digest = Sha256::digest(verifier);
+    let challenge = BASE64.encode(digest);
     url.query_pairs_mut().extend_pairs([
         ("client_id", auth::CLIENT_ID),
         ("redirect_uri", redirect),
@@ -77,24 +89,34 @@ async fn open(url: Url) -> Result<(), Error> {
     } else {
         "xdg-open"
     };
-    let status = tokio::process::Command::new(program)
-        .arg(url.as_str())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    let address = url.as_str();
+    let stdin = Stdio::null();
+    let stdout = Stdio::null();
+    let result = tokio::process::Command::new(program)
+        .arg(address)
+        .stdin(stdin)
+        .stdout(stdout)
         .kill_on_drop(true)
-        .status()
-        .await
-        .map_err(|_error| Error::Browser)?;
-    if !status.success() {
-        return Err(Error::Browser);
+        .output()
+        .await;
+    match result {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => {
+            tracing::debug!(status = %output.status, stderr_bytes = output.stderr.len(), "Browser launcher failed");
+            Err(Error::Browser)
+        }
+        Err(error) => {
+            tracing::debug!(kind = ?error.kind(), "Cannot start browser launcher");
+            Err(Error::Browser)
+        }
     }
-    Ok(())
 }
 
 fn callback(line: &str, redirect: &Url, state: &str) -> Option<Result<String, Error>> {
     let target = line.strip_prefix("GET ")?.split_once(' ')?.0;
-    let url = redirect.join(target).ok()?;
+    let Ok(url) = redirect.join(target) else {
+        return None;
+    };
     if url.origin() != redirect.origin() || url.path() != redirect.path() {
         return None;
     }
@@ -102,15 +124,21 @@ fn callback(line: &str, redirect: &Url, state: &str) -> Option<Result<String, Er
     if states.next()?.1 != state || states.next().is_some() {
         return None;
     }
+    let code = authorization_code(&url);
+    Some(code)
+}
+
+fn authorization_code(url: &Url) -> Result<String, Error> {
     let mut codes = url.query_pairs().filter(|(key, _)| key == "code");
     let Some((_, code)) = codes.next() else {
-        return Some(Err(Error::Denied));
+        return Err(Error::Denied);
     };
     if code.is_empty() || codes.next().is_some() || url.query_pairs().any(|(key, _)| key == "error")
     {
-        return Some(Err(Error::Denied));
+        return Err(Error::Denied);
     }
-    Some(Ok(code.into_owned()))
+    let code = code.into_owned();
+    Ok(code)
 }
 
 async fn receive(
@@ -119,7 +147,8 @@ async fn receive(
     state: &str,
 ) -> std::io::Result<Option<Result<String, Error>>> {
     let mut line = String::new();
-    let mut reader = BufReader::new(stream.take(16 * 1024));
+    let request = stream.take(16 * 1024);
+    let mut reader = BufReader::new(request);
     reader.read_line(&mut line).await?;
     let result = callback(&line, redirect, state);
     let reply = match result {
@@ -128,25 +157,39 @@ async fn receive(
         }
         None => "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n",
     };
-    stream.write_all(reply.as_bytes()).await?;
+    let bytes = reply.as_bytes();
+    stream.write_all(bytes).await?;
     Ok(result)
 }
 
 async fn listen(listener: TcpListener, redirect: &Url, state: &str) -> Result<String, Error> {
     loop {
-        let (mut stream, _) = listener.accept().await.map_err(|_error| Error::Listener)?;
+        let (mut stream, _) = listener.accept().await?;
         let pending = receive(&mut stream, redirect, state);
-        if let Ok(Ok(Some(result))) = timeout(Duration::from_secs(2), pending).await {
-            return result;
+        let limit = Duration::from_secs(2);
+        match timeout(limit, pending).await {
+            Ok(Ok(Some(result))) => return result,
+            Ok(Ok(None)) => tracing::debug!("Unrelated browser callback"),
+            Ok(Err(error)) => tracing::debug!(kind = ?error.kind(), "Browser callback I/O failed"),
+            Err(error) => tracing::debug!(%error, "Browser callback connection timed out"),
         }
     }
 }
 
+fn request_error(error: reqwest::Error) -> Error {
+    if error.is_decode() {
+        return Error::Exchange;
+    }
+    let source = error.without_url();
+    Error::Request(source)
+}
+
 async fn exchange(code: &str, redirect: &str, verifier: &str) -> Result<Tokens, Error> {
+    let redirects = reqwest::redirect::Policy::none();
     let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(redirects)
         .build()
-        .map_err(|_error| Error::Exchange)?;
+        .map_err(request_error)?;
     let response = client
         .post(auth::TOKEN_ENDPOINT)
         .form(&[
@@ -158,14 +201,14 @@ async fn exchange(code: &str, redirect: &str, verifier: &str) -> Result<Tokens, 
         ])
         .send()
         .await
-        .map_err(|_error| Error::Exchange)?;
+        .map_err(request_error)?;
     if !response.status().is_success() {
         return Err(Error::Exchange);
     }
     let mut tokens = response
         .json::<serde_json::Map<String, serde_json::Value>>()
         .await
-        .map_err(|_error| Error::Exchange)?;
+        .map_err(request_error)?;
     tokens.retain(|key, value| {
         matches!(key.as_str(), "access_token" | "refresh_token" | "id_token") && value.is_string()
     });
@@ -174,8 +217,14 @@ async fn exchange(code: &str, redirect: &str, verifier: &str) -> Result<Tokens, 
     Ok(tokens)
 }
 
+fn browser(url: &Url) -> Task<()> {
+    let address = url.clone();
+    let task = open(address);
+    Box::pin(task)
+}
+
 pub fn begin(profile: &pank_gleam::contracts::accounts::Provider) -> Result<Pending, Error> {
-    let address = Url::parse(&profile.redirect).map_err(|_error| Error::Configuration)?;
+    let address = configured_url(&profile.redirect)?;
     if address.scheme() != "http" || address.host_str() != Some("localhost") {
         return Err(Error::Configuration);
     }
@@ -189,22 +238,20 @@ pub fn begin(profile: &pank_gleam::contracts::accounts::Provider) -> Result<Pend
         &state,
         &verifier,
     )?;
-    let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
-        .map_err(|_error| Error::Listener)?;
-    socket
-        .set_nonblocking(true)
-        .map_err(|_error| Error::Listener)?;
-    let listener = TcpListener::from_std(socket).map_err(|_error| Error::Listener)?;
+    let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))?;
+    socket.set_nonblocking(true)?;
+    let listener = TcpListener::from_std(socket)?;
     let work = async move {
         let code = listen(listener, &address, &state).await?;
-        exchange(&code, address.as_str(), &verifier).await
+        let redirect = address.as_str();
+        exchange(&code, redirect, &verifier).await
     };
-    let callback = Box::pin(async move {
-        timeout(Duration::from_secs(300), work)
-            .await
-            .map_err(|_error| Error::Timeout)?
-    });
-    let opener: Task<()> = Box::pin(open(url.clone()));
+    let timed = async move {
+        let limit = Duration::from_secs(300);
+        timeout(limit, work).await?
+    };
+    let callback = Box::pin(timed);
+    let opener = browser(&url);
     Ok(Pending {
         callback,
         opener: Some(opener),
@@ -213,7 +260,8 @@ pub fn begin(profile: &pank_gleam::contracts::accounts::Provider) -> Result<Pend
 }
 
 pub fn reopen(pending: &mut Pending) {
-    pending.opener = Some(Box::pin(open(pending.url.clone())));
+    let opener = browser(&pending.url);
+    pending.opener = Some(opener);
 }
 
 pub fn address(pending: &Pending) -> &str {

@@ -6,9 +6,10 @@ fn request(event) {
 }
 
 pub fn login_test() {
-  let assert a.Decision(
-    a.NoAccount,
-    [a.Subscriptions("codex", "OpenAI", _, _, _)],
-  ) = request(a.Command("/login", ""))
+  assert case request(a.Command("/login", "")) {
+    a.Decision(a.NoAccount, [a.Subscriptions("codex", "OpenAI", _, _, _)]) ->
+      True
+    _ -> False
+  }
   assert request(a.Command("/login", "cancel")) == a.Decision(a.NoAccount, [])
 }

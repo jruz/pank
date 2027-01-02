@@ -102,18 +102,34 @@ fn identify(current: &Tokens, saved: &BTreeMap<String, Tokens>) -> Result<Accoun
     active.map(|(_, account)| account).ok_or(Error::Active)
 }
 
-fn email(tokens: &Tokens) -> Option<String> {
+fn identity(tokens: &Tokens) -> Option<Value> {
     let payload = tokens.get("id_token")?.as_str()?.split('.').nth(1)?;
-    let bytes = base64::prelude::BASE64_URL_SAFE_NO_PAD
-        .decode(payload)
-        .ok()?;
-    let identity: Value = serde_json::from_slice(&bytes).ok()?;
+    let bytes = match base64::prelude::BASE64_URL_SAFE_NO_PAD.decode(payload) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let category = std::mem::discriminant(&error);
+            tracing::trace!(?category, "Invalid identity payload encoding");
+            return None;
+        }
+    };
+    let identity: Value = match serde_json::from_slice(&bytes) {
+        Ok(identity) => identity,
+        Err(error) => {
+            let category = error.classify();
+            tracing::trace!(?category, "Invalid identity payload JSON");
+            return None;
+        }
+    };
+    Some(identity)
+}
+
+fn email(identity: &Value) -> Option<&str> {
     let profile = || identity.get("https://api.openai.com/profile")?.get("email");
     let address = identity.get("email").or_else(profile)?.as_str()?;
     if address.chars().any(char::is_control) || address.len() > 320 {
         return None;
     }
-    Some(address.to_owned())
+    Some(address)
 }
 
 fn parse(data: &[u8]) -> Result<Option<Store>, Error> {
@@ -132,7 +148,8 @@ fn parse(data: &[u8]) -> Result<Option<Store>, Error> {
             current,
             saved,
         };
-        return Ok(Some(store));
+        let available = Some(store);
+        return Ok(available);
     };
     let saved = serde_json::from_value(entries).map_err(|error| {
         let category = error.classify();
@@ -162,19 +179,27 @@ fn switch(store: Store, target: &AccountName) -> Result<Tokens, Error> {
     };
     let mut selected = saved.get(&target.0).cloned().ok_or_else(unknown)?;
     auth::required(&selected, "refresh_token")?;
+    attach_accounts(&mut selected, saved);
+    selected.remove(auth::API_KEYS);
+    attach_keys(&mut selected, keys);
+    Ok(selected)
+}
+
+fn attach_accounts(current: &mut Tokens, saved: BTreeMap<String, Tokens>) {
     let entries = saved
         .into_iter()
         .map(|(key, tokens)| (key, Value::Object(tokens)))
         .collect();
     let field = FIELD.to_owned();
     let accounts = Value::Object(entries);
-    selected.insert(field, accounts);
-    selected.remove(auth::API_KEYS);
+    current.insert(field, accounts);
+}
+
+fn attach_keys(current: &mut Tokens, keys: Option<Value>) {
     if let Some(keys) = keys {
         let shared = auth::API_KEYS.to_owned();
-        selected.insert(shared, keys);
+        current.insert(shared, keys);
     }
-    Ok(selected)
 }
 
 fn lock(file: &path::Path) -> Result<fs::File, Error> {
@@ -201,27 +226,22 @@ fn enroll(data: &[u8], mut tokens: Tokens) -> Result<(AccountName, Tokens), Erro
     let mut selected = None;
     for (key, previous) in &saved {
         if auth::account(previous)? == owner {
-            selected = Some(key.clone());
+            selected = Some(key);
             break;
         }
     }
     let label = match selected {
-        Some(key) => key,
+        Some(key) => key.clone(),
         None => (1..=saved.len() + 1)
             .map(|index| format!("account-{index}"))
             .find(|key| !saved.contains_key(key))
             .ok_or(Error::Saved)?,
     };
-    saved.insert(label.clone(), tokens.clone());
-    let entries = saved
-        .into_iter()
-        .map(|(key, value)| (key, Value::Object(value)))
-        .collect();
-    tokens.insert(FIELD.to_owned(), Value::Object(entries));
-    if let Some(keys) = keys {
-        tokens.insert(auth::API_KEYS.to_owned(), keys);
-    }
     let active = name(&label)?;
+    let credentials = tokens.clone();
+    saved.insert(label, credentials);
+    attach_accounts(&mut tokens, saved);
+    attach_keys(&mut tokens, keys);
     Ok((active, tokens))
 }
 
@@ -232,12 +252,17 @@ pub fn sign_in(tokens: Tokens) -> Result<AccountName, Error> {
     let guard = lock(&file)?;
     let data = match fs::read(&file) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => b"{}".to_vec(),
-        Err(error) => return Err(Error::Io(error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            tracing::trace!(%error);
+            b"{}".to_vec()
+        }
+        Err(error) => {
+            let failure = Error::Io(error);
+            return Err(failure);
+        }
     };
     let (active, updated) = enroll(&data, tokens)?;
-    let content = Value::Object(updated).to_string();
-    auth::persist_bytes(&file, content.as_bytes())?;
+    persist(&file, updated)?;
     drop(guard);
     Ok(active)
 }
@@ -260,7 +285,8 @@ fn read_store() -> Result<Option<Store>, Error> {
 
 pub fn entries() -> Result<Vec<Entry>, Error> {
     let Some(store) = read_store()? else {
-        return Ok(Vec::new());
+        let entries = Vec::new();
+        return Ok(entries);
     };
     store
         .saved
@@ -269,7 +295,10 @@ pub fn entries() -> Result<Vec<Entry>, Error> {
             let active = label == store.active.0;
             let tokens = if active { &store.current } else { &saved };
             let owner = auth::account(tokens)?;
-            let email = email(tokens).unwrap_or_default();
+            let email = match identity(tokens).as_ref().and_then(email) {
+                Some(address) => address.to_owned(),
+                None => String::new(),
+            };
             Ok(Entry {
                 active,
                 email,
@@ -290,16 +319,19 @@ fn revise(mut store: Store, selected: &Entry, change: Change) -> Result<Tokens, 
         return switch(store, &target);
     }
     let keys = store.current.remove(auth::API_KEYS);
-    store.saved.insert(store.active.0.clone(), store.current);
+    let active_label = store.active.0.clone();
+    store.saved.insert(active_label, store.current);
     let removed = store.saved.remove(&target.0).ok_or(Error::Stale)?;
     let mut active = store.active;
     match change {
         Change::Rename(value) => {
-            let new = name(value.trim())?;
+            let trimmed = value.trim();
+            let new = name(trimmed)?;
             if store.saved.contains_key(&new.0) {
                 return Err(Error::DuplicateName);
             }
-            store.saved.insert(new.0.clone(), removed);
+            let label = new.0.clone();
+            store.saved.insert(label, removed);
             if active == target {
                 active = new;
             }
@@ -316,17 +348,10 @@ fn revise(mut store: Store, selected: &Entry, change: Change) -> Result<Tokens, 
     } else {
         let mut current = store.saved.get(&active.0).ok_or(Error::Stale)?.clone();
         current.remove(auth::API_KEYS);
-        let entries = store
-            .saved
-            .into_iter()
-            .map(|(key, value)| (key, Value::Object(value)))
-            .collect();
-        current.insert(FIELD.to_owned(), Value::Object(entries));
+        attach_accounts(&mut current, store.saved);
         current
     };
-    if let Some(keys) = keys {
-        result.insert(auth::API_KEYS.to_owned(), keys);
-    }
+    attach_keys(&mut result, keys);
     Ok(result)
 }
 
@@ -336,8 +361,7 @@ pub fn change(selected: &Entry, change: Change) -> Result<(), Error> {
     let data = fs::read(&file)?;
     let store = parse(&data)?.ok_or(Error::Stale)?;
     let updated = revise(store, selected, change)?;
-    let content = Value::Object(updated).to_string();
-    auth::persist_bytes(&file, content.as_bytes())?;
+    persist(&file, updated)?;
     drop(guard);
     Ok(())
 }
@@ -363,9 +387,14 @@ pub fn select(target: &AccountName) -> Result<(), Error> {
     let data = fs::read(&file)?;
     let store = parse(&data)?.ok_or(Error::Saved)?;
     let tokens = switch(store, target)?;
+    persist(&file, tokens)?;
+    drop(guard);
+    Ok(())
+}
+
+fn persist(file: &path::Path, tokens: Tokens) -> Result<(), Error> {
     let content = Value::Object(tokens).to_string();
     let bytes = content.as_bytes();
-    auth::persist_bytes(&file, bytes)?;
-    drop(guard);
+    auth::persist_bytes(file, bytes)?;
     Ok(())
 }

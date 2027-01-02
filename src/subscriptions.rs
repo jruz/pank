@@ -61,17 +61,18 @@ fn publish(dialog: &Dialog) {
         Some(row) => serde_json::json!({"provider":provider,"active":row.label}),
     };
     let key = "account".to_owned();
-    events::notify(&dialog.bus, Notice::Fact(key, fact));
+    let account = Notice::Fact(key, fact);
+    events::notify(&dialog.bus, account);
     let name = provider.clone();
-    events::notify(&dialog.bus, Notice::Quotas(name));
+    let quotas = Notice::Quotas(name);
+    events::notify(&dialog.bus, quotas);
 }
 
 fn show_accounts(dialog: &mut Dialog) {
-    dialog.index = dialog
-        .rows
-        .iter()
-        .position(|row| row.active)
-        .unwrap_or_default();
+    dialog.index = 0;
+    if let Some(active) = dialog.rows.iter().position(|row| row.active) {
+        dialog.index = active;
+    }
     dialog.state = if dialog.rows.is_empty() {
         State::Providers
     } else {
@@ -86,10 +87,15 @@ async fn sign_in(pending: &mut login::Pending) -> (Option<State>, String) {
                 accounts::sign_in(tokens)?;
                 accounts::entries()
             });
-            (Some(State::Saving(task)), String::new())
+            let saving = State::Saving(task);
+            (Some(saving), String::new())
         }
         Err(login::Error::Browser) => (None, login::Error::Browser.to_string()),
-        Err(error) => (Some(State::Retry(error.to_string())), String::new()),
+        Err(error) => {
+            let reason = error.to_string();
+            let retry = State::Retry(reason);
+            (Some(retry), String::new())
+        }
     }
 }
 
@@ -122,8 +128,14 @@ pub async fn settle(dialog: &mut Dialog) {
                 dialog.state = State::Providers;
             }
         }
-        Ok(Err(error)) => dialog.state = State::Failed(error.to_string()),
-        Err(error) => dialog.state = State::Failed(error.to_string()),
+        Ok(Err(error)) => {
+            let reason = error.to_string();
+            dialog.state = State::Failed(reason);
+        }
+        Err(error) => {
+            let reason = error.to_string();
+            dialog.state = State::Failed(reason);
+        }
     }
 }
 
@@ -138,7 +150,10 @@ fn change(dialog: &mut Dialog, entry: Entry, action: Change) {
 fn begin(dialog: &mut Dialog) {
     dialog.state = match login::begin(&dialog.profile) {
         Ok(pending) => State::Waiting(pending),
-        Err(error) => State::Retry(error.to_string()),
+        Err(error) => {
+            let reason = error.to_string();
+            State::Retry(reason)
+        }
     };
 }
 
@@ -163,7 +178,10 @@ fn choose(dialog: &mut Dialog, action: Action) {
     match action {
         Action::Submit if !row.active => change(dialog, row, Change::Switch),
         Action::Delete => dialog.state = State::Confirm(row),
-        Action::Rename => dialog.state = State::Rename(row, String::new()),
+        Action::Rename => {
+            let draft = String::new();
+            dialog.state = State::Rename(row, draft);
+        }
         Action::Submit
         | Action::Back
         | Action::Backspace
@@ -188,7 +206,8 @@ fn edit(dialog: &mut Dialog, key: Action) {
         Action::Submit => {
             let selected = entry.clone();
             let value = std::mem::take(draft);
-            change(dialog, selected, Change::Rename(value));
+            let rename = Change::Rename(value);
+            change(dialog, selected, rename);
         }
         Action::Back | Action::Delete | Action::Rename | Action::CopyLink | Action::OpenBrowser => {
         }
@@ -241,7 +260,8 @@ pub fn handle(dialog: &mut Dialog, bindings: &Bindings, input: &Event) -> bool {
         (State::Providers, Action::Submit) if !dialog.rows.is_empty() => show_accounts(dialog),
         (State::Providers | State::Retry(_), Action::Submit) => begin(dialog),
         (State::Failed(_), Action::Submit) => {
-            dialog.state = State::Loading(tokio::task::spawn_blocking(accounts::entries));
+            let listing = tokio::task::spawn_blocking(accounts::entries);
+            dialog.state = State::Loading(listing);
         }
         (State::Accounts, _) => choose(dialog, action),
         (State::Confirm(row), Action::Submit) => {
@@ -251,7 +271,8 @@ pub fn handle(dialog: &mut Dialog, bindings: &Bindings, input: &Event) -> bool {
         (State::Rename(..), code) => edit(dialog, code),
         (State::Waiting(pending), Action::OpenBrowser) => login::reopen(pending),
         (State::Waiting(pending), Action::CopyLink) => {
-            dialog.message = match log_view::clipboard(login::address(pending)) {
+            let address = login::address(pending);
+            dialog.message = match log_view::clipboard(address) {
                 Ok(()) => "Copy requested.".to_owned(),
                 Err(error) => error.to_string(),
             };
@@ -276,7 +297,10 @@ pub fn panel(dialog: &Dialog) -> Panel {
     match &dialog.state {
         State::Loading(_) => Panel::ReadingAccounts,
         State::Saving(_) => Panel::UpdatingAccounts,
-        State::Providers => Panel::Subscriptions(label, dialog.rows.len().to_string(), message),
+        State::Providers => {
+            let count = dialog.rows.len().to_string();
+            Panel::Subscriptions(label, count, message)
+        }
         State::Accounts => {
             let rows = dialog
                 .rows
@@ -286,11 +310,19 @@ pub fn panel(dialog: &Dialog) -> Panel {
                 .collect();
             Panel::Accounts(label, rows, message)
         }
-        State::Confirm(row) => Panel::Logout(label, account(row, true)),
+        State::Confirm(row) => {
+            let selected = account(row, true);
+            Panel::Logout(label, selected)
+        }
         State::Rename(row, draft) => {
-            Panel::RenameAccount(label, account(row, true), draft.clone(), message)
+            let selected = account(row, true);
+            let draft = draft.clone();
+            Panel::RenameAccount(label, selected, draft, message)
         }
         State::Waiting(_) => Panel::SigningIn(label, message),
-        State::Retry(reason) | State::Failed(reason) => Panel::RetryLogin(label, reason.clone()),
+        State::Retry(reason) | State::Failed(reason) => {
+            let reason = reason.clone();
+            Panel::RetryLogin(label, reason)
+        }
     }
 }
