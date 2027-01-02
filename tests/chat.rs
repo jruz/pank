@@ -215,6 +215,67 @@ async fn provider_endpoint(provider: &provider::Provider) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shortcut_queue_respects_selection_and_conversation_boundaries() {
+    if let Some(home) = std::env::var_os("PANK_TEST_HOME") {
+        let config = std::path::PathBuf::from(home).join(".config/pank");
+        shortcut_queue(&config).await;
+        return;
+    }
+    let id = std::process::id();
+    let home = std::env::temp_dir().join(format!("shortcuts-{id}"));
+    let config = home.join(".config/pank");
+    tokio::fs::create_dir_all(&config).await.expect("config");
+    let binary = std::env::current_exe().expect("binary");
+    let name = "shortcut_queue_respects_selection_and_conversation_boundaries";
+    let result = process::Command::new(binary)
+        .args(["--exact", name, "--nocapture"])
+        .env("HOME", &home)
+        .env("PANK_TEST_HOME", &home)
+        .env_remove("PANK_CONFIG_DIR")
+        .env_remove("PANK_EXTENSIONS_DIR")
+        .env_remove("CODEX_HOME")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .expect("child");
+    tokio::fs::remove_dir_all(home).await.expect("cleanup");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{stderr}");
+}
+
+async fn shortcut_queue(root: &std::path::Path) {
+    use pank::extensions;
+    let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));
+    pank::runtime::initialize(worker);
+    let mut settings = extensions::settings_in(root).await.expect("settings");
+    let initial = extensions::select(&mut settings, "thinking-up", true).expect_err("initial");
+    assert_eq!(initial.to_string(), "Wait for the configuration to load");
+    extensions::refresh(&mut settings).await;
+    let original = extensions::active(&settings);
+    extensions::select(&mut settings, "thinking-down", true).expect("first");
+    extensions::select(&mut settings, "thinking-up", true).expect("queued");
+    extensions::select(&mut settings, "preset", true).expect("queued preset");
+    for action in ["fast", "choose:0"] {
+        let busy = extensions::select(&mut settings, action, true).expect_err("busy");
+        assert_eq!(busy.to_string(), "A model action is already running");
+    }
+    extensions::new_conversation(&mut settings);
+    assert!(!extensions::loading(&settings));
+    assert_eq!(extensions::active(&settings), original);
+    extensions::select(&mut settings, "fast-usage", true).expect("invalid usage");
+    extensions::select(&mut settings, "thinking-up", true).expect("queued");
+    let event = extensions::settings_changed(&mut settings).await;
+    let reason = if let extensions::SettingsEvent::Failed(error) = event {
+        error.to_string()
+    } else {
+        "The selection did not fail".to_owned()
+    };
+    assert!(reason.contains("Use /fast without arguments"), "{reason}");
+    assert!(!extensions::loading(&settings));
+    assert_eq!(extensions::active(&settings), original);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_revisions_follow_accepted_configuration() {
     use pank::extensions;
     let worker = std::path::Path::new(env!("CARGO_BIN_EXE_pank"));

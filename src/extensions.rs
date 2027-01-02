@@ -3,8 +3,8 @@ use crate::provider::Provider;
 use crate::settings_policy::{self, Choice, ModelChange, Prepared};
 use crate::watch::{self, Changes};
 use crate::{gleam_session, roles};
-use pank_gleam::contracts::config::McpServer;
-use std::{io, path};
+use pank_gleam::contracts::config::{McpServer, SelectionAction};
+use std::{collections::VecDeque, io, path};
 
 pub struct Layout {
     pub blocks: Vec<crate::capabilities::blocks::Block>,
@@ -35,8 +35,15 @@ pub enum SettingsEvent {
     },
 }
 
+struct Selection {
+    action: SelectionAction,
+    idle: bool,
+    label: String,
+}
+
 struct PendingSelection {
     revision: watch::Revision,
+    steps: VecDeque<Selection>,
     task: tokio::task::JoinHandle<io::Result<ModelChange>>,
 }
 
@@ -216,10 +223,14 @@ pub const fn generation(settings: &Settings) -> Option<Generation> {
     }
 }
 
-pub fn new_conversation(settings: &mut Settings) {
+pub fn cancel_selection(settings: &mut Settings) {
     if let Some(action) = settings.action.take() {
         action.task.abort();
     }
+}
+
+pub fn new_conversation(settings: &mut Settings) {
+    cancel_selection(settings);
     settings
         .conversation
         .clone_from(&settings.selection.default);
@@ -231,23 +242,51 @@ pub fn select(settings: &mut Settings, action: &str, idle: bool) -> io::Result<(
         let error = io::Error::other(reason);
         return Err(error);
     }
-    let revision = *settings.changes.borrow();
-    if current_generation(settings).is_none() {
-        let error = io::Error::other("Wait for the configuration to load");
-        return Err(error);
+    let request = Selection {
+        action: settings_policy::parse_action(action)?,
+        idle,
+        label: format!("models.gleam: select {action}"),
+    };
+    if let Some(pending) = &mut settings.action {
+        if !matches!(
+            request.action,
+            SelectionAction::CyclePreset
+                | SelectionAction::RaiseThinking
+                | SelectionAction::LowerThinking
+        ) {
+            let error = io::Error::other("A model action is already running");
+            return Err(error);
+        }
+        pending.steps.push_back(request);
+    } else {
+        let revision = *settings.changes.borrow();
+        if current_generation(settings).is_none() {
+            let error = io::Error::other("Wait for the configuration to load");
+            return Err(error);
+        }
+        let steps = VecDeque::new();
+        start_selection(settings, request, revision, steps);
     }
-    if settings.action.is_some() {
-        let error = io::Error::other("A model action is already running");
-        return Err(error);
-    }
-    let parsed = settings_policy::parse_action(action)?;
+    Ok(())
+}
+
+fn start_selection(
+    settings: &mut Settings,
+    request: Selection,
+    revision: watch::Revision,
+    steps: VecDeque<Selection>,
+) {
+    let Selection {
+        action: parsed,
+        idle,
+        label,
+    } = request;
     let session = settings.session.clone();
     let sources = settings.selection.sources.clone();
     let directory = settings.directory.clone();
     let presets = settings.selection.presets.clone();
     let catalog = settings.selection.catalog.clone();
     let pinned = settings.conversation.clone();
-    let label = format!("models.gleam: select {action}");
     let supervised = tokio::spawn(async move {
         let selection = settings_policy::run_selection(
             session, &sources, parsed, presets, catalog, pinned, idle,
@@ -264,9 +303,9 @@ pub fn select(settings: &mut Settings, action: &str, idle: bool) -> io::Result<(
     });
     settings.action = Some(PendingSelection {
         revision,
+        steps,
         task: supervised,
     });
-    Ok(())
 }
 
 pub async fn settings() -> io::Result<Settings> {
@@ -333,6 +372,7 @@ pub async fn settings_changed(settings: &mut Settings) -> SettingsEvent {
             .await
             .map_err(io::Error::other)
             .and_then(std::convert::identity);
+        let mut steps = std::mem::take(&mut action.steps);
         settings.action = None;
         if revision != *settings.changes.borrow() || current_generation(settings).is_none() {
             let error =
@@ -343,6 +383,9 @@ pub async fn settings_changed(settings: &mut Settings) -> SettingsEvent {
             Ok(ModelChange { choice, notice }) => {
                 let before = active(settings);
                 settings.conversation = choice;
+                if let Some(next) = steps.pop_front() {
+                    start_selection(settings, next, revision, steps);
+                }
                 SettingsEvent::Selected {
                     previous: before,
                     notice,

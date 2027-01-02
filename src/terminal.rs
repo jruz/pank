@@ -2977,6 +2977,8 @@ async fn reset(
     if matches!(transition, session::Transition::New) {
         extensions::new_conversation(&mut screen.views.settings);
         selection_changed(screen);
+    } else {
+        extensions::cancel_selection(&mut screen.views.settings);
     }
     screen.views.listeners = listener_view(&state.execution);
     screen.views.sample = choose(&screen.views);
