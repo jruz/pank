@@ -75,6 +75,13 @@ test-e2e:
     expect tests/reload.exp
 
 [positional-arguments]
+fixture-run *ARGS:
+    nu scripts/fixture.nu run "$@"
+
+fixture-clean:
+    nu scripts/fixture.nu clean
+
+[positional-arguments]
 run *ARGS:
     nu scripts/run.nu "$@"
 
