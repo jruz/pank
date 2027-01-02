@@ -28,11 +28,11 @@ def test-resume-preserves-extension-order []: nothing -> nothing {
 
 def test-resume-omits-unrelated-arguments []: nothing -> nothing {
     let flags = agents extensions [--model example --resume old -- -e ignored]
-    assert equal (agents resume-command current $flags) '~/.cargo/bin/pank --resume current'
+    assert equal (agents resume-command current $flags) '~/.cargo/bin/pank --session-id current'
 }
 
 def test-resume-quotes-extension-paths []: nothing -> nothing {
     let flags = agents extensions [-e 'a file; echo $name']
-    assert equal (agents resume-command current $flags) "~/.cargo/bin/pank '--extension=a file; echo $name' --resume current"
+    assert equal (agents resume-command current $flags) "~/.cargo/bin/pank '--extension=a file; echo $name' --session-id current"
     assert error { agents resume-command current ["--extension=can't"] }
 }

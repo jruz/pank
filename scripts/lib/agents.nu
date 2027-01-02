@@ -26,7 +26,7 @@ export def resume-command [session: string, flags: list<string>]: nothing -> str
         assert ($flag !~ "['[:cntrl:]]") 'Unsafe characters in extension path'
         $"'($flag)'"
     }
-    ['~/.cargo/bin/pank' ...$quoted '--resume' $session] | str join ' '
+    ['~/.cargo/bin/pank' ...$quoted '--session-id' $session] | str join ' '
 }
 
 export def installed [pid: int]: nothing -> bool {
