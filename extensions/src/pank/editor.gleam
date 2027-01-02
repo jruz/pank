@@ -89,6 +89,9 @@ pub type Secret {
   Clear
   Remove
   Save
+  CopyLink
+  OpenBrowser
+  Rename
 }
 
 pub type Bindings {

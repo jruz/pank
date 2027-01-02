@@ -36,6 +36,13 @@ pub type Effect {
   RefreshQuotas(provider: String)
   Notify(message: String)
   Submit(text: String)
+  Subscriptions(
+    provider: String,
+    label: String,
+    authorize: String,
+    redirect: String,
+    scope: String,
+  )
 }
 
 pub type Decision {

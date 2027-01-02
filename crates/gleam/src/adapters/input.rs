@@ -33,6 +33,13 @@ pub struct Key {
     pub selected: bool,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    pub name: String,
+    pub email: String,
+    pub active: bool,
+    pub selected: bool,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum Panel {
     Closed,
     Loading,
@@ -41,6 +48,14 @@ pub enum Panel {
     Listing(Vec<Key>, String, bool),
     Editing(Key, String, String),
     Deleting(Key, String),
+    Subscriptions(String, String, String),
+    Accounts(String, Vec<Account>, String),
+    Logout(String, Account),
+    SigningIn(String, String),
+    RetryLogin(String, String),
+    ReadingAccounts,
+    UpdatingAccounts,
+    RenameAccount(String, Account, String, String),
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
@@ -185,6 +200,17 @@ fn menu(data: &Menu) -> Value {
         Menu::Palette(q, offset) => variant(4, [text(q), Value::Integer(*offset)]),
     }
 }
+fn account(row: &Account) -> Value {
+    variant(
+        0,
+        [
+            text(&row.name),
+            text(&row.email),
+            Value::Boolean(row.active),
+            Value::Boolean(row.selected),
+        ],
+    )
+}
 fn panel(data: &Panel) -> Value {
     let key = |k: &Key| schema::encode(k, KEY);
     match data {
@@ -205,10 +231,42 @@ fn panel(data: &Panel) -> Value {
         ),
         Panel::Editing(k, m, s) => variant(5, [key(k), text(m), text(s)]),
         Panel::Deleting(k, s) => variant(6, [key(k), text(s)]),
+        Panel::Subscriptions(label, count, message) => {
+            variant(7, [text(label), text(count), text(message)])
+        }
+        Panel::Accounts(label, items, message) => variant(
+            8,
+            [
+                text(label),
+                run::list(items.iter().map(account), None),
+                text(message),
+            ],
+        ),
+        Panel::Logout(label, item) => variant(9, [text(label), account(item)]),
+        Panel::SigningIn(label, message) => variant(10, [text(label), text(message)]),
+        Panel::RetryLogin(label, message) => variant(11, [text(label), text(message)]),
+        Panel::ReadingAccounts => variant(12, []),
+        Panel::UpdatingAccounts => variant(13, []),
+        Panel::RenameAccount(label, item, draft, message) => {
+            variant(14, [text(label), account(item), text(draft), text(message)])
+        }
     }
 }
 
 pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), String> {
+    schema::variants(
+        module,
+        "Account",
+        &[(
+            "Account",
+            &[
+                "name: String",
+                "email: String",
+                "active: Bool",
+                "selected: Bool",
+            ],
+        )],
+    )?;
     schema::record(module, "Facts", FACTS)?;
     schema::record(module, "Command", COMMAND)?;
     schema::record(module, "Preset", PRESET)?;
@@ -233,6 +291,14 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Listing", &["List(Key)", "String", "Bool"]),
             ("Editing", &["Key", "String", "String"]),
             ("Deleting", &["Key", "String"]),
+            ("Subscriptions", &["String", "String", "String"]),
+            ("Accounts", &["String", "List(Account)", "String"]),
+            ("Logout", &["String", "Account"]),
+            ("SigningIn", &["String", "String"]),
+            ("RetryLogin", &["String", "String"]),
+            ("ReadingAccounts", &[]),
+            ("UpdatingAccounts", &[]),
+            ("RenameAccount", &["String", "Account", "String", "String"]),
         ],
     )?;
     schema::variants(

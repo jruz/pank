@@ -173,8 +173,112 @@ fn key_focus(keys: List(i.Key), index: Int) {
   }
 }
 
+fn identity(account: i.Account) {
+  case account.email {
+    "" -> account.name
+    email -> email <> "  ·  " <> account.name
+  }
+}
+
+fn account_rows(items: List(i.Account), message: String, index: Int) {
+  case items {
+    [] -> #([], index, True)
+    [item, ..rest] -> {
+      let #(cards, focus, add) = account_rows(rest, message, index + 1)
+      let active = case item.active {
+        True -> "  Active"
+        False -> ""
+      }
+      let #(marker, style, extra, selected, adding) = case item.selected {
+        True -> #("› ", "bold", notice(message), index, False)
+        False -> #("  ", "", [], focus, add)
+      }
+      let row = [
+        i.Span("accent", marker),
+        i.Span(style, identity(item)),
+        i.Span("accent", active),
+      ]
+      #([[row, ..extra], ..cards], selected, adding)
+    }
+  }
+}
+
+fn add_card(cards, add) {
+  case cards {
+    [] -> [add]
+    [head, ..tail] -> [head, ..add_card(tail, add)]
+  }
+}
+
+fn subscription(title, actions, rows) {
+  i.Dialog(m.view(title, actions), i.NoFocus, [rows])
+}
+
 fn dialog(state: i.Panel) {
   case state {
+    i.ReadingAccounts ->
+      subscription("Subscriptions", [], [
+        [i.Span("muted", "  Reading accounts…")],
+      ])
+    i.UpdatingAccounts ->
+      subscription("Subscriptions", [], [[i.Span("muted", "  Saving changes…")]])
+    i.Subscriptions(label, count, message) -> {
+      let #(status, action) = case count {
+        "0" -> #("Not connected", "sign in")
+        n -> #("Connected · " <> n, "manage")
+      }
+      subscription("Subscriptions", [m.Open(action), m.Close], [
+        [
+          i.Span("accent", "› "),
+          i.Span("bold", label),
+          i.Span("muted", "  " <> status),
+        ],
+        ..notice(message)
+      ])
+    }
+    i.Accounts(label, items, message) -> {
+      let #(rows, index, adding) = account_rows(items, message, 0)
+      let #(prefix, keys, extra) = case adding {
+        True -> #("› ", [m.Choose, m.Open("sign in"), m.Back], notice(message))
+        False -> #(
+          "  ",
+          [
+            m.Choose,
+            m.Open("switch"),
+            m.Notice("r rename"),
+            m.Notice("d logout"),
+            m.Back,
+          ],
+          [],
+        )
+      }
+      let add = [[i.Span("accent", prefix <> "+ Add account")], ..extra]
+      i.Dialog(m.view(label, keys), i.Focused(index), add_card(rows, add))
+    }
+    i.Logout(label, item) ->
+      subscription(label, [m.Open("log out"), m.Cancel], [
+        [i.Span("warning", "  Log out of " <> identity(item) <> "?")],
+        [i.Span("muted", "  Only this account will be removed from Pank.")],
+      ])
+    i.RenameAccount(label, item, draft, message) ->
+      subscription(label, [m.Save, m.Cancel], [
+        [i.Span("muted", "  Rename " <> identity(item))],
+        [i.Span("", "  " <> draft), i.Span("accent", "▏")],
+        ..notice(message)
+      ])
+    i.SigningIn(label, message) ->
+      subscription(
+        label,
+        [m.Notice("o open browser"), m.Notice("c copy URL"), m.Cancel],
+        [
+          [i.Span("", "  Waiting for browser authorization…")],
+          ..notice(message)
+        ],
+      )
+    i.RetryLogin(label, message) ->
+      subscription(label, [m.Open("retry"), m.Back], [
+        [i.Span("error", "  " <> message)],
+      ])
     i.Closed -> panel([], [])
     i.Loading -> panel([], [[[i.Span("", "  Loading keys…")]]])
     i.Saving -> panel([], [[[i.Span("", "  Saving changes…")]]])

@@ -166,6 +166,7 @@ fn report(notices: &mut host::Notices, execution: &session::Execution) -> io::Re
                     writeln!(errors, "{text}")?;
                 }
             }
+            Ok(Notice::Subscriptions(_)) => tracing::trace!("browser login status"),
             Ok(Notice::Fact(name, _) | Notice::Quotas(name)) => tracing::trace!(%name),
             Ok(Notice::Feedback(text) | Notice::Submit(text) | Notice::Tool(text)) => {
                 writeln!(errors, "{text}")?;

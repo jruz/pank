@@ -203,6 +203,11 @@ async fn deliver_accounts(host: &mut Host, delivery: &Delivery) {
     let Some(event) = account_event(delivery) else {
         return;
     };
+    account_request(host, delivery, event).await;
+}
+
+async fn account_request(host: &mut Host, delivery: &Delivery, event: AccountEvent) {
+    let command = matches!(event, AccountEvent::Command { .. });
     let Some(feature) = host.accounts.feature.as_mut() else {
         return;
     };
@@ -252,8 +257,24 @@ async fn deliver_accounts(host: &mut Host, delivery: &Delivery) {
         return;
     }
     host.accounts.observed = decision.state;
-    for effect in decision.effects {
+    apply_effects(host, delivery, command, decision.effects);
+}
+
+fn apply_effects(host: &Host, delivery: &Delivery, command: bool, effects: Vec<AccountEffect>) {
+    for effect in effects {
         let action = match effect {
+            AccountEffect::Subscriptions(profile) => {
+                if !command {
+                    report(
+                        &host.bus,
+                        "accounts.gleam",
+                        "Opening subscriptions requires a command",
+                    );
+                    return;
+                }
+                let notice = Notice::Subscriptions(profile);
+                Action::Notice(notice)
+            }
             AccountEffect::SelectAccount(_) => continue,
             AccountEffect::PublishAccount { provider, status } => {
                 let fact = match status {

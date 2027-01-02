@@ -1,8 +1,8 @@
-use crate::api_keys;
 use crate::capabilities::{api, blocks, commands as command_host, layout, render};
 use crate::capabilities::{appearance, popup};
 use crate::completion::{bindings as rules, menu as completion, prompt};
 use crate::terminal_errors as errors;
+use crate::{api_keys, credentials};
 use crate::{terminal_snapshot, ui_control};
 use pank_gleam::contracts::scenario::{Catalog, Preview};
 use std::sync::Arc;
@@ -149,8 +149,8 @@ struct PendingStop {
 }
 
 pub struct Screen {
-    api_keys: Option<api_keys::Dialog>,
     capture: Option<ui_control::Capture>,
+    credentials: Option<credentials::Dialog>,
     flow: Flow,
     log: Option<job_view::Viewer>,
     model: ui::Model,
@@ -681,7 +681,7 @@ pub async fn new_screen(
 
 fn make_screen(model: ui::Model, views: Views) -> Screen {
     Screen {
-        api_keys: None,
+        credentials: None,
         capture: None,
         log: None,
         pending_stop: None,
@@ -1550,7 +1550,7 @@ fn completion_menu(
     model: &ui::Model,
     loading: bool,
     colors: &theme::Palette,
-    keys: Option<&api_keys::Dialog>,
+    keys: Option<&credentials::Dialog>,
 ) -> io::Result<Vec<ratatui::text::Line<'static>>> {
     if !is_visible(views, Extension::Input) {
         views.completion = completion::Menu::default();
@@ -1588,7 +1588,7 @@ fn completion_menu(
         registry,
         menu,
         match keys {
-            Some(dialog) => api_keys::panel(dialog)?,
+            Some(dialog) => credentials::panel(dialog)?,
             None => entry::Panel::Closed,
         },
         colors,
@@ -1694,7 +1694,7 @@ fn prepare_scene(
     area: ratatui::layout::Size,
     loading: bool,
     prepared: extensions::Layout,
-    keys: Option<&api_keys::Dialog>,
+    keys: Option<&credentials::Dialog>,
 ) -> Result<Scene, Error> {
     let (area, prepared) = match selected(views) {
         Some(Preview::Layout(size, layout)) => {
@@ -1800,11 +1800,11 @@ fn paint_blocks(
 }
 
 fn dialog_focus(
-    keys: Option<&api_keys::Dialog>,
+    keys: Option<&credentials::Dialog>,
     model: &ui::Model,
 ) -> Option<(popup::State, bool)> {
     if let Some(dialog) = keys {
-        let state = api_keys::state(dialog);
+        let state = credentials::state(dialog);
         return Some((state, false));
     }
     let palette = model.palette.as_ref()?;
@@ -1825,7 +1825,7 @@ fn paint_dialog(
     views: &Views,
     colors: &theme::Palette,
     model: &ui::Model,
-    keys: Option<&api_keys::Dialog>,
+    keys: Option<&credentials::Dialog>,
     jobs: Option<&job_view::Viewer>,
 ) -> Option<ratatui::layout::Rect> {
     if let Some((state, searchable)) = dialog_focus(keys, model) {
@@ -1847,7 +1847,7 @@ fn snapshot(
     let result = if selected(&screen.views).is_some() {
         let reason = "Clear the debug_ui preview first".to_owned();
         Err(reason)
-    } else if screen.api_keys.is_some() {
+    } else if screen.credentials.is_some() {
         let reason = "Credential dialog is private".to_owned();
         Err(reason)
     } else if private_draft(&screen.model) {
@@ -1866,7 +1866,7 @@ fn view(
 ) -> Result<ui::Message<'static>, Error> {
     let views = &mut screen.views;
     let model = &screen.model;
-    let keys = screen.api_keys.as_ref();
+    let keys = screen.credentials.as_ref();
     let jobs = screen.log.as_ref();
     let area = terminal.size().map_err(io::Error::other)?;
     views.sample = choose(views);
@@ -1978,10 +1978,10 @@ pub async fn input(
         message = background(screen, execution, turn) => return message,
     };
     let event = next.ok_or(Error::Disconnected)??;
-    if let Some(dialog) = &mut screen.api_keys {
+    if let Some(dialog) = &mut screen.credentials {
         let bindings = live::value(&screen.views.bindings);
-        if api_keys::handle(dialog, &bindings, event) {
-            screen.api_keys = None;
+        if credentials::handle(dialog, &bindings, event) {
+            screen.credentials = None;
         }
         return Ok(ui::Message::Refresh);
     }
@@ -2041,12 +2041,12 @@ async fn requested<T>(request: Option<&mut futures_util::future::BoxFuture<'stat
 
 async fn overlays_changed(
     overlays: &mut Overlays,
-    keys: &mut Option<api_keys::Dialog>,
+    keys: &mut Option<credentials::Dialog>,
 ) -> io::Result<()> {
     tokio::select! {
         result = live::changed(&mut overlays.help) => result?,
         result = live::changed(&mut overlays.log) => result?,
-        () = api_keys::settle(keys) => {},
+        () = credentials::settle(keys) => {},
         result = live::changed(&mut overlays.context) => if let Err(error)=result {tracing::error!(%error);},
         result = live::changed(&mut overlays.tools) => {
             if let Err(error) = result {
@@ -2213,7 +2213,7 @@ async fn background(
         result=live::changed(&mut screen.views.wording)=>{result?;apply_labels(&mut screen.views);Ok(refresh)},
         result=live::changed(&mut screen.views.theme)=>{result?;apply_colors(&mut screen.views);Ok(refresh)},
         result=live::changed(&mut screen.views.layout)=>{result?;Ok(refresh)},
-        result = overlays_changed(&mut screen.views.overlays, &mut screen.api_keys) => {result?; Ok(refresh)},
+        result = overlays_changed(&mut screen.views.overlays, &mut screen.credentials) => {result?; Ok(refresh)},
         result = live::changed(&mut screen.views.status), if is_visible(&screen.views, Extension::Statusline) => {
             result?;
             Ok(refresh)
@@ -2404,7 +2404,7 @@ async fn local_action(
         ResolvedTarget::ApiKeys => {
             let view = live::value(&screen.views.prompt);
             match api_keys::open(&view) {
-                Ok(dialog) => screen.api_keys = Some(dialog),
+                Ok(dialog) => screen.credentials = Some(credentials::Dialog::Keys(dialog)),
                 Err(error) => {
                     let message = error.to_string();
                     show_text(screen, &message);
@@ -2504,6 +2504,13 @@ fn report_notice(screen: &mut Screen, notice: Notice) {
         Notice::Fact(name, fact) => {
             let published = ui::Message::Published(name, fact);
             ui::update(&mut screen.model, published);
+        }
+        Notice::Subscriptions(profile) => {
+            if screen.credentials.is_none() {
+                let bus = screen.views.bus.clone();
+                let dialog = crate::subscriptions::manage(profile, bus);
+                screen.credentials = Some(credentials::Dialog::Subscriptions(Box::new(dialog)));
+            }
         }
         Notice::Quotas(provider) => replace_quotas(screen, &provider),
         Notice::Cards(body, rows) => {
@@ -3484,7 +3491,7 @@ pub fn translate(screen: &mut Screen, event: event::Event) -> Result<ui::Message
 }
 
 fn current_prompt(screen: &Screen) -> Option<crate::events::PromptKind> {
-    if screen.api_keys.is_some() {
+    if screen.credentials.is_some() {
         Some(crate::events::PromptKind::ApiKeys)
     } else if screen.log.is_some() {
         Some(crate::events::PromptKind::LogViewer)
@@ -3729,7 +3736,7 @@ fn control(screen: &mut Screen, request: ui_control::Request) {
     let result = if selected(&screen.views).is_some() {
         let reason = "Clear the debug_ui preview first".to_owned();
         Err(reason)
-    } else if screen.api_keys.is_some() {
+    } else if screen.credentials.is_some() {
         let reason = "Credential dialog is private".to_owned();
         Err(reason)
     } else {

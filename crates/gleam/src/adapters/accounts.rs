@@ -42,6 +42,15 @@ pub enum AccountStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Provider {
+    pub authorize: String,
+    pub label: String,
+    pub provider: String,
+    pub redirect: String,
+    pub scope: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
     PublishAccount {
         provider: String,
@@ -51,6 +60,7 @@ pub enum Effect {
     RefreshQuotas(String),
     Notify(String),
     Submit(String),
+    Subscriptions(Provider),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +143,16 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("RefreshQuotas", &["provider: String"]),
             ("Notify", &["message: String"]),
             ("Submit", &["text: String"]),
+            (
+                "Subscriptions",
+                &[
+                    "provider: String",
+                    "label: String",
+                    "authorize: String",
+                    "redirect: String",
+                    "scope: String",
+                ],
+            ),
         ],
     )?;
     schema::variants(
@@ -246,6 +266,17 @@ fn decode_effect(value: &Value) -> Result<Effect, String> {
             let text = nonempty(content, "submit text")?;
             let submit = Effect::Submit(text);
             Ok(submit)
+        }
+        (5, [provider, label, authorize, redirect, scope]) => {
+            let profile = Provider {
+                provider: nonempty(provider, "provider")?,
+                label: nonempty(label, "subscription label")?,
+                authorize: nonempty(authorize, "authorization endpoint")?,
+                redirect: nonempty(redirect, "callback")?,
+                scope: nonempty(scope, "scope")?,
+            };
+            let effect = Effect::Subscriptions(profile);
+            Ok(effect)
         }
         _ => {
             let reason = "Invalid account effect".into();

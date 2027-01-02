@@ -6,6 +6,17 @@ import providers/registry/commands as providers
 pub fn registry() -> List(c.Command) {
   [
     c.Command(
+      id: "login",
+      name: "/login",
+      title: "Subscriptions",
+      shortcut: "",
+      help: "Sign in, switch accounts or log out.",
+      group: "Codex accounts",
+      usage: "",
+      arguments: c.NoArgs,
+      target: c.Extension,
+    ),
+    c.Command(
       id: "account",
       name: "/account",
       title: "Codex accounts · Switch",

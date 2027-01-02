@@ -71,10 +71,7 @@ async fn completed(task: &mut JoinHandle<Listing>) -> Listing {
     task.await?
 }
 
-pub async fn settle(dialog: &mut Option<Dialog>) {
-    let Some(dialog) = dialog else {
-        return std::future::pending().await;
-    };
+pub async fn settle(dialog: &mut Dialog) {
     let task = match &mut dialog.state {
         State::Loading(task) | State::Saving(task) => task,
         State::List | State::Edit(_) | State::Delete | State::Failed => {
@@ -136,7 +133,12 @@ fn select(dialog: &mut Dialog, action: Action) {
         }
         Action::Delete if selected.saved => dialog.state = State::Delete,
         Action::Delete => warn(dialog, "No key saved here to delete."),
-        Action::Back | Action::Backspace | Action::Clear => {}
+        Action::Back
+        | Action::Backspace
+        | Action::Clear
+        | Action::CopyLink
+        | Action::OpenBrowser
+        | Action::Rename => {}
     }
 }
 

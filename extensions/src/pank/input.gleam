@@ -38,6 +38,10 @@ pub type Key {
   Key(name: String, saved: Bool, environment: Bool, selected: Bool)
 }
 
+pub type Account {
+  Account(name: String, email: String, active: Bool, selected: Bool)
+}
+
 pub type Panel {
   Closed
   Loading
@@ -46,6 +50,14 @@ pub type Panel {
   Listing(List(Key), String, Bool)
   Editing(Key, String, String)
   Deleting(Key, String)
+  Subscriptions(String, String, String)
+  Accounts(String, List(Account), String)
+  Logout(String, Account)
+  SigningIn(String, String)
+  RetryLogin(String, String)
+  ReadingAccounts
+  UpdatingAccounts
+  RenameAccount(String, Account, String, String)
 }
 
 pub type Choice {

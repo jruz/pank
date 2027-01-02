@@ -118,15 +118,21 @@ pub enum Secret {
     Back,
     Backspace,
     Clear,
+    CopyLink,
     Delete,
+    OpenBrowser,
+    Rename,
     Submit,
 }
-const SECRET: [(&str, Secret); 5] = [
+const SECRET: [(&str, Secret); 8] = [
     ("Close", Secret::Back),
     ("Erase", Secret::Backspace),
     ("Clear", Secret::Clear),
     ("Remove", Secret::Delete),
     ("Save", Secret::Submit),
+    ("CopyLink", Secret::CopyLink),
+    ("OpenBrowser", Secret::OpenBrowser),
+    ("Rename", Secret::Rename),
 ];
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Gesture {

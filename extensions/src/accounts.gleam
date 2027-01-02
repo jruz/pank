@@ -117,7 +117,7 @@ fn select_account(
     a.Unavailable -> {
       let synced = sync_observed(previous, a.NoAccount)
       let notice =
-        a.Notify(message: "No saved accounts. Add accounts to auth.json first.")
+        a.Notify(message: "No saved accounts. Use /login to sign in.")
       let effects = append(synced, [notice])
       a.Decision(state: a.NoAccount, effects: effects)
     }
@@ -182,6 +182,16 @@ fn with_continuation(
 
 pub fn handle(input: a.Input) -> a.Decision {
   case input.event {
+    a.Command("/login", "") ->
+      a.Decision(input.state, [
+        a.Subscriptions(
+          provider: account_provider,
+          label: "OpenAI",
+          authorize: "https://auth.openai.com/oauth/authorize?codex_cli_simplified_flow=true&id_token_add_organizations=true&originator=codex_cli_rs",
+          redirect: "http://localhost:1455/auth/callback",
+          scope: "openid profile email offline_access",
+        ),
+      ])
     a.SessionStart | a.TurnStart -> lookup(input.state, input.availability)
     a.Command(command, arguments) ->
       case command == account_command {

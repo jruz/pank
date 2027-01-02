@@ -1949,6 +1949,19 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "5h: ━━━━━━━━── 75%"
     screen "Account: home"
     file copy $credentials $home/auth-home.json
+    exec tmux send-keys -t $pane /login Enter
+    screen "Connected · 2"
+    exec tmux send-keys -t $pane Enter
+    screen "+ Add account"
+    exec tmux send-keys -t $pane d
+    screen "Log out of"
+    exec tmux send-keys -t $pane Escape
+    screen "+ Add account"
+    exec tmux send-keys -t $pane Escape
+    screen "Connected · 2"
+    exec tmux send-keys -t $pane Escape
+    absent "Connected · 2"
+    screen "Account: home"
     exec tmux send-keys -t $pane hello Enter
     settled "home heard hello"
     exec tmux send-keys -t $pane /account Enter

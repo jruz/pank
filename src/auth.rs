@@ -8,8 +8,8 @@ use tracing::Instrument as _;
 
 pub const API_KEYS: &str = "api_keys";
 
-const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-const TOKEN_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
+pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+pub const TOKEN_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -94,7 +94,7 @@ pub fn account(tokens: &serde_json::Map<String, serde_json::Value>) -> Result<St
     Ok(id)
 }
 
-fn headers(
+pub fn headers(
     tokens: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<reqwest::header::HeaderMap, Error> {
     let id = account(tokens)?;

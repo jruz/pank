@@ -69,7 +69,7 @@ Recent:
 
 pub fn help_groups_and_shortcuts_test() {
   assert commands.execute("help", "", environment(d.Null))
-    == "Codex accounts: /account [name]
+    == "Codex accounts: /login  /account [name]
 Commands: /api-keys  /config  /fast  /help  /palette (Ctrl+Space)
 Context: /cache  /context  /usage
 Sessions: /continue  /new  /sessions

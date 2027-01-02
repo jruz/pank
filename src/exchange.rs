@@ -47,6 +47,7 @@ pub enum Notice {
     Feedback(String),
     Quotas(String),
     Submit(String),
+    Subscriptions(pank_gleam::contracts::accounts::Provider),
     Tool(String),
 }
 pub fn failure(error: &Error) -> Failure {
