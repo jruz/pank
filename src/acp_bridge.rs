@@ -50,7 +50,8 @@ pub fn matches(bridge: &Bridge, definitions: &Value) -> bool {
 pub fn begin(bridge: &mut Bridge) {
     let (sender, receiver) = mpsc::channel(8);
     bridge.incoming = receiver;
-    bridge.active.send_replace(Some(sender));
+    let turn = Some(sender);
+    bridge.active.send_replace(turn);
 }
 
 pub fn end(bridge: &mut Bridge) {
@@ -62,7 +63,8 @@ pub fn end(bridge: &mut Bridge) {
 pub async fn receive(bridge: &mut Bridge) -> io::Result<Value> {
     loop {
         let Some(call) = bridge.incoming.recv().await else {
-            return Err(io::Error::other("ACP tool bridge closed"));
+            let error = io::Error::other("ACP tool bridge closed");
+            return Err(error);
         };
         if call.answer.is_closed() {
             continue;
@@ -87,7 +89,7 @@ pub fn respond(bridge: &mut Bridge, items: &[Value]) -> bool {
         Some(other) => json!({"content":[{"type":"text","text":other.to_string()}]}),
         None => json!({"isError":true,"content":[{"type":"text","text":"Tool cancelled"}]}),
     };
-    if answer.send(result).is_err() {
+    if let Err(_undelivered) = answer.send(result) {
         tracing::debug!("ACP tool client disconnected");
     }
     true
@@ -103,8 +105,10 @@ fn tool(definition: &Value) -> io::Result<Value> {
     let schema = fields
         .remove("parameters")
         .ok_or_else(|| io::Error::other("Missing tool schema"))?;
-    fields.insert("inputSchema".into(), schema);
-    Ok(Value::Object(fields))
+    let key = String::from("inputSchema");
+    fields.insert(key, schema);
+    let tool = Value::Object(fields);
+    Ok(tool)
 }
 
 pub async fn start(definitions: &Value) -> io::Result<(Bridge, McpServer)> {
@@ -131,7 +135,8 @@ pub async fn start(definitions: &Value) -> io::Result<(Bridge, McpServer)> {
         tools,
         active: receiver,
     });
-    tokio::spawn(serve(listener, access));
+    let server_task = serve(listener, access);
+    tokio::spawn(server_task);
     let bridge = Bridge {
         definitions: definitions.clone(),
         active,
@@ -162,18 +167,21 @@ async fn serve(listener: TcpListener, access: Arc<Access>) {
 
 async fn connection(stream: tokio::net::TcpStream, shared: Arc<Access>) {
     let service = service_fn(|request| handle(&shared, request));
+    let timer = hyper_util::rt::TokioTimer::new();
+    let header_timeout = Duration::from_secs(10);
+    let io = TokioIo::new(stream);
     let connection = http1::Builder::new()
-        .timer(hyper_util::rt::TokioTimer::new())
-        .header_read_timeout(Duration::from_secs(10))
+        .timer(timer)
+        .header_read_timeout(header_timeout)
         .keep_alive(false)
-        .serve_connection(TokioIo::new(stream), service);
+        .serve_connection(io, service);
     if let Err(error) = connection.await {
         tracing::debug!(%error, "ACP connection closed");
     }
 }
 
 fn empty(status: StatusCode) -> Response<String> {
-    let mut response = Response::new(String::new());
+    let mut response = Response::default();
     *response.status_mut() = status;
     response
 }
@@ -182,44 +190,54 @@ async fn handle(
     access: &Access,
     request: Request<Incoming>,
 ) -> Result<Response<String>, Infallible> {
+    let response = dispatch(access, request).await;
+    Ok(response)
+}
+
+async fn dispatch(access: &Access, request: Request<Incoming>) -> Response<String> {
     let headers = request.headers();
-    if request.uri().path() != "/mcp/"
-        || headers.contains_key("origin")
-        || headers
-            .get("authorization")
-            .and_then(|value| value.to_str().ok())
-            != Some(&access.authorization)
-    {
-        return Ok(empty(StatusCode::FORBIDDEN));
+    let authorized = headers
+        .get("authorization")
+        .is_some_and(|value| value.as_bytes() == access.authorization.as_bytes());
+    if request.uri().path() != "/mcp/" || headers.contains_key("origin") || !authorized {
+        return empty(StatusCode::FORBIDDEN);
     }
     if request.method() != Method::POST {
-        return Ok(empty(StatusCode::METHOD_NOT_ALLOWED));
+        return empty(StatusCode::METHOD_NOT_ALLOWED);
     }
     let turn = access.active.borrow().clone();
-    let body = Limited::new(request.into_body(), 4 * 1024 * 1024);
-    let Ok(Ok(bytes)) = timeout(Duration::from_secs(15), body.collect()).await else {
-        return Ok(empty(StatusCode::BAD_REQUEST));
+    let incoming = request.into_body();
+    let body = Limited::new(incoming, 4 * 1024 * 1024);
+    let deadline = Duration::from_secs(15);
+    let collection = body.collect();
+    let Ok(Ok(bytes)) = timeout(deadline, collection).await else {
+        return empty(StatusCode::BAD_REQUEST);
     };
-    let Ok(message) = serde_json::from_slice::<Value>(&bytes.to_bytes()) else {
-        return Ok(empty(StatusCode::BAD_REQUEST));
+    let bytes = bytes.to_bytes();
+    let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
+        return empty(StatusCode::BAD_REQUEST);
     };
     let Some(id) = message.get("id") else {
-        return Ok(empty(StatusCode::ACCEPTED));
+        return empty(StatusCode::ACCEPTED);
     };
-    let mut response = Response::new(
-        match rpc(&access.tools, turn, &message).await {
-            Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
-            Err((code, reason)) => {
-                json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":reason}})
-            }
-        }
-        .to_string(),
-    );
-    Response::<String>::headers_mut(&mut response).insert(
-        "content-type",
-        hyper::header::HeaderValue::from_static("application/json"),
-    );
-    Ok(response)
+    let outcome = rpc(&access.tools, turn, &message).await;
+    rpc_response(id, outcome)
+}
+
+fn rpc_response(id: &Value, outcome: Result<Value, (i32, &'static str)>) -> Response<String> {
+    let payload = match outcome {
+        Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+        Err(error) => rpc_error(id, error),
+    };
+    let body = payload.to_string();
+    let mut response = Response::new(body);
+    let content_type = hyper::header::HeaderValue::from_static("application/json");
+    response.headers_mut().insert("content-type", content_type);
+    response
+}
+
+fn rpc_error(id: &Value, (code, reason): (i32, &'static str)) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":reason}})
 }
 
 async fn rpc(
@@ -267,11 +285,15 @@ async fn rpc(
                 arguments,
                 answer,
             };
-            turn.ok_or(closed)?
-                .send(call)
-                .await
-                .map_err(|_error| closed)?;
-            response.await.map_err(|_error| closed)
+            let sender = turn.ok_or(closed)?;
+            sender.send(call).await.map_err(|error| {
+                tracing::debug!(%error, "ACP tool turn closed");
+                closed
+            })?;
+            response.await.map_err(|error| {
+                tracing::debug!(%error, "ACP tool response cancelled");
+                closed
+            })
         }
         _ => Err((-32_601_i32, "Method not found")),
     }

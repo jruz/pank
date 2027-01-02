@@ -353,7 +353,8 @@ async fn reuse_acp(
 ) -> Option<Box<Attachment>> {
     let matches_config = match &attachment.session {
         AttachmentSession::Acp(state) => {
-            acp::compatible(state, config, runtime::definitions(runtime), instructions)
+            let definitions = runtime::definitions(runtime);
+            acp::compatible(state, config, definitions, instructions)
         }
         AttachmentSession::Process(_) => false,
     };
@@ -369,6 +370,10 @@ async fn reuse_acp(
         return None;
     }
     Some(attachment)
+}
+
+fn saved_session(saved: Option<&Checkpoint>) -> Option<&str> {
+    saved?.session.get("id")?.as_str()
 }
 
 async fn submit_acp(
@@ -409,23 +414,22 @@ async fn submit_acp(
     } else {
         let mcp_servers = runtime::acp_mcp_servers(prompt.directory).await?;
         let saved = checkpoint(input, provider)?;
-        let saved_id = saved
-            .as_ref()
-            .and_then(|entry| entry.session.get("id"))
-            .and_then(Value::as_str);
+        let previous = saved.as_ref();
+        let saved_id = saved_session(previous);
         let current_dir = std::env::current_dir().map_err(process::Error::Io)?;
         let workspace = match prompt.cwd {
             Some(path) => path,
             None => current_dir.as_path(),
         };
         let cwd = workspace.to_string_lossy();
+        let definitions = runtime::definitions(runtime);
         let (process, state, resumed) = acp::start(
             config,
             &cwd,
             &mcp_servers,
             &selection,
             saved_id,
-            runtime::definitions(runtime),
+            definitions,
             prompt.instructions,
         )
         .await?;

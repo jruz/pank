@@ -117,19 +117,22 @@ pub enum Event {
 pub fn compatible(state: &State, config: &Config, definitions: &Value, instructions: &str) -> bool {
     &state.config == config
         && state.instructions == instructions
-        && state.bridge.as_ref().map_or_else(
-            || !state.http_mcp || definitions.as_array().is_some_and(Vec::is_empty),
-            |active| bridge::matches(active, definitions),
-        )
+        && match &state.bridge {
+            Some(active) => bridge::matches(active, definitions),
+            None => !state.http_mcp || definitions.as_array().is_some_and(Vec::is_empty),
+        }
 }
 
 fn version(text: &str) -> Option<[u32; 3]> {
     let mut parts = text.trim_start_matches('v').split('.');
-    Some([
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-    ])
+    let (Ok(major), Ok(minor), Ok(patch)) = (
+        parts.next()?.parse(),
+        parts.next()?.parse(),
+        parts.next()?.parse(),
+    ) else {
+        return None;
+    };
+    Some([major, minor, patch])
 }
 
 fn guidance(state: &State) -> String {
@@ -141,6 +144,11 @@ fn guidance(state: &State) -> String {
     state.instructions.clone()
 }
 
+fn field(fields: &mut serde_json::Map<String, Value>, name: &str, value: Value) {
+    let key = name.to_owned();
+    fields.insert(key, value);
+}
+
 fn session_params(
     state: &mut State,
     init: &Value,
@@ -148,8 +156,10 @@ fn session_params(
     servers: Vec<Value>,
 ) -> serde_json::Map<String, Value> {
     let mut params = serde_json::Map::new();
-    params.insert("cwd".into(), json!(cwd));
-    params.insert("mcpServers".into(), Value::Array(servers));
+    let directory = Value::from(cwd);
+    let list = Value::Array(servers);
+    field(&mut params, "cwd", directory);
+    field(&mut params, "mcpServers", list);
     let Some(key) = &state.config.session_extension else {
         return params;
     };
@@ -158,9 +168,11 @@ fn session_params(
         .pointer("/agentCapabilities/_meta")
         .and_then(|fields| fields.get(key))
         .and_then(|extension| extension.pointer("/systemPrompt/append"))
-        == Some(&Value::Bool(true))
+        .and_then(Value::as_bool)
+        == Some(true)
     {
-        meta.insert("systemPrompt".into(), json!({"append":guidance(state)}));
+        let prompt = json!({"append": guidance(state)});
+        field(&mut meta, "systemPrompt", prompt);
         state.appended = true;
     }
     if state.bridge.is_some()
@@ -171,10 +183,12 @@ fn session_params(
             .and_then(version)
             .is_some_and(|current| current >= minimum)
     {
-        meta.insert("eagerMcpServers".into(), json!(["pank"]));
+        let eager = json!(["pank"]);
+        field(&mut meta, "eagerMcpServers", eager);
     }
     if !meta.is_empty() {
-        params.insert("_meta".into(), json!({(key):meta}));
+        let fields = json!({(key): meta});
+        field(&mut params, "_meta", fields);
     }
     params
 }
@@ -459,8 +473,10 @@ async fn open_session(
     {
         let load_id = next_id(state);
         let mut load = params.clone();
-        load.insert("sessionId".into(), json!(saved_id));
-        send_request(process, load_id, "session/load", &Value::Object(load))?;
+        let id = Value::from(saved_id);
+        field(&mut load, "sessionId", id);
+        let load = Value::Object(load);
+        send_request(process, load_id, "session/load", &load)?;
         match await_response(process, &state.config, load_id).await {
             Ok(result) => {
                 saved_id.clone_into(&mut state.session_id);
@@ -476,7 +492,8 @@ async fn open_session(
         }
     }
     let new_id = next_id(state);
-    send_request(process, new_id, "session/new", &Value::Object(params))?;
+    let params = Value::Object(params);
+    send_request(process, new_id, "session/new", &params)?;
     let result = await_response(process, &state.config, new_id).await?;
     let session_id = result
         .get("sessionId")
@@ -561,9 +578,9 @@ pub async fn start(
             .is_some_and(|tools| !tools.is_empty())
     {
         if servers.iter().any(|server| server.name == "pank") {
-            return Err(Error::Protocol(
-                "MCP name pank is reserved for session tools".into(),
-            ));
+            let message = "MCP name pank is reserved for session tools".to_owned();
+            let error = Error::Protocol(message);
+            return Err(error);
         }
         let (active, server) = bridge::start(definitions)
             .await
@@ -746,8 +763,20 @@ pub fn submit(
     if let Some(active) = &mut state.bridge
         && bridge::respond(active, items)
     {
-        return Ok(());
+        Ok(())
+    } else {
+        send_prompt(process, state, mode, items, note, completion)
     }
+}
+
+fn send_prompt(
+    process: &process::Process,
+    state: &mut State,
+    mode: &str,
+    items: &[Value],
+    note: Option<&Value>,
+    completion: Option<&Value>,
+) -> Result<(), Error> {
     let restore = mode == "restore";
     let instructions = guidance(state);
     let mut blocks = Vec::new();
