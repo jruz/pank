@@ -357,6 +357,15 @@ exec tmux set-option -t $pane destroy-unattached on
 exec tmux set-window-option -t $pane window-size manual
 exec tmux resize-window -t $pane -x 240 -y 24
 try {
+    if {$argv eq "resume"} {
+        set missing 47a5a246-e9a2-4c19-8655-52256d3954a3
+        exec tmux send-keys -t $pane "env -i TERM=xterm-256color HOME='$home' PATH='$env(PATH)' '$binary' --no-config --resume $missing; echo missing-exit:\$?" Enter
+        screen "Cannot resume:"
+        exec tmux send-keys -t $pane probe
+        screen "│ probe "
+        quit
+        screen "missing-exit:0"
+    }
     exec tmux pipe-pane -t $pane -o "cat > '$home/terminal.log'"
     if {$argv in {ui replacement}} {
         statusRow {"Status: " <> data.phase}

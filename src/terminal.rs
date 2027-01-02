@@ -862,13 +862,15 @@ async fn current_instructions(
 }
 
 async fn failure_notice(
-    handlers: &std::path::Path,
-    event: fn(String) -> Feedback,
-    error: &(impl std::fmt::Display + Sync),
-) -> String {
-    let detail = error.to_string();
-    let input = event(detail);
-    feedback(handlers, input).await
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    execution: &mut session::Execution,
+    event: Feedback,
+) -> Result<String, Error> {
+    let handlers = screen.views.handlers.clone();
+    let task = feedback(&handlers, event);
+    responsive(terminal, events, screen, execution, task).await
 }
 async fn feedback(handlers: &std::path::Path, event: Feedback) -> String {
     let directory = handlers.parent();
@@ -884,9 +886,7 @@ async fn report_feedback(
     execution: &mut session::Execution,
     event: Feedback,
 ) -> Result<(), Error> {
-    let handlers = screen.views.handlers.clone();
-    let task = feedback(&handlers, event);
-    let notice = responsive(terminal, events, screen, execution, task).await?;
+    let notice = failure_notice(terminal, events, screen, execution, event).await?;
     show_text(screen, &notice);
     Ok(())
 }
@@ -2754,9 +2754,9 @@ async fn session_action(
                     replay_session(terminal, screen, &state.conversation)?;
                 }
                 Err(error) => {
-                    let notice =
-                        failure_notice(&screen.views.handlers, Feedback::Resume, &error).await;
-                    show_text(screen, &notice);
+                    let detail = error.to_string();
+                    let event = Feedback::Resume(detail);
+                    report_feedback(terminal, events, screen, &mut state.execution, event).await?;
                 }
             }
         }
@@ -2797,7 +2797,10 @@ async fn pick_session(
             Ok(entries)
         }
         Err(error) => {
-            let reason = failure_notice(&screen.views.handlers, Feedback::Sessions, &error).await;
+            let detail = error.to_string();
+            let event = Feedback::Sessions(detail);
+            let reason =
+                failure_notice(terminal, events, screen, &mut state.execution, event).await?;
             Err(reason)
         }
     };
@@ -3050,9 +3053,9 @@ async fn startup(
                     let failure = Error::Sessions(error);
                     return Err(failure);
                 }
-                let notice =
-                    failure_notice(&screen.views.handlers, Feedback::Startup, &error).await;
-                show_text(screen, &notice);
+                let detail = error.to_string();
+                let event = Feedback::Startup(detail);
+                report_feedback(terminal, events, screen, &mut foreground, event).await?;
             }
         }
     }
@@ -3145,7 +3148,9 @@ async fn save_selection(
     let Err(error) = saved else {
         return Ok(None);
     };
-    let warning = failure_notice(&screen.views.handlers, Feedback::Selection, &error).await;
+    let detail = error.to_string();
+    let event = Feedback::Selection(detail);
+    let warning = failure_notice(terminal, events, screen, &mut state.execution, event).await?;
     let failure = Some(warning);
     Ok(failure)
 }
