@@ -13,7 +13,6 @@ pub struct Scroll {
     pub incoming: Option<usize>,
     pub page: usize,
     pub position: Option<usize>,
-    pub reading: bool,
     pub seen: usize,
     pub up: usize,
 }
@@ -161,8 +160,9 @@ fn speak(view: &mut Transcript, value: String) {
     match view.stream {
         StreamState::Idle => {}
         StreamState::Started => {
-            if view.scroll.position.is_none() && !view.scroll.reading {
-                view.scroll.incoming = Some(view.rows.len());
+            if view.scroll.position.is_none() {
+                let index = view.rows.len();
+                view.scroll.incoming = Some(index);
             }
             let assistant = Row::Assistant(value);
             view.rows.push(assistant);
@@ -300,66 +300,13 @@ pub fn wheel(view: &mut Transcript, direction: Wheel) {
     }
 }
 
-fn message(row: &Row) -> bool {
-    matches!(row, Row::User(..) | Row::Assistant(_))
-}
-
-fn jump(rows: &[Row], state: &mut Scroll, binding: Binding) {
-    let current = state.anchor.min(rows.len());
-    let target = if binding == Binding::ToggleFocus {
-        rows.iter()
-            .rposition(|row| matches!(row, Row::Assistant(_)))
-            .or_else(|| rows.iter().rposition(message))
-    } else if binding == Binding::PreviousMessage {
-        rows.iter().take(current).rposition(message)
-    } else if binding == Binding::NextMessage {
-        rows.iter()
-            .enumerate()
-            .skip(current + 1)
-            .find_map(|(index, row)| message(row).then_some(index))
-    } else if binding == Binding::Top {
-        rows.iter().position(message)
-    } else {
-        rows.iter().rposition(message)
-    };
-    if let Some(index) = target {
-        state.anchor = index;
-        state.position = Some(0);
-        state.up = 0;
-        state.down = 0;
-    }
-}
-
 pub fn scroll(view: &mut Transcript, binding: Binding) -> bool {
     if crate::modal::open(&view.tools) {
         return false;
     }
     let state = &mut view.scroll;
     let page = state.page.saturating_sub(1).max(1);
-    if binding == Binding::ToggleFocus {
-        state.reading = !state.reading;
-        state.position = None;
-        state.up = 0;
-        state.down = 0;
-        if state.reading {
-            jump(&view.rows, state, binding);
-        }
-    } else if state.reading
-        && matches!(
-            binding,
-            Binding::PreviousMessage | Binding::NextMessage | Binding::Top | Binding::Bottom
-        )
-    {
-        jump(&view.rows, state, binding);
-    } else if state.reading && binding == Binding::Up {
-        state.up += 1;
-    } else if state.reading && binding == Binding::Down {
-        state.down += 1;
-    } else if binding == Binding::HalfPageUp {
-        state.up += state.page.div_ceil(2);
-    } else if binding == Binding::HalfPageDown {
-        state.down += state.page.div_ceil(2);
-    } else if binding == Binding::PageUp {
+    if binding == Binding::PageUp {
         state.up += page;
     } else if binding == Binding::PageDown {
         state.down += page;

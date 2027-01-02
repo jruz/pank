@@ -8,8 +8,8 @@
 ## Before user review
 
 - Verify Gleam extension changes through hot reload when the edited file is active.
-- Install tested bundled extension changes for future sessions with `just install`.
-- Use `just install --restart` only when review requires a new Rust host or an updated bundle without a live override.
+- `just install` installs tested bundled extension changes for future sessions.
+- `just install --restart` is only for reviews requiring a new Rust host or an updated bundle without a live override.
 - Verify the feature is available before asking the user to review it.
 
 ## Styleguide

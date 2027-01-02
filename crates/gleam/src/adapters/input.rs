@@ -78,7 +78,6 @@ pub struct Facts {
     pub phase: String,
     pub frame: String,
     pub messages: String,
-    pub mode: String,
     pub menu: Menu,
     pub panel: Panel,
     pub targets: Vec<String>,
@@ -173,7 +172,7 @@ const CHOICE: [Field<Choice>; 3] = [
     ("hint: String", |c| text(&c.hint)),
     ("selected: Bool", |c| Value::Boolean(c.selected)),
 ];
-const FACTS: [Field<Facts>; 8] = [
+const FACTS: [Field<Facts>; 7] = [
     ("commands: List(Command)", |f| {
         let values = f.commands.iter().map(|c| schema::encode(c, COMMAND));
         run::list(values, None)
@@ -185,7 +184,6 @@ const FACTS: [Field<Facts>; 8] = [
     ("phase: String", |f| text(&f.phase)),
     ("frame: String", |f| text(&f.frame)),
     ("messages: String", |f| text(&f.messages)),
-    ("mode: String", |f| text(&f.mode)),
     ("menu: Menu", |f| menu(&f.menu)),
     ("panel: Panel", |f| panel(&f.panel)),
 ];

@@ -141,12 +141,6 @@ pub fn handle(editor: &mut Editor, binding: Binding, key: &str) -> Action {
         | Binding::Exit
         | Binding::Full
         | Binding::Help
-        | Binding::ArmTop
-        | Binding::EditPrompt
-        | Binding::PreviousMessage
-        | Binding::NextMessage
-        | Binding::HalfPageUp
-        | Binding::HalfPageDown
         | Binding::Ignore
         | Binding::MessagesDown
         | Binding::MessagesUp

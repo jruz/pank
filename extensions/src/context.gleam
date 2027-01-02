@@ -18,17 +18,6 @@ fn remaining(size, used) {
 pub fn next(input: s.SessionContext) -> s.NextContext {
   case input {
     s.Unavailable -> s.Continue
-    s.Fork(cache, bytes, window) -> {
-      let estimate = { bytes + bytes_per_token - 1 } / bytes_per_token
-      case cache {
-        s.Present(data) ->
-          next(s.Active(
-            s.Timing(..data, input_tokens: s.Present(estimate)),
-            window,
-          ))
-        s.Absent -> budget(estimate, 0, window)
-      }
-    }
     s.Budget(input, added, window) -> budget(input, added, window)
     s.Active(data, window) ->
       case cache_decision(data) {

@@ -453,25 +453,9 @@ pub fn render(data: i.Facts, contains_ignore_case: Matches) -> i.View {
   let #(selected, rows, panel) = menu(data, items, contains_ignore_case)
   i.View(
     prefix: "",
-    working: case data.mode {
-      "reading" -> [
-        i.Span(
-          "muted",
-          "Esc exit · j/k messages · J/K lines · gg/G jump · e fork",
-        ),
-      ]
-      "fork" -> [i.Span("muted", "Esc cancel · Enter fork and send")]
-      _ -> []
-    },
-    scroll: case data.mode {
-      "reading" -> i.Span("input.scrolled", "CONVERSATION")
-      "fork" -> i.Span("input.scrolled", "EDIT FORK")
-      _ -> scroll(data.messages)
-    },
-    hint: case data.mode {
-      "reading" | "fork" -> ""
-      _ -> " · Ctrl+End"
-    },
+    working: [],
+    scroll: scroll(data.messages),
+    hint: " · Ctrl+End",
     selection: selected,
     file_marker: "@",
     menu: rows,

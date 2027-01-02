@@ -16,18 +16,6 @@ pub enum History {
     Unsaved,
 }
 
-pub struct ForkEdit {
-    draft: editor::Editor,
-    row: usize,
-}
-
-#[derive(Debug)]
-pub struct Fork {
-    pub message: String,
-    pub row: usize,
-    pub session: Option<String>,
-}
-
 pub struct Model {
     pub agents: usize,
     pub cancelled_until: Option<clock::Instant>,
@@ -36,7 +24,6 @@ pub struct Model {
     pub exit_until: Option<clock::Instant>,
     pub facts: CustomFacts,
     pub feedback: feedback::Feedback,
-    pub fork: Option<ForkEdit>,
     pub history: History,
     pub hook: Option<crate::hook_activity::Status>,
     pub measurements: measurements::Measurements,
@@ -53,7 +40,6 @@ pub struct Model {
     pub state: herdr::State,
     pub stop_until: Option<clock::Instant>,
     pub stop_workers: bool,
-    pub top_armed: bool,
     pub transcript: transcript::Transcript,
     pub worker_calls: Vec<tool_log::Worker>,
     pub worker_jobs: usize,
@@ -131,7 +117,6 @@ pub enum Effect {
     Copy(String),
     Dispatch(editor::Action),
     End(TurnOutcome),
-    Fork(Fork),
     Invoke(pank_gleam::contracts::commands::Invocation),
     JobNotice { shown: bool, text: String },
     Mouse(bool),
@@ -147,8 +132,6 @@ pub enum Effect {
 pub fn init(cwd: &path::Path) -> Model {
     Model {
         hook: None,
-        fork: None,
-        top_armed: false,
         published: serde_json::Map::new(),
         scroll_label: None,
         agents: 0,
@@ -294,109 +277,7 @@ fn delivery(draft: &mut editor::Editor, action: editor::Binding) -> Option<Effec
     None
 }
 
-#[must_use]
-pub fn draft_mode(model: &Model) -> &'static str {
-    if model.fork.is_some() {
-        return "fork";
-    }
-    if model.transcript.scroll.reading {
-        return "reading";
-    }
-    "chat"
-}
-
-fn editable(model: &mut Model) -> bool {
-    if reported(model) == herdr::State::Working || model.processes > 0 {
-        feedback::prepend(
-            &mut model.feedback,
-            "Wait for the current work to finish before forking.",
-        );
-        return false;
-    }
-    true
-}
-
-fn edit_prompt(model: &mut Model) {
-    let row = model.transcript.scroll.anchor;
-    let Some(transcript::Row::User(message, transcript::Delivery::Sent)) =
-        model.transcript.rows.get(row)
-    else {
-        feedback::prepend(&mut model.feedback, "Only your messages can be edited.");
-        return;
-    };
-    let text = message.clone();
-    if !editable(model) {
-        return;
-    }
-    let draft = std::mem::take(&mut model.editor);
-    model.fork = Some(ForkEdit { draft, row });
-    editor::restore(&mut model.editor, text);
-    model.transcript.scroll.reading = false;
-    feedback::clear(&mut model.feedback);
-}
-
-pub fn recover_edit(model: &mut Model, fork: Fork) {
-    let draft = std::mem::take(&mut model.editor);
-    model.fork = Some(ForkEdit {
-        draft,
-        row: fork.row,
-    });
-    editor::restore(&mut model.editor, fork.message);
-}
-
-fn finish_edit(model: &mut Model, submit: bool) -> Effect {
-    if submit && (editor::draft(&model.editor).trim().is_empty() || !editable(model)) {
-        return Effect::None;
-    }
-    let Some(edit) = model.fork.take() else {
-        return Effect::None;
-    };
-    let message = editor::take(&mut model.editor);
-    model.editor = edit.draft;
-    if !submit {
-        model.transcript.scroll.reading = true;
-        return Effect::None;
-    }
-    let session = model.session.clone();
-    Effect::Fork(Fork {
-        row: edit.row,
-        message,
-        session,
-    })
-}
-
-fn reading_key(model: &mut Model, action: editor::Binding) -> Option<Effect> {
-    if action == editor::Binding::ArmTop {
-        model.top_armed = true;
-        return Some(Effect::None);
-    }
-    if action == editor::Binding::EditPrompt && model.transcript.scroll.reading {
-        edit_prompt(model);
-        return Some(Effect::None);
-    }
-    if model.fork.is_some() && matches!(action, editor::Binding::Back | editor::Binding::Submit) {
-        let effect = finish_edit(model, action == editor::Binding::Submit);
-        return Some(effect);
-    }
-    None
-}
-
-fn interrupt_key(model: &mut Model, action: editor::Binding, now: clock::Instant) -> Effect {
-    let interrupt = matches!(action, editor::Binding::Interrupt);
-    model.stop_workers = !interrupt || model.processes == 0;
-    if !model.stop_workers || model.agents > 0 {
-        let deadline = now + time::Duration::from_secs(1);
-        model.stop_until = Some(deadline);
-        feedback::reveal(&mut model.feedback);
-    }
-    if interrupt {
-        return Effect::Dispatch(editor::Action::Cancel);
-    }
-    Effect::StopJobs
-}
-
 fn key(model: &mut Model, pressed: Key) -> Effect {
-    model.top_armed = false;
     model.exit_until = None;
     model.stop_until = None;
     let (action, consume) = match pressed.shortcut {
@@ -431,9 +312,6 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
         filter_palette(model, action, &pressed.name);
         return Effect::None;
     }
-    if let Some(effect) = reading_key(model, action) {
-        return effect;
-    }
     if matches!(action, editor::Binding::StopWorkers) {
         return Effect::StopWorkers;
     }
@@ -441,7 +319,17 @@ fn key(model: &mut Model, pressed: Key) -> Effect {
         action,
         editor::Binding::Interrupt | editor::Binding::StopJobs
     ) {
-        return interrupt_key(model, action, pressed.now);
+        let interrupt = matches!(action, editor::Binding::Interrupt);
+        model.stop_workers = !interrupt || model.processes == 0;
+        if !model.stop_workers || model.agents > 0 {
+            let deadline = pressed.now + time::Duration::from_secs(1);
+            model.stop_until = Some(deadline);
+            feedback::reveal(&mut model.feedback);
+        }
+        if interrupt {
+            return Effect::Dispatch(editor::Action::Cancel);
+        }
+        return Effect::StopJobs;
     }
     if matches!(action, editor::Binding::ConfirmExit) {
         let deadline = pressed.now + time::Duration::from_secs(2);
@@ -568,10 +456,6 @@ fn begin(model: &mut Model, provider: &crate::provider::Provider) {
 }
 
 fn reset(model: &mut Model) {
-    model.top_armed = false;
-    if let Some(edit) = model.fork.take() {
-        model.editor = edit.draft;
-    }
     feedback::clear(&mut model.feedback);
     measurements::reset(&mut model.measurements);
     model.state = herdr::State::Idle;
@@ -597,7 +481,7 @@ fn paste(model: &mut Model, text: &str) {
         palette.offset = 0;
         return;
     }
-    if model.transcript.scroll.reading || modal::paste(&mut model.transcript.tools, text) {
+    if modal::paste(&mut model.transcript.tools, text) {
         return;
     }
     let value = text.replace("\r\n", "\n").replace('\r', "\n");

@@ -19,15 +19,6 @@ pub fn render() -> h.View {
           "Cancel the reply, or exit when pressed twice while idle",
         ),
       ]),
-      h.Section("Conversation", [
-        h.Shortcut("Shift+Tab", "Read latest reply or return to input"),
-        h.Shortcut("k, j", "Previous or next message"),
-        h.Shortcut("K, J", "Scroll one line up or down"),
-        h.Shortcut("Ctrl+U, Ctrl+D", "Scroll half a page"),
-        h.Shortcut("gg, G", "First or last message"),
-        h.Shortcut("e", "Edit your prompt and fork on submit"),
-        h.Shortcut("Esc", "Return to input"),
-      ]),
       h.Section("Chat", [
         h.Shortcut("Ctrl+Space", "Open the command palette"),
         h.Shortcut("?", "Open this help from an empty draft"),

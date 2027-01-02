@@ -512,34 +512,7 @@ pub fn render(
     if !scroll.below {
         scroll.seen = view.rows.len();
     }
-    let selected = scroll.anchor.saturating_sub(window_start);
-    let marker = blocks
-        .get(selected)
-        .map(|(start, height, _)| *start..*start + height);
     paint_messages(cache, frame, area, blocks, top);
-    if scroll.reading
-        && let Some(range) = marker
-    {
-        highlight(frame, area, top, range, colors);
-    }
-}
-
-fn highlight(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    top: usize,
-    range: std::ops::Range<usize>,
-    colors: &Palette,
-) {
-    let x = area.x.saturating_sub(1);
-    for (offset, y) in (area.y..area.bottom()).enumerate() {
-        if range.contains(&(top + offset)) {
-            let cell = &mut frame.buffer_mut()[(x, y)];
-            if cell.symbol() == " " {
-                cell.set_symbol("\u{258f}").set_fg(colors.warning);
-            }
-        }
-    }
 }
 
 pub fn enable_hyperlinks(cache: &mut Cache, enabled: bool) {
@@ -580,13 +553,8 @@ fn viewport(
     origin: usize,
 ) -> usize {
     let bottom = total.saturating_sub(scroll.page);
-    let limit = if scroll.reading {
-        bottom.max(origin)
-    } else {
-        bottom
-    };
     let position = match scroll.position {
-        Some(offset) => (origin + offset).min(limit),
+        Some(offset) => (origin + offset).min(bottom),
         None => bottom,
     };
     let raised = scroll.up > 0;
@@ -594,11 +562,11 @@ fn viewport(
     let top = position
         .saturating_sub(scroll.up)
         .saturating_add(scroll.down)
-        .min(limit);
+        .min(bottom);
     scroll.up = 0;
     scroll.down = 0;
     if moved {
-        let anchored = scroll.reading || top < bottom || (raised && bottom == 0);
+        let anchored = top < bottom || (raised && bottom == 0);
         let located = anchored.then(|| locate(blocks, top)).flatten();
         scroll.position = located.map(|(_, offset)| offset);
         if let Some((index, _)) = located {
@@ -626,7 +594,6 @@ pub fn prompt(
     content: String,
     offset: u16,
     border: Option<(u16, ratatui::widgets::BorderType)>,
-    highlighted: bool,
     colors: &Palette,
 ) -> Paragraph<'static> {
     let body = Paragraph::new(content)
@@ -636,11 +603,7 @@ pub fn prompt(
         return body;
     };
     let inset = Padding::horizontal(padding);
-    let style = if highlighted {
-        colors.border.fg(colors.warning)
-    } else {
-        colors.border
-    };
+    let style = colors.border;
     let block = Block::bordered()
         .padding(inset)
         .border_type(kind)

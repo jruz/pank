@@ -42,12 +42,6 @@ pub type Binding {
   WordLeft
   WordRight
   Yank
-  PreviousMessage
-  NextMessage
-  HalfPageUp
-  HalfPageDown
-  ArmTop
-  EditPrompt
 }
 
 pub type Shortcut {

@@ -14,7 +14,6 @@ pub enum SessionContext {
     Unavailable,
     Active(Timing, std::num::NonZeroU32),
     Budget(u32, std::num::NonZeroU32),
-    Fork(Option<Timing>, usize, std::num::NonZeroU32),
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -65,13 +64,6 @@ pub(super) fn render(
                 1,
                 [schema::encode(&timing, ui_schema::TIMING), count(limit)],
             )
-        }
-        SessionContext::Fork(timing, bytes, window) => {
-            let size = i64::try_from(bytes).map_err(|error| error.to_string())?;
-            let age = boundary::optional(timing.as_ref(), |data| {
-                schema::encode(data, ui_schema::TIMING)
-            });
-            variant(3, [age, count(size), count(window.get())])
         }
         SessionContext::Budget(input, window) => {
             let limit = window.get();

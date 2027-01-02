@@ -327,12 +327,6 @@ pub fn handle(history: &mut History, binding: Binding) -> bool {
         | Binding::DeleteWordRight
         | Binding::End
         | Binding::Home
-        | Binding::ArmTop
-        | Binding::EditPrompt
-        | Binding::PreviousMessage
-        | Binding::NextMessage
-        | Binding::HalfPageUp
-        | Binding::HalfPageDown
         | Binding::Ignore
         | Binding::Insert
         | Binding::Left

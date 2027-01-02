@@ -11,11 +11,11 @@ pub fn input() {
   [
     scenario.Scenario("completion", #(
       ["Review @src/"],
-      i.Facts([], [], "idle", "", "0", "chat", menu, i.Closed),
+      i.Facts([], [], "idle", "", "0", menu, i.Closed),
     )),
     scenario.Scenario("keys", #(
       [],
-      i.Facts([], [], "idle", "", "0", "chat", i.Hidden, keys),
+      i.Facts([], [], "idle", "", "0", i.Hidden, keys),
     )),
   ]
 }

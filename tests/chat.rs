@@ -1406,8 +1406,6 @@ async fn conversation_fixture(server: &net::TcpListener, scenario: &str) {
         answer(server, &expected, "delta").await;
         overridden(server, &next).await;
         chat_table(server).await;
-        let fork = serde_json::json!([first, reply, {"role":"user","content":"edited stall"}]);
-        answer(server, &fork, "fork complete").await;
     }
 }
 
