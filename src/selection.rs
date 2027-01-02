@@ -74,7 +74,10 @@ pub fn capture(
     }
     let visible = frame.area();
     let area = area.intersection(visible);
-    if anchor(selection).is_some() && area == selection.surface.area {
+    if anchor(selection).is_some()
+        && area.width == selection.surface.area.width
+        && area.x == selection.surface.area.x
+    {
         hold(selection, frame, area);
         highlight(selection, frame, area, modifier);
         return Ok(None);
