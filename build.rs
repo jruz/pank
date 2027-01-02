@@ -13,10 +13,6 @@ enum Error {
     InvalidRevision,
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error("Cargo output directory unavailable")]
-    MissingOutput,
-    #[error("Invalid provider registration: {0}")]
-    Provider(String),
     #[error(transparent)]
     Utf8(#[from] std::string::FromUtf8Error),
 }
@@ -84,92 +80,7 @@ fn build_time() -> BuildResult<String> {
     run("date", &["-u", "+%Y-%m-%d %H:%M:%S UTC"])
 }
 
-fn bundle_providers() -> BuildResult<()> {
-    let manifest = std::fs::read_to_string("extensions/providers")?;
-    if manifest.is_empty() {
-        let error = Error::Provider(manifest);
-        return Err(error);
-    }
-    let mut files = std::collections::BTreeMap::new();
-    for line in manifest.lines() {
-        let fields = line.split_whitespace().collect::<Vec<_>>();
-        let Some((owner, handlers)) = fields.split_first() else {
-            let entry = line.to_owned();
-            let error = Error::Provider(entry);
-            return Err(error);
-        };
-        let valid = fields.iter().all(|field| {
-            field
-                .bytes()
-                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'_')
-        });
-        if !valid || owner.contains('_') {
-            let entry = line.to_owned();
-            let error = Error::Provider(entry);
-            return Err(error);
-        }
-        let provider = format!("providers/{owner}.gleam");
-        let modules = handlers
-            .iter()
-            .map(|name| format!("providers/{owner}/{name}.gleam"));
-        for file in std::iter::once(provider).chain(modules) {
-            let path = format!("extensions/src/{file}");
-            let source = std::fs::read_to_string(path)?;
-            if source.contains('\0') || files.insert(file, source).is_some() {
-                let entry = line.to_owned();
-                let error = Error::Provider(entry);
-                return Err(error);
-            }
-        }
-    }
-    let out =
-        std::env::var_os("OUT_DIR").ok_or_else(|| std::io::Error::other("Missing OUT_DIR"))?;
-    let path = std::path::PathBuf::from(out).join("providers.bundle");
-    let data = files
-        .into_iter()
-        .flat_map(<[String; 2]>::from)
-        .collect::<Vec<_>>()
-        .join("\0");
-    std::fs::write(path, data)?;
-    Ok(())
-}
-
-fn provider_sources() -> BuildResult<std::path::PathBuf> {
-    let root = std::path::Path::new("extensions/src/providers");
-    let mut sources = std::collections::BTreeMap::new();
-    for entry in std::fs::read_dir(root)? {
-        let entry = entry?;
-        let directory = entry.path();
-        if !directory.is_dir() {
-            continue;
-        }
-        let name = entry.file_name();
-        for file in ["catalog.gleam", "commands.gleam"] {
-            let path = directory.join(file);
-            if path.try_exists()? {
-                let code = std::fs::read_to_string(path)?;
-                let key = format!("providers/{}/{file}", name.display());
-                sources.insert(key, code);
-            }
-        }
-    }
-    let data = sources
-        .into_iter()
-        .flat_map(<[String; 2]>::from)
-        .collect::<Vec<_>>()
-        .join("\0");
-    let out = std::env::var_os("OUT_DIR").ok_or(Error::MissingOutput)?;
-    let file = std::path::PathBuf::from(out).join("providers");
-    std::fs::write(&file, data)?;
-    Ok(file)
-}
-
 fn main() -> BuildResult<()> {
-    println!("cargo:rerun-if-changed=extensions/providers");
-    println!("cargo:rerun-if-changed=extensions/src/providers");
-    bundle_providers()?;
-    let bundle = provider_sources()?;
-    println!("cargo:rustc-env=PROVIDER_SOURCES={}", bundle.display());
     let build_time = build_time()?;
     let revision = revision()?;
 
