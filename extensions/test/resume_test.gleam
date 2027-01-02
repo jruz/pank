@@ -64,5 +64,4 @@ pub fn spawn_reports_only_status_test() {
 pub fn session_workflow_test() {
   assert context.decide(c.Workflow("sessions", False, False)) == c.Pick
   assert context.decide(c.Workflow("resume", False, False)) == c.Resume
-  assert context.decide(c.Reopened) == c.Compact
 }

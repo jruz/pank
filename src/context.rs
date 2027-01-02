@@ -35,11 +35,10 @@ pub struct Compaction {
 #[derive(Debug)]
 pub enum Compact {
     Agent,
-    Expired,
     Handoff,
     Manual,
+    NextMessage,
     Reference(String),
-    Reopened,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]

@@ -263,7 +263,6 @@ pub enum Event {
         minimum: u32,
         requests: Vec<Report>,
     },
-    Reopened,
     PageSize,
     Index(Vec<Session>),
     Page {
@@ -426,7 +425,6 @@ fn event(data: &Event) -> Value {
         Event::Refresh { input, minimum } => {
             variant(15, [optional(*input, count), count(*minimum)])
         }
-        Event::Reopened => variant(16, []),
         Event::PageSize => variant(12, []),
         Event::Index(items) => variant(13, [rows(items, |s| schema::encode(s, SESSION))]),
         Event::Page {
@@ -926,7 +924,6 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
                 "Refresh",
                 &["input: pank/status.Optional(Int)", "minimum: Int"],
             ),
-            ("Reopened", &[]),
         ],
     )?;
     schema::variants(

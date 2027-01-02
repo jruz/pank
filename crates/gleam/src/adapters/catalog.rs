@@ -24,7 +24,7 @@ pub(crate) enum Surface {
 #[derive(Serialize, Deserialize)]
 pub enum Preview {
     Activity(chat::ActivityOutput),
-    Cache(cache::Notice),
+    Cache(cache::NextContext),
     Conversation(Vec<String>, chat::ConversationOutput),
     Context(context::Panel),
     Help(commands::HelpView),

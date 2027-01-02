@@ -1,6 +1,6 @@
 use super::{sources, ui_schema};
 use crate::{
-    boundary::{self, optional},
+    boundary::{self, variant},
     primitives::{self, Module},
     run::{self, Value},
     schema,
@@ -9,19 +9,26 @@ use serde::{Deserialize, Serialize};
 
 pub use super::ui_schema::Timing;
 
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub enum SessionContext {
+    Unavailable,
+    Reopened,
+    Active(Timing),
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub enum Notice {
+pub enum NextContext {
     #[default]
-    Hidden,
-    Expired(ui_schema::MessageRow),
+    Continue,
+    Reference(ui_schema::MessageRow),
 }
 
 const ENTRY: &str = "import pank/scenario
 import pank/sample_status
 import cache
 import pank/status as s
-pub fn render(data: s.Optional(s.Timing)) -> s.CacheNotice { cache.render(data) }
-pub fn scenarios(_: Nil) -> List(scenario.Scenario(s.Optional(s.Timing))) { sample_status.cache() }";
+pub fn render(data: s.SessionContext) -> s.NextContext { cache.decide(data) }
+pub fn scenarios(_: Nil) -> List(scenario.Scenario(s.SessionContext)) { sample_status.cache() }";
 
 pub fn modules(source: &str) -> Vec<Module> {
     vec![
@@ -44,9 +51,13 @@ pub fn modules(source: &str) -> Vec<Module> {
 pub(super) fn render(
     program: &run::Program,
     modules: &[Module],
-    timing: Option<Timing>,
-) -> Result<Notice, String> {
-    let input = optional(timing, |t| schema::encode(&t, ui_schema::TIMING));
+    session: SessionContext,
+) -> Result<NextContext, String> {
+    let input = match session {
+        SessionContext::Unavailable => variant(0, []),
+        SessionContext::Reopened => variant(1, []),
+        SessionContext::Active(timing) => variant(2, [schema::encode(&timing, ui_schema::TIMING)]),
+    };
     snapshot(program, modules, input)
 }
 
@@ -54,23 +65,23 @@ pub(super) fn snapshot(
     program: &run::Program,
     modules: &[Module],
     input: Value,
-) -> Result<Notice, String> {
+) -> Result<NextContext, String> {
     let Value::Record(record) = boundary::enter(program, modules, "render", input)? else {
-        let message = "Expected cache notice".to_owned();
+        let message = "Expected next context decision".to_owned();
         return Err(message);
     };
     match (record.shape.index, record.fields.as_ref()) {
-        (0, []) => Ok(Notice::Hidden),
+        (0, []) => Ok(NextContext::Continue),
         (1, [Value::Text(target), Value::Text(message)]) => {
             let row = ui_schema::MessageRow {
                 target: target.to_string(),
                 text: message.to_string(),
             };
-            let notice = Notice::Expired(row);
+            let notice = NextContext::Reference(row);
             Ok(notice)
         }
         _ => {
-            let message = "Invalid cache notice".to_owned();
+            let message = "Invalid next context decision".to_owned();
             Err(message)
         }
     }

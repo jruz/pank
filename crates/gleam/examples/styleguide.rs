@@ -98,8 +98,8 @@ fn hints(items: &[(String, String)]) -> String {
 fn rows(view: &Preview) -> Rows {
     match view {
         Preview::Activity(activity) => activity.rows.iter().flat_map(|row| node(row, "")).collect(),
-        Preview::Cache(cache::Notice::Expired(row)) => vec![line(&row.target, &row.text)],
-        Preview::Cache(cache::Notice::Hidden) => vec![],
+        Preview::Cache(cache::NextContext::Reference(row)) => vec![line(&row.target, &row.text)],
+        Preview::Cache(cache::NextContext::Continue) => vec![],
         Preview::Conversation(_, chat) => chat
             .items
             .iter()

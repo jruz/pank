@@ -413,7 +413,6 @@ fn page(id, turn, number, pages, entries) {
 pub fn decide(event: c.Event) -> c.Decision {
   case event {
     c.Instructions -> c.Skip
-    c.Reopened -> c.Compact
     c.RoleResume("worker", id, jobs) ->
       c.Projection(
         "Resume your assignment in saved conversation "

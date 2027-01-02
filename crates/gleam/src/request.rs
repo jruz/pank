@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
     Scenarios(catalog::Surface),
-    Cache(Option<cache::Timing>),
+    Cache(cache::SessionContext),
     Chat(Box<chat::Input>),
     Context(Box<context::Input>),
     Accounts(accounts::Request),

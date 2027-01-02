@@ -113,7 +113,6 @@ pub type Event {
     entries: Rows(Entry),
   )
   Refresh(input: status.Optional(Int), minimum: Int)
-  Reopened
 }
 
 pub type Decision {

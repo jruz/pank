@@ -270,10 +270,19 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
     schema::record(module, "Timing", TIMING)?;
     schema::variants(
         module,
-        "CacheNotice",
+        "SessionContext",
         &[
-            ("Hidden", &[]),
-            ("Expired", &["target: String", "text: String"]),
+            ("Unavailable", &[]),
+            ("Reopened", &[]),
+            ("Active", &["timing: Timing"]),
+        ],
+    )?;
+    schema::variants(
+        module,
+        "NextContext",
+        &[
+            ("Continue", &[]),
+            ("Reference", &["target: String", "text: String"]),
         ],
     )?;
     schema::record(module, "Billable", BILLABLE)?;

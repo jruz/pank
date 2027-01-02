@@ -38,9 +38,10 @@ pub fn statusline() {
 
 pub fn cache() {
   [
+    scenario.Scenario("reopened", s.Reopened),
     scenario.Scenario(
       "expired",
-      s.Present(s.Timing(
+      s.Active(s.Timing(
         "claude",
         True,
         100,

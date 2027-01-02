@@ -227,9 +227,15 @@ pub type Timing {
   )
 }
 
-pub type CacheNotice {
-  Hidden
-  Expired(target: String, text: String)
+pub type SessionContext {
+  Unavailable
+  Reopened
+  Active(timing: Timing)
+}
+
+pub type NextContext {
+  Continue
+  Reference(target: String, text: String)
 }
 
 pub fn elapsed_age(minutes: Int) -> String {

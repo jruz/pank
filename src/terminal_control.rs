@@ -107,7 +107,6 @@ pub fn apply(
     model: &mut ui::Model,
     jobs: &mut Option<job_view::Viewer>,
     action: Action,
-    reopened: bool,
     resume: &str,
 ) -> Result<String, String> {
     let open = jobs.is_some() || model.palette.is_some() || modal::open(&model.transcript.tools);
@@ -141,7 +140,7 @@ pub fn apply(
             modal::handle(&mut model.transcript.tools, Binding::Compact);
         }
         Action::Context(mut rows) => {
-            rows.reopened = reopened;
+            rows.reopened = model.history == ui::History::Reopened;
             let event = ui::Message::ContextOpened(rows);
             ui::update(model, event);
         }

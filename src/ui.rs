@@ -9,6 +9,13 @@ use tokio::time as clock;
 
 pub type CustomFacts = pank_gleam::contracts::sources::Facts;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum History {
+    Active,
+    Reopened,
+    Unsaved,
+}
+
 pub struct Model {
     pub agents: usize,
     pub cancelled_until: Option<clock::Instant>,
@@ -17,6 +24,7 @@ pub struct Model {
     pub exit_until: Option<clock::Instant>,
     pub facts: CustomFacts,
     pub feedback: feedback::Feedback,
+    pub history: History,
     pub hook: Option<crate::hook_activity::Status>,
     pub measurements: measurements::Measurements,
     pub native_mouse: bool,
@@ -148,6 +156,7 @@ pub fn init(cwd: &path::Path) -> Model {
         state: herdr::State::Idle,
         stop_until: None,
         stop_workers: false,
+        history: History::Unsaved,
         transcript: transcript::Transcript::default(),
     }
 }

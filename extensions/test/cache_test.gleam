@@ -24,14 +24,23 @@ pub fn reference_minimum_test() {
       minimum,
     )
   let active = s.Timing(..data, lifetime: 3900)
-  assert cache.render(s.Present(active)) == s.Hidden
-  assert cache.render(s.Present(data))
-    == s.Expired(
+  assert cache.decide(s.Active(active)) == s.Continue
+  assert cache.decide(s.Active(data))
+    == s.Reference(
       "messages.reference",
       "Last message 59m ago. The next message will use fresh context with a reference.",
     )
   let small = s.Timing(..data, input_tokens: s.Present(19_999))
-  assert cache.render(s.Present(small)) == s.Hidden
+  assert cache.decide(s.Active(small)) == s.Continue
   let raised = s.Timing(..data, reference_min_tokens: 20_001)
-  assert cache.render(s.Present(raised)) == s.Hidden
+  assert cache.decide(s.Active(raised)) == s.Continue
+}
+
+pub fn session_context_test() {
+  assert cache.decide(s.Unavailable) == s.Continue
+  assert cache.decide(s.Reopened)
+    == s.Reference(
+      "messages.reference",
+      "Session reopened. The next message will use fresh context with a reference.",
+    )
 }

@@ -156,7 +156,6 @@ pub struct Screen {
     model: ui::Model,
     pending_stop: Option<PendingStop>,
     prompt: Option<crate::events::PromptKind>,
-    reopened: bool,
     submissions: std::collections::VecDeque<PendingSubmission>,
     views: Views,
 }
@@ -203,7 +202,7 @@ struct Views {
     bindings: prompt::Keys,
     blocks: Vec<(String, appearance::Panel)>,
     bus: Bus,
-    cache: live::View<Option<cache::Timing>, cache::Notice>,
+    cache: live::View<cache::SessionContext, cache::NextContext>,
     colors: theme::Palette,
     commands: command_host::Registry,
     completion: completion::Menu,
@@ -594,7 +593,7 @@ pub async fn new_screen(
     let status = statusline::start(extensions, &session)?;
     let cache_source = appearance::source(extensions, Extension::Cache);
     let cache = live::start(&session, cache_source, &cache::VIEW)?;
-    live::update(&cache, None);
+    live::update(&cache, cache::SessionContext::Unavailable);
     let prompt_state = prompt_input(&model);
     let overlays = load_overlays(&session, extensions);
     let (
@@ -685,7 +684,6 @@ fn make_screen(model: ui::Model, views: Views) -> Screen {
         capture: None,
         log: None,
         pending_stop: None,
-        reopened: false,
         prompt: None,
         submissions: std::collections::VecDeque::new(),
         model,
@@ -1013,35 +1011,30 @@ fn cache_window(
     })
 }
 
-fn cache_timing(
+fn session_context(
     window: Option<chat_view::CacheWindow>,
     model: &ui::Model,
     settings: &extensions::Settings,
     provider: &crate::provider::Provider,
-) -> Option<cache::Timing> {
-    let window = window?;
+) -> cache::SessionContext {
+    if model.state == State::Working || config::options().no_session {
+        return cache::SessionContext::Unavailable;
+    }
+    let window = match (model.history, window) {
+        (ui::History::Reopened, _) => return cache::SessionContext::Reopened,
+        (ui::History::Active, Some(window)) => window,
+        _ => return cache::SessionContext::Unavailable,
+    };
     let received = model.transcript.received;
     let input_tokens =
         measurements::usage(&model.measurements, provider).and_then(|usage| usage.input);
     let reference_min_tokens = extensions::reference_min_tokens(settings);
-    Some(cache::Timing {
+    cache::SessionContext::Active(cache::Timing {
         window,
         received,
         input_tokens,
         reference_min_tokens,
     })
-}
-
-pub fn expired_reference(screen: &Screen) -> impl Future<Output = Result<bool, Error>> + use<> {
-    let views = &screen.views;
-    let provider = extensions::active(&views.settings);
-    let window = cache_window(views, &screen.model, &provider);
-    let timing = cache_timing(window, &screen.model, &views.settings, &provider);
-    let query = live::query(&views.cache, timing);
-    async move {
-        let notice = query.await?;
-        Ok(matches!(notice, cache::Notice::Expired(_)))
-    }
 }
 
 fn copied_lines(views: &Views, model: &ui::Model) -> Vec<String> {
@@ -1177,8 +1170,8 @@ fn system_line(views: &Views, colors: &theme::Palette) -> Vec<ratatui::text::Lin
         _ => live::value(&views.cache),
     };
     match notice {
-        cache::Notice::Hidden => {}
-        cache::Notice::Expired(row) => rows.push(row),
+        cache::NextContext::Continue => {}
+        cache::NextContext::Reference(row) => rows.push(row),
     }
     message_rows(&rows, colors)
 }
@@ -1660,7 +1653,7 @@ fn update_views(
     )?;
     if is_visible(views, Extension::Conversation) {
         let show_age = !is_visible(views, Extension::Messages)
-            || !matches!(live::value(&views.cache), cache::Notice::Expired(_));
+            || !matches!(live::value(&views.cache), cache::NextContext::Reference(_));
         let snapshot =
             layout::conversation_snapshot(&model.transcript, area, &prepared.spacing, show_age);
         live::update(&views.responses, snapshot);
@@ -1669,7 +1662,7 @@ fn update_views(
     if is_visible(views, Extension::Messages) {
         let snapshot = messages_snapshot(views, model, &provider, &errors);
         let cache_window = snapshot.cache.clone();
-        let timing = cache_timing(cache_window, model, &views.settings, &provider);
+        let timing = session_context(cache_window, model, &views.settings, &provider);
         live::update(&views.cache, timing);
         live::update(&views.messages, snapshot);
     }
@@ -2105,7 +2098,7 @@ fn settings_event(
 }
 
 async fn chat_views_changed(
-    cache: &mut live::View<Option<cache::Timing>, cache::Notice>,
+    cache: &mut live::View<cache::SessionContext, cache::NextContext>,
     (messages, activity, responses): (&mut MessagesView, &mut ActivityView, &mut ConversationView),
     (show_messages, show_activity, show_conversation): (bool, bool, bool),
 ) -> io::Result<()> {
@@ -2413,7 +2406,7 @@ async fn local_action(
         }
         ResolvedTarget::Context => {
             let mut turns = context::outline(&state.conversation);
-            turns.reopened = screen.reopened;
+            turns.reopened = screen.model.history == ui::History::Reopened;
             let opened = ui::Message::ContextOpened(turns);
             ui::update(&mut screen.model, opened);
         }
@@ -2964,7 +2957,7 @@ async fn reset(
         report_feedback(terminal, events, screen, &mut state.execution, event).await?;
         return Ok(false);
     }
-    screen.reopened = false;
+    screen.model.history = ui::History::Unsaved;
     screen.views.instructions_for = None;
     if extensions::settled_generation(&screen.views.settings) == Some(loaded.generation) {
         state.conversation.instructions = loaded.snapshot;
@@ -2987,7 +2980,9 @@ fn replay_session(
     screen: &mut Screen,
     conversation: &Conversation,
 ) -> Result<(), Error> {
-    screen.reopened = !conversation.history.is_empty();
+    if !conversation.history.is_empty() && conversation.saved_id.is_some() {
+        screen.model.history = ui::History::Reopened;
+    }
     let records = &conversation.journal.requests;
     let usage = ui::Message::RestoredUsage(records);
     ui::update(&mut screen.model, usage);
@@ -3120,7 +3115,7 @@ fn draw_initial(resume: bool, terminal: &mut Render<'_>, screen: &mut Screen) ->
 fn show_turns(screen: &mut Screen, conversation: &Conversation) {
     if modal::managing(&screen.model.transcript.tools) {
         let mut turns = context::outline(conversation);
-        turns.reopened = screen.reopened;
+        turns.reopened = screen.model.history == ui::History::Reopened;
         let changed = ui::Message::ContextChanged(turns);
         ui::update(&mut screen.model, changed);
     }
@@ -3744,7 +3739,6 @@ fn control(screen: &mut Screen, request: ui_control::Request) {
             &mut screen.model,
             &mut screen.log,
             action,
-            screen.reopened,
             &screen.views.interface.resume,
         )
     };
@@ -4120,6 +4114,11 @@ async fn select_request(
     screen: &mut Screen,
     state: &mut session::Session,
 ) -> Result<Selection, Error> {
+    screen.model.history = match (state.conversation.saved_id.as_ref(), screen.model.history) {
+        (None, _) => ui::History::Unsaved,
+        (Some(_), ui::History::Reopened) => ui::History::Reopened,
+        (Some(_), _) => ui::History::Active,
+    };
     let request = match next_message(terminal, events, screen, state).await? {
         None => return Ok(Selection::Exit),
         Some(Submission::Prepared(request)) => {
@@ -4181,19 +4180,19 @@ async fn message_reference(
     state: &mut session::Session,
     request: &Request,
 ) -> Result<Option<context::Compact>, Error> {
-    if !matches!(request, Request::Message(_) | Request::Cards(..))
-        || state.conversation.saved_id.is_none()
-        || config::options().no_session
-    {
+    if !matches!(request, Request::Message(_) | Request::Cards(..)) {
         return Ok(None);
     }
-    if screen.reopened {
-        let reference = Some(context::Compact::Reopened);
-        return Ok(reference);
-    }
-    let timing = expired_reference(screen);
-    let expired = responsive(terminal, events, screen, &mut state.execution, timing).await??;
-    let reference = expired.then_some(context::Compact::Expired);
+    let views = &screen.views;
+    let provider = extensions::active(&views.settings);
+    let window = cache_window(views, &screen.model, &provider);
+    let session = session_context(window, &screen.model, &views.settings, &provider);
+    let query = live::query(&views.cache, session);
+    let decision = responsive(terminal, events, screen, &mut state.execution, query).await??;
+    let reference = match decision {
+        cache::NextContext::Continue => None,
+        cache::NextContext::Reference(_) => Some(context::Compact::NextMessage),
+    };
     Ok(reference)
 }
 
@@ -4265,7 +4264,7 @@ pub async fn drive(
             responsive(terminal, events, &mut screen, &mut state.execution, pending).await??;
             session::settle(&mut state, checkpoint, finished);
             if finished && matches!(request, Request::Message(_) | Request::Cards(..)) {
-                screen.reopened = false;
+                screen.model.history = ui::History::Active;
             }
             let persistence = session::checkpoint(
                 &state.root,
