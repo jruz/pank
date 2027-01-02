@@ -333,7 +333,7 @@ pub async fn workers() {
     activity(&mut view, 2, 0, 3, running);
     let status = super::draw(&mut view);
     assert!(
-        status.contains("Agents: 2") && status.contains("Cache: ?"),
+        status.contains("\u{f06a9}2") && status.contains("Cache: ?"),
         "{status}"
     );
     let roster = super::shortcut(&mut view, '2');
@@ -391,7 +391,7 @@ pub async fn workers() {
     ));
     let stopped = Vec::new();
     activity(&mut view, 0, 0, 0, stopped);
-    assert!(!super::draw(&mut view).contains("Agents:"));
+    assert!(!super::draw(&mut view).contains("\u{f06a9}2"));
 }
 
 pub async fn jobs() {

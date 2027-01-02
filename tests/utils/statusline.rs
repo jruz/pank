@@ -86,25 +86,22 @@ pub async fn layouts() {
         .find(|line| line.contains("codex/"))
         .expect("footer");
     assert!(
-        footer.contains("Context: \u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 37%  5h: \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 41%  7d: \u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 10%"),
+        footer.contains("Context: 37%  Cache: 50%  5h: 41%  7d: 10%"),
         "{bundled}"
     );
-    color(
-        &view,
-        "\u{2501}\u{2501}\u{2501}",
-        ratatui::style::Color::Cyan,
+    assert!(
+        footer
+            .trim_end()
+            .ends_with("\u{f06e2}   \u{f01f0}   \u{f018d}   \u{f06a9}   \u{f15c6}"),
+        "{footer}"
     );
+    assert!(!footer.contains("Account:") && !footer.contains('\u{2501}'));
+    color(&view, "37%", ratatui::style::Color::Cyan);
     let weekly_metrics = metrics(200_000, 50_000, None, warning);
     let weekly = report(&mut view, weekly_metrics, "40%").await;
     assert!(weekly.contains("5h:"));
-    assert!(weekly.contains(
-        "7d: \u{2501}\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500} 40%"
-    ));
-    color(
-        &view,
-        "\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}",
-        ratatui::style::Color::Yellow,
-    );
+    assert!(weekly.contains("7d: 40%"));
+    color(&view, "40%", ratatui::style::Color::Yellow);
     let file = root.join("statusline.gleam");
     fs::write(&file, include_str!("../../examples/plan/statusline.gleam"))
         .await

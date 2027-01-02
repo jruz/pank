@@ -4,12 +4,7 @@ import pank/sources
 import pank/status
 
 fn meter(label: String, amount: Int, color: String) -> String {
-  "[[status.label]]"
-  <> label
-  <> ": "
-  <> status.bar(amount, color, "[[status.label]]")
-  <> "[[status.value]] "
-  <> status.percent(amount)
+  "[[status.label]]" <> label <> ": " <> color <> status.percent(amount)
 }
 
 fn context(data: status.Status) -> String {
@@ -44,53 +39,49 @@ fn quota(label: String, window: status.Optional(status.Window)) -> String {
   }
 }
 
-fn hooks(hook: status.Hook) -> String {
-  let prefix = "  [[status.label]]Hooks: [[status.value]]"
-  case hook {
-    status.Idle -> ""
-    status.Pending(name) ->
-      prefix <> name <> " [[status.warning]]●[[status.value]]"
-    status.Success(name) ->
-      prefix <> name <> " [[status.meter]]✓[[status.value]]"
-    status.Failure(name) ->
-      prefix <> name <> " [[status.error]]✗[[status.value]]"
+fn hook(value: status.Hook) -> String {
+  case value {
+    status.Idle -> "[[status.label]]󰛢"
+    status.Pending(_) -> "[[status.warning]]󰛢●"
+    status.Success(_) -> "[[status.meter]]󰛢✓"
+    status.Failure(_) -> "[[status.error]]󰛢✗"
   }
 }
 
-fn activity(data: status.Status) -> String {
-  let cache = case data.usage {
-    status.Present(status.Usage(_, status.Miss(_))) ->
-      "  [[status.label]]Cache:[[status.value]] [[status.error]]MISS[[status.value]]"
+fn cache(usage: status.Optional(status.Usage)) -> String {
+  let value = case usage {
+    status.Present(status.Usage(_, status.Miss(_))) -> "[[status.error]]MISS"
     status.Present(status.Usage(_, status.Measured(hit, total))) -> {
       let amount = status.ratio(hit, total)
-      "  [[status.label]]Cache:[[status.value]] " <> status.percent(amount)
+      "[[status.value]]" <> status.percent(amount)
     }
-    _ -> "  [[status.label]]Cache:[[status.value]] ?"
+    _ -> "[[status.value]]?"
   }
-  let agents = case data.agents {
-    0 -> ""
-    n -> "  [[status.label]]Agents:[[status.value]] " <> status.number(n)
+  "  [[status.label]]Cache: " <> value
+}
+
+fn messages(data: status.Status) -> String {
+  case status.lookup(data.published, "messenger.unread") {
+    status.Present(sources.Text(n)) if n != "0" -> "[[status.warning]]󰇰" <> n
+    _ -> "[[status.label]]󰇰"
   }
-  let account = case data.account {
-    status.Absent -> ""
-    status.Present(name) ->
-      "  [[status.label]]Account:[[status.value]] " <> name
+}
+
+fn count(icon: String, total: Int) -> String {
+  case total {
+    0 -> "[[status.label]]" <> icon
+    n -> "[[status.value]]" <> icon <> status.number(n)
   }
-  let messages = case status.lookup(data.published, "messenger.unread") {
-    status.Present(sources.Text(n)) if n != "0" ->
-      "  [[status.warning]]Messages: " <> n <> " unread[[status.value]]"
-    _ -> ""
-  }
-  let pipelines = case status.lookup(data.published, "woodpecker.watches") {
+}
+
+fn ci(data: status.Status) -> String {
+  case status.lookup(data.published, "woodpecker.watches") {
     status.Present(sources.Progress(problems, _)) if problems > 0 ->
-      "  [[status.error]]CI: retrying[[status.value]]"
+      "[[status.error]]󱗆!"
     status.Present(sources.Progress(_, total)) if total > 0 ->
-      "  [[status.label]]CI:[[status.value]] "
-      <> status.number(total)
-      <> " watched"
-    _ -> ""
+      "[[status.value]]󱗆" <> status.number(total)
+    _ -> "[[status.label]]󱗆"
   }
-  cache <> agents <> account <> messages <> pipelines
 }
 
 fn spaced(row: String) {
@@ -113,11 +104,18 @@ pub fn render(data: status.Status) -> status.Rows {
   let long = quota("7d", data.long)
   let #(first, second) = budget.rows(data, short, long)
   let body =
-    model
-    <> hooks(data.hook)
-    <> context(data)
-    <> spaced(first)
-    <> spaced(second)
-    <> activity(data)
-  [[status.Remaining(body, "")]]
+    context(data) <> cache(data.usage) <> spaced(first) <> spaced(second)
+  let width = facts.columns(data.facts.width) - 2
+  let icons = [
+    status.Fixed(4, hook(data.hook), ""),
+    status.Fixed(4, messages(data), "+"),
+    status.Fixed(4, count("󰆍", data.processes + data.worker_jobs), "+"),
+    status.Fixed(4, count("󰚩", data.agents), "+"),
+    status.Remaining(ci(data), "+"),
+  ]
+  case width {
+    n if n <= 19 -> [icons]
+    n if n < 72 -> [[status.Fixed(n - 19, body, "…"), ..icons]]
+    n -> [[status.Fixed(n - 19, model <> body, "…"), ..icons]]
+  }
 }

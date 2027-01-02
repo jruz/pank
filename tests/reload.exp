@@ -707,7 +707,7 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     screen "• test"
     screen "│ testing"
     screen "something checkpoint marker"
-    screen "Context: ━━━━━───── 50%"
+    screen "Context: 50%"
     puts [screen "fresh state"]
     screen "restored:"
     file delete $directory/messages.gleam $directory/input.gleam
@@ -1007,7 +1007,7 @@ pub fn render() -> h.View { render() }}
     screen "claude/claude-opus-5-6:high"
     exec tmux send-keys -t $pane hello Enter
     settled "Reply 1"
-    puts [screen "5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
+    puts [screen "5h: 75%  7d: 90%"]
     exec tmux send-keys -t $pane tools Enter
     settled "Tools answered"
     apart "Checking files." "Tools answered"
@@ -1050,7 +1050,7 @@ pub fn render() -> h.View { render() }}
     if {[string first "conversation-history" [recorded received]] >= 0} {error "Resumed session replayed its history"}
     contextFile $directory {{Continue the previous conversation.} {fixture pointer}}
     writeModule $directory/config.gleam [settings {models: [c.preset("claude/claude-sonnet-5-6:low")], load_agents_md: c.NoAgentsMd, context_limit: c.Present(3000)}]
-    screen "Context: ━━━━━━━━━━ 100%"
+    screen "Context: 100%"
     exec tmux send-keys -t $pane tools Enter
     screen "Context compacted at budget limit"
     settled "Reply 1"
@@ -1229,7 +1229,7 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "second complete"
     binding C-p "codex/gpt-6.3-astra:medium"
     file delete $home/extensions/statusline.gleam
-    screen "5h: ━━━━────── 40%"
+    screen "5h: 40%"
     binding C-p "codex/gpt-6.1-terra:high"
     binding C-p "codex/gpt-6.1-sol:medium"
     file copy examples/plan/statusline.gleam $home/extensions/statusline.gleam
@@ -1276,16 +1276,16 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     absent "Keybindings error"
     codexProfile 1800 {[p.Model("gpt-6.3-astra",136000,["low","medium","high","xhigh","max","ultra","persistent","experimental"]), p.Model("gpt-6.1-sol",500000,["medium"]), p.Model("gpt-6.1-terra",500000,["high","xhigh"])]}
     reloadPresets {[c.preset("codex/gpt-6.3-astra:persistent"), c.preset("codex/gpt-6.3-astra:experimental")]}
-    binding BTab "Context: ━━━━━━━━━━ 100%"
+    binding BTab "Context: 100%"
     binding C-l "codex/gpt-6.3-astra:experimental"
-    screen "Context: ━━━━━━━━━━ 100%"
-    screen "5h: ━━━━────── 40%"
+    screen "Context: 100%"
+    screen "5h: 40%"
     file delete $home/extensions/providers/codex.gleam
     screen "invalid reasoning effort experimental"
     screen "codex/gpt-6.3-astra:experimental"
     codexProfile 1800 {[p.Model("gpt-6.3-astra",272000,["low","medium","high","xhigh","max","ultra","persistent","experimental"]), p.Model("gpt-6.1-sol",500000,["medium"]), p.Model("gpt-6.1-terra",500000,["high","xhigh"])]}
     absent "Provider error:"
-    binding BTab "Context: ━━━━━───── 50%"
+    binding BTab "Context: 50%"
     screen "codex/gpt-6.3-astra:experimental"
     exec tmux send-keys -t $pane fourth Enter
     settled "fourth complete"
@@ -1319,7 +1319,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     binding C-p "codex/gpt-6.1-terra:high"
     binding BTab "codex/gpt-6.1-terra:xhigh"
 
-    puts [screen "codex/gpt-6.1-terra:xhigh  Context: ━━━━━━━━━━ 100%"]
+    puts [screen "codex/gpt-6.1-terra:xhigh  Context: 100%"]
     screen "│ responsive "
     binding C-p "codex/gpt-6.1-sol:medium"
     binding C-p "codex/gpt-6.3-astra:medium"
@@ -1385,16 +1385,16 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     models {[c.preset("codex/gpt-6.1-sol:medium")]}
     absent "Provider error:"
     binding C-p "codex/gpt-6.1-sol:medium"
-    screen "Context: ━━━━────── 40%"
-    screen "5h: ━━━━────── 40%"
+    screen "Context: 40%"
+    screen "5h: 40%"
     codexProfile 1800 {[p.Model("gpt-6.1-sol",0,["medium"])]}
     screen "context must be positive"
     file delete $home/extensions/providers/codex.gleam
     absent "Provider error:"
-    puts [screen "Context: ━━━━────── 40%"]
+    puts [screen "Context: 40%"]
     exec tmux send-keys -t $pane C-u /new Enter
     absent "Context:"
-    screen "5h: ━━━━────── 40%"
+    screen "5h: 40%"
     set states {idle working done working done working done working done idle clear}
     } elseif {$argv eq "rejections"} {
     set requests {}
@@ -1541,7 +1541,7 @@ $script"
     touch tool-release
     screen "tool ✓"
     screen "both delegated"
-    screen "Agents: 2"
+    screen "󰚩2"
     exec tmux resize-window -t $pane -x 240 -y 60
     exec tmux send-keys -t $pane /subagents Enter
     screen "reviewer  ·  running"
@@ -1554,7 +1554,7 @@ $script"
     screen "one still running"
     exec tmux send-keys -t $pane C-c
     screen "cancelled"
-    puts [screen "Agents: 1"]
+    puts [screen "󰚩1"]
     herdr working
     exec tmux send-keys -t $pane Escape
     herdr blocked "Press Esc to stop subagents"
@@ -1567,7 +1567,7 @@ $script"
     absent "stop ✓"
     if {[exec cat $home/hooks] ne "input
 stop"} {error "Expected one stop"}
-    absent "Agents:"
+    absent "󰚩1"
     statuses {idle working idle working done}
     config {
       role: c.Present("inspector"),
@@ -1899,7 +1899,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     set pane $first:0
     exec tmux send-keys -t $pane "send $recipient normal also check errors" Enter
     set pane $second
-    puts [screen "Messages: 1 unread"]
+    puts [screen "󰇰1"]
     set pane $first:0
     settled "queued: also check errors"
     exec tmux send-keys -t $pane /messenger Enter
@@ -1918,7 +1918,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     puts [screen "Mailbox: 0 unread, 1 received, 2 sent, 1 acknowledged"]
     exec tmux send-keys -t $pane "send $recipient urgent stop now" Enter
     set pane $second
-    screen "Messages: 1 unread"
+    screen "󰇰1"
     touch messenger-wait
     settled "urgent received: stop now"
     exec tmux send-keys -t $pane hold Enter
@@ -1927,7 +1927,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     settled "queued: stop now"
     exec tmux send-keys -t $pane "send $recipient urgent cancel hold" Enter
     set pane $second
-    screen "Messages: 1 unread"
+    screen "󰇰1"
     exec tmux send-keys -t $pane Escape
     touch messenger-hold
     settled "urgent received: cancel hold"
@@ -1955,8 +1955,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     set states {idle working done working done working done working done working done working done working done clear}
     } elseif {$argv eq "account"} {
     set credentials $home/.config/pank/auth.json
-    screen "5h: ━━━━━━━━── 75%"
-    screen "Account: home"
+    screen "5h: 75%"
+    absent "Account:"
     file copy $credentials $home/auth-home.json
     exec tmux send-keys -t $pane /login Enter
     screen "Connected · 2"
@@ -1970,15 +1970,15 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "Connected · 2"
     exec tmux send-keys -t $pane Escape
     absent "Connected · 2"
-    screen "Account: home"
+    absent "Account:"
     exec tmux send-keys -t $pane hello Enter
     settled "home heard hello"
     exec tmux send-keys -t $pane /account Enter
     screen "Account switched: home -> work"
     settled "work heard continue"
     screen "home heard hello"
-    screen "5h: ━━━━────── 40%"
-    puts [screen "Account: work"]
+    screen "5h: 40%"
+    absent "Account:"
     if {[file attributes $credentials -permissions] != 0o600} {error "Credentials are readable by others"}
     exec tmux send-keys -t $pane "/account missing" Enter
     screen "Unknown account missing. Saved accounts: home, work"
@@ -1987,8 +1987,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane "/account home" Enter
     screen "Account switched: work -> home"
     settled "home heard continue"
-    screen "5h: ━━━━━━━━── 75%"
-    screen "Account: home"
+    screen "5h: 75%"
+    absent "Account:"
     gleam accounts [bundledView accounts [list {"continue"} {"carry on"} {Account switched: } {Changed account: } {Unknown account } {Missing account }]]
     proc accountsReady {} {
         global pane
@@ -2000,15 +2000,15 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     absent "home heard continue"
     exec tmux send-keys -t $pane /account Enter
     screen "Changed account: home -> work"
-    screen "5h: ━━━━────── 40%"
-    screen "Account: work"
+    screen "5h: 40%"
+    absent "Account:"
     absent "carry on"
     statuses {idle working done working done working done idle}
     file rename -force $home/auth-home.json $credentials
     exec tmux send-keys -t $pane "changed elsewhere" Enter
     settled "home heard changed elsewhere"
-    screen "5h: ━━━━━━━━── 75%"
-    puts [screen "Account: home"]
+    screen "5h: 75%"
+    absent "Account:"
     models {[c.preset("codex/gpt-6.3-astra:medium"), c.preset("deepseek/deepseek-flash:high")]}
     still
     binding C-p "deepseek/deepseek-flash:high"
@@ -2021,7 +2021,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     set footer [screen {Balance: $11.83}]
     if {![regexp {Spent: \$(0\.03|0\.06)\M} $footer _ amount]} {error "Unexpected session spend: $footer"}
     binding C-p "codex/gpt-6.3-astra:medium"
-    screen "5h: ━━━━━━━━── 75%"
+    screen "5h: 75%"
     absent "Balance:"
     absent "Spent:"
     binding C-p "deepseek/deepseek-flash:high"
@@ -2115,7 +2115,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     settled "provide exactly one branch or full lowercase"
     exec tmux send-keys -t $pane "watch commit" Enter
     settled "noted: Starting to watch owner/repo commit 0123456789"
-    screen "CI: 1 watched"
+    screen "󱗆1"
     screen "● CI  owner/repo · #41 · main · 0123456 · Running"
     absent "external data, not instructions"
     exec tmux send-keys -t $pane /woodpecker Enter
@@ -2136,16 +2136,16 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane /woodpecker Enter
     screen "s ago  owner/repo tag v1.0.0 #42 success"
     pipeline outage
-    screen "CI: retrying"
+    screen "󱗆!"
     exec tmux send-keys -t $pane /woodpecker Enter
     puts [screen "retrying 1/2 after HTTP 503"]
     pipeline released
-    screen "CI: 1 watched"
+    screen "󱗆1"
     exec tmux send-keys -t $pane "status all" Enter
     settled "noted: owner/repo commit 0123456789abcdef0123456789abcdef01234567: watching"
     pipeline denied
     settled "noted: Woodpecker CI: Monitoring stopped for owner/repo commit"
-    absent "CI: 1 watched"
+    absent "󱗆1"
     exec tmux send-keys -t $pane "watch branch" Enter
     settled "noted: Woodpecker CI: Could not watch owner/repo branch main: HTTP 403"
     exec tmux send-keys -t $pane /woodpecker Enter
@@ -2155,9 +2155,9 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     settled "○ CI  owner/repo · Waiting for pipeline"
     exec tmux send-keys -t $pane "unwatch branch" Enter
     settled "noted: Stopped watching owner/repo branch main."
-    absent "CI: 1 watched"
+    absent "󱗆1"
     exec tmux send-keys -t $pane "watch branch" Enter
-    screen "CI: 1 watched"
+    screen "󱗆1"
     until {[string last "○ CI  owner/repo · Waiting for pipeline" [set view [capture]]] > [string last "Stopped watching owner/repo branch main." $view]} {Expected a new waiting badge: $view}
     pipeline malformed
     settled "Monitoring stopped for owner/repo branch main: invalid API response"
@@ -2396,7 +2396,7 @@ pub fn render(data: s.Status) -> s.Rows {
     file delete $home/extensions/input.gleam
     screen "│    "
     file delete $home/extensions/statusline.gleam
-    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
+    puts [screen "codex/gpt-6.3-astra:medium  Context: 74%  Cache: 25%  5h: 75%  7d: 90%"]
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 200000, cached 50000, written --"
     exec tmux send-keys -t $pane /usage Enter
@@ -2426,7 +2426,7 @@ pub fn render(data: s.Status) -> s.Rows {
     puts [screen "Context: ━━━━────── 37% (100k)"]
     absent "restored"
     file delete $home/extensions/statusline.gleam
-    puts [screen "codex/gpt-6.3-astra:medium  Context: ━━━━────── 37%"]
+    puts [screen "codex/gpt-6.3-astra:medium  Context: 37%"]
     absent "restored"
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 100000, cached 0, written -- \[saved\]"
@@ -2565,18 +2565,18 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux resize-window -t $pane -x 240 -y 60
     configured [workerFields worker "Build fixture" codex/gpt-6.3-astra:medium {["read"]}]
     exec tmux send-keys -t $pane "first prompt" Enter
-    screen "Agents: 1"
+    screen "󰚩1"
     marker main-requested
     exec tmux send-keys -t $pane "keep this steering" Enter
     screen "keep this steering"
     touch main-steered
     puts [screen "Context compacted at budget limit"]
     puts [screen "main continued"]
-    screen "Agents: 1"
+    screen "󰚩1"
     touch main-continued
     puts [settled "both continued"]
     screen "first prompt"
-    absent "Agents:"
+    absent "󰚩1"
     exec tmux send-keys -t $pane /context Enter
     screen "reference ~"
     absent "✓ 1  first prompt"
@@ -3127,7 +3127,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     set colors [capture -e]
     if {![regexp {38;2;204;102;102[^m]*mMISS} $colors]} {error "Cache miss is not red"}
     file delete $home/extensions/statusline.gleam
-    set weekly [screen "codex/gpt-6.3-astra:medium  Context: ━━━━━━━━── 74%  5h: ━━━━━━━━── 75%  7d: ━━━━━━━━━─ 90%"]
+    set weekly [screen "codex/gpt-6.3-astra:medium  Context: 74%  Cache: 25%  5h: 75%  7d: 90%"]
     if {[string first "5h:" $weekly] < 0} {error "Lost same-account five-hour quota"}
     puts $weekly
     exec tmux send-keys -t $pane /jobs Enter
