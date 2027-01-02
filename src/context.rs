@@ -232,6 +232,41 @@ pub fn hand_off(conversation: &mut Conversation, cut: Compaction, pointer: Value
 }
 
 #[must_use]
+pub fn fork_before(source: &Conversation, prompt: usize, original: &str) -> Option<Conversation> {
+    let (end, item) = source
+        .history
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| user(item) && item.get("display_badges").is_none())
+        .nth(prompt)?;
+    if text(item.get("content")?) != original {
+        return None;
+    }
+    let history = source.history.iter().take(end).cloned().collect();
+    let mut branch = Conversation {
+        cache_key: source.cache_key.clone(),
+        history,
+        ..Conversation::default()
+    };
+    let completed = turns(&branch);
+    branch.omitted = source.omitted.range(..=completed).copied().collect();
+    branch.notice_starts = source.notice_starts.range(..end).copied().collect();
+    branch.compaction = source
+        .compaction
+        .as_ref()
+        .filter(|cut| cut.through < end)
+        .cloned();
+    branch.journal.source.clone_from(&source.saved_id);
+    branch.journal.records = source
+        .journal
+        .records
+        .range(..end)
+        .map(|(index, record)| (*index, record.clone()))
+        .collect();
+    Some(branch)
+}
+
+#[must_use]
 pub fn turns(conversation: &Conversation) -> usize {
     conversation
         .history
@@ -376,6 +411,42 @@ mod tests {
     use super::{Conversation, hand_off, outline, projection, select, working};
     use serde_json::json;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn forks_before_and_after_a_summary_keep_only_the_selected_prefix() {
+        let mut source = Conversation {
+            saved_id: Some("source".into()),
+            cache_key: Some("prefix".into()),
+            history: vec![
+                json!({"role":"user","content":"first"}),
+                json!({"role":"assistant","content":"old answer"}),
+                json!({"role":"user","content":"again"}),
+            ],
+            ..Conversation::default()
+        };
+        source.omitted.insert(1);
+        let cut = projection(&source, 3, BTreeSet::new());
+        hand_off(
+            &mut source,
+            cut,
+            json!({"role":"developer","content":"summary"}),
+        );
+        source
+            .history
+            .push(json!({"role":"user","content":"again"}));
+        let early = super::fork_before(&source, 1, "again").expect("earlier prompt");
+        assert_eq!(early.history.len(), 2);
+        assert!(early.compaction.is_none());
+        assert_eq!(early.omitted, source.omitted);
+        assert!(early.saved_id.is_none());
+        assert_eq!(early.cache_key, source.cache_key);
+        assert_eq!(early.journal.source, source.saved_id);
+        let recent = super::fork_before(&source, 2, "again").expect("later prompt");
+        assert_eq!(recent.history.len(), 4);
+        assert!(recent.compaction.is_some());
+        assert!(super::fork_before(&source, 0, "again").is_none());
+        assert_eq!(source.history.len(), 5);
+    }
 
     #[test]
     fn context_after_splits_tracks_only_the_current_reference_and_turns() {

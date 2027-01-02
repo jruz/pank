@@ -79,7 +79,7 @@ pub type Facts {
     phase: String,
     frame: String,
     messages: String,
-    reading: Bool,
+    mode: String,
     menu: Menu,
     panel: Panel,
   )

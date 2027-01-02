@@ -536,7 +536,7 @@ fn highlight(
         if range.contains(&(top + offset)) {
             let cell = &mut frame.buffer_mut()[(x, y)];
             if cell.symbol() == " " {
-                cell.set_symbol("\u{258f}").set_fg(colors.accent);
+                cell.set_symbol("\u{258f}").set_fg(colors.warning);
             }
         }
     }
@@ -626,6 +626,7 @@ pub fn prompt(
     content: String,
     offset: u16,
     border: Option<(u16, ratatui::widgets::BorderType)>,
+    highlighted: bool,
     colors: &Palette,
 ) -> Paragraph<'static> {
     let body = Paragraph::new(content)
@@ -635,7 +636,11 @@ pub fn prompt(
         return body;
     };
     let inset = Padding::horizontal(padding);
-    let style = colors.border;
+    let style = if highlighted {
+        colors.border.fg(colors.warning)
+    } else {
+        colors.border
+    };
     let block = Block::bordered()
         .padding(inset)
         .border_type(kind)

@@ -56,8 +56,10 @@ pub enum Binding {
     NextMessage,
     HalfPageUp,
     HalfPageDown,
+    ArmTop,
+    EditPrompt,
 }
-const BINDING: [(&str, Binding); 47] = [
+const BINDING: [(&str, Binding); 49] = [
     ("Back", Binding::Back),
     ("Backspace", Binding::Backspace),
     ("Bottom", Binding::Bottom),
@@ -105,6 +107,8 @@ const BINDING: [(&str, Binding); 47] = [
     ("NextMessage", Binding::NextMessage),
     ("HalfPageUp", Binding::HalfPageUp),
     ("HalfPageDown", Binding::HalfPageDown),
+    ("ArmTop", Binding::ArmTop),
+    ("EditPrompt", Binding::EditPrompt),
 ];
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Completion {

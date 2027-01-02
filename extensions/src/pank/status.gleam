@@ -231,6 +231,7 @@ pub type SessionContext {
   Unavailable
   Active(timing: Timing, window: Int)
   Budget(input: Int, added: Int, window: Int)
+  Fork(cache: Optional(Timing), bytes: Int, window: Int)
 }
 
 pub type NextContext {

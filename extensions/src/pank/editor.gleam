@@ -46,6 +46,8 @@ pub type Binding {
   NextMessage
   HalfPageUp
   HalfPageDown
+  ArmTop
+  EditPrompt
 }
 
 pub type Shortcut {

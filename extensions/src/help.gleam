@@ -22,9 +22,10 @@ pub fn render() -> h.View {
       h.Section("Conversation", [
         h.Shortcut("Shift+Tab", "Read latest reply or return to input"),
         h.Shortcut("k, j", "Previous or next message"),
-        h.Shortcut("Up, Down", "Scroll one line"),
+        h.Shortcut("K, J", "Scroll one line up or down"),
         h.Shortcut("Ctrl+U, Ctrl+D", "Scroll half a page"),
-        h.Shortcut("g, G", "First or last message"),
+        h.Shortcut("gg, G", "First or last message"),
+        h.Shortcut("e", "Edit your prompt and fork on submit"),
         h.Shortcut("Esc", "Return to input"),
       ]),
       h.Section("Chat", [

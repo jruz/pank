@@ -2819,14 +2819,21 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
     absent "Scrolled up"
-    binding BTab "Reading"
+    binding BTab "CONVERSATION"
+    binding e "Only your messages can be edited."
+    screen "│ draft "
+    binding g " delta"
     binding g " first"
     binding j " alpha"
     binding k " first"
+    binding e "EDIT FORK"
+    screen "│ first "
+    exec tmux send-keys -t $pane x Escape
+    screen "│ draft "
     binding G " delta"
-    puts [screen "Reading"]
-    exec tmux send-keys -t $pane C-u C-d Up Down Escape
-    absent "Reading"
+    puts [screen "CONVERSATION"]
+    exec tmux send-keys -t $pane C-u C-d J K Escape
+    absent "CONVERSATION"
     screen " delta"
     set view [screen "│ draft "]
     set rows [split $view "\n"]
@@ -2926,6 +2933,8 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     binding M-Down "codex/gpt-6.3-astra:medium"
     binding M-Down "codex/gpt-6.3-astra:low"
     exec tmux send-keys -t $pane M-Down
+    still
+    screen "codex/gpt-6.3-astra:low"
     binding M-Up "codex/gpt-6.3-astra:medium"
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
@@ -2989,7 +2998,16 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     if {[regexp {\x1b\]8;;https://example.org/(literal|fenced)} [output]]} {error "Linked code"}
     file delete $home/extensions/providers/codex.gleam
     managed "8 of 8"
-    set states {idle working idle working done working done working done clear}
+    binding BTab "CONVERSATION"
+    exec tmux send-keys -t $pane g g j j
+    binding e "EDIT FORK"
+    screen "│ stall "
+    exec tmux send-keys -t $pane Home "edited " Enter
+    settled "fork complete"
+    screen " alpha"
+    absent "overridden"
+    managed "2 of 2"
+    set states {idle working idle working done working done working done idle working done clear}
     } else {
     proc persisted {pattern} {
         global home

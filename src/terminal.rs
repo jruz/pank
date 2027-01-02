@@ -102,6 +102,7 @@ enum Request {
 enum Submission {
     Command(commands::Invocation),
     Draft(String),
+    Fork(ui::Fork),
     Handoff,
     Prepared(Request),
     Session(picker::Selection),
@@ -111,6 +112,7 @@ enum PendingSubmission {
     Cards(String, Vec<pank_gleam::contracts::chat::Node>),
     Command(commands::Invocation),
     Draft(String),
+    Fork(ui::Fork),
     Session(picker::Selection),
 }
 
@@ -1254,7 +1256,8 @@ fn draft(
     } else {
         None
     };
-    let widget = layout::prompt(content, editor_offset, frame_border, colors);
+    let highlighted = model.transcript.scroll.reading || model.fork.is_some();
+    let widget = layout::prompt(content, editor_offset, frame_border, highlighted, colors);
     let cursor = ratatui::layout::Position::new(cursor_x, cursor_y);
     Ok(Draft {
         cursor,
@@ -1506,10 +1509,21 @@ fn paint_captions(
     frame: &mut ratatui::Frame<'_>,
     region: ratatui::layout::Rect,
     working: ratatui::text::Line<'static>,
-    (transcript, scroll): (&crate::transcript::Transcript, &crate::transcript::Scroll),
+    (model, scroll): (&ui::Model, &crate::transcript::Scroll),
     (prompt, colors): (&prompt::Prompt, &theme::Palette),
 ) -> Result<Option<ratatui::layout::Rect>, Error> {
     let border = layout::border_row(region);
+    let transcript = &model.transcript;
+    if scroll.reading || model.fork.is_some() {
+        let snapshot = live::value(prompt);
+        let label = prompt::scroll(&snapshot, colors, layout::caption_room(border))?;
+        if let Some(right) = layout::right_caption(frame, border, label)? {
+            let width = right.x.saturating_sub(border.x + 1);
+            let left = ratatui::layout::Rect { width, ..border };
+            layout::left_caption(frame, left, working)?;
+        }
+        return Ok(None);
+    }
     let free = layout::left_caption(frame, border, working)?;
     let Some(_) = crate::transcript::unseen(transcript, scroll) else {
         return Ok(None);
@@ -1561,6 +1575,7 @@ fn completion_menu(
     let registry = active.as_deref().map(commands::active_registry);
     let menu = if loading
         || model.transcript.scroll.reading
+        || model.fork.is_some()
         || keys.is_some()
         || (model.palette.is_none() && modal::open(&model.transcript.tools))
     {
@@ -1908,7 +1923,7 @@ fn view(
             }
             if let (Some(region), Some(line)) = (border, scene.draft.working.clone()) {
                 let drawing = (&views.prompt, &scene.colors);
-                let reading = (transcript, &scroll);
+                let reading = (&*model, &scroll);
                 scroll_label = paint_captions(frame, region, line, reading, drawing);
             }
             let menu = std::mem::take(&mut scene.menu);
@@ -2237,13 +2252,16 @@ fn input_mode(model: &ui::Model) -> &'static str {
             "palette"
         };
     }
-    if model.transcript.scroll.reading && !modal::open(&model.transcript.tools) {
-        return "reading";
+    if !modal::open(&model.transcript.tools) {
+        return ui::draft_mode(model);
     }
     modal::input_mode(&model.transcript.tools)
 }
 
 fn armed_action(model: &ui::Model, now: tokio::time::Instant) -> &'static str {
+    if model.top_armed {
+        return "top";
+    }
     if model.stop_until.is_some_and(|time| now < time) {
         if model.stop_workers && model.agents > 0 {
             return "workers";
@@ -2288,6 +2306,7 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> ui::Message<'static
     if screen.model.palette.is_none()
         && !modal::open(&screen.model.transcript.tools)
         && !screen.model.transcript.scroll.reading
+        && screen.model.fork.is_none()
         && completion::key(
             &mut screen.views.completion,
             completion,
@@ -3666,6 +3685,11 @@ async fn effect(
             }
             Outcome::Refresh
         }
+        ui::Effect::Fork(fork) => {
+            let submission = PendingSubmission::Fork(fork);
+            screen.submissions.push_back(submission);
+            Outcome::Refresh
+        }
         ui::Effect::Picked(selection) => {
             let pending = PendingSubmission::Session(selection);
             screen.submissions.push_back(pending);
@@ -3833,6 +3857,7 @@ fn take_submission(screen: &mut Screen) -> Option<Submission> {
             let request = Request::Cards(text, rows);
             Submission::Prepared(request)
         }
+        PendingSubmission::Fork(fork) => Submission::Fork(fork),
         PendingSubmission::Command(invocation) => Submission::Command(invocation),
         PendingSubmission::Session(selection) => Submission::Session(selection),
         PendingSubmission::Draft(message) => {
@@ -4127,6 +4152,84 @@ fn after_reply(screen: &mut Screen, request: &Request, outcome: ui::TurnOutcome)
     screen.flow = Flow::Deciding(task);
 }
 
+fn fork_history(
+    screen: &Screen,
+    state: &session::Session,
+    fork: &ui::Fork,
+) -> Option<Conversation> {
+    use crate::transcript::{Delivery, Row};
+    if fork.session.as_ref() != Some(&state.id) {
+        return None;
+    }
+    let rows = &screen.model.transcript.rows;
+    let Row::User(original, Delivery::Sent) = rows.get(fork.row)? else {
+        return None;
+    };
+    let prompt = rows
+        .iter()
+        .take(fork.row)
+        .filter(|row| matches!(row, Row::User(_, Delivery::Sent)))
+        .count();
+    context::fork_before(&state.conversation, prompt, original)
+}
+
+fn fork_context(screen: &Screen, branch: &Conversation) -> cache::SessionContext {
+    let views = &screen.views;
+    let provider = extensions::active(&views.settings);
+    let window = cache_window(views, &screen.model, &provider);
+    let session = session_context(window, &screen.model, &views.settings, &provider);
+    let timing = match session {
+        cache::SessionContext::Active(data, _) => Some(data),
+        cache::SessionContext::Fork(data, ..) => data,
+        cache::SessionContext::Budget(..) | cache::SessionContext::Unavailable => None,
+    };
+    let bytes = handoff::size(context::working(branch));
+    let limit = extensions::model_details(&views.settings).context;
+    cache::SessionContext::Fork(timing, bytes, limit)
+}
+
+async fn fork_request(
+    terminal: &mut Render<'_>,
+    events: &mut Input<'_>,
+    screen: &mut Screen,
+    state: &mut session::Session,
+    fork: ui::Fork,
+) -> Result<Option<Request>, Error> {
+    let Some(mut branch) = fork_history(screen, state, &fork) else {
+        ui::recover_edit(&mut screen.model, fork);
+        show_text(
+            screen,
+            "Cannot match that prompt to saved history. Your edit was not sent.",
+        );
+        return Ok(None);
+    };
+    if !branch.history.is_empty() && !config::options().no_session {
+        let session = fork_context(screen, &branch);
+        let query = live::query(&screen.views.cache, session);
+        let decision = responsive(terminal, events, screen, &mut state.execution, query).await??;
+        if !matches!(decision, cache::NextContext::Continue) {
+            branch.compact = Some(context::Compact::NextMessage);
+        }
+    }
+    if !sendable(terminal, events, screen, state).await?
+        || !reset(
+            terminal,
+            events,
+            screen,
+            state,
+            branch,
+            session::Transition::Switch,
+        )
+        .await?
+    {
+        ui::recover_edit(&mut screen.model, fork);
+        return Ok(None);
+    }
+    replay_session(terminal, screen, &state.conversation)?;
+    let request = Request::Message(fork.message);
+    Ok(Some(request))
+}
+
 async fn select_request(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
@@ -4159,6 +4262,10 @@ async fn select_request(
         }
         Some(Submission::Command(invocation)) => {
             let task = handle_command(events, screen, state, &invocation, terminal);
+            Box::pin(task).await?
+        }
+        Some(Submission::Fork(fork)) => {
+            let task = fork_request(terminal, events, screen, state, fork);
             Box::pin(task).await?
         }
         Some(Submission::Draft(draft)) => {

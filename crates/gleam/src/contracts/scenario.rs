@@ -64,7 +64,7 @@ pub fn bundled() -> Result<Catalog, String> {
         presets: vec![],
         phase: String::new(),
         frame: String::new(),
-        reading: false,
+        mode: "chat".into(),
         messages: String::new(),
         menu: input::Menu::Hidden,
         panel: input::Panel::Closed,

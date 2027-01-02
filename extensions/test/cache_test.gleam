@@ -24,6 +24,10 @@ pub fn reference_minimum_test() {
       minimum,
     )
   let active = s.Timing(..data, lifetime: 3900)
+  assert context.next(s.Fork(s.Present(active), 60_000, 75_000)) == s.Continue
+  assert context.next(s.Fork(s.Present(data), 30, 75_000)) == s.Continue
+  assert context.next(s.Fork(s.Present(data), 60_000, 75_000))
+    == context.next(s.Active(data, 75_000))
   assert context.next(s.Active(active, 75_000)) == s.Continue
   assert context.next(s.Active(data, 75_000))
     == s.Reference(

@@ -107,6 +107,7 @@ fn editing() {
     alt("Enter", e.Newline),
     e.Rule([e.Key("Enter"), e.Shift(True)], e.Edit(e.Newline)),
     e.Rule([e.Key("Enter"), e.Draft("")], e.Edit(e.Ignore)),
+    e.Rule([e.Key("Enter"), e.Mode("fork")], e.Edit(e.Submit)),
     e.Rule(
       [e.Key("Enter"), e.Mode("chat"), e.Draft("/fast")],
       e.ConsumeModel("fast"),
@@ -185,6 +186,7 @@ fn shortcuts() {
     e.Rule([e.Key("Down"), e.Alt(True)], e.Model("thinking-down")),
     e.Rule([e.Mode("chat"), e.Key("BackTab")], e.Edit(e.ToggleFocus)),
     e.Rule([e.Mode("chat"), e.Key("Tab"), e.Shift(True)], e.Edit(e.ToggleFocus)),
+    list_key("fork", "Esc", e.Back),
     list_key("reading", "Esc", e.ToggleFocus),
     list_key("reading", "BackTab", e.ToggleFocus),
     e.Rule(
@@ -193,7 +195,11 @@ fn shortcuts() {
     ),
     list_key("reading", "k", e.PreviousMessage),
     list_key("reading", "j", e.NextMessage),
-    list_key("reading", "g", e.Top),
+    list_key("reading", "J", e.Down),
+    list_key("reading", "K", e.Up),
+    list_key("reading", "e", e.EditPrompt),
+    e.Rule([e.Mode("reading"), e.Key("g"), e.Armed("top")], e.Edit(e.Top)),
+    list_key("reading", "g", e.ArmTop),
     list_key("reading", "G", e.Bottom),
     e.Rule(
       [e.Mode("reading"), e.Control(True), e.Key("u")],
