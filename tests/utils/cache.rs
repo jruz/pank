@@ -26,14 +26,10 @@ pub async fn fixture(server: &net::TcpListener) {
             .cloned()
             .expect("input")
     };
-    assert!(!input(&resumed).starts_with(&input(&original)));
-    assert!(
-        input(&resumed)
-            .first()
-            .expect("reference")
-            .to_string()
-            .contains("first cached")
-    );
+    let mut expected = input(&original);
+    expected.push(first);
+    expected.push(serde_json::json!({"role":"user","content":"second"}));
+    assert_eq!(input(&resumed), expected);
     assert_ne!(resumed.get("instructions"), original.get("instructions"));
     let second = serde_json::json!({"role":"assistant","content":"second cached"});
     respond(restarted, &second, 0).await;
@@ -41,10 +37,27 @@ pub async fn fixture(server: &net::TcpListener) {
         ("third cached", 50_000),
         ("fresh start", 0),
         ("fresh miss", 0),
-        ("picked up", 0),
     ] {
         let (next, _, _) = capture(server).await;
         let reply = serde_json::json!({"role":"assistant","content":text});
         respond(next, &reply, cached).await;
     }
+    let (next, expired, _) = capture(server).await;
+    let messages = input(&expired);
+    let pair = messages.as_slice();
+    let [reference, prompt] =
+        <&[serde_json::Value; 2]>::try_from(pair).expect("reference and prompt");
+    let text = reference
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .expect("reference");
+    for earlier in ["## Conversation", "fresh start", "fresh miss"] {
+        assert!(text.contains(earlier), "{text}");
+    }
+    assert_eq!(
+        prompt,
+        &serde_json::json!({"role":"user","content":"continue after expiry"})
+    );
+    let reply = serde_json::json!({"role":"assistant","content":"picked up"});
+    respond(next, &reply, 0).await;
 }

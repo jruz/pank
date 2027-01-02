@@ -13,6 +13,7 @@ enum Scenario {
     Invalid,
     Jobs,
     Limit,
+    Partial,
     Policy,
     Preparation,
     Reply,
@@ -201,18 +202,36 @@ async fn automatic_failure_rolls_back_before_headless_resume() {
 }
 
 #[tokio::test]
+async fn automatic_failure_retains_streamed_text_on_resume() {
+    run(Scenario::Partial).await;
+}
+
+#[tokio::test]
 async fn shutdown_preserves_queued_steering_on_resume() {
     run(Scenario::Shutdown).await;
 }
 
-async fn interrupt_notice(server: &net::TcpListener) {
+async fn interrupt_notice(server: &net::TcpListener, scenario: &Scenario) {
     spawn_worker(server).await;
     let (parent, worker, _) = after_spawn(server).await;
     answer(parent, "waiting").await;
     answer(worker, "pending report").await;
     let (mut reply, body) = capture(server).await;
     assert!(last_input(&body).to_string().contains("pending report"));
-    reply.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"discard partial\"}\n\n").await.expect("partial response");
+    reply
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .expect("headers");
+    if matches!(scenario, Scenario::Partial) {
+        reply
+            .write_all(
+                b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial answer\"}\n\n",
+            )
+            .await
+            .expect("partial response");
+    }
 }
 
 fn queued_message(label: &str) -> String {
@@ -272,7 +291,8 @@ async fn retry_notice(server: &net::TcpListener, scenario: &Scenario) {
         assert_eq!(input.matches("delegate").count(), 1, "{input}");
         assert!(!input.contains("function_call"), "{input}");
     }
-    assert!(!input.contains("discard partial"));
+    let partial = usize::from(matches!(scenario, Scenario::Partial));
+    assert_eq!(input.matches("partial answer").count(), partial, "{input}");
     answer(resumed, "final answer").await;
 }
 
@@ -704,6 +724,7 @@ pub fn settings() {
             r#"..builder, load_agents_md: c.AgentsMdFile("AGENTS.md")"#,
         ),
         Scenario::Restart
+        | Scenario::Partial
         | Scenario::Shutdown
         | Scenario::Commentary
         | Scenario::Reply
@@ -713,6 +734,27 @@ pub fn settings() {
     };
     let path = root.join("config.gleam");
     tokio::fs::write(path, config).await.expect("config");
+}
+
+async fn verify_interruption(root: &std::path::Path, port: &str, scenario: &Scenario) {
+    let root = root.join("sessions");
+    let project = format!("fixture-{port}");
+    let mut history = pank::sessions::resume(&root, &project)
+        .await
+        .expect("resume");
+    if matches!(scenario, Scenario::Partial) {
+        assert_eq!(history.notice_starts, [4].into());
+        assert_eq!(history.pending_notices.len(), 0);
+        let partial = serde_json::json!({"role":"assistant","content":"partial answer"});
+        assert_eq!(history.history.last(), Some(&partial));
+    } else {
+        assert!(history.notice_starts.is_empty());
+        assert_eq!(history.pending_notices.len(), 1);
+    }
+    history.omitted.insert(1);
+    pank::sessions::save(&root, &project, "123", &history)
+        .await
+        .expect("omit");
 }
 
 async fn run(scenario: Scenario) {
@@ -740,7 +782,7 @@ async fn run(scenario: Scenario) {
             let progress = "x".repeat(128);
             match scenario {
                 Scenario::Shutdown => shutdown_with_steering(&server, &root).await,
-                Scenario::Restart => interrupt_notice(&server).await,
+                Scenario::Restart | Scenario::Partial => interrupt_notice(&server, &scenario).await,
                 Scenario::Commentary => commentary(&server, &root).await,
                 Scenario::SaveFailure => save_failure(&server, &root).await,
                 Scenario::Jobs => worker_server(&server).await,
@@ -782,20 +824,11 @@ async fn run(scenario: Scenario) {
             }
             assert!(saved.history.ends_with(&expected));
         }
-        if matches!(scenario, Scenario::Restart | Scenario::Shutdown) {
+        if matches!(scenario, Scenario::Restart | Scenario::Partial | Scenario::Shutdown) {
             let failed = initial.expect("parent failed");
             assert!(!failed.status.success());
-            if matches!(scenario, Scenario::Restart) {
-                let root = root.join("sessions");
-                let project = format!("fixture-{port}");
-                let mut history = pank::sessions::resume(&root, &project)
-                    .await
-                    .expect("resume");
-                assert!(history.notice_starts.is_empty());
-                history.omitted.insert(1);
-                pank::sessions::save(&root, &project, "123", &history)
-                    .await
-                    .expect("omit");
+            if matches!(scenario, Scenario::Restart | Scenario::Partial) {
+                verify_interruption(&root, &port, &scenario).await;
             }
             command.arg("--continue");
             tokio::join!(retry_notice(&server, &scenario), command.output())

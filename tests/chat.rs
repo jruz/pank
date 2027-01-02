@@ -892,11 +892,11 @@ async fn background_request(server: &net::TcpListener) {
         items.last().expect("job").get("content").expect("content"),
         "job probe"
     );
-    let args = serde_json::json!({"commands":[{"command":"printf job-output"}]}).to_string();
+    let args = serde_json::json!({"commands":[{"command":"until test -f release-success; do sleep .01; done; printf job-output"}]}).to_string();
     let call = serde_json::json!({"type":"function_call","name":"background_start","call_id":"job","arguments":args});
     let sleeper = serde_json::json!({"commands":[{"command":"sleep 60"}]}).to_string();
     let long = serde_json::json!({"type":"function_call","name":"background_start","call_id":"sleep","arguments":sleeper});
-    let batch = serde_json::json!({"commands":[{"command":"sleep 0.3; exit 1"}]}).to_string();
+    let batch = serde_json::json!({"commands":[{"command":"until test -f release-failure; do sleep .01; done; exit 1"}]}).to_string();
     let failure = serde_json::json!({"type":"function_call","name":"background_start","call_id":"batch","arguments":batch});
     let worker = spawn_phase("with-jobs", "builder", 1);
     let completed = serde_json::json!({"type":"response.completed","response":{"output":[worker,call,long,failure]}});
@@ -906,8 +906,14 @@ async fn background_request(server: &net::TcpListener) {
     let bytes = response.as_bytes();
     socket.write_all(bytes).await.expect("job request");
     let mut pending = Vec::new();
-    let (next, continuation, _) = capture_parent(server, &mut pending).await;
+    let (next, _, _) = capture_parent(server, &mut pending).await;
+    tokio::fs::write("release-success", "")
+        .await
+        .expect("release successful job");
+    wait_for_terminal("success-delivered").await;
     respond(next, "jobs started").await;
+    let (success, continuation, _) = capture_parent(server, &mut pending).await;
+    respond(success, "handled success").await;
     failure_notice(server, &mut pending).await;
     wait_for_terminal("launch-worker-server").await;
     let mut child = if let Some(connection) = pending.pop() {
@@ -921,7 +927,8 @@ async fn background_request(server: &net::TcpListener) {
     worker_server(server, &mut child, &server_job).await;
     let (mut stalled_socket, stalled, _) = capture_parent(server, &mut pending).await;
     let reports = continuation.to_string();
-    assert!(reports.contains("Background job 1 finished"));
+    assert_eq!(reports.matches("Background job 1 finished").count(), 1);
+    assert!(!reports.contains("Background job 3 finished"));
     let replacement = stalled.get("input").expect("new conversation").to_string();
     assert!(!replacement.contains("Background job 3 finished"));
     assert!(!replacement.contains("Background job 1 finished"));
@@ -1261,6 +1268,16 @@ async fn nested_interrupt(server: &net::TcpListener) {
     respond(final_socket, "nested cancellation verified").await;
 }
 
+async fn launch_job(server: &net::TcpListener, id: usize, expected: &str) {
+    let (request, _, _) = capture(server).await;
+    let args = serde_json::json!({"commands":[{"command":"fixture"}]});
+    exa::call(request, id, "background_start", &args).await;
+    let (next, body, _) = capture(server).await;
+    let output = messenger::latest(&body);
+    assert!(output.contains(expected), "{output}");
+    respond(next, "launch verified").await;
+}
+
 async fn scripted(server: &net::TcpListener, scenario: &str) {
     if scenario == "performance" {
         let (mut socket, _, _) = capture(server).await;
@@ -1268,7 +1285,12 @@ async fn scripted(server: &net::TcpListener, scenario: &str) {
         socket.read_exact(&mut [0]).await.expect_err("disconnect");
         return;
     }
+    if scenario == "command-output" {
+        launch_job(server, 1, "Background job 1").await;
+        return;
+    }
     if scenario == "interrupt" {
+        launch_job(server, 1, "fixture job started").await;
         let (mut socket, body, _) = capture(server).await;
         assert_eq!(
             body.pointer("/input/0/content"),
@@ -1295,6 +1317,7 @@ async fn scripted(server: &net::TcpListener, scenario: &str) {
         return;
     }
     if scenario == "delegation" {
+        launch_job(server, 1, "Background job 1").await;
         handoffs(server).await;
         smoke_test(server).await;
         return;
@@ -1348,6 +1371,7 @@ async fn handoffs(server: &net::TcpListener) {
             .any(|entry| entry.to_string().contains("cancel continuation"))
     );
     respond(steered, "unrelated answer").await;
+    launch_job(server, 2, "Background job 2").await;
     let (manual, manual_id) = reference_request(server, "Running job IDs: 1, 2").await;
     assert_eq!(manual_id, original);
     let home = std::env::var_os("PANK_TEST_HOME").expect("fixture home");
@@ -1575,7 +1599,7 @@ async fn live_policy_sources(dir: &std::path::Path) -> std::path::PathBuf {
     let handlers = dir.join("tools.gleam");
     let tools = "import pank/document as d
 import pank/tools as t
-pub fn handle(event:t.Event){case event { t.Registry(_) -> d.Arr([]) _ -> d.Null }}";
+pub fn handle(event:t.Event){case event { t.Registry(_, _) -> d.Arr([]) _ -> d.Null }}";
     tokio::fs::write(&handlers, tools).await.expect("registry");
     let listeners = dir.join("listeners");
     tokio::fs::create_dir(&listeners).await.expect("listeners");
@@ -2320,7 +2344,7 @@ async fn usage_tool_reads_the_calling_request_without_mutating_the_prefix() {
         socket.write_all(bytes).await.expect("reply");
         let (mut final_socket, next, _) = capture(&server).await;
         assert_eq!(next.get("instructions"), first.get("instructions"));
-        let report = "Context: 1 of 1 turns active. Omitted: []\nLast request: 42000 input tokens left against Pank's 272000 budget.\nRequest 1: input 230000, cached 210000, written 1000";
+        let report = "Context: 1 of 1 turns active. Omitted: []\nLast request: 42000 input tokens left against Pank's 272000 budget.\nAutomatic refresh at 272000 input tokens. context_refresh is available only above 50000 input tokens.\nRequest 1: input 230000, cached 210000, written 1000";
         let expected = serde_json::json!([user,call,{"type":"function_call_output","call_id":"status","output":report}]);
         assert_eq!(next.get("input"), Some(&expected));
         final_socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n").await.expect("finish");

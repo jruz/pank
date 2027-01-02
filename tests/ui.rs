@@ -262,6 +262,16 @@ async fn replay() {
     terminal::update(&mut view.screen, message);
     let history = ui::Message::ToolHistory(&items);
     terminal::update(&mut view.screen, history);
+    let read = pank::operation::Operation::Settled {
+        elapsed: std::time::Duration::ZERO,
+        finished: None,
+        invocation: None,
+        outcome: pank::operation::Outcome::Success,
+    };
+    let reads = [(0, read.clone()), (1, read)].into();
+    let calls = [("code".to_owned(), reads)].into();
+    let operations = ui::Message::ToolOperations(&calls);
+    terminal::update(&mut view.screen, operations);
     let text = draw(&mut view);
     for expected in [
         "  \u{2022} test\n  \u{2502} testing\n\n  something checkpoint marker\n\n\n\n  Use main\n  rust\n  fn main() { let n = 42; }",
@@ -276,15 +286,16 @@ async fn replay() {
     }
     for letter in ['1', 'o'] {
         let tools = shortcut(&mut view, letter);
-        for expected in [
-            "bash  pwd",
-            "src/chat.rs",
-            "src/jobs.rs",
+        for expected in ["bash  pwd", "src/chat.rs", "src/jobs.rs", "codemode"] {
+            assert!(tools.contains(expected), "{expected}: {tools}");
+        }
+        for detail in [
             "(define (run chat jobs)",
             "(string-append chat jobs))",
+            "saved-command-output",
+            "scheme-output",
         ] {
-            assert!(tools.contains(expected));
+            assert_eq!(tools.contains(detail), letter == 'o', "{detail}: {tools}");
         }
-        assert_eq!(tools.contains("saved-command-output"), letter == 'o');
     }
 }

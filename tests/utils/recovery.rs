@@ -166,7 +166,12 @@ async fn events(
                 assert_eq!(draft, Some("failed submission"), "{error}");
                 return Outcome::Failed;
             }
-            session::Event::Job(notice) => jobs.push(notice.text),
+            session::Event::Job(notice) => {
+                if notice.text.contains("Background job 1 finished") {
+                    signal("success-delivered").await;
+                }
+                jobs.push(notice.text);
+            }
             session::Event::WorkersChanged if draft == Some("bulk") && !released => {
                 if worker_pair(execution, "interrupted-Phase 1", "interrupted-Phase 2").await {
                     signal("allow-close").await;
@@ -377,6 +382,9 @@ async fn cancel_workers(core: &mut Core) {
 async fn jobs(core: &mut Core, retire_completed: bool) {
     let draft = Some("job probe");
     let mut notices = exchange(core, draft, Outcome::Done).await;
+    fs::write("release-failure", "")
+        .await
+        .expect("release failed job");
     let execution = &mut core.state.execution;
     while !notices
         .iter()

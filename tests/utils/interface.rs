@@ -72,13 +72,15 @@ async fn command_loop(resume: bool) {
         run_commands(&commands, true).await;
         return;
     }
-    let source = pank_gleam::contracts::context::SOURCE
-        .replace(r#""new", _ -> c.Reset"#, r#""new", _ -> c.Skip"#);
+    let source =
+        pank_gleam::contracts::context::SOURCE.replace(r#""new" -> c.Reset"#, r#""new" -> c.Skip"#);
     fs::write("extensions/context.gleam", source)
         .await
         .expect("invalid handoff");
-    let override_source = include_str!("../../extensions/src/agent.gleam")
-        .replace("command(route, args)", r#"message("live jobs")"#);
+    let override_source = include_str!("../../extensions/src/agent.gleam").replace(
+        r#"m.view("Background jobs", controls)"#,
+        r#"m.view("live jobs", controls)"#,
+    );
     fs::write("extensions/agent.gleam", override_source)
         .await
         .expect("job command");
@@ -447,7 +449,9 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
     for key in ['1', 'o'] {
         let tools = super::shortcut(view, key);
         for text in [
-            "Tools \u{b7} Main",
+            "1 Main",
+            "2 Subagents",
+            "Tools",
             "Background job 1 finished",
             "Background job 3 finished",
             "\u{2717} bash  sleep 0.3; exit 1  0ms",
@@ -456,7 +460,11 @@ async fn job_cards(view: &mut super::View, root: &std::path::Path) {
         ] {
             assert!(tools.contains(text), "{tools}");
         }
-        assert_eq!(tools.matches("background_start").count(), 3, "{tools}");
+        let cards = tools
+            .lines()
+            .filter(|line| line.contains("\u{2502} background_start "))
+            .count();
+        assert_eq!(cards, 3, "{tools}");
         assert!(!tools.contains("1. Started"), "{tools}");
     }
     let layout = root.join("tool_view.gleam");

@@ -229,6 +229,14 @@ pub async fn reachable() {
     let reply = pank::chat::Update::MessageUpdate(answer);
     super::update(&mut view, reply);
     super::update(&mut view, pank::chat::Update::MessageEnd);
+    let initial = super::draw(&mut view);
+    assert!(initial.contains("reply-00"), "{initial}");
+    let bottom = super::key(
+        crossterm::event::KeyCode::End,
+        crossterm::event::KeyModifiers::CONTROL,
+    );
+    let last = super::input(&mut view, bottom).1;
+    assert!(last.contains("reply-89"), "{last}");
     let keys = [
         crossterm::event::KeyCode::PageUp,
         crossterm::event::KeyCode::PageDown,

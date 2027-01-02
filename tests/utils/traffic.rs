@@ -59,16 +59,29 @@ fn next_key(index: usize) -> event::Event {
     }
 }
 
-fn arrived(index: usize, text: &str) -> bool {
-    let main = text.contains("Tools \u{b7} Main") && text.contains("command-");
+fn active(display: &super::Display, label: &str) -> bool {
+    let buffer = display.backend().buffer();
+    let accent = ratatui::style::Color::Rgb(0x8a, 0xb4, 0xf8);
+    let width = label.len();
+    buffer.content().windows(width).any(|cells| {
+        let letters = label.chars();
+        cells
+            .iter()
+            .zip(letters)
+            .all(|(cell, letter)| cell.fg == accent && cell.symbol().starts_with(letter))
+    })
+}
+
+fn arrived(index: usize, text: &str, display: &super::Display) -> bool {
+    let main = text.contains("Tools") && active(display, "1 Main") && text.contains("command-");
     match index {
         0 | 4 => main && !text.contains("result-"),
         1 | 3 => main && text.contains("result-"),
-        2 => text.contains("Tools \u{b7} Subagents"),
+        2 => text.contains("Tools") && active(display, "2 Subagents"),
         _ => {
             text.contains("\u{2502} draft ")
                 && !text.contains("Working")
-                && !text.contains("Tools \u{b7}")
+                && !text.contains("2 Subagents")
                 && text.contains("bash  command-")
         }
     }
@@ -106,7 +119,7 @@ pub async fn run(view: super::View) {
             && let Some(start) = sent
         {
             let text = super::frame(&display);
-            if arrived(index, &text) {
+            if arrived(index, &text, &display) {
                 let passed = count.load(atomic::Ordering::Relaxed) - start;
                 assert!(
                     passed < INPUT_INTERVAL,

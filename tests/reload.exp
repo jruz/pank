@@ -32,7 +32,7 @@ if {$argc == 0 || $argv in {rust benchmark}} {
     exec expect tests/reload.exp recovery >@stdout 2>@stderr
     exit
 }
-if {$argv in {replacement command-output}} {set fixture ""} else {set fixture $env(PANK_CHAT_FIXTURE)}
+if {$argv eq "replacement"} {set fixture ""} else {set fixture $env(PANK_CHAT_FIXTURE)}
 set benchmark [info exists env(PANK_BENCHMARK)]
 if {$argv eq "performance" || $benchmark} {
     set binary $target/release/pank
@@ -116,7 +116,7 @@ proc launchJobs {commands mode timeout {extra {}}} {
     foreach command $commands {
         lappend rows [format {d.Obj([d.Field("command", d.Str("%s"))])} $command]
     }
-    set action [format {t.JobCommand("jobs", _) -> d.Obj([
+    set action [format {t.JobCommand("background_start", _) -> d.Obj([
         d.Field("op", d.Str("launch")),
         d.Field("interval_ms", d.Num(5000)),
         d.Field("mode", d.Str("%s")),
@@ -494,9 +494,10 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     }
     if {$argv eq "command-output"} {
         launchJobs {true {echo first; echo error:one; seq 40; echo error:two; until test -f ../advance; do sleep .05; done; echo appended; sleep 90}} silent 0
-        set program [file normalize $binary]
-        exec tmux send-keys -t $pane "cd '$home/fixture' && env -i TERM=xterm-256color HOME='$home' PATH='$env(PATH)' PANK_CONFIG_DIR='$home' PANK_EXTENSIONS_DIR='$home/extensions' '$program'" Enter
+        exec tmux send-keys -t $pane "PANK_SCENARIO=$argv $fixture terminal_chat --nocapture --test-threads=1" Enter
         screen "codex/gpt-6.3-astra:medium"
+        exec tmux send-keys -t $pane launch Enter
+        settled "launch verified"
         exec tmux send-keys -t $pane /jobs Enter
         screen "#1.2"
         screen "view log"
@@ -510,7 +511,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
         screen "line 43 "
         exec tmux send-keys -t $pane /first Enter
         screen "line 1 "
-        exec tmux send-keys -t $pane f
+        exec tmux send-keys -t $pane Space
+        screen "job://1/2  FOLLOW"
         touch advance
         puts [screen "appended"]
         exec tmux send-keys -t $pane y
@@ -556,6 +558,8 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane C-u /hel Enter
     screen "Sessions: /continue"
     exec tmux send-keys -t $pane /conti Enter
+    screen "Cannot resume: No saved conversation in this project"
+    exec tmux send-keys -t $pane /conti Tab
     screen "│ /continue "
     absent "› /continue"
     exec tmux send-keys -t $pane C-u "read @nested/old later" Left Left Left Left Left Left Left Left Left
@@ -582,14 +586,15 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     exec tmux send-keys -t $pane x
     screen "│ keep drafxt "
     exec tmux send-keys -t $pane End C-u /palette Enter
-    screen "› Codex accounts"
+    screen "› Subscriptions"
+    screen "Codex accounts · Switch"
     exec tmux send-keys -t $pane jkf Space
     screen "Commands › jkf "
     exec tmux send-keys -t $pane C-u Tab k
     screen "· List"
     screen "› Model: codex/gpt-6.3-astra:medium"
     exec tmux send-keys -t $pane j
-    screen "› Codex accounts"
+    screen "› Subscriptions"
     exec tmux send-keys -t $pane Tab
     screen "· Search"
     exec tmux send-keys -t $pane Up
@@ -698,6 +703,11 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
             print ($record | merge {provider: $value, id: $id, parentId: $parent} | to json --raw)
             $parent = $id
         }
+        for index in 0..1 {
+            let id = $"operation-($index)"
+            print ({type: operation, id: $id, parentId: $parent, callId: code, index: $index, durationMs: 1, status: success} | to json --raw)
+            $parent = $id
+        }
         print ({type: request, id: usage, parentId: $parent, model: "gpt-6.3-astra", provider: codex, thinkingLevel: medium, usage: {input_tokens: 136000}} | to json --raw)
         {type: checkpoint, id: end, parentId: usage, state: {history: [], last_input_tokens: 136000, omitted: [1]}} | to json --raw
     }]
@@ -735,8 +745,9 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
         screen "bash  pwd"
         screen "src/chat.rs"
         screen "src/jobs.rs"
-        puts [screen "(define (run chat jobs)"]
-        screen "(string-append chat jobs))"
+        foreach line {"(define (run chat jobs)" "(string-append chat jobs))"} {
+            if {$mode eq "full"} {puts [screen $line]} else {absent $line}
+        }
         set commands [capture -e]
         if {![regexp {38;2;198;160;246mpwd} $commands]} {error "Missing command color: $commands"}
         if {$mode eq "full"} {
@@ -745,9 +756,10 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
         }
     }
     exec tmux resize-window -t $pane -x 120 -y 8
-    exec tmux send-keys -t $pane -l "\033\[<65;5;5M"
+    screen "bash  pwd"
+    exec tmux send-keys -t $pane -l "\033\[<65;60;4M\033\[<65;60;4M"
     screen "src/jobs.rs"
-    exec tmux send-keys -t $pane -l "\033\[<64;5;5M"
+    exec tmux send-keys -t $pane -l "\033\[<64;60;4M\033\[<64;60;4M"
     screen "bash  pwd"
     exec tmux resize-window -t $pane -x 240 -y 24
     screen {1 Main ── 2 Subagents}
@@ -792,7 +804,7 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     set files [glob $savedDir/project-*/*.jsonl]
     if {[llength $files] != 1} {error "Expected an appended checkpoint: $files"}
     puts [screen "Session ID: continue\nsaved-exited:0"]
-    contextFile $directory {{c.Text(instructions)} {decide(event)}}
+    contextFile $directory {{c.Instructions -> c.Skip} {c.Instructions -> decide(event)}}
     exec tmux send-keys -t $pane "($launch -c; $finish; echo delayed-exited:\$result)" Enter
     screen "Evaluation limit exceeded"
     screen "Reload failed; instructions unchanged"
@@ -1536,13 +1548,14 @@ $script"
         file attributes $hooks/on_$event -permissions 0755
     }
     exec tmux send-keys -t $pane delegate Enter
-    puts [screen "input ✓"]
+    puts [screen "󰛢✓"]
+    if {[exec cat $home/hooks] ne "input"} {error "Missing input hook"}
     touch input-checked
-    screen "tool ●"
+    screen "󰛢●"
     after 1200
-    puts [screen "tool ●"]
+    puts [screen "󰛢●"]
     touch tool-release
-    screen "tool ✓"
+    screen "󰛢✓"
     screen "both delegated"
     screen "󰚩2"
     exec tmux resize-window -t $pane -x 240 -y 60
@@ -1566,10 +1579,12 @@ $script"
     if {[exec cat $home/hooks] ne "input"} {error "Premature stop"}
     touch second-release
     puts [screen "both settled"]
-    puts [screen "stop ✓"]
-    absent "stop ✓"
-    if {[exec cat $home/hooks] ne "input
-stop"} {error "Expected one stop"}
+    until {[exec cat $home/hooks] eq "input\nstop"} {Expected the stop hook, got: [exec cat $home/hooks]}
+    puts [screen "󰛢✓"]
+    absent "󰛢✓"
+    set ran [exec cat $home/hooks]
+    if {$ran ne "input
+stop"} {error "Expected one stop, got: $ran"}
     absent "󰚩1"
     statuses {idle working idle working done}
     config {
@@ -1585,16 +1600,16 @@ stop"} {error "Expected one stop"}
     configured [workerFields builder "Build fixture" codex/builder-model:medium {["codemode", "background_start", "bash"]}]
     set main {1b 5b 34 39 3b 35 75}
     set agents {1b 5b 35 30 3b 35 75}
-    proc press {keys expected limit} {
+    proc press {keys expected limit {tab ""}} {
         global pane benchmark
         set start [clock milliseconds]
         exec tmux send-keys -t $pane -H {*}$keys
         set view [screen $expected]
         if {$expected eq {1 Main ── 2 Subagents}} {
             global agents
-            set label [expr {$keys eq $agents || $keys eq "32" ? "2 Subagents" : "1 Main"}]
-            set underline [format {\x1b\[(0;)?4m(\x1b\[[0-9;]+m)*%s} $label]
-            until {[regexp $underline [capture -e]]} {Missing underline on $label: [capture -e]}
+            set label [expr {$keys eq $agents || $keys eq "32" || $tab eq "agents" ? "2 Subagents" : "1 Main"}]
+            set accent [format {\x1b\[38;2;138;180;248m[─╭ ]*%s} $label]
+            until {[regexp $accent [capture -e]]} {Missing active tab $label: [capture -e]}
             set view [capture]
         }
         set elapsed [expr {[clock milliseconds] - $start}]
@@ -1605,7 +1620,8 @@ stop"} {error "Expected one stop"}
     proc rows {view} {
         set found {}
         foreach line [split $view "\n"] {
-            set row [string trim $line " ││"]
+            if {![regexp {│ (.*) │} $line _ content]} {continue}
+            set row [string trim $content]
             regsub {  ([0-9]{1,3}ms|[1-9][0-9]*(\.[0-9])?s)$} $row {} row
             lappend found $row
         }
@@ -1617,7 +1633,7 @@ stop"} {error "Expected one stop"}
     press $main {1 Main ── 2 Subagents} 1000
     proc toolsBounds {} {
         set lines [split [capture] "\n"]
-        set top [lsearch -glob $lines {*╭ Tools · *╮*}]
+        set top [lsearch -glob $lines {*╭ 1 Main ── 2 Subagents*Tools ╮*}]
         set bottom [lsearch -regexp $lines {╰─+╯}]
         if {$top < 0 || $bottom <= $top} {error "Missing tools frame"}
         return [list $top $bottom]
@@ -1642,7 +1658,7 @@ stop"} {error "Expected one stop"}
     press $main {1 Main ── 2 Subagents} 500
     press {1b} "alpha" 500
     set question {3f}
-    proc help {view} {
+    proc help {view {tab ""}} {
         global pane question
         exec tmux send-keys -t $pane Down Down
         set before [still]
@@ -1654,7 +1670,7 @@ stop"} {error "Expected one stop"}
         screen "Return to the previous view"
         absent "Any view"
         exec tmux send-keys -t $pane C-o
-        press {1b} $view 500
+        press {1b} $view 500 $tab
         absent "Help · Keyboard shortcuts"
         until {[set after [capture]] eq $before} {Help changed $view: $before\n$after}
     }
@@ -1662,7 +1678,7 @@ stop"} {error "Expected one stop"}
     press $main {1 Main ── 2 Subagents} 500
     help {1 Main ── 2 Subagents}
     press $agents {1 Main ── 2 Subagents} 500
-    help {1 Main ── 2 Subagents}
+    help {1 Main ── 2 Subagents} agents
     press $question "Help · Keyboard shortcuts" 500
     press $main {1 Main ── 2 Subagents} 500
     press {1b} "alpha" 500
@@ -1690,10 +1706,10 @@ stop"} {error "Expected one stop"}
     press $main {1 Main ── 2 Subagents} 500
     exec tmux resize-window -t $pane -x 120 -y 40
     gleam activityline [bundledView activityline {{activityline_seconds = 5} {activityline_seconds = 600}}]
-    exec tmux send-keys -t $pane launch Enter
-    set live [screen "● script  while (true) {}"]
+    exec tmux send-keys -t $pane launch Enter Space
+    set live [screen "while (true) {}"]
     puts $live
-    foreach row {"● codemode" "✓ read  example.txt" "● bash  until test -f ../fail-job" "● bash  until test -f ../pass-job"} {
+    foreach row {"codemode" "✓ read  example.txt" "● bash  until test -f ../fail-job" "● bash  until test -f ../pass-job"} {
         screen $row
     }
     touch main-tools-visible
@@ -1703,23 +1719,34 @@ stop"} {error "Expected one stop"}
     touch fail-job
     set live [screen "✗ bash  until test -f ../fail-job"]
     set previous -1
-    foreach marker {codemode example.txt script background fail-job pass-job} {
+    foreach marker {codemode example.txt "while (true) {}" background_start fail-job pass-job} {
         set index [string first $marker $live]
         if {$index <= $previous} {error "Row moved: $marker: $live"}
         set previous $index
     }
-    screen "✗ codemode"
-    set settled [screen "✗ script  while (true) {}"]
+    set failure "Tool failed: Code Mode: JavaScript: execution exceeded 2s of JavaScript time"
+    screen $failure
+    screen "while (true) {}"
+    proc compactTools {} {
+        global pane
+        screen {return files[0]}
+        screen "fixture-stage"
+        exec tmux send-keys -t $pane Space
+        absent {return files[0]}
+        return [screen "✗ bash  exit 3"]
+    }
+    set settled [compactTools]
     puts $settled
     foreach forbidden {"at launch" "Job " "exit status"} {
         if {[string first $forbidden $settled] >= 0} {error "Unexpected $forbidden: $settled"}
     }
     if {![regexp {✓ bash  printf shared  [0-9]{1,3}ms} $settled]} {error "Missing elapsed time: $settled"}
-    set shared [join {"✓ bash  printf shared" "" "✓ codemode" "✓ read  example.txt" "✓ script  return files[0]" "" "background_start" "✓ bash  true" "✗ bash  exit 3"} "\n"]
+    set shared [join {"✓ bash  printf shared" "" "codemode" "✓ read  example.txt" "" "background_start" "✓ bash  true" "✗ bash  exit 3"} "\n"]
     if {[string first $shared [rows $settled]] < 0} {error "Unexpected main rows: [rows $settled]"}
     press $agents {1 Main ── 2 Subagents} 500
     screen "✗ bash  exit 3"
-    set workers [capture]
+    exec tmux send-keys -t $pane Space
+    set workers [compactTools]
     puts $workers
     if {[string first $shared [rows $workers]] < 0} {error "Views render calls differently: [rows $workers]"}
     if {[regexp {48;[25];} [capture -e]]} {error "Unexpected command background"}
@@ -1760,10 +1787,15 @@ stop"} {error "Expected one stop"}
     if {[string first "late-job" $resumed] >= 0} {error "Resumed call above the input: $resumed"}
     press $main "✗ bash  until test -f ../fail-job" 1000
     screen "✗ bash  while ! test -f ../late-job"
-    set replayed [screen "Space output"]
+    screen "Space output"
+    exec tmux resize-window -t $pane -x 120 -y 56
+    exec tmux send-keys -t $pane Space
+    screen $failure
+    screen "while (true) {}"
+    set replayed [compactTools]
     puts $replayed
     if {[string first $shared [rows $replayed]] < 0} {error "Replay differs: [rows $replayed]"}
-    foreach row {"✗ codemode" "✗ script  while (true) {}" "✓ bash  until test -f ../pass-job; do sleep 0.05; done"} {
+    foreach row {"codemode" "✓ read  example.txt" "✓ bash  until test -f ../pass-job; do sleep 0.05; done"} {
         if {[lsearch -exact [split [rows $replayed] "\n"] $row] < 0} {error "Missing replayed row $row: $replayed"}
     }
     if {[regexp -all {until test} $replayed] != 2} {error "Duplicate replayed rows: $replayed"}
@@ -1791,7 +1823,7 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "changed: idle tokens="
     herdr idle
     exec tmux send-keys -t $pane /palette Enter xyz
-    screen "╭ Commands › xyz"
+    screen "Commands › xyz▏ · Search"
     herdr idle
     exec tmux send-keys -t $pane Escape
     herdr idle
@@ -1801,14 +1833,18 @@ pub fn render(data: s.Status) -> s.Rows {
     launchJobs {{exec sleep 30}} custom 60 {
         {t.JobFeedback(data) -> d.Str(feedback(data))} {t.JobFeedback(_) -> d.Str("fixture job started")}
     }
+    exec tmux send-keys -t $pane launch Enter
+    settled "launch verified"
     exec tmux send-keys -t $pane /jobs Enter
-    screen "fixture job started"
+    until {[regexp {#1  exec sleep 30 +Running} [capture]]} {Job not running: [capture]}
     exec tmux send-keys -t $pane q
     exec tmux send-keys -t $pane Escape
     herdr blocked "Press Esc to stop background jobs"
     exec tmux send-keys -t $pane Escape
-    herdr idle
+    herdr done
     file delete $home/extensions/agent.gleam
+    exec tmux send-keys -t $pane /new Enter
+    absent "launch verified"
     file mkdir $home/extensions/listeners
     gleam listeners/turns {import pank/listener as l
 pub fn scenarios() { [l.scenario("turn", l.TurnStarted(l.User), [])] }
@@ -1854,7 +1890,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "failure steering\n"
     screen "│ draft "
     exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace /new Enter /continue Enter
-    statuses {idle working idle working idle working error idle}
+    statuses {idle working done idle working idle working idle working error idle}
     screen "partial-parent"
     screen "failed submission"
     exec tmux send-keys -t $pane again Enter
@@ -1874,7 +1910,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     screen "changed: idle"
     exec tmux send-keys -t $pane verify Enter
     screen "nested cancellation verified"
-    set states {idle working idle working idle working error idle working done working idle working done clear}
+    set states {idle working done idle working idle working idle working error idle working done working idle working done clear}
     } elseif {$argv eq "messenger"} {
     proc sockets {count} {
         global home
@@ -2632,7 +2668,7 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane "PROMPT alp"
     puts [screen "Sessions · 1 of 2 · Filter: PROMPT alp"]
     set filtered [screen "› just now  alpha prompt"]
-    if {[string first "beta prompt" $filtered] >= 0} {error "Filter kept another session: $filtered"}
+    if {[regexp {just now +beta prompt} $filtered]} {error "Filter kept another session: $filtered"}
     if {![regexp {alpha prompt +([0-9a-f-]{36})} $filtered _ alpha]} {error "Missing session ID: $filtered"}
     exec tmux send-keys -t $pane Escape
     absent "Sessions ·"
@@ -2918,6 +2954,11 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     binding M-Down "codex/gpt-6.3-astra:low"
     exec tmux send-keys -t $pane M-Down
     binding M-Up "codex/gpt-6.3-astra:medium"
+    binding M-Down "codex/gpt-6.3-astra:low"
+    exec tmux send-keys -t $pane M-Down M-Up
+    screen "codex/gpt-6.3-astra:medium"
+    absent "Wait for the configuration to load"
+    absent "A model action is already running"
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
     screen "│ draft "
@@ -3006,15 +3047,17 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     screen "workflow override"
     file delete $home/extensions/context.gleam
     launchJobs {{printf server-ready; sleep 90}} silent 0
+    exec tmux send-keys -t $pane launch Enter
+    settled "launch verified"
     exec tmux send-keys -t $pane /jobs Enter
-    screen "#1/1  Running"
+    until {[regexp {#1  printf server-ready; sleep 90 +Running} [capture]]} {Server not running: [capture]}
     exec tmux send-keys -t $pane q
     file delete $home/extensions/agent.gleam
     exec tmux send-keys -t $pane /new Enter
     absent " alpha"
     exec tmux send-keys -t $pane /continue Enter
     screen " alpha"
-    contextFile $home/extensions {{c.Text(instructions)} {decide(event)}}
+    contextFile $home/extensions {{c.Instructions -> c.Skip} {c.Instructions -> decide(event)}}
     exec tmux send-keys -t $pane /reload Enter
     exec tmux send-keys -t $pane typing
     puts [screen "Reload failed; instructions unchanged: context.gleam:"]
@@ -3053,17 +3096,19 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     touch continuation-steered
     settled "unrelated answer"
     screen "│ pending "
+    gleam interface [bundledView interface {{Session unchanged:} {Feedback:} {settled: i.Hidden} {settled: i.Tools}}]
     launchJobs {{while ! test -f ../release-job; do sleep 0.05; done}} single 20 {
         {d.Field("ui", d.Str(status))} {d.Field("ui", d.Str("Delivered " <> status))}
     }
-    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace /jobs Enter
-    screen "#2/1  Running"
+    exec tmux send-keys -t $pane BSpace BSpace BSpace BSpace BSpace BSpace BSpace launch Enter
+    settled "launch verified"
+    exec tmux send-keys -t $pane /jobs Enter
+    until {[regexp {#2 +while [^\n]+ Running} [capture]]} {Second job not running: [capture]}
     exec tmux send-keys -t $pane q
     screen "jobs: 2"
     exec tmux send-keys -t $pane /sessions Enter
     screen "changed: streaming"
     puts [screen "jobs: 1"]
-    gleam interface [bundledView interface {{Session unchanged:} {Feedback:}}]
     contextFile $home/extensions {{c.Answer(_, _) -> c.Skip} {c.Answer(_, _) -> c.Reset}}
     exec tmux send-keys -t $pane -H 1b 5b 34 39 3b 35 75
     puts [screen "Delivered Background job 2"]
@@ -3135,17 +3180,17 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     set colors [capture -e]
     if {![regexp {38;2;204;102;102[^m]*mMISS} $colors]} {error "Cache miss is not red"}
     file delete $home/extensions/statusline.gleam
-    set weekly [screen "codex/gpt-6.3-astra:medium  Context: 74%  Cache: 25%  5h: 75%  7d: 90%"]
+    set weekly [screen "codex/gpt-6.3-astra:medium  Context: 74%  Cache: MISS  5h: 75%  7d: 90%"]
     if {[string first "5h:" $weekly] < 0} {error "Lost same-account five-hour quota"}
     puts $weekly
     exec tmux send-keys -t $pane /jobs Enter
-    screen "#1/1  Running"
+    until {[regexp {#1  printf server-ready; sleep 90 +Running} [capture]]} {Server not running: [capture]}
     exec tmux send-keys -t $pane Enter
     puts [screen "1  server-ready"]
     exec tmux send-keys -t $pane q x
     screen "Stop entire job 1?"
     exec tmux send-keys -t $pane y
-    absent "#1/1  Running"
+    until {![regexp {#1  printf server-ready; sleep 90 +Running} [capture]]} {Server still running: [capture]}
     exec tmux send-keys -t $pane q
     statusRow {"changed: " <> data.phase}
     exec tmux send-keys -t $pane /sessions Enter
@@ -3192,7 +3237,11 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     file delete $home/extensions/instructions.gleam
     models {[c.preset("invalid")]} $workerFields
     screen "Provider error:"
-    managed "3 of 3"
+    exec tmux send-keys -t $pane /context Enter
+    screen "Context: 0 of 0 turns active · reference ~"
+    screen "No individual turns in context"
+    exec tmux send-keys -t $pane Escape
+    absent "turns active"
     exec tmux send-keys -t $pane /sessions Enter
     screen "Sessions ·"
     exec tmux send-keys -t $pane Escape
@@ -3233,7 +3282,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) -> l.Update(String) {
     touch draft-submitted
     screen "delegation complete"
     screen "│ draft "
-    set states [concat $cancelledStates {working done working done working done working done idle working done idle working done clear}]
+    set states [concat $cancelledStates {working done working done working done working done working done idle working done idle working done clear}]
     }
     statuses [lrange $states 0 end-1]
     quit
