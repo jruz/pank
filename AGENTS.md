@@ -5,6 +5,12 @@
 - Migrate existing data instead of keeping legacy code paths.
 - Test terminal behavior through `tests/reload.exp`.
 
+## Before user review
+
+- Install the tested build when a feature requires user review.
+- Restart the current Pank session on the installed build.
+- Verify the feature is available before asking the user to review it.
+
 ## Styleguide
 
 - `just styleguide::run` starts the preview.
@@ -38,3 +44,11 @@
 - Compose the UI in pure Gleam views using read-only facts.
 - Render the resulting UI descriptions in Rust.
 - Report rejected edits while keeping the last working version active.
+
+## References
+
+- [Crush](https://github.com/charmbracelet/crush)
+- [OpenCode](https://github.com/anomalyco/opencode)
+- [Pi](https://github.com/earendil-works/pi)
+- [Codex](https://github.com/openai/codex)
+- [T3 Code](https://github.com/pingdotgg/t3code)
