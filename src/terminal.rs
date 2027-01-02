@@ -4178,11 +4178,11 @@ fn request_origin(request: &Request) -> (crate::events::TurnOrigin, &'static str
     }
 }
 
-const fn turn_outcome(completed: &ui::TurnOutcome) -> crate::events::Outcome {
-    match completed {
-        ui::TurnOutcome::Completed(_) => crate::events::Outcome::Done,
-        ui::TurnOutcome::Cancelled => crate::events::Outcome::Cancelled,
-        ui::TurnOutcome::Failed => crate::events::Outcome::Error,
+const fn turn_outcome(result: &Result<ui::TurnOutcome, Error>) -> crate::events::Outcome {
+    match result {
+        Ok(ui::TurnOutcome::Completed(_)) => crate::events::Outcome::Done,
+        Ok(ui::TurnOutcome::Cancelled) => crate::events::Outcome::Cancelled,
+        Ok(ui::TurnOutcome::Failed) | Err(_) => crate::events::Outcome::Error,
     }
 }
 
@@ -4273,11 +4273,13 @@ pub async fn drive(
             let result = run_turn(terminal, &mut screen, events, work, &client, port, origin)
                 .instrument(span)
                 .await;
-            let finished = matches!(&result, Ok(ui::TurnOutcome::Completed(_)));
+            let outcome = turn_outcome(&result);
             let pending = sessions::complete(&mut state.conversation);
             responsive(terminal, events, &mut screen, &mut state.execution, pending).await??;
-            session::settle(&mut state, checkpoint, finished);
-            if finished && matches!(request, Request::Message(_) | Request::Cards(..)) {
+            session::settle(&mut state, checkpoint, outcome);
+            if outcome == crate::events::Outcome::Done
+                && matches!(request, Request::Message(_) | Request::Cards(..))
+            {
                 screen.model.history = ui::History::Active;
             }
             let persistence = session::checkpoint(
@@ -4304,7 +4306,6 @@ pub async fn drive(
             if matches!(screen.flow, Flow::Exit) {
                 break;
             }
-            let outcome = turn_outcome(&completed);
             after_reply(&mut screen, &request, completed);
             let stop = pending_stop(origin, outcome);
             screen.pending_stop = Some(stop);

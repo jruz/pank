@@ -378,12 +378,18 @@ where
 {
     let checkpoint = submit(session, draft);
     let result = run(session).await;
-    let finished = result.as_ref().is_ok_and(completed);
+    let outcome = result.as_ref().map_or(events::Outcome::Error, |reply| {
+        if completed(reply) {
+            events::Outcome::Done
+        } else {
+            events::Outcome::Cancelled
+        }
+    });
     if let Err(error) = sessions::complete(&mut session.conversation).await {
-        settle(session, checkpoint, finished);
+        settle(session, checkpoint, outcome);
         return (result, Err(error));
     }
-    settle(session, checkpoint, finished);
+    settle(session, checkpoint, outcome);
     let saved = save(session).await;
     (result, saved)
 }
@@ -412,16 +418,32 @@ pub fn retain(session: &mut Session, message: &str) {
     session.conversation.history.push(user);
 }
 
-pub fn settle(session: &mut Session, checkpoint: Option<Checkpoint>, completed: bool) {
+fn rollback(conversation: &context::Conversation, start: usize, outcome: events::Outcome) -> bool {
+    match outcome {
+        events::Outcome::Done => false,
+        events::Outcome::Cancelled => true,
+        events::Outcome::Error => !conversation.history.iter().skip(start).any(|item| {
+            item.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
+                && item
+                    .get("content")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|text| !text.is_empty())
+        }),
+    }
+}
+
+pub fn settle(session: &mut Session, checkpoint: Option<Checkpoint>, outcome: events::Outcome) {
     for message in steering::take(&session.execution.steering) {
         retain(session, &message);
     }
     let conversation = &mut session.conversation;
     conversation.compact = None;
-    if !completed {
+    if outcome != events::Outcome::Done {
         sessions::finish_pending(conversation, "cancelled");
     }
-    if !completed && let Some(previous) = checkpoint {
+    if let Some(previous) = checkpoint
+        && rollback(conversation, previous.length, outcome)
+    {
         let submitted = conversation
             .history
             .drain(previous.length..)
@@ -786,4 +808,29 @@ async fn collect(
     close(turn, drop).await;
     let response = (reply.text, reply.metrics);
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Session, events, execution, settle, submit};
+
+    #[test]
+    fn notice_failure_retains_the_stream_once_but_cancel_rolls_back() {
+        let mut state = Session {
+            conversation: crate::context::Conversation::default(),
+            execution: execution(false),
+            id: String::new(),
+            project: String::new(),
+            root: std::path::PathBuf::new(),
+        };
+        let partial = serde_json::json!({"role":"assistant","content":"unfinished"});
+        for outcome in [events::Outcome::Error, events::Outcome::Cancelled] {
+            let checkpoint = submit(&mut state, None);
+            let delta = partial.clone();
+            state.conversation.history.push(delta);
+            settle(&mut state, checkpoint, outcome);
+            let expected = std::slice::from_ref(&partial);
+            assert_eq!(state.conversation.history, expected);
+        }
+    }
 }

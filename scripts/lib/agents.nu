@@ -71,7 +71,7 @@ export def status [process: record, term: record]: nothing -> string {
     if $term.name != 'pank' or $term.app != 'pank' { return 'unmanaged' }
     if $term.shell == null or $term.shell == $term.pid { return 'no-shell' }
     match $term.state {
-        'done' | 'idle' => $term.state
+        'done' | 'idle' | 'error' => $term.state
         _ => 'busy'
     }
 }

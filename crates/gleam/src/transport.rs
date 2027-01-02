@@ -61,6 +61,18 @@ pub(super) async fn invoke<T: serde::de::DeserializeOwned>(
     worker: &mut Worker,
     request: &[u8],
 ) -> Result<Result<T, String>, Error> {
+    let result = frame(worker, request).await;
+    if matches!(&result, Err(Error::Io(error)) if matches!(error.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe))
+    {
+        return exited(worker).await;
+    }
+    result
+}
+
+async fn frame<T: serde::de::DeserializeOwned>(
+    worker: &mut Worker,
+    request: &[u8],
+) -> Result<Result<T, String>, Error> {
     let input = worker.child.stdin.as_mut().ok_or(Error::Stopped)?;
     input.write_all(request).await?;
     let size = worker.output.read_u32().await?;
@@ -119,6 +131,10 @@ pub(super) async fn receive(worker: &mut Worker) -> Result<Vec<u8>, Error> {
     if reader.limit() == 0 {
         return Err(Error::TooLarge);
     }
+    exited(worker).await
+}
+
+async fn exited<T>(worker: &mut Worker) -> Result<T, Error> {
     let output = worker.child.stderr.take().ok_or(Error::Stopped)?;
     let mut stderr = String::new();
     let mut reader = BufReader::new(output).take(4096);

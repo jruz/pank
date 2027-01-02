@@ -40,7 +40,7 @@ def stop [address: string, target: record]: nothing -> nothing {
     assert equal $current.shell $target.shell
     assert equal $current.pid $target.pid
     assert equal (session-id $target.pid) $target.session
-    assert ($current.state in [done idle]) 'Pank is still busy'
+    assert ($current.state in [done idle error]) 'Pank is still busy'
     interrupt $address $target
 }
 
@@ -122,7 +122,7 @@ def "main agent" [
     assert ($matches | is-not-empty) 'No local Pank found; check just agent-list'
     assert equal ($matches | length) 1 'Multiple Pank agents match; specify a PID or unique project path'
     let target = $matches | first
-    assert ($target.status in [done idle]) $"Cannot restart Pank ($target.pid): ($target.status)"
+    assert ($target.status in [done idle error]) $"Cannot restart Pank ($target.pid): ($target.status)"
     let address = $target.address
     let binary = identity ($env.HOME | path join .cargo bin pank)
     assert (agents installed $target.pid) 'Pank executable changed'
@@ -130,7 +130,7 @@ def "main agent" [
     let current = foreground $address ((date now) + 20sec)
     assert equal $current.shell $target.shell
     let status = agents status $target $current
-    assert ($status in [done idle]) $"Cannot restart Pank ($target.pid): ($status)"
+    assert ($status in [done idle error]) $"Cannot restart Pank ($target.pid): ($status)"
     let snapshot = restart-target $address
     assert equal $snapshot.pid $target.pid
     assert equal $snapshot.shell $target.shell
