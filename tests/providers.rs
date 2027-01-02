@@ -38,12 +38,11 @@ pub fn settings() {{ c.Settings(..c.defaults(), models: [c.preset("{preset}")]) 
 }
 
 async fn claude(fixture: &Fixture, prompt: &str) -> process::Output {
-    select(fixture, CLAUDE);
     let mut child = command(fixture, true);
     child
         .env("PATH", STAND_IN)
         .env("CLAUDE_FIXTURE", &fixture.home)
-        .args(["--continue", "--print", prompt]);
+        .args(["--model", CLAUDE, "--continue", "--print", prompt]);
     child.output().await.expect("process")
 }
 
@@ -220,8 +219,8 @@ async fn claude_sessions_continue_across_providers() {
     let first = claude(&fixture, "first prompt").await;
     assert_eq!(first.stdout, b"Reply 1\n", "{first:?}");
 
-    select(&fixture, "codex/gpt-6.3-astra:medium");
     let mut codex = command(&fixture, true);
+    codex.args(["--model", "codex/gpt-6.3-astra:medium"]);
     codex.args(["--continue", "--print", "codex prompt"]);
     let events = answer();
     let ((_, body), switched) = tokio::join!(exchange(&fixture.server, &events), codex.output());

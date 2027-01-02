@@ -133,7 +133,11 @@ async fn restart(
     prompt: &str,
     server: impl Future<Output = String>,
 ) -> String {
-    let mut child = command(home, port, prompt);
+    let child = command(home, port, prompt);
+    complete(child, server).await
+}
+
+async fn complete(mut child: process::Command, server: impl Future<Output = String>) -> String {
     let (output, body) = tokio::join!(child.output(), server);
     let finished = output.expect("process");
     let errors = String::from_utf8_lossy(&finished.stderr);
@@ -208,12 +212,10 @@ async fn process_restarts_keep_the_prefix_and_identify_changes() {
     let registered = last_change(&home, port).await;
     assert_eq!(registered, [Change::Tools]);
 
-    let config = home.join(".config/pank/config.gleam");
-    let models = r#"import pank/config as c
-pub fn settings() { c.Settings(..c.defaults(), models: [c.preset("codex/gpt-6.1-sol:high")]) }"#;
-    fs::write(config, models).await.expect("config");
     let switched = answer(&server, None);
-    restart(&home, port, "fifth", switched).await;
+    let mut explicit = command(&home, port, "fifth");
+    explicit.args(["--model", "codex/gpt-6.1-sol:high"]);
+    complete(explicit, switched).await;
     let selected = last_change(&home, port).await;
     let model = Change::Model {
         from: "gpt-6.3-astra".to_owned(),

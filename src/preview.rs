@@ -110,7 +110,7 @@ fn report(
 
 pub async fn run(args: &Arguments) -> Result<String, Error> {
     let dir = directory(args)?;
-    let mut settings = headless::settings(&dir).await?;
+    let mut settings = headless::settings(&dir, None).await?;
     if args.list_models {
         let models = extensions::available_models(&mut settings)?;
         return Ok(models);

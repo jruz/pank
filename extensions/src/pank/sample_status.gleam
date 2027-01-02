@@ -42,16 +42,7 @@ pub fn cache() {
     scenario.Scenario(
       "expired",
       s.Active(
-        s.Timing(
-          "claude",
-          True,
-          100,
-          300,
-          700,
-          s.Present(160),
-          s.Present(42_000),
-          10_000,
-        ),
+        s.Timing("claude", True, 160, 300, 700, s.Present(42_000), 10_000),
         75_000,
       ),
     ),

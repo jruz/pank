@@ -4,6 +4,10 @@ use tokio::{net, process};
 
 async fn answer(server: &net::TcpListener, text: &str) -> Vec<Value> {
     let (socket, body, _) = super::capture(server).await;
+    if text != "beta answered" {
+        assert_eq!(body.get("model"), Some(&json!("gpt-6.1-sol")));
+        assert_eq!(body.get("service_tier"), Some(&json!("priority")));
+    }
     super::respond(socket, text).await;
     body.get("input")
         .and_then(Value::as_array)

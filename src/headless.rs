@@ -106,7 +106,10 @@ async fn opened(
     Ok(request)
 }
 
-pub async fn settings(dir: &Path) -> Result<extensions::Settings, Error> {
+pub async fn settings(
+    dir: &Path,
+    request: Option<&pank::requests::Record>,
+) -> Result<extensions::Settings, Error> {
     let mut settings = extensions::settings_in(dir).await?;
     extensions::refresh(&mut settings).await;
     if let Some(reason) = extensions::error(&settings) {
@@ -114,6 +117,8 @@ pub async fn settings(dir: &Path) -> Result<extensions::Settings, Error> {
         let failure = Error::Provider(description);
         return Err(failure);
     }
+    let choice = extensions::conversation_choice(&settings, request)?;
+    extensions::open_conversation(&mut settings, choice)?;
     Ok(settings)
 }
 
@@ -206,7 +211,8 @@ pub async fn run(args: Arguments) -> Result<ExitCode, Error> {
     let mut conversation = history(&root, &project, &opening).await?;
     let message = opened((&root, &project), &dir, &opening, message).await?;
     let changes = watch::extensions(&dir)?;
-    let mut settings = settings(&dir).await?;
+    let request = conversation.journal.requests.last();
+    let mut settings = settings(&dir, request).await?;
     let mut parent = launch(&mut settings, &dir, args.local_port)?;
     let profile = extensions::preview_profile(&settings)?;
     conversation.instructions = instructions::load(&profile, &parent.launch.instructions).await?;

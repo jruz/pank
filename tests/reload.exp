@@ -669,7 +669,7 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     file mkdir [file dirname $personal]
     writeModule $personal [settings {models: [c.preset("codex/gpt-6.3-astra:medium")]}]
     set before [exec cat $personal]
-    exec tmux send-keys -t $pane "($launch --effort high --no-mcp --tools read; $finish; echo override-exited:\$result)" Enter
+    exec tmux send-keys -t $pane "($launch --continue --effort high --no-mcp --tools read; $finish; echo override-exited:\$result)" Enter
     screen "codex/gpt-6.3-astra:high"
     still
     quit
@@ -791,8 +791,10 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     puts [screen "Session ID: continue\ncontinued-exited:0"]
     file delete $savedDir
     file rename $savedDir.bak $savedDir
-    exec tmux send-keys -t $pane "($launch -c; $finish; echo saved-exited:\$result)" Enter
+    writeModule $personal [settings {models: [c.preset("codex/gpt-6.1-sol:low")]}]
+    exec tmux send-keys -t $pane "($launch -c --effort persistent; $finish; echo saved-exited:\$result)" Enter
     screen "checkpoint marker"
+    screen "codex/gpt-6.3-astra:persistent"
     exec tmux send-keys -t $pane /context Enter
     screen "Context: 0 of 1 turns active"
     exec tmux send-keys -t $pane Space
@@ -801,6 +803,7 @@ pub fn render(data: s.Status) -> s.Rows { [[s.Remaining("State: " <> data.phase,
     managed "1 of 1"
     quit
     restored saved
+    file delete $personal
     set files [glob $savedDir/project-*/*.jsonl]
     if {[llength $files] != 1} {error "Expected an appended checkpoint: $files"}
     puts [screen "Session ID: continue\nsaved-exited:0"]
@@ -1050,6 +1053,7 @@ pub fn render() -> h.View { render() }}
     restored claude
     exec tmux send-keys -t $pane "($launch -c; $finish; echo resumed-exited:\$result)" Enter
     screen "Partial reply"
+    screen "claude/claude-sonnet-5-6:low"
     exec tmux resize-window -t $pane -x 240 -y 60
     apart "Checking files." "Tools answered"
     apart "First block" "Second block"
@@ -2118,7 +2122,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     quit
     statuses {idle working done working done working done working done clear idle}
     screen "gpt-7-nova at deep heard again"
-    screen "codex/gpt-7-nova:swift"
+    screen "codex/gpt-7-nova:deep"
     exec tmux send-keys -t $pane /codex-models Enter
     screen "Codex models up to date · 2 available"
     touch models-denied
@@ -2126,14 +2130,14 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     puts [screen "Codex models not refreshed: model list returned HTTP 403"]
     file delete $home/models-denied
     exec tmux send-keys -t $pane restarted Enter
-    settled "gpt-7-nova at swift heard restarted"
+    settled "gpt-7-nova at deep heard restarted"
     touch models-updated
     exec tmux send-keys -t $pane /codex-models Enter
     screen "Codex models refreshed · 1 available · 1 removed · 1 updated"
     screen "- gpt-6.3-astra"
     screen "maximum 300k -> 400k"
     puts [screen "effort swift -> deep"]
-    screen "codex/gpt-7-nova:swift"
+    screen "codex/gpt-7-nova:deep"
     set custom [bundledView providers/codex/models {
         https://api.github.com/repos/openai/codex/releases/latest https://release.invalid/local/release
         https://chatgpt.com/backend-api/codex/models https://catalog.invalid/local/models
@@ -2143,7 +2147,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     gleam providers/codex/models $custom
     quit
     statuses {idle working done working done working done working done clear idle working done clear idle}
-    screen "codex/gpt-7-nova:swift"
+    screen "codex/gpt-7-nova:deep"
     exec tmux send-keys -t $pane /codex-models Enter
     puts [screen "Codex models up to date · 1 available"]
     set states {idle working done working done working done working done clear idle working done clear idle clear}
@@ -2459,7 +2463,18 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "Request 1: input 100000, cached 0, written --"
     puts [screen "Request 2: input 100000, cached 75000, written --"]
     rule $home/fixture/.pank/AGENTS.md fixture-edited
+    config {spinner: 0}
+    screen "Type mismatch"
     quit
+    screen "first cached"
+    screen "Type mismatch"
+    exec tmux send-keys -t $pane /new Enter
+    absent "first cached"
+    screen "Type mismatch"
+    exec tmux send-keys -t $pane /continue Enter
+    screen "first cached"
+    models {[c.preset("codex/gpt-6.1-sol:low"), c.preset("codex/gpt-6.3-astra:medium")]}
+    absent "Type mismatch"
     screen "Cache:   ━━━━━━━━── 75% (75k)"
     absent "MISS"
     puts [screen "Context: ━━━━────── 37% (100k)"]
@@ -2470,6 +2485,18 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane /cache Enter
     screen "Request 1: input 100000, cached 0, written -- \[saved\]"
     puts [screen "Request 2: input 100000, cached 75000, written -- \[saved\]"]
+    contextFile $home/extensions {}
+    set changed "Model changed from codex/gpt-6.3-astra to codex/gpt-6.1-sol. The next message will use fresh context with a reference."
+    models {[c.preset("codex/gpt-6.3-astra:medium"), c.preset("codex/gpt-6.1-sol:medium")]}
+    still
+    exec tmux send-keys -t $pane C-p
+    puts [screen $changed]
+    exec tmux send-keys -t $pane C-p
+    screen "codex/gpt-6.3-astra:medium"
+    absent $changed
+    exec tmux send-keys -t $pane M-Up
+    screen "codex/gpt-6.3-astra:high"
+    absent "fresh context with a reference"
     exec tmux send-keys -t $pane second Enter
     settled "second cached"
     absent "restored"
@@ -2479,7 +2506,7 @@ pub fn render(data: s.Status) -> s.Rows {
     set colors [capture -e]
     if {![regexp {38;2;204;102;102[^m]*mMISS} $colors]} {error "Cache miss is not red: $colors"}
     exec tmux send-keys -t $pane /cache Enter
-    puts [screen "Request 3: input 100000, cached 0, written --, changed: instructions ("]
+    puts [screen "Request 3: input 100000, cached 0, written --, changed: reasoning medium to high, instructions ("]
     screen "fixture/.pank/AGENTS.md)"
     exec tmux send-keys -t $pane third Enter
     settled "third cached"
@@ -2531,6 +2558,9 @@ pub fn render(data: s.Status) -> s.Rows {
     absent "Prompt cache may expire"
     codexProfile $age {[]}
     selectCacheModel gpt-6.3-astra
+    absent $expired
+    codexProfile [expr {$age - 60}] {[]}
+    selectCacheModel gpt-6.3-astra
     puts [screen $expired]
     exec tmux send-keys -t $pane "continue after expiry" Enter
     settled "picked up"
@@ -2545,7 +2575,13 @@ pub fn render(data: s.Status) -> s.Rows {
     file delete $home/extensions/providers/codex.gleam
     selectCacheModel gpt-6.3-astra
     absent "The next message will use fresh context with a reference."
-    set states {idle working done clear idle working done working done idle working done working done idle working done clear}
+    selectCacheModel gpt-6.1-sol
+    puts [screen $changed]
+    exec tmux send-keys -t $pane "switch models" Enter
+    settled "switched models"
+    screen "Context referenced"
+    absent $changed
+    set states {idle working done clear idle working done working done idle working done working done idle working done working done clear}
     } elseif {$argv eq "context"} {
     exec tmux resize-window -t $pane -x 240 -y 60
     foreach turn {first second} {
@@ -2643,14 +2679,25 @@ pub fn render(data: s.Status) -> s.Rows {
     puts [screen "No saved sessions in this project yet"]
     exec tmux send-keys -t $pane Escape
     absent "No saved sessions"
+    models {[c.preset("codex/gpt-6.3-astra:medium"), c.preset("claude/claude-opus-5-6:high"), c.Preset("codex/gpt-6.1-sol:high", [c.Fast(True)])]} {context_limit: c.Present(250_000), context_overrides: [c.ModelLimit("claude", "claude-opus-5-6", 400_000)]}
+    statusRow {case data.context { s.Present(n) -> data.effort <> " limit " <> s.number(n / 1000) <> "K" s.Absent -> "no limit" }}
+    puts [screen "medium limit 250K"]
+    exec tmux send-keys -t $pane C-p
+    puts [screen "high limit 400K"]
+    exec tmux send-keys -t $pane C-p
+    screen "high limit 250K"
+    file delete $home/extensions/statusline.gleam
+    screen "codex/gpt-6.1-sol:high"
     exec tmux send-keys -t $pane "alpha prompt" Enter
     settled "alpha answered"
     exec tmux send-keys -t $pane /new Enter
     absent "alpha answered"
+    screen "codex/gpt-6.3-astra:medium"
+    models {[c.preset("codex/gpt-6.3-astra:medium")]}
     exec tmux send-keys -t $pane "beta prompt" Enter
     settled "beta answered"
     exec tmux send-keys -t $pane kept C-Space "Saved sessions"
-    screen "› Saved sessions"
+    screen "› Saved sessions  /sessions"
     exec tmux send-keys -t $pane Enter
     screen "Sessions · 2"
     screen "› just now  beta prompt"
@@ -2675,11 +2722,22 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "beta answered"
     screen "│ kept "
     herdr done
+    file mkdir $home/extensions/providers/codex
+    gleam providers/codex/catalog [bundledView providers/codex/catalog {gpt-6.1-sol removed-model}]
+    still
     exec tmux send-keys -t $pane C-u /sessions Enter
+    screen "Sessions · 2"
+    exec tmux send-keys -t $pane $alpha Enter
+    screen "Cannot restore saved model codex/gpt-6.1-sol"
+    screen "beta answered"
+    file delete $home/extensions/providers/codex/catalog.gleam
+    still
+    exec tmux send-keys -t $pane /sessions Enter
     screen "Sessions · 2"
     exec tmux send-keys -t $pane $alpha Enter
     screen "alpha answered"
     absent "beta answered"
+    screen "codex/gpt-6.1-sol:high"
     set direct [still]
     exec tmux send-keys -t $pane /continue Enter
     screen "beta answered"
@@ -2703,6 +2761,10 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "› just now  alpha prompt"
     exec tmux send-keys -t $pane Enter
     screen "picked answered"
+    puts [screen "codex/gpt-6.1-sol:high"]
+    models {[c.preset("codex/gpt-6.3-astra:low")]}
+    still
+    screen "codex/gpt-6.1-sol:high"
     screen "alpha answered"
     absent "fresh context with a reference"
     exec tmux send-keys -t $pane "reopened prompt" Enter
@@ -2711,6 +2773,7 @@ pub fn render(data: s.Status) -> s.Rows {
     quit
     until {[string first "Session ID: $alpha" [output]] >= 0} {Expected resumed session ID $alpha}
     settled "reopened answered"
+    puts [screen "codex/gpt-6.1-sol:high"]
     screen "alpha answered"
     exec tmux send-keys -t $pane "direct prompt" Enter
     settled "direct answered"

@@ -14,6 +14,13 @@ pub enum SessionContext {
     Unavailable,
     Active(Timing, std::num::NonZeroU32),
     Budget(u32, std::num::NonZeroU32),
+    ModelChanged {
+        previous: String,
+        selected: String,
+        input: Option<u32>,
+        reference_min_tokens: u32,
+        limit: std::num::NonZeroU32,
+    },
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -64,6 +71,23 @@ pub(super) fn render(
                 1,
                 [schema::encode(&timing, ui_schema::TIMING), count(limit)],
             )
+        }
+        SessionContext::ModelChanged {
+            previous,
+            selected,
+            input,
+            reference_min_tokens,
+            limit,
+        } => {
+            let window = limit.get();
+            let fields = [
+                boundary::text(&previous),
+                boundary::text(&selected),
+                boundary::optional(input, count),
+                count(reference_min_tokens),
+                count(window),
+            ];
+            variant(3, fields)
         }
         SessionContext::Budget(input, window) => {
             let limit = window.get();

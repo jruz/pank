@@ -19,15 +19,28 @@ pub fn next(input: s.SessionContext) -> s.NextContext {
   case input {
     s.Unavailable -> s.Continue
     s.Budget(input, added, window) -> budget(input, added, window)
+    s.ModelChanged(previous, selected, tokens, minimum, window) ->
+      reference_notice(ModelChange(previous, selected), tokens, minimum, window)
     s.Active(data, window) ->
-      case cache_decision(data) {
-        s.Continue ->
-          case data.input_tokens {
-            s.Present(input) -> budget(input, 0, window)
-            s.Absent -> s.Continue
-          }
-        decision -> decision
+      case data {
+        s.Timing("claude", False, ..) -> current(data.input_tokens, window)
+        _ if data.now < data.last_activity + data.lifetime ->
+          current(data.input_tokens, window)
+        _ ->
+          reference_notice(
+            Expired(data.now - data.last_activity),
+            data.input_tokens,
+            data.reference_min_tokens,
+            window,
+          )
       }
+  }
+}
+
+fn current(tokens, window) {
+  case tokens {
+    s.Present(input) -> budget(input, 0, window)
+    s.Absent -> s.Continue
   }
 }
 
@@ -42,32 +55,26 @@ fn budget(input, added, window) {
   }
 }
 
-fn cache_decision(timing) {
-  case timing {
-    s.Timing("claude", False, ..) -> s.Continue
-    s.Timing(input_tokens: s.Present(tokens), reference_min_tokens: minimum, ..)
-      if tokens < minimum
-    -> s.Continue
-    data if data.now < data.sent + data.lifetime -> s.Continue
-    data -> expired(data.received, data.now)
-  }
+type ReferenceReason {
+  ModelChange(previous: String, selected: String)
+  Expired(seconds: Int)
 }
 
-fn expired(received: s.Optional(Int), now: Int) -> s.NextContext {
-  case received {
-    s.Present(at) if at <= now -> {
-      let age = s.elapsed_age({ now - at } / 60)
-      reference_notice("Last message " <> age)
+fn reference_notice(reason, tokens, minimum, window) {
+  case tokens {
+    s.Present(input) if input < minimum -> budget(input, 0, window)
+    _ -> {
+      let detail = case reason {
+        ModelChange(previous, selected) ->
+          "Model changed from " <> previous <> " to " <> selected
+        Expired(seconds) -> "Last message " <> s.elapsed_age(seconds / 60)
+      }
+      s.Reference(
+        "messages.reference",
+        detail <> ". The next message will use fresh context with a reference.",
+      )
     }
-    _ -> s.Continue
   }
-}
-
-fn reference_notice(reason: String) -> s.NextContext {
-  s.Reference(
-    "messages.reference",
-    reason <> ". The next message will use fresh context with a reference.",
-  )
 }
 
 fn limit(input, added, threshold) {

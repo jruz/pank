@@ -12,17 +12,7 @@ pub fn reference_notice_test() {
 pub fn reference_minimum_test() {
   let minimum = config.defaults().reference_min_tokens
   assert minimum == 20_000
-  let data =
-    s.Timing(
-      "codex",
-      True,
-      0,
-      300,
-      3600,
-      s.Present(60),
-      s.Present(20_000),
-      minimum,
-    )
+  let data = s.Timing("codex", True, 60, 300, 3600, s.Present(20_000), minimum)
   let active = s.Timing(..data, lifetime: 3900)
   assert context.next(s.Active(active, 75_000)) == s.Continue
   assert context.next(s.Active(data, 75_000))
@@ -48,21 +38,21 @@ pub fn reference_minimum_test() {
 
 pub fn session_context_test() {
   assert context.next(s.Unavailable) == s.Continue
-  let fresh =
-    s.Timing(
-      "codex",
-      True,
-      0,
-      3600,
-      120,
-      s.Present(4),
-      s.Present(202_831),
+  let fresh = s.Timing("codex", True, 4, 3600, 120, s.Present(202_831), 20_000)
+  assert context.next(s.ModelChanged(
+      "one/a",
+      "two/a",
+      s.Present(19_999),
       20_000,
-    )
+      272_000,
+    ))
+    == s.Continue
   assert context.next(s.Active(fresh, 272_000)) == s.Continue
   assert context.next(s.Active(s.Timing(..fresh, now: 3600), 272_000))
+    == s.Continue
+  assert context.next(s.Active(s.Timing(..fresh, now: 3604), 272_000))
     == s.Reference(
       "messages.reference",
-      "Last message 59m ago. The next message will use fresh context with a reference.",
+      "Last message 1h ago. The next message will use fresh context with a reference.",
     )
 }

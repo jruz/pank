@@ -1001,12 +1001,16 @@ fn cache_window(
     }
     let details = extensions::model_details(&views.settings);
     let lifetime = details.cache_seconds?;
-    let (sent, cached) = measurements::last_request(&model.measurements, provider)?;
+    let request = measurements::last_request(&model.measurements, provider)?;
+    if request.changed_from.is_some() {
+        return None;
+    }
+    let last_activity = request.sent.max(model.transcript.received)?;
     Some(chat_view::CacheWindow {
         provider: provider.name.clone(),
-        cached,
+        cached: request.cached,
         lifetime: u64::from(lifetime),
-        sent,
+        last_activity,
         now: crate::facts::clock()?,
     })
 }
@@ -1020,19 +1024,30 @@ fn session_context(
     if model.state == State::Working {
         return cache::SessionContext::Unavailable;
     }
-    let input = measurements::usage(&model.measurements, provider).and_then(|usage| usage.input);
+    let Some(request) = measurements::last_request(&model.measurements, provider) else {
+        return cache::SessionContext::Unavailable;
+    };
+    let input = request.input;
     let limit = extensions::model_details(settings).context;
-    if !config::options().no_session
-        && model.history != ui::History::Unsaved
-        && let Some(window) = window
-    {
-        let timing = cache::Timing {
-            window,
-            received: model.transcript.received,
-            input_tokens: input,
-            reference_min_tokens: extensions::reference_min_tokens(settings),
-        };
-        return cache::SessionContext::Active(timing, limit);
+    if !config::options().no_session && model.history != ui::History::Unsaved {
+        let reference_min_tokens = extensions::reference_min_tokens(settings);
+        if let Some(previous) = request.changed_from {
+            return cache::SessionContext::ModelChanged {
+                previous,
+                selected: format!("{}/{}", provider.name, provider.model),
+                input,
+                reference_min_tokens,
+                limit,
+            };
+        }
+        if let Some(window) = window {
+            let timing = cache::Timing {
+                window,
+                input_tokens: input,
+                reference_min_tokens,
+            };
+            return cache::SessionContext::Active(timing, limit);
+        }
     }
     match input {
         Some(tokens) => cache::SessionContext::Budget(tokens, limit),
@@ -2934,16 +2949,25 @@ async fn reset(
     conversation: Conversation,
     transition: session::Transition,
 ) -> Result<bool, Error> {
-    let Some(prepared) =
-        current_instructions(terminal, events, screen, &mut state.execution).await?
-    else {
+    let prepared = current_instructions(terminal, events, screen, &mut state.execution).await?;
+    if matches!(screen.flow, Flow::Exit) {
         return Ok(false);
-    };
-    let loaded = match prepared {
+    }
+    let loaded = match prepared.transpose() {
         Ok(value) => value,
         Err(error) => {
             let detail = error.to_string();
             let event = Feedback::Reset(detail);
+            report_feedback(terminal, events, screen, &mut state.execution, event).await?;
+            return Ok(false);
+        }
+    };
+    let request = conversation.journal.requests.last();
+    let choice = match extensions::conversation_choice(&screen.views.settings, request) {
+        Ok(choice) => choice,
+        Err(error) => {
+            let detail = error.to_string();
+            let event = Feedback::Resume(detail);
             report_feedback(terminal, events, screen, &mut state.execution, event).await?;
             return Ok(false);
         }
@@ -2970,16 +2994,14 @@ async fn reset(
     }
     screen.model.history = ui::History::Unsaved;
     screen.views.instructions_for = None;
-    if extensions::settled_generation(&screen.views.settings) == Some(loaded.generation) {
+    if let Some(loaded) = loaded
+        && extensions::settled_generation(&screen.views.settings) == Some(loaded.generation)
+    {
         state.conversation.instructions = loaded.snapshot;
         screen.views.instructions_for = Some(loaded.generation);
     }
-    if matches!(transition, session::Transition::New) {
-        extensions::new_conversation(&mut screen.views.settings);
-        selection_changed(screen);
-    } else {
-        extensions::cancel_selection(&mut screen.views.settings);
-    }
+    extensions::open_conversation(&mut screen.views.settings, choice)?;
+    settings_refreshed(screen);
     screen.views.listeners = listener_view(&state.execution);
     screen.views.sample = choose(&screen.views);
     ui::update(&mut screen.model, ui::Message::Reset);
@@ -3086,6 +3108,12 @@ async fn startup(
                 report_feedback(terminal, events, screen, &mut foreground, event).await?;
             }
         }
+    }
+    let request = conversation.journal.requests.last();
+    if !matches!(opening, sessions::Opening::Resume(_)) {
+        let choice = extensions::conversation_choice(&screen.views.settings, request)?;
+        extensions::open_conversation(&mut screen.views.settings, choice)?;
+        settings_refreshed(screen);
     }
     Ok(conversation)
 }

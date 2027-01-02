@@ -15,7 +15,7 @@ pub struct CacheWindow {
     pub provider: String,
     pub cached: bool,
     pub lifetime: u64,
-    pub sent: u64,
+    pub last_activity: u64,
     pub now: u64,
 }
 
@@ -28,7 +28,6 @@ pub struct MessageRow {
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Timing {
     pub window: CacheWindow,
-    pub received: Option<u64>,
     pub input_tokens: Option<u32>,
     pub reference_min_tokens: u32,
 }
@@ -43,17 +42,16 @@ pub(super) const CACHE_WINDOW: [Field<CacheWindow>; 5] = [
     ("provider: String", |w| text(&w.provider)),
     ("cached: Bool", |w| Value::Boolean(w.cached)),
     ("lifetime: Int", |w| natural(w.lifetime)),
-    ("sent: Int", |w| natural(w.sent)),
+    ("last_activity: Int", |w| natural(w.last_activity)),
     ("now: Int", |w| natural(w.now)),
 ];
 
-pub(super) const TIMING: [Field<Timing>; 8] = [
+pub(super) const TIMING: [Field<Timing>; 7] = [
     ("provider: String", |t| text(&t.window.provider)),
     ("cached: Bool", |t| Value::Boolean(t.window.cached)),
-    ("sent: Int", |t| natural(t.window.sent)),
+    ("last_activity: Int", |t| natural(t.window.last_activity)),
     ("lifetime: Int", |t| natural(t.window.lifetime)),
     ("now: Int", |t| natural(t.window.now)),
-    ("received: Optional(Int)", |t| optional(t.received, natural)),
     ("input_tokens: Optional(Int)", |t| {
         optional(t.input_tokens, count)
     }),
@@ -275,6 +273,16 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
             ("Unavailable", &[]),
             ("Active", &["timing: Timing", "window: Int"]),
             ("Budget", &["input: Int", "added: Int", "window: Int"]),
+            (
+                "ModelChanged",
+                &[
+                    "previous: String",
+                    "selected: String",
+                    "input_tokens: Optional(Int)",
+                    "reference_min_tokens: Int",
+                    "window: Int",
+                ],
+            ),
         ],
     )?;
     schema::variants(

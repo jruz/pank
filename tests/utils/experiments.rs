@@ -71,11 +71,56 @@ async fn verify_ephemeral(fixture: &Fixture) {
     assert!(!fs::try_exists(&root).await.expect("ephemeral"));
 }
 
+async fn verify_empty_sessions(fixture: &Fixture) {
+    let flags = ["--continue", "--effort", "high", "--fast"];
+    let fresh = run(fixture, "fresh", &flags).await;
+    assert_eq!(fresh.get("effort"), Some(&json!("high")));
+    assert_eq!(fresh.get("fast"), Some(&json!(true)));
+    let root = fixture.root.join("runs");
+    let project = format!("fixture-{}", super::port(fixture));
+    let empty = pank::context::Conversation::default();
+    let id = "f41cae02-3401-4ad5-97bc-946e5af7a146";
+    pank::sessions::save(&root, &project, id, &empty)
+        .await
+        .expect("empty session");
+    let reopened = run(
+        fixture,
+        "reopened",
+        &["--resume", id, "--effort", "high", "--fast"],
+    )
+    .await;
+    assert_eq!(reopened.get("session_id"), Some(&json!(id)));
+    assert_eq!(reopened.get("effort"), Some(&json!("high")));
+    assert_eq!(reopened.get("fast"), Some(&json!(true)));
+}
+
+async fn verify_overrides(fixture: &Fixture) {
+    let restored = run(fixture, "restore", &["--resume", SECOND, "--effort", "low"]).await;
+    assert_eq!(restored.get("model"), Some(&json!("codex/gpt-6.1-sol")));
+    assert_eq!(restored.get("effort"), Some(&json!("low")));
+    assert_eq!(restored.get("fast"), Some(&json!(true)));
+    let changed = run(
+        fixture,
+        "switch",
+        &["--resume", SECOND, "--model", "codex/gpt-6.3-astra:medium"],
+    )
+    .await;
+    assert_eq!(changed.get("model"), Some(&json!("codex/gpt-6.3-astra")));
+    assert_eq!(changed.get("effort"), Some(&json!("medium")));
+}
+
 async fn verify(fixture: &Fixture) {
     verify_ephemeral(fixture).await;
+    verify_empty_sessions(fixture).await;
     let root = fixture.root.join("runs");
     let first = ["--session-id", FIRST];
-    let second = ["--session-id", SECOND];
+    let second = [
+        "--session-id",
+        SECOND,
+        "--model",
+        "codex/gpt-6.1-sol:high",
+        "--fast",
+    ];
     let (alpha, beta) = tokio::join!(run(fixture, "alpha", &first), run(fixture, "beta", &second));
     assert_eq!(alpha.get("session_id"), Some(&json!(FIRST)));
     assert_eq!(beta.get("session_id"), Some(&json!(SECOND)));
@@ -95,6 +140,7 @@ async fn verify(fixture: &Fixture) {
     assert_eq!(continued.get("tool_calls"), Some(&json!([])));
     assert_eq!(continued.get("skill_reads"), Some(&json!([])));
     assert_eq!(continued.get("request_count"), Some(&json!(1_u32)));
+    verify_overrides(fixture).await;
     let default = fixture.root.join("sessions");
     assert!(!fs::try_exists(default).await.expect("default directory"));
 }

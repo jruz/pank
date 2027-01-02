@@ -218,10 +218,9 @@ pub type Timing {
   Timing(
     provider: String,
     cached: Bool,
-    sent: Int,
+    last_activity: Int,
     lifetime: Int,
     now: Int,
-    received: Optional(Int),
     input_tokens: Optional(Int),
     reference_min_tokens: Int,
   )
@@ -231,6 +230,13 @@ pub type SessionContext {
   Unavailable
   Active(timing: Timing, window: Int)
   Budget(input: Int, added: Int, window: Int)
+  ModelChanged(
+    previous: String,
+    selected: String,
+    input_tokens: Optional(Int),
+    reference_min_tokens: Int,
+    window: Int,
+  )
 }
 
 pub type NextContext {

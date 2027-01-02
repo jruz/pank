@@ -49,10 +49,16 @@ pub struct Sources {
     pub saved: Vec<SavedCatalog>,
 }
 
+pub enum Target {
+    Configured,
+    Saved { preset: Preset, fast: Option<bool> },
+}
+
 pub struct Prepared {
     pub bindings: BTreeSet<String>,
     pub catalog: Vec<ProviderCatalog>,
     pub default: Choice,
+    pub default_override: Option<Preset>,
     pub edit_strategy: edit::Strategy,
     pub mcp_servers: Vec<contract::McpServer>,
     pub presets: Vec<Provider>,
@@ -578,6 +584,56 @@ fn apply_cli_overrides(preset: &Preset, options: &config::Options) -> io::Result
     Ok(next)
 }
 
+#[must_use]
+pub fn target(request: Option<&crate::requests::Record>) -> Target {
+    let options = config::options();
+    let Some(record) = request.filter(|_| options.model.is_none()) else {
+        return Target::Configured;
+    };
+    let spec = format!("{}/{}", record.provider, record.model);
+    let effort = match &options.effort {
+        Some(level) => level,
+        None => &record.thinking_level,
+    };
+    let fast = options.fast.or(record.fast);
+    let mut preferences = vec![Preference::Effort(effort.clone())];
+    if let Some(enabled) = fast {
+        let mode = Preference::Fast(enabled);
+        preferences.push(mode);
+    }
+    let preset = Preset { spec, preferences };
+    Target::Saved { preset, fast }
+}
+
+pub fn conversation_choice(selection: &Prepared, target: &Target) -> io::Result<Choice> {
+    let Target::Saved { preset, fast } = target else {
+        let Some(overridden) = &selection.default_override else {
+            let choice = selection.default.clone();
+            return Ok(choice);
+        };
+        let mut provider = resolve_preset(&selection.catalog, overridden)?;
+        provider.preset.clone_from(&selection.default.preset.preset);
+        return model_choice(&selection.catalog, provider);
+    };
+    let provider = resolve_preset(&selection.catalog, preset).map_err(|error| {
+        io::Error::other(format!(
+            "Cannot restore saved model {}: {error}. Choose another model with --model.",
+            preset.spec
+        ))
+    })?;
+    let configured = selection.presets.iter().find(|candidate| {
+        candidate.name == provider.name
+            && candidate.model == provider.model
+            && candidate.effort == provider.effort
+            && fast.is_none_or(|enabled| provider::fast(candidate) == enabled)
+    });
+    let selected = match configured {
+        Some(candidate) => candidate.clone(),
+        None => provider,
+    };
+    model_choice(&selection.catalog, selected)
+}
+
 fn subagent_preset(preset: &Preset) -> Preset {
     let mut next = preset.clone();
     if !next
@@ -751,52 +807,47 @@ fn assemble(
 ) -> io::Result<Prepared> {
     let config_role = settings.role.as_deref();
     let selected_role_name = options.role.as_deref().or(config_role);
-    let (presets, active, role, all_roles) = if let Some(role_name) = selected_role_name {
-        let selected_target = Some((role_name, options));
-        let definitions = build_roles(&catalog, &settings.subagents, selected_target)
-            .map_err(io::Error::other)?;
-        let chosen = roles::select(&definitions, role_name).map_err(io::Error::other)?;
-        let presets = vec![chosen.provider.clone()];
-        let active = chosen.provider.clone();
-        let selected = Some(chosen);
-        let ready = Ok(definitions);
-        (presets, active, selected, ready)
-    } else {
-        let all_roles = build_roles(&catalog, &settings.subagents, None);
-        if let Some(model) = &options.model {
-            let base = Preset {
-                spec: model.clone(),
-                preferences: Vec::new(),
-            };
-            let cli_preset = apply_cli_overrides(&base, options)?;
-            let active = resolve_preset(&catalog, &cli_preset)?;
-            (vec![active.clone()], active, None, all_roles)
+    let (presets, active, default_override, role, all_roles) =
+        if let Some(role_name) = selected_role_name {
+            let selected_target = Some((role_name, options));
+            let definitions = build_roles(&catalog, &settings.subagents, selected_target)
+                .map_err(io::Error::other)?;
+            let chosen = roles::select(&definitions, role_name).map_err(io::Error::other)?;
+            let presets = vec![chosen.provider.clone()];
+            let active = chosen.provider.clone();
+            let selected = Some(chosen);
+            let ready = Ok(definitions);
+            (presets, active, None, selected, ready)
         } else {
-            let count = settings.models.len();
-            let mut presets = Vec::with_capacity(count);
-            for entry in &settings.models {
-                let resolved = resolve_preset(&catalog, entry)?;
-                presets.push(resolved);
-            }
-            let first_spec = settings
-                .models
-                .first()
-                .ok_or_else(|| io::Error::other("config.gleam: models must not be empty"))?;
-            let first_preset = presets
-                .first_mut()
-                .ok_or_else(|| io::Error::other("config.gleam: models must not be empty"))?;
-            let active = if options.effort.is_some() || options.fast.is_some() {
-                let overridden_spec = apply_cli_overrides(first_spec, options)?;
-                let mut overridden = resolve_preset(&catalog, &overridden_spec)?;
-                overridden.preset.clone_from(&first_preset.preset);
-                first_preset.clone_from(&overridden);
-                overridden
+            let all_roles = build_roles(&catalog, &settings.subagents, None);
+            if let Some(model) = &options.model {
+                let base = Preset {
+                    spec: model.clone(),
+                    preferences: Vec::new(),
+                };
+                let cli_preset = apply_cli_overrides(&base, options)?;
+                let active = resolve_preset(&catalog, &cli_preset)?;
+                (vec![active.clone()], active, None, None, all_roles)
             } else {
-                first_preset.clone()
-            };
-            (presets, active, None, all_roles)
-        }
-    };
+                let (first, rest) = settings
+                    .models
+                    .split_first()
+                    .ok_or_else(|| io::Error::other("config.gleam: models must not be empty"))?;
+                let active = resolve_preset(&catalog, first)?;
+                let mut presets = vec![active.clone()];
+                for entry in rest {
+                    let resolved = resolve_preset(&catalog, entry)?;
+                    presets.push(resolved);
+                }
+                let overrides = if options.effort.is_some() || options.fast.is_some() {
+                    let preset = apply_cli_overrides(first, options)?;
+                    Some(preset)
+                } else {
+                    None
+                };
+                (presets, active, overrides, None, all_roles)
+            }
+        };
     let default = model_choice(&catalog, active)?;
     let base_profile = match &role {
         Some(named) => named.profile.clone(),
@@ -820,6 +871,7 @@ fn assemble(
         bindings,
         catalog,
         default,
+        default_override,
         edit_strategy,
         mcp_servers: settings.mcp_servers.clone(),
         presets,

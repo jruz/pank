@@ -71,7 +71,7 @@ pub type CacheWindow {
     provider: String,
     cached: Bool,
     lifetime: Int,
-    sent: Int,
+    last_activity: Int,
     now: Int,
   )
 }

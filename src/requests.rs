@@ -57,6 +57,7 @@ pub struct Fingerprint {
 #[serde(tag = "type", rename = "request", rename_all = "camelCase")]
 pub struct Record {
     pub changed: Option<Vec<Change>>,
+    pub fast: Option<bool>,
     pub fingerprint: Option<Fingerprint>,
     pub model: String,
     pub provider: String,
@@ -203,8 +204,10 @@ pub fn record(previous: Option<&Record>, provider: &Provider, prompt: &Prompt<'_
     let prefixes = prefixes(prompt.history);
     let current = fingerprint(prompt, &prefixes);
     let changed = previous.and_then(|known| compare(known, provider, &current, &prefixes));
+    let fast = provider::fast(provider);
     Record {
         changed,
+        fast: Some(fast),
         fingerprint: Some(current),
         model: provider.model.clone(),
         provider: provider.name.clone(),

@@ -26,6 +26,11 @@ struct Refresh {
     task: tokio::task::JoinHandle<io::Result<Option<Prepared>>>,
 }
 
+pub enum Opening {
+    Deferred(settings_policy::Target),
+    Ready(Box<Choice>),
+}
+
 pub enum SettingsEvent {
     Failed(io::Error),
     Reloaded,
@@ -54,6 +59,7 @@ pub struct Settings {
     directory: path::PathBuf,
     mcp: tokio::sync::watch::Sender<Vec<McpServer>>,
     pending: Option<Refresh>,
+    pending_open: Option<settings_policy::Target>,
     publication: Publication,
     selection: Prepared,
     session: pank_gleam::Session,
@@ -236,6 +242,35 @@ pub fn new_conversation(settings: &mut Settings) {
         .clone_from(&settings.selection.default);
 }
 
+pub fn conversation_choice(
+    settings: &Settings,
+    request: Option<&crate::requests::Record>,
+) -> io::Result<Opening> {
+    let target = settings_policy::target(request);
+    if generation(settings).is_none() {
+        let pending = Opening::Deferred(target);
+        return Ok(pending);
+    }
+    settings_policy::conversation_choice(&settings.selection, &target)
+        .map(Box::new)
+        .map(Opening::Ready)
+}
+
+pub fn open_conversation(settings: &mut Settings, opening: Opening) -> io::Result<()> {
+    cancel_selection(settings);
+    match opening {
+        Opening::Ready(choice) => settings.conversation = *choice,
+        Opening::Deferred(target) if generation(settings).is_none() => {
+            settings.pending_open = Some(target);
+        }
+        Opening::Deferred(target) => {
+            settings.conversation =
+                settings_policy::conversation_choice(&settings.selection, &target)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn select(settings: &mut Settings, action: &str, idle: bool) -> io::Result<()> {
     if let Some(reason) = error(settings) {
         let reason = reason.to_owned();
@@ -330,6 +365,7 @@ pub async fn connected_settings(directory: &path::Path, changes: Changes) -> io:
         directory: directory.to_owned(),
         mcp: tokio::sync::watch::Sender::new(servers),
         pending: None,
+        pending_open: None,
         publication: Publication::Initial,
         selection,
         session,
@@ -423,10 +459,19 @@ pub async fn refresh(settings: &mut Settings) {
             .map_err(io::Error::other)
             .and_then(std::convert::identity);
         let outcome = outcome.and_then(|candidate| {
-            if let Some(selection) = &candidate
-                && generation(settings).is_some()
-            {
-                settings_policy::refresh_context(&mut settings.conversation, &selection.catalog)?;
+            if let Some(selection) = &candidate {
+                if let Some(target) = &settings.pending_open {
+                    settings.conversation =
+                        settings_policy::conversation_choice(selection, target)?;
+                    settings.pending_open = None;
+                } else if generation(settings).is_none() {
+                    settings.conversation.clone_from(&selection.default);
+                } else {
+                    settings_policy::refresh_context(
+                        &mut settings.conversation,
+                        &selection.catalog,
+                    )?;
+                }
             }
             Ok(candidate)
         });
@@ -450,9 +495,6 @@ fn publish(settings: &mut Settings, outcome: io::Result<Option<Prepared>>) {
                     settings.mcp.send_replace(servers);
                 }
                 settings.selection = selection;
-            }
-            if previous.is_none() {
-                new_conversation(settings);
             }
             settings.publication = Publication::Current(id);
         }

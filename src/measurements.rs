@@ -31,6 +31,13 @@ struct Selection {
     provider: ProviderId,
 }
 
+pub struct LastRequest {
+    pub cached: bool,
+    pub changed_from: Option<String>,
+    pub input: Option<u32>,
+    pub sent: Option<u64>,
+}
+
 struct Usage {
     cache: Cache,
     cached: bool,
@@ -380,9 +387,17 @@ pub fn usage(data: &Measurements, provider: &Provider) -> Option<display::Usage>
 }
 
 #[must_use]
-pub fn last_request(data: &Measurements, provider: &Provider) -> Option<(u64, bool)> {
-    let entry = request(data, provider)?;
-    Some((entry.sent?, entry.cached))
+pub fn last_request(data: &Measurements, provider: &Provider) -> Option<LastRequest> {
+    let entry = data.requests.last()?;
+    let owner = &entry.owner;
+    let changed_from =
+        (!matches(owner, provider)).then(|| format!("{}/{}", owner.provider.0, owner.model.0));
+    Some(LastRequest {
+        cached: entry.cached,
+        changed_from,
+        input: entry.input,
+        sent: entry.sent,
+    })
 }
 
 pub fn usage_fact(data: &Measurements, provider: &Provider) -> serde_json::Value {
@@ -456,6 +471,7 @@ mod tests {
     fn request(sent: u64, cached: u32) -> requests::Record {
         requests::Record {
             changed: None,
+            fast: Some(false),
             fingerprint: None,
             model: "model".into(),
             provider: "test".into(),

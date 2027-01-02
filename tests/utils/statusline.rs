@@ -12,6 +12,7 @@ fn metrics(input: u32, cached: u32, short: Option<f64>, long: Option<f64>) -> ch
     let usage = serde_json::from_value(counts).expect("reported usage");
     let record = pank::requests::Record {
         changed: None,
+        fast: Some(false),
         fingerprint: None,
         provider: "codex".to_owned(),
         model: "gpt-6.3-astra".to_owned(),
