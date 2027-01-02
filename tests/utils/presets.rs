@@ -133,7 +133,7 @@ fn verify_request(body: &serde_json::Value, index: usize) {
     let presets = [
         ("gpt-6.1-sol", "medium"),
         ("gpt-6.1-terra", "xhigh"),
-        ("gpt-6.3-astra", "persistent"),
+        ("gpt-6.3-astra", "disabled"),
         ("gpt-6.3-astra", "experimental"),
     ];
     let (model, effort) = presets.get(index).expect("expected model request");

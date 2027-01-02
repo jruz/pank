@@ -67,10 +67,17 @@ fn extras(items: List(i.Preset)) {
     ),
     i.Item(
       "",
-      "Next thinking level",
-      "Shift+Tab",
-      "Cycle supported thinking levels.",
-      i.RunShortcut(e.Model("thinking")),
+      "Raise thinking level",
+      "Alt+Up",
+      "Increase reasoning effort.",
+      i.RunShortcut(e.Model("thinking-up")),
+    ),
+    i.Item(
+      "",
+      "Lower thinking level",
+      "Alt+Down",
+      "Decrease reasoning effort.",
+      i.RunShortcut(e.Model("thinking-down")),
     ),
     i.Item(
       "",
@@ -446,7 +453,15 @@ pub fn render(data: i.Facts, contains_ignore_case: Matches) -> i.View {
   let #(selected, rows, panel) = menu(data, items, contains_ignore_case)
   i.View(
     prefix: "",
-    working: [],
+    working: case data.reading {
+      True -> [
+        i.Span(
+          "input.scroll-label",
+          "Reading · Esc input · j/k messages · ↑/↓ lines · ^U/^D page · g/G ends",
+        ),
+      ]
+      False -> []
+    },
     scroll: scroll(data.messages),
     hint: " · Ctrl+End",
     selection: selected,

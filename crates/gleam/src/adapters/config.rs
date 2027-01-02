@@ -155,7 +155,8 @@ pub struct ConfiguredPreset {
 pub enum SelectionAction {
     ChoosePreset(usize),
     CyclePreset,
-    CycleThinking,
+    RaiseThinking,
+    LowerThinking,
     ToggleFast,
     FastUsage,
 }
@@ -438,7 +439,8 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         &[
             ("ChoosePreset", &["index: Int"]),
             ("CyclePreset", &[]),
-            ("CycleThinking", &[]),
+            ("RaiseThinking", &[]),
+            ("LowerThinking", &[]),
             ("ToggleFast", &[]),
             ("FastUsage", &[]),
         ],
@@ -942,9 +944,10 @@ fn encode_action(action: &SelectionAction) -> Result<Value, String> {
             variant(0, [number])
         }
         SelectionAction::CyclePreset => variant(1, []),
-        SelectionAction::CycleThinking => variant(2, []),
-        SelectionAction::ToggleFast => variant(3, []),
-        SelectionAction::FastUsage => variant(4, []),
+        SelectionAction::RaiseThinking => variant(2, []),
+        SelectionAction::LowerThinking => variant(3, []),
+        SelectionAction::ToggleFast => variant(4, []),
+        SelectionAction::FastUsage => variant(5, []),
     };
     Ok(value)
 }

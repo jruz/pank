@@ -109,6 +109,7 @@ pub fn facts(
         phase: ui::phase(model).to_owned(),
         frame,
         messages,
+        reading: model.transcript.scroll.reading,
         menu,
         panel,
         targets: colors.targets.keys().cloned().collect(),

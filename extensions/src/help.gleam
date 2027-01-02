@@ -12,12 +12,20 @@ pub fn render() -> h.View {
         h.Shortcut("Ctrl+2", "Show or hide subagent tools"),
         h.Shortcut("Alt+O", "Show main tools or return to chat"),
         h.Shortcut("Ctrl+P", "Next model preset"),
-        h.Shortcut("Shift+Tab", "Next thinking level"),
+        h.Shortcut("Alt+Up, Alt+Down", "Raise or lower thinking level"),
         h.Shortcut("Alt+M", "Toggle mouse capture"),
         h.Shortcut(
           "Ctrl+C",
           "Cancel the reply, or exit when pressed twice while idle",
         ),
+      ]),
+      h.Section("Conversation", [
+        h.Shortcut("Shift+Tab", "Read latest reply or return to input"),
+        h.Shortcut("k, j", "Previous or next message"),
+        h.Shortcut("Up, Down", "Scroll one line"),
+        h.Shortcut("Ctrl+U, Ctrl+D", "Scroll half a page"),
+        h.Shortcut("g, G", "First or last message"),
+        h.Shortcut("Esc", "Return to input"),
       ]),
       h.Section("Chat", [
         h.Shortcut("Ctrl+Space", "Open the command palette"),

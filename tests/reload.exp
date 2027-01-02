@@ -1201,7 +1201,7 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "│ draft "
     statuses {idle working}
     set quotaRequests [llength [glob -nocomplain $home/status-*-started]]
-    binding BTab "codex/gpt-6.1-sol:high"
+    binding M-Up "codex/gpt-6.1-sol:high"
     screen "5h: 25%"
     after 300
     if {[llength [glob -nocomplain $home/status-*-started]] != $quotaRequests} {error "Effort change fetched quota"}
@@ -1209,7 +1209,7 @@ pub fn render(data: s.Status) -> s.Rows {
     binding C-p "codex/gpt-6.3-astra:medium"
     marker status-1-started
     binding C-p "codex/gpt-6.1-terra:high"
-    binding BTab "codex/gpt-6.1-terra:xhigh"
+    binding M-Up "codex/gpt-6.1-terra:xhigh"
     screen "5h: 60%"
     touch stale-status
     marker status-1-sent
@@ -1250,7 +1250,7 @@ pub fn render(data: s.Status) -> s.Rows {
     screen "first complete"
     screen "second complete"
     foreach level {high xhigh max ultra persistent} {
-        binding BTab "Thinking: $level"
+        binding M-Up "Thinking: $level"
     }
     exec tmux send-keys -t $pane third Enter
     settled "third complete"
@@ -1265,7 +1265,7 @@ pub fn render(data: s.Status) -> s.Rows {
     set quotaRequests [llength [glob -nocomplain $home/status-*-started]]
 
     file mkdir $home/extensions/providers
-    gleam models [bundledView models [list {c.CyclePreset ->} {c.CycleThinking ->} {c.CycleThinking ->} {c.CyclePreset ->}]]
+    gleam models [bundledView models [list {c.CyclePreset ->} {c.RaiseThinking ->} {c.RaiseThinking | c.LowerThinking ->} {c.CyclePreset | c.LowerThinking ->} {step(spec.levels, active, action)} {step(spec.levels, active, c.RaiseThinking)}]]
     set keyFile [open extensions/src/keybindings.gleam]
     set customBindings [read $keyFile]
     close $keyFile
@@ -1276,7 +1276,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     absent "Keybindings error"
     codexProfile 1800 {[p.Model("gpt-6.3-astra",136000,["low","medium","high","xhigh","max","ultra","persistent","experimental"]), p.Model("gpt-6.1-sol",500000,["medium"]), p.Model("gpt-6.1-terra",500000,["high","xhigh"])]}
     reloadPresets {[c.preset("codex/gpt-6.3-astra:persistent"), c.preset("codex/gpt-6.3-astra:experimental")]}
-    binding BTab "Context: 100%"
+    binding M-Up "Context: 100%"
     binding C-l "codex/gpt-6.3-astra:experimental"
     screen "Context: 100%"
     screen "5h: 40%"
@@ -1285,7 +1285,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     screen "codex/gpt-6.3-astra:experimental"
     codexProfile 1800 {[p.Model("gpt-6.3-astra",272000,["low","medium","high","xhigh","max","ultra","persistent","experimental"]), p.Model("gpt-6.1-sol",500000,["medium"]), p.Model("gpt-6.1-terra",500000,["high","xhigh"])]}
     absent "Provider error:"
-    binding BTab "Context: 50%"
+    binding M-Up "Context: 50%"
     screen "codex/gpt-6.3-astra:experimental"
     exec tmux send-keys -t $pane fourth Enter
     settled "fourth complete"
@@ -1298,9 +1298,12 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     if {[llength [glob -nocomplain $home/status-*-started]] != $quotaRequests} {error "Custom effort change fetched quota"}
     file delete $home/extensions/keybindings.gleam $home/extensions/models.gleam
     still
-    binding BTab "codex/gpt-6.3-astra:low"
+    foreach level {persistent ultra max xhigh high medium low} {
+        binding M-Down "codex/gpt-6.3-astra:$level"
+    }
+    exec tmux send-keys -t $pane M-Down
     foreach level {medium high xhigh max ultra persistent experimental} {
-        binding BTab "codex/gpt-6.3-astra:$level"
+        binding M-Up "codex/gpt-6.3-astra:$level"
     }
     file delete $home/extensions/providers/codex.gleam
     puts [screen "invalid reasoning effort experimental"]
@@ -1317,7 +1320,7 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     exec tmux send-keys -t $pane responsive
     screen "│ responsive "
     binding C-p "codex/gpt-6.1-terra:high"
-    binding BTab "codex/gpt-6.1-terra:xhigh"
+    binding M-Up "codex/gpt-6.1-terra:xhigh"
 
     puts [screen "codex/gpt-6.1-terra:xhigh  Context: 100%"]
     screen "│ responsive "
@@ -1357,11 +1360,11 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     puts [screen "codex/gpt-6.3-astra:medium"]
     reloadPresets {[c.preset("codex/gpt-reserve:max"), c.preset("codex/gpt-6.3-astra:persistent")]}
     binding C-p "codex/gpt-reserve:max"
-    binding BTab "codex/gpt-reserve:low"
+    binding M-Down "codex/gpt-reserve:xhigh"
     binding C-p "codex/gpt-6.3-astra:persistent"
-    binding BTab "codex/gpt-6.3-astra:low"
+    binding M-Down "codex/gpt-6.3-astra:ultra"
     binding C-p "codex/gpt-reserve:max"
-    binding BTab "codex/gpt-reserve:low"
+    binding M-Down "codex/gpt-reserve:xhigh"
     reloadPresets {[c.preset("codex/gpt-6.1-sol:medium"), c.preset("codex/gpt-6.3-astra:medium"), c.preset("codex/gpt-6.1-terra:high")]}
     binding C-p "codex/gpt-6.1-sol:medium"
     reloadPresets {[c.preset("openai/gpt-6.1-sol:medium")]}
@@ -1374,12 +1377,12 @@ pub fn bindings() -> e.Bindings { e.Bindings([e.Rule([e.Key("p")], e.Command())]
     reloadPresets {[c.preset("acme/rocket:low")]}
     binding C-p "acme/rocket:low"
     absent "Context:"
-    binding BTab "acme/rocket:high"
+    binding M-Up "acme/rocket:high"
     providerFile $home/extensions acme Acme 1800 {[p.Model("rocket",100000,["low","high","turbo"])]}
     reloadPresets {[c.preset("acme/rocket:high")]}
     binding C-p "acme/rocket:high"
     absent "Context:"
-    binding BTab "acme/rocket:turbo"
+    binding M-Up "acme/rocket:turbo"
     file delete $home/extensions/providers/acme.gleam
     screen "unknown provider acme"
     models {[c.preset("codex/gpt-6.1-sol:medium")]}
@@ -2072,7 +2075,7 @@ pub fn update(state: String, event: l.Event, _: l.Text) {
     if {$windows ne {272000 128000 272000 300000}} {error "Expected default and maximum windows, got: $windows"}
     exec tmux send-keys -t $pane hello Enter
     settled "gpt-7-nova at swift heard hello"
-    exec tmux send-keys -t $pane BTab
+    exec tmux send-keys -t $pane M-Up
     screen "codex/gpt-7-nova:deep"
     exec tmux send-keys -t $pane again Enter
     settled "gpt-7-nova at deep heard again"
@@ -2816,6 +2819,15 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
     absent "Scrolled up"
+    binding BTab "Reading"
+    binding g " first"
+    binding j " alpha"
+    binding k " first"
+    binding G " delta"
+    puts [screen "Reading"]
+    exec tmux send-keys -t $pane C-u C-d Up Down Escape
+    absent "Reading"
+    screen " delta"
     set view [screen "│ draft "]
     set rows [split $view "\n"]
     set end [lsearch -regexp $rows {^ *delta *$}]
@@ -2908,10 +2920,15 @@ pub fn render(_data: s.Status) -> s.Rows { [] }}
     screen "│ draft "
     file delete $home/extensions/statusline.gleam
     foreach name {layout custom empty messages activityline} {file delete $home/extensions/$name.gleam}
+    exec tmux resize-window -t $pane -x 240 -y 24
     screen "codex/gpt-6.3-astra:medium"
+    binding M-Up "codex/gpt-6.3-astra:high"
+    binding M-Down "codex/gpt-6.3-astra:medium"
+    binding M-Down "codex/gpt-6.3-astra:low"
+    exec tmux send-keys -t $pane M-Down
+    binding M-Up "codex/gpt-6.3-astra:medium"
     exec tmux send-keys -t $pane -H 1b 5b 31 3b 35 46
     screen " delta"
-    exec tmux resize-window -t $pane -x 240 -y 24
     screen "│ draft "
     exec tmux send-keys -t $pane End C-j
     screen "draft"

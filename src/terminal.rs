@@ -1560,6 +1560,7 @@ fn completion_menu(
     let active = live::value(&views.commands);
     let registry = active.as_deref().map(commands::active_registry);
     let menu = if loading
+        || model.transcript.scroll.reading
         || keys.is_some()
         || (model.palette.is_none() && modal::open(&model.transcript.tools))
     {
@@ -1762,7 +1763,8 @@ fn paint_blocks(
                 }
             }
             Content::Input => {
-                let focused = !modal::open(&transcript.tools)
+                let focused = !transcript.scroll.reading
+                    && !modal::open(&transcript.tools)
                     && !matches!(
                         sample,
                         Some(
@@ -2235,6 +2237,9 @@ fn input_mode(model: &ui::Model) -> &'static str {
             "palette"
         };
     }
+    if model.transcript.scroll.reading && !modal::open(&model.transcript.tools) {
+        return "reading";
+    }
     modal::input_mode(&model.transcript.tools)
 }
 
@@ -2282,6 +2287,7 @@ fn key_message(screen: &mut Screen, key: event::KeyEvent) -> ui::Message<'static
     let completion = rules::action(&before, &bindings.completion);
     if screen.model.palette.is_none()
         && !modal::open(&screen.model.transcript.tools)
+        && !screen.model.transcript.scroll.reading
         && completion::key(
             &mut screen.views.completion,
             completion,

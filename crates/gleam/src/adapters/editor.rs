@@ -52,8 +52,12 @@ pub enum Binding {
     WordLeft,
     WordRight,
     Yank,
+    PreviousMessage,
+    NextMessage,
+    HalfPageUp,
+    HalfPageDown,
 }
-const BINDING: [(&str, Binding); 43] = [
+const BINDING: [(&str, Binding); 47] = [
     ("Back", Binding::Back),
     ("Backspace", Binding::Backspace),
     ("Bottom", Binding::Bottom),
@@ -97,6 +101,10 @@ const BINDING: [(&str, Binding); 43] = [
     ("WordLeft", Binding::WordLeft),
     ("WordRight", Binding::WordRight),
     ("Yank", Binding::Yank),
+    ("PreviousMessage", Binding::PreviousMessage),
+    ("NextMessage", Binding::NextMessage),
+    ("HalfPageUp", Binding::HalfPageUp),
+    ("HalfPageDown", Binding::HalfPageDown),
 ];
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Completion {

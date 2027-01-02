@@ -101,23 +101,15 @@ fn lookup_model(
   }
 }
 
-fn next_in_cycle(
-  items: List(String),
-  current: String,
-  first: String,
-) -> String {
-  case items {
-    [] -> first
-    [head] ->
-      case head == current {
-        True -> first
-        False -> first
+fn step(levels: List(String), current: String, action: c.SelectionAction) {
+  case levels {
+    [lower, higher, ..rest] ->
+      case action, current {
+        c.RaiseThinking, level if level == lower -> higher
+        c.LowerThinking, level if level == higher -> lower
+        _, _ -> step([higher, ..rest], current, action)
       }
-    [head, next, ..tail] ->
-      case head == current {
-        True -> next
-        False -> next_in_cycle([next, ..tail], current, first)
-      }
+    _ -> current
   }
 }
 
@@ -161,7 +153,7 @@ pub fn select(
         }
       }
     }
-    c.CycleThinking ->
+    c.RaiseThinking | c.LowerThinking ->
       case lookup_model(catalog, current.provider, current.model) {
         c.Absent ->
           c.RejectSelection(
@@ -176,12 +168,12 @@ pub fn select(
                 <> "/"
                 <> current.model,
               )
-            [first, ..] -> {
+            [_, ..] -> {
               let active = case thinking {
                 c.Present(level) -> level
                 c.Absent -> current.effort
               }
-              let next = next_in_cycle(spec.levels, active, first)
+              let next = step(spec.levels, active, action)
               c.SelectThinking(level: next)
             }
           }

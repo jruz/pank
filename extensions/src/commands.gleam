@@ -495,7 +495,7 @@ fn help_report() -> String {
     "Shortcuts: ? on an empty draft or in tool views",
     "Scroll: mouse wheel or PgUp/PgDn  Ctrl+Home oldest  Ctrl+End latest  Alt+PgUp/PgDn messages",
     "Mouse: Drag selects and copies. Wheel scrolls. Shift+drag selects natively. Alt+M toggles capture.",
-    "Model: Ctrl+P next preset  Shift+Tab next supported thinking level",
+    "Model: Ctrl+P next preset  Alt+Up/Down adjust thinking level  Shift+Tab read conversation",
     "Logs: run pank logs in a shell for their location and detail levels",
     "Edit: Ctrl+A/E line start/end  Alt+B/F word left/right  Ctrl+W and Alt+D delete a word  Ctrl+U/K delete to line start/end  Ctrl+Y paste",
     "Enter sends or steers. Shift+Enter or Ctrl+J adds a line. Esc cancels. Esc twice stops background jobs. Press twice while idle to exit.",

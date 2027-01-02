@@ -477,7 +477,7 @@ pub fn render(
     let mut origin = 0;
     for (index, row) in rows.iter().copied().enumerate() {
         let id = window_start + index;
-        if id == anchor {
+        if id == anchor || scroll.incoming == Some(id) {
             origin = total;
         }
         let panel = !matches!(row, Row::Notice(_) | Row::Cards(_) | Row::Compaction(_));
@@ -495,6 +495,11 @@ pub fn render(
             prepared
         };
         let height = prepared.height;
+        if scroll.incoming == Some(id) && height > page && page > 0 {
+            scroll.anchor = id;
+            scroll.position = Some(total - origin);
+            scroll.incoming = None;
+        }
         blocks.push((total, height, prepared));
         total += height;
     }
@@ -503,32 +508,38 @@ pub fn render(
         blocks.push((total, height, prepared));
         total += height;
     }
-    let bottom = total.saturating_sub(page);
-    let position = match scroll.position {
-        Some(offset) => (origin + offset).min(bottom),
-        None => bottom,
-    };
-    let raised = scroll.up > 0;
-    let moved = raised || scroll.down > 0;
-    let top = position
-        .saturating_sub(scroll.up)
-        .saturating_add(scroll.down)
-        .min(bottom);
-    scroll.up = 0;
-    scroll.down = 0;
-    if moved {
-        let anchored = top < bottom || (raised && bottom == 0);
-        let located = anchored.then(|| locate(&blocks, top)).flatten();
-        scroll.position = located.map(|(_, offset)| offset);
-        if let Some((index, _)) = located {
-            scroll.anchor = window_start + index;
-        }
-    }
-    scroll.below = top < bottom;
+    let top = viewport(scroll, &blocks, window_start, total, origin);
     if !scroll.below {
         scroll.seen = view.rows.len();
     }
+    let selected = scroll.anchor.saturating_sub(window_start);
+    let marker = blocks
+        .get(selected)
+        .map(|(start, height, _)| *start..*start + height);
     paint_messages(cache, frame, area, blocks, top);
+    if scroll.reading
+        && let Some(range) = marker
+    {
+        highlight(frame, area, top, range, colors);
+    }
+}
+
+fn highlight(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    top: usize,
+    range: std::ops::Range<usize>,
+    colors: &Palette,
+) {
+    let x = area.x.saturating_sub(1);
+    for (offset, y) in (area.y..area.bottom()).enumerate() {
+        if range.contains(&(top + offset)) {
+            let cell = &mut frame.buffer_mut()[(x, y)];
+            if cell.symbol() == " " {
+                cell.set_symbol("\u{258f}").set_fg(colors.accent);
+            }
+        }
+    }
 }
 
 pub fn enable_hyperlinks(cache: &mut Cache, enabled: bool) {
@@ -559,6 +570,43 @@ pub fn hyperlinks(frame: &mut Frame<'_>, cache: &mut Cache) {
             }
         }
     }
+}
+
+fn viewport(
+    scroll: &mut crate::transcript::Scroll,
+    blocks: &[(usize, usize, Prepared)],
+    window_start: usize,
+    total: usize,
+    origin: usize,
+) -> usize {
+    let bottom = total.saturating_sub(scroll.page);
+    let limit = if scroll.reading {
+        bottom.max(origin)
+    } else {
+        bottom
+    };
+    let position = match scroll.position {
+        Some(offset) => (origin + offset).min(limit),
+        None => bottom,
+    };
+    let raised = scroll.up > 0;
+    let moved = raised || scroll.down > 0;
+    let top = position
+        .saturating_sub(scroll.up)
+        .saturating_add(scroll.down)
+        .min(limit);
+    scroll.up = 0;
+    scroll.down = 0;
+    if moved {
+        let anchored = scroll.reading || top < bottom || (raised && bottom == 0);
+        let located = anchored.then(|| locate(blocks, top)).flatten();
+        scroll.position = located.map(|(_, offset)| offset);
+        if let Some((index, _)) = located {
+            scroll.anchor = window_start + index;
+        }
+    }
+    scroll.below = top < bottom;
+    top
 }
 
 fn locate(blocks: &[(usize, usize, Prepared)], top: usize) -> Option<(usize, usize)> {

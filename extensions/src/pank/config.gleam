@@ -233,7 +233,8 @@ pub type ConfiguredPreset {
 pub type SelectionAction {
   ChoosePreset(index: Int)
   CyclePreset
-  CycleThinking
+  RaiseThinking
+  LowerThinking
   ToggleFast
   FastUsage
 }

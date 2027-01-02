@@ -847,7 +847,8 @@ pub fn parse_action(action: &str) -> io::Result<SelectionAction> {
     }
     match action {
         "preset" => Ok(SelectionAction::CyclePreset),
-        "thinking" => Ok(SelectionAction::CycleThinking),
+        "thinking-up" => Ok(SelectionAction::RaiseThinking),
+        "thinking-down" => Ok(SelectionAction::LowerThinking),
         "fast" => Ok(SelectionAction::ToggleFast),
         "fast-usage" => Ok(SelectionAction::FastUsage),
         _ => {

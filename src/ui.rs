@@ -481,7 +481,7 @@ fn paste(model: &mut Model, text: &str) {
         palette.offset = 0;
         return;
     }
-    if modal::paste(&mut model.transcript.tools, text) {
+    if model.transcript.scroll.reading || modal::paste(&mut model.transcript.tools, text) {
         return;
     }
     let value = text.replace("\r\n", "\n").replace('\r', "\n");
