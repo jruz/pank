@@ -273,8 +273,8 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         "SessionContext",
         &[
             ("Unavailable", &[]),
-            ("Reopened", &[]),
-            ("Active", &["timing: Timing"]),
+            ("Active", &["timing: Timing", "window: Int"]),
+            ("Budget", &["input: Int", "added: Int", "window: Int"]),
         ],
     )?;
     schema::variants(
@@ -283,6 +283,7 @@ pub(super) fn validate(module: &gleam_core::ast::TypedModule) -> Result<(), Stri
         &[
             ("Continue", &[]),
             ("Reference", &["target: String", "text: String"]),
+            ("Compact", &["target: String", "text: String"]),
         ],
     )?;
     schema::record(module, "Billable", BILLABLE)?;

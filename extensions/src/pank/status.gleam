@@ -229,13 +229,14 @@ pub type Timing {
 
 pub type SessionContext {
   Unavailable
-  Reopened
-  Active(timing: Timing)
+  Active(timing: Timing, window: Int)
+  Budget(input: Int, added: Int, window: Int)
 }
 
 pub type NextContext {
   Continue
   Reference(target: String, text: String)
+  Compact(target: String, text: String)
 }
 
 pub fn elapsed_age(minutes: Int) -> String {

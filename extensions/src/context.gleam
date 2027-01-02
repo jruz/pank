@@ -15,10 +15,65 @@ fn remaining(size, used) {
   }
 }
 
+pub fn next(input: s.SessionContext) -> s.NextContext {
+  case input {
+    s.Unavailable -> s.Continue
+    s.Budget(input, added, window) -> budget(input, added, window)
+    s.Active(data, window) ->
+      case cache_decision(data) {
+        s.Continue ->
+          case data.input_tokens {
+            s.Present(input) -> budget(input, 0, window)
+            s.Absent -> s.Continue
+          }
+        decision -> decision
+      }
+  }
+}
+
+fn budget(input, added, window) {
+  case input + added / bytes_per_token >= window {
+    True ->
+      s.Compact(
+        "messages.reference",
+        "Context limit reached. The next message will compact context.",
+      )
+    False -> s.Continue
+  }
+}
+
+fn cache_decision(timing) {
+  case timing {
+    s.Timing("claude", False, ..) -> s.Continue
+    s.Timing(input_tokens: s.Present(tokens), reference_min_tokens: minimum, ..)
+      if tokens < minimum
+    -> s.Continue
+    data if data.now < data.sent + data.lifetime -> s.Continue
+    data -> expired(data.received, data.now)
+  }
+}
+
+fn expired(received: s.Optional(Int), now: Int) -> s.NextContext {
+  case received {
+    s.Present(at) if at <= now -> {
+      let age = s.elapsed_age({ now - at } / 60)
+      reference_notice("Last message " <> age)
+    }
+    _ -> s.Continue
+  }
+}
+
+fn reference_notice(reason: String) -> s.NextContext {
+  s.Reference(
+    "messages.reference",
+    reason <> ". The next message will use fresh context with a reference.",
+  )
+}
+
 fn limit(input, added, threshold) {
-  case input + added / bytes_per_token >= threshold {
-    True -> c.Compact
-    False -> c.Skip
+  case next(s.Budget(input, added, threshold)) {
+    s.Compact(..) -> c.Compact
+    s.Continue | s.Reference(..) -> c.Skip
   }
 }
 
@@ -489,14 +544,9 @@ fn context_title(active, total, bytes, reference, reopened, input, window) {
 pub fn heading(data: c.Heading) -> c.Panel {
   case data {
     c.Context(active, bytes, reference, reopened, total, notice, input, window) -> {
-      let actions = case notice, reopened {
-        "", True -> [
-          m.Notice("Fresh reference on next send"),
-          m.Inclusion,
-          m.Close,
-        ]
-        "", False -> [m.Select, m.Fullscreen, m.Inclusion, m.Close, m.Help]
-        _, _ -> [m.Notice(notice)]
+      let actions = case notice {
+        "" -> [m.Select, m.Fullscreen, m.Inclusion, m.Close, m.Help]
+        _ -> [m.Notice(notice)]
       }
       let title =
         context_title(active, total, bytes, reference, reopened, input, window)

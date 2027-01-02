@@ -1963,7 +1963,9 @@ async fn hand_off(
     } else {
         answered
     };
-    if request.is_none() {
+    let request = if let Some(action) = request {
+        action
+    } else {
         let Some(tokens) = input.last_input_tokens else {
             return Ok(false);
         };
@@ -1981,10 +1983,11 @@ async fn hand_off(
         {
             return Ok(false);
         }
-    }
+        context::Compact::Budget
+    };
     let (trigger, projection) = match request {
-        Some(context::Compact::Manual) => (events::Trigger::Manual, Projection::Transcript),
-        Some(context::Compact::Agent) => {
+        context::Compact::Manual => (events::Trigger::Manual, Projection::Transcript),
+        context::Compact::Agent => {
             let projection = if matches!(turn.agent, Agent::Main(_))
                 && input.journal.target.is_some()
                 && runtime::transcript_reader(&active.runtime).is_some()
@@ -1995,7 +1998,7 @@ async fn hand_off(
             };
             (events::Trigger::Agent, projection)
         }
-        Some(context::Compact::Reference(id)) => {
+        context::Compact::Reference(id) => {
             if !matches!(turn.agent, Agent::Main(_)) {
                 let reason = "This role cannot reference other sessions".to_owned();
                 let error = Error::Context(reason);
@@ -2004,8 +2007,8 @@ async fn hand_off(
             let reference = Some(id);
             (events::Trigger::Handoff, Projection::Latest(reference))
         }
-        requested @ (None | Some(context::Compact::Handoff | context::Compact::NextMessage)) => {
-            let trigger = if requested.is_none() {
+        context::Compact::Budget | context::Compact::Handoff | context::Compact::NextMessage => {
+            let trigger = if matches!(request, context::Compact::Budget) {
                 events::Trigger::Budget
             } else {
                 events::Trigger::Handoff

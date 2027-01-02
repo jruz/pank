@@ -1,4 +1,4 @@
-import cache
+import context
 import interface
 import pank/config
 import pank/interface as i
@@ -24,23 +24,45 @@ pub fn reference_minimum_test() {
       minimum,
     )
   let active = s.Timing(..data, lifetime: 3900)
-  assert cache.decide(s.Active(active)) == s.Continue
-  assert cache.decide(s.Active(data))
+  assert context.next(s.Active(active, 75_000)) == s.Continue
+  assert context.next(s.Active(data, 75_000))
     == s.Reference(
       "messages.reference",
       "Last message 59m ago. The next message will use fresh context with a reference.",
     )
+  let compact =
+    s.Compact(
+      "messages.reference",
+      "Context limit reached. The next message will compact context.",
+    )
+  assert context.next(s.Active(active, 20_000)) == compact
+  assert context.next(s.Budget(19_999, 3, 20_000)) == compact
+  assert context.next(s.Budget(19_999, 2, 20_000)) == s.Continue
+  assert context.next(s.Active(data, 20_000))
+    == context.next(s.Active(data, 75_000))
   let small = s.Timing(..data, input_tokens: s.Present(19_999))
-  assert cache.decide(s.Active(small)) == s.Continue
+  assert context.next(s.Active(small, 75_000)) == s.Continue
   let raised = s.Timing(..data, reference_min_tokens: 20_001)
-  assert cache.decide(s.Active(raised)) == s.Continue
+  assert context.next(s.Active(raised, 75_000)) == s.Continue
 }
 
 pub fn session_context_test() {
-  assert cache.decide(s.Unavailable) == s.Continue
-  assert cache.decide(s.Reopened)
+  assert context.next(s.Unavailable) == s.Continue
+  let fresh =
+    s.Timing(
+      "codex",
+      True,
+      0,
+      3600,
+      120,
+      s.Present(4),
+      s.Present(202_831),
+      20_000,
+    )
+  assert context.next(s.Active(fresh, 272_000)) == s.Continue
+  assert context.next(s.Active(s.Timing(..fresh, now: 3600), 272_000))
     == s.Reference(
       "messages.reference",
-      "Session reopened. The next message will use fresh context with a reference.",
+      "Last message 59m ago. The next message will use fresh context with a reference.",
     )
 }

@@ -35,6 +35,7 @@ pub struct Compaction {
 #[derive(Debug)]
 pub enum Compact {
     Agent,
+    Budget,
     Handoff,
     Manual,
     NextMessage,

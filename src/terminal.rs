@@ -591,7 +591,7 @@ pub async fn new_screen(
     let servers = Some(published);
     let (bus, notices) = host::start_with_settings(extensions, &changes, port, &session, servers);
     let status = statusline::start(extensions, &session)?;
-    let cache_source = appearance::source(extensions, Extension::Cache);
+    let cache_source = context_source(extensions);
     let cache = live::start(&session, cache_source, &cache::VIEW)?;
     live::update(&cache, cache::SessionContext::Unavailable);
     let prompt_state = prompt_input(&model);
@@ -1017,24 +1017,27 @@ fn session_context(
     settings: &extensions::Settings,
     provider: &crate::provider::Provider,
 ) -> cache::SessionContext {
-    if model.state == State::Working || config::options().no_session {
+    if model.state == State::Working {
         return cache::SessionContext::Unavailable;
     }
-    let window = match (model.history, window) {
-        (ui::History::Reopened, _) => return cache::SessionContext::Reopened,
-        (ui::History::Active, Some(window)) => window,
-        _ => return cache::SessionContext::Unavailable,
-    };
-    let received = model.transcript.received;
-    let input_tokens =
-        measurements::usage(&model.measurements, provider).and_then(|usage| usage.input);
-    let reference_min_tokens = extensions::reference_min_tokens(settings);
-    cache::SessionContext::Active(cache::Timing {
-        window,
-        received,
-        input_tokens,
-        reference_min_tokens,
-    })
+    let input = measurements::usage(&model.measurements, provider).and_then(|usage| usage.input);
+    let limit = extensions::model_details(settings).context;
+    if !config::options().no_session
+        && model.history != ui::History::Unsaved
+        && let Some(window) = window
+    {
+        let timing = cache::Timing {
+            window,
+            received: model.transcript.received,
+            input_tokens: input,
+            reference_min_tokens: extensions::reference_min_tokens(settings),
+        };
+        return cache::SessionContext::Active(timing, limit);
+    }
+    match input {
+        Some(tokens) => cache::SessionContext::Budget(tokens, limit),
+        None => cache::SessionContext::Unavailable,
+    }
 }
 
 fn copied_lines(views: &Views, model: &ui::Model) -> Vec<String> {
@@ -1171,7 +1174,7 @@ fn system_line(views: &Views, colors: &theme::Palette) -> Vec<ratatui::text::Lin
     };
     match notice {
         cache::NextContext::Continue => {}
-        cache::NextContext::Reference(row) => rows.push(row),
+        cache::NextContext::Reference(row) | cache::NextContext::Compact(row) => rows.push(row),
     }
     message_rows(&rows, colors)
 }
@@ -2397,7 +2400,10 @@ async fn local_action(
         ResolvedTarget::ApiKeys => {
             let view = live::value(&screen.views.prompt);
             match api_keys::open(&view) {
-                Ok(dialog) => screen.credentials = Some(credentials::Dialog::Keys(dialog)),
+                Ok(dialog) => {
+                    let keys = credentials::Dialog::Keys(dialog);
+                    screen.credentials = Some(keys);
+                }
                 Err(error) => {
                     let message = error.to_string();
                     show_text(screen, &message);
@@ -2502,7 +2508,9 @@ fn report_notice(screen: &mut Screen, notice: Notice) {
             if screen.credentials.is_none() {
                 let bus = screen.views.bus.clone();
                 let dialog = crate::subscriptions::manage(profile, bus);
-                screen.credentials = Some(credentials::Dialog::Subscriptions(Box::new(dialog)));
+                let boxed = Box::new(dialog);
+                let subscriptions = credentials::Dialog::Subscriptions(boxed);
+                screen.credentials = Some(subscriptions);
             }
         }
         Notice::Quotas(provider) => replace_quotas(screen, &provider),
@@ -4173,7 +4181,7 @@ const fn turn_outcome(completed: &ui::TurnOutcome) -> crate::events::Outcome {
     }
 }
 
-async fn message_reference(
+async fn next_context(
     terminal: &mut Render<'_>,
     events: &mut Input<'_>,
     screen: &mut Screen,
@@ -4191,6 +4199,7 @@ async fn message_reference(
     let decision = responsive(terminal, events, screen, &mut state.execution, query).await??;
     let reference = match decision {
         cache::NextContext::Continue => None,
+        cache::NextContext::Compact(_) => Some(context::Compact::Budget),
         cache::NextContext::Reference(_) => Some(context::Compact::NextMessage),
     };
     Ok(reference)
@@ -4243,15 +4252,15 @@ pub async fn drive(
             ) {
                 start_input_hook(&mut screen, &state.execution);
             }
-            let reference =
-                message_reference(terminal, events, &mut screen, &mut state, &request).await?;
+            let pending_context =
+                next_context(terminal, events, &mut screen, &mut state, &request).await?;
             if matches!(screen.flow, Flow::Exit) {
                 break;
             }
             let draft = display_request(&mut screen, &request);
             let checkpoint = submit_request(&mut state, &request, draft);
-            if reference.is_some() {
-                state.conversation.compact = reference;
+            if pending_context.is_some() {
+                state.conversation.compact = pending_context;
             }
             let work = (&mut state.conversation, &mut state.execution);
             let (origin, turn_kind) = request_origin(&request);

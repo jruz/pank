@@ -103,7 +103,7 @@ pub fn bundled() -> Result<Catalog, String> {
     add(
         "ui.cache",
         cache::VIEW.modules,
-        include_str!("../../../../extensions/src/cache.gleam"),
+        context::SOURCE,
         Surface::Cache,
     )?;
     add(

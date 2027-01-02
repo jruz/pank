@@ -1,6 +1,6 @@
-use super::{sources, ui_schema};
+use super::{context, sources, ui_schema};
 use crate::{
-    boundary::{self, variant},
+    boundary::{self, count, variant},
     primitives::{self, Module},
     run::{self, Value},
     schema,
@@ -12,8 +12,8 @@ pub use super::ui_schema::Timing;
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SessionContext {
     Unavailable,
-    Reopened,
-    Active(Timing),
+    Active(Timing, std::num::NonZeroU32),
+    Budget(u32, std::num::NonZeroU32),
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -21,13 +21,14 @@ pub enum NextContext {
     #[default]
     Continue,
     Reference(ui_schema::MessageRow),
+    Compact(ui_schema::MessageRow),
 }
 
 const ENTRY: &str = "import pank/scenario
 import pank/sample_status
-import cache
+import context
 import pank/status as s
-pub fn render(data: s.SessionContext) -> s.NextContext { cache.decide(data) }
+pub fn render(data: s.SessionContext) -> s.NextContext { context.next(data) }
 pub fn scenarios(_: Nil) -> List(scenario.Scenario(s.SessionContext)) { sample_status.cache() }";
 
 pub fn modules(source: &str) -> Vec<Module> {
@@ -43,7 +44,9 @@ pub fn modules(source: &str) -> Vec<Module> {
             "pank/sample_status",
             include_str!("../../../../extensions/src/pank/sample_status.gleam"),
         ),
-        primitives::module("cache", source),
+        primitives::modal_module(),
+        primitives::module("pank/context", context::TYPES),
+        primitives::module("context", source),
         primitives::module("pank_entry", ENTRY),
     ]
 }
@@ -55,8 +58,17 @@ pub(super) fn render(
 ) -> Result<NextContext, String> {
     let input = match session {
         SessionContext::Unavailable => variant(0, []),
-        SessionContext::Reopened => variant(1, []),
-        SessionContext::Active(timing) => variant(2, [schema::encode(&timing, ui_schema::TIMING)]),
+        SessionContext::Active(timing, window) => {
+            let limit = window.get();
+            variant(
+                1,
+                [schema::encode(&timing, ui_schema::TIMING), count(limit)],
+            )
+        }
+        SessionContext::Budget(input, window) => {
+            let limit = window.get();
+            variant(2, [count(input), count(0), count(limit)])
+        }
     };
     snapshot(program, modules, input)
 }
@@ -72,12 +84,16 @@ pub(super) fn snapshot(
     };
     match (record.shape.index, record.fields.as_ref()) {
         (0, []) => Ok(NextContext::Continue),
-        (1, [Value::Text(target), Value::Text(message)]) => {
+        (kind @ (1 | 2), [Value::Text(target), Value::Text(message)]) => {
             let row = ui_schema::MessageRow {
                 target: target.to_string(),
                 text: message.to_string(),
             };
-            let notice = NextContext::Reference(row);
+            let notice = if kind == 1 {
+                NextContext::Reference(row)
+            } else {
+                NextContext::Compact(row)
+            };
             Ok(notice)
         }
         _ => {

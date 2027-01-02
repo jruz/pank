@@ -2656,10 +2656,10 @@ pub fn render(data: s.Status) -> s.Rows {
     exec tmux send-keys -t $pane Enter
     screen "picked answered"
     screen "alpha answered"
-    screen "Session reopened. The next message"
+    absent "fresh context with a reference"
     exec tmux send-keys -t $pane "reopened prompt" Enter
     settled "reopened answered"
-    absent "Session reopened. The next message"
+    absent "Context referenced"
     quit
     until {[string first "Session ID: $alpha" [output]] >= 0} {Expected resumed session ID $alpha}
     settled "reopened answered"
