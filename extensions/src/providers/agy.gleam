@@ -9,6 +9,16 @@ pub fn handle(event: p.Event) -> p.Reply {
       p.Configuration(
         document.Obj([
           document.Field("command", document.Str("agy")),
+          document.Field("http_mcp", document.Flag(True)),
+          document.Field("session_extension", document.Str("antigravity")),
+          document.Field("eager_since", document.Str("1.5.26")),
+          document.Field("tool_title", document.Str("Run mcp_pank_")),
+          document.Field(
+            "tool_instructions",
+            document.Str(
+              "Use the pank MCP server for all tool calls. Prefer Pank tools over native tools, including file access, commands and delegation.",
+            ),
+          ),
           document.Field(
             "arguments",
             document.Arr([

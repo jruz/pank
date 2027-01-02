@@ -585,7 +585,7 @@ where
 }
 pub async fn acp_mcp_servers(
     _directory: Option<&std::path::Path>,
-) -> Result<Vec<acp::McpServer>, Error> {
+) -> Result<Vec<crate::acp_bridge::McpServer>, Error> {
     use pank_gleam::contracts::config::McpConnection;
     let session = crate::gleam_session::current()?;
     let settings = crate::settings_policy::load_config(&session).await?;
@@ -598,7 +598,7 @@ pub async fn acp_mcp_servers(
                 let program = parts.next();
                 let remaining: Vec<String> = parts.collect();
                 let args = Some(remaining);
-                acp::McpServer {
+                crate::acp_bridge::McpServer {
                     args,
                     command: program,
                     headers: None,
@@ -606,7 +606,7 @@ pub async fn acp_mcp_servers(
                     url: None,
                 }
             }
-            McpConnection::Remote { url, headers, .. } => acp::McpServer {
+            McpConnection::Remote { url, headers, .. } => crate::acp_bridge::McpServer {
                 args: None,
                 command: None,
                 headers: (!headers.is_empty()).then_some(headers),

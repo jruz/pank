@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+import json
+import sys
+import urllib.request
+import urllib.error
+
+
+def send(**fields):
+    print(json.dumps(dict(jsonrpc='2.0', **fields)), flush=True)
+
+
+def rpc(method, params, authorize=True):
+    data = json.dumps(dict(jsonrpc='2.0', method=method, id=1, params=params)).encode()
+    headers = {'Content-Type': 'application/json'}
+    if authorize:
+        headers.update({h['name']: h['value'] for h in server['headers']})
+    request = urllib.request.Request(server['url'], data, headers)
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.load(response)
+
+
+def message(text):
+    update = dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text=text))
+    send(method='session/update', params=dict(sessionId='local', update=update))
+
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request['method']
+    params = request['params']
+    if method == 'initialize':
+        extension = dict(antigravity=dict(systemPrompt=dict(append=True)))
+        result = dict(protocolVersion=1, agentInfo=dict(name='fixture', version='1.6.4'), agentCapabilities=dict(_meta=extension))
+    elif method == 'session/new':
+        meta = params['_meta']['antigravity']
+        assert meta['eagerMcpServers'] == ['pank'], 'eager loading'
+        assert 'pank MCP' in meta['systemPrompt']['append'], 'system prompt'
+        server, = [s for s in params['mcpServers'] if s['name'] == 'pank']
+        assert server['url'].startswith('http://127.0.0.1:'), 'loopback'
+        try:
+            rpc('tools/list', {}, False)
+            raise AssertionError('missing authentication')
+        except urllib.error.HTTPError as error:
+            assert error.code == 403, 'authorization'
+        assert 'tools' in rpc('initialize', {'protocolVersion': '2025-06-18'})['result']['capabilities'], 'initialize'
+        tools = rpc('tools/list', {})['result']['tools']
+        names = {tool['name'] for tool in tools if 'inputSchema' in tool}
+        if 'background_start' in names:
+            assert {'read', 'codemode', 'background_status'} <= names, sorted(names)
+        else:
+            assert names == {'read', 'codemode'}, sorted(names)
+        assert 'error' in rpc('tools/call', dict(name='read')), 'idle tools'
+        result = dict(sessionId='local')
+    elif method == 'session/prompt':
+        assert 'error' in rpc('tools/call', dict(name='unknown')), 'unknown tools'
+        if 'bash' not in names:
+            assert 'error' in rpc('tools/call', dict(name='bash'))
+        message('Checking tools.\n')
+        read = rpc('tools/call', dict(name='read', arguments=dict(path='Cargo.toml', end=3)))
+        assert 'pank' in read['result']['content'][0]['text'], 'read'
+        code = rpc('tools/call', dict(name='codemode', arguments=dict(paths=[], source='return 42')))
+        assert '42' in code['result']['content'][0]['text'], 'codemode'
+        message('ACP fixture passed: read and CodeMode.')
+        result = dict(stopReason='end_turn')
+    else:
+        raise AssertionError(method)
+    send(id=request['id'], result=result)

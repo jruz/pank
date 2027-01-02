@@ -112,6 +112,10 @@ async fn map_acp_event(
                 usage,
             }
         }
+        acp::Event::Calls(output) => Activity::Calls {
+            output,
+            usage: None,
+        },
         acp::Event::Ignore => Activity::Ignore,
         acp::Event::Reasoning(active) => Activity::Reasoning { active },
         acp::Event::Started => Activity::Started,
@@ -344,10 +348,13 @@ async fn reuse_acp(
     provider: &Provider,
     input: &Conversation,
     config: &acp::Config,
+    instructions: &str,
     mut attachment: Box<Attachment>,
 ) -> Option<Box<Attachment>> {
     let matches_config = match &attachment.session {
-        AttachmentSession::Acp(state) => acp::config(state) == config,
+        AttachmentSession::Acp(state) => {
+            acp::compatible(state, config, runtime::definitions(runtime), instructions)
+        }
         AttachmentSession::Process(_) => false,
     };
     if !matches_config
@@ -378,7 +385,17 @@ async fn submit_acp(
     let selection = acp::selection(provider);
     let active = match current {
         Some(attachment) if continued => Some(attachment),
-        Some(attachment) => reuse_acp(runtime, provider, input, &config, attachment).await,
+        Some(attachment) => {
+            reuse_acp(
+                runtime,
+                provider,
+                input,
+                &config,
+                prompt.instructions,
+                attachment,
+            )
+            .await
+        }
         None => None,
     };
     let (mut attachment, items, mode) = if let Some(mut attachment) = active {
@@ -402,8 +419,16 @@ async fn submit_acp(
             None => current_dir.as_path(),
         };
         let cwd = workspace.to_string_lossy();
-        let (process, state, resumed) =
-            acp::start(config, &cwd, &mcp_servers, &selection, saved_id).await?;
+        let (process, state, resumed) = acp::start(
+            config,
+            &cwd,
+            &mcp_servers,
+            &selection,
+            saved_id,
+            runtime::definitions(runtime),
+            prompt.instructions,
+        )
+        .await?;
         let mark = match saved {
             Some(entry) if resumed => entry.mark,
             _ => context::mark(input, 0),
@@ -440,7 +465,6 @@ async fn submit_acp(
             &attachment.process,
             state,
             mode,
-            prompt.instructions,
             &owned,
             prompt.note,
             prompt.completion,

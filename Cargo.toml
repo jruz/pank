@@ -18,6 +18,9 @@ crossterm = { version = "=0.29.0", features = ["event-stream", "use-dev-tty"] }
 eventsource-stream = "=0.2.3"
 futures-util = "=0.3.34"
 getrandom = { version = "=0.4.4", features = ["std"] }
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
 ignore = "=0.4.35"
 jiff = "=1.1.1"
 nix = { version = "=0.32.0", features = ["signal", "time"] }
