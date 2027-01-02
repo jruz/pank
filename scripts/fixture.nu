@@ -1,3 +1,5 @@
+use lib/log.nu
+
 const root = 'tmp/fixtures/agy'
 const socket = 'tmp/fixtures/agy/tmux.sock'
 
@@ -35,7 +37,8 @@ def 'main clean' []: nothing -> nothing {
     if ($socket | path exists) {
         let stop = (^tmux -S $socket kill-session -t '=fixture' | complete)
         if $stop.exit_code != 0 and not ($stop.stderr | str starts-with 'no server running on ') {
-            error make {msg: $stop.stderr}
+            log error $stop.stderr
+            exit 1
         }
     }
     rm --recursive --force $root
