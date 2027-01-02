@@ -1,4 +1,4 @@
-unset -nocomplain env(PANK_CONFIG_DIR) env(PANK_EXTENSIONS_DIR)
+unset -nocomplain env(PANK_CONFIG_DIR) env(PANK_EXTENSIONS_DIR) env(WOODPECKER_SERVER) env(WOODPECKER_TOKEN)
 set target target/docker
 if {[info exists env(SANDBOX_CARGO_TARGET)]} {set target $env(SANDBOX_CARGO_TARGET)}
 if {$argc == 0 || $argv in {rust benchmark}} {
